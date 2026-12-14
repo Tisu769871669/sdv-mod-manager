@@ -47,7 +47,7 @@ export function StyleCompareModal({ group, onClose }: { group: ExclusiveGroup | 
     try {
       const r = await api.selectExclusiveOption({ group_id: group.id, selected_suite_key: key, dry_run: false });
       const name = key ? data?.members.find((m) => m.suite_key === key)?.display_name ?? key : "原版默认";
-      toast.success(`「${group.name}」已选用：${name}`, `启用 ${r.enabled_suite_keys.length} 个 · 禁用 ${r.disabled_suite_keys.length} 个（可在时光机回滚）`);
+      toast.success(`「${group.name}」已选用：${name}`, `启用 ${r.enabled_suite_keys.length} 个 · 停用 ${r.disabled_suite_keys.length} 个（可在后悔药撤销）`);
       bump();
       setTick((t) => t + 1);
     } catch (e) {
@@ -95,7 +95,7 @@ export function StyleCompareModal({ group, onClose }: { group: ExclusiveGroup | 
             )}
             {group.allow_none && (
               <Button size="sm" variant="ghost" icon={<RotateCcw className="size-3.5" />} loading={busy === "__none"} disabled={!!busy} onClick={() => select(null)}>
-                全部禁用（原版）
+                全部停用（原版）
               </Button>
             )}
             <Button size="sm" variant="secondary" onClick={onClose}>
@@ -239,7 +239,7 @@ function CoverCards({
                 </div>
               )}
               {m.enabled && (
-                <span className={cx("absolute top-2 left-2 rounded px-1.5 text-[10.5px] font-semibold text-white", multi ? "bg-clay" : "bg-pine")}>
+                <span className={cx("absolute top-2 left-2 rounded px-1.5 text-[10.5px] font-semibold text-n-on-accent", multi ? "bg-clay" : "bg-pine")}>
                   {multi ? "冲突 · 已启用" : "当前启用"}
                 </span>
               )}

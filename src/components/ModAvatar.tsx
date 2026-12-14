@@ -133,7 +133,7 @@ export function ModAvatar({
           if (src === suite.thumbnail_url) setFailed(src);
           else if (stored && src === stored) avatarStore.set(suite.suite_key, null);
         }}
-        className={cx("shrink-0 border border-[#e3d8c6] bg-linen object-cover", base, cover && "border-0", className)}
+        className={cx("shrink-0 border border-n-line bg-linen object-cover", base, cover && "border-0", className)}
       />
     );
   }

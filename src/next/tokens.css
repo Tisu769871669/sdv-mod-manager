@@ -238,3 +238,24 @@
 :root[data-dir][data-mode="dark"] [data-ph] {
   color: color-mix(in srgb, var(--ph) 45%, #ffffff) !important;
 }
+
+/* 深色模式下的键帽与透明棋盘格 */
+:root[data-mode="dark"] .keycap {
+  background: linear-gradient(180deg, var(--n-raised) 0%, var(--n-surface) 100%);
+  box-shadow: none;
+}
+:root[data-mode="dark"] .checker {
+  background-color: #2a241e;
+  background-image:
+    linear-gradient(45deg, #332c24 25%, transparent 25%),
+    linear-gradient(-45deg, #332c24 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #332c24 75%),
+    linear-gradient(-45deg, transparent 75%, #332c24 75%);
+}
+:root[data-dir] .paper {
+  background-image: none;
+}
+:root[data-dir] :focus-visible {
+  outline: 2px solid var(--n-season);
+  outline-offset: 2px;
+}

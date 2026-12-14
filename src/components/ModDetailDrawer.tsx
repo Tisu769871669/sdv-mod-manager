@@ -55,7 +55,7 @@ function DrawerBody({ suiteKey }: { suiteKey: string }) {
   const [error, setError] = useState<unknown>(null);
   const [tab, setTab] = useState<Tab>(drawerTabIntent?.tab ?? "guide");
 
-  // 外部「去改键」等跳转：同一 Mod 已打开时也能切到指定页签
+  // 外部「去改键」等跳转：同一模组已打开时也能切到指定页签
   useEffect(() => {
     if (drawerTabIntent) setTab(drawerTabIntent.tab);
   }, [drawerTabIntent]);
@@ -81,7 +81,7 @@ function DrawerBody({ suiteKey }: { suiteKey: string }) {
     return (
       <>
         <DrawerClose onClose={closeSuite} />
-        <ErrorState error={error} title="无法读取 Mod 详情" />
+        <ErrorState error={error} title="无法读取模组详情" />
       </>
     );
   if (!detail)
@@ -197,8 +197,6 @@ function DrawerBody({ suiteKey }: { suiteKey: string }) {
               <VersionJump from={s.installed_version} to={s.latest_version} />
               <span>·</span>
               <span>{s.author}</span>
-              <span>·</span>
-              <span className="num">{s.primary_unique_id}</span>
             </div>
             <div className="mt-2 flex flex-wrap items-center gap-1.5">
               <Badge size="xs" tone={PRIORITY[s.priority_tier].tone}>
@@ -230,7 +228,7 @@ function DrawerBody({ suiteKey }: { suiteKey: string }) {
                 <FolderOpen className="size-4" />
               </IconButton>
               {s.base_url && (
-                <IconButton label="打开 Mod 页面" onClick={() => openExternalUrl(s.base_url!)}>
+                <IconButton label="打开模组页面" onClick={() => openExternalUrl(s.base_url!)}>
                   <ExternalLink className="size-4" />
                 </IconButton>
               )}
@@ -240,14 +238,14 @@ function DrawerBody({ suiteKey }: { suiteKey: string }) {
             </div>
             <div className="flex items-center gap-2">
               <span className={cx("text-[12px] font-medium", enabled ? "text-pine" : "text-ink-mute")}>
-                {s.enabled_state === "partial" ? `部分启用 ${s.enabled_count}/${s.component_count}` : enabled ? "已启用" : "已禁用"}
+                {s.enabled_state === "partial" ? `部分启用 ${s.enabled_count}/${s.component_count}` : enabled ? "已启用" : "已停用"}
               </span>
               <Toggle
                 checked={s.enabled_state === "enabled"}
                 partial={s.enabled_state === "partial"}
                 loading={busy}
                 disabled={gameRunning}
-                label="启用 / 禁用整个 Suite"
+                label="启用 / 停用整个模组"
                 onChange={(v) => toggle({ target_type: "suite", targets: [s.suite_key], enable: s.enabled_state === "partial" ? true : v, label: s.display_name })}
               />
             </div>
@@ -305,8 +303,8 @@ function DrawerBody({ suiteKey }: { suiteKey: string }) {
             { value: "preview", label: "素材预览", icon: <Images className="size-3.5" /> },
             { value: "config", label: "模组配置", icon: <FileCog className="size-3.5" /> },
             { value: "components", label: "组件", icon: <Boxes className="size-3.5" />, count: s.component_count },
-            { value: "deps", label: "依赖", icon: <GitBranch className="size-3.5" />, count: s.missing_dep_count || undefined, alert: s.missing_dep_count > 0 },
-            { value: "pairing", label: "双轨汉化", icon: <Languages className="size-3.5" />, count: s.translation_pairings.length || undefined },
+            { value: "deps", label: "前置", icon: <GitBranch className="size-3.5" />, count: s.missing_dep_count || undefined, alert: s.missing_dep_count > 0 },
+            { value: "pairing", label: "汉化", icon: <Languages className="size-3.5" />, count: s.translation_pairings.length || undefined },
             { value: "log", label: "日志", icon: <FileText className="size-3.5" />, count: errCount || undefined, alert: errCount > 0 },
           ]}
         />
@@ -329,7 +327,7 @@ function DrawerBody({ suiteKey }: { suiteKey: string }) {
                     checked={c.enabled}
                     disabled={gameRunning}
                     loading={pending.has(c.unique_id)}
-                    label={`启用 / 禁用组件 ${c.name}`}
+                    label={`启用 / 停用组件 ${c.name}`}
                     onChange={(v) => toggle({ target_type: "component", targets: [c.unique_id], enable: v, label: c.name })}
                   />
                   <div className="min-w-0 flex-1">
@@ -390,7 +388,7 @@ function DrawerBody({ suiteKey }: { suiteKey: string }) {
                 <ArrowDownLeft className="size-3.5" /> 被依赖（下游 {detail.dependents.length}）
               </h4>
               {detail.dependents.length === 0 ? (
-                <p className="rounded-lg bg-canvas px-3 py-3 text-[12px] text-ink-mute">没有其他 Mod 依赖此 Suite，可放心禁用</p>
+                <p className="rounded-lg bg-canvas px-3 py-3 text-[12px] text-ink-mute">没有其他模组依赖此模组，可放心停用</p>
               ) : (
                 <div className="grid grid-cols-2 gap-1.5">
                   {detail.dependents.map((d) => (
@@ -425,7 +423,7 @@ function DrawerBody({ suiteKey }: { suiteKey: string }) {
         {tab === "log" && (
           <div className="space-y-2 p-4">
             {detail.smapi_log_entries.length === 0 ? (
-              <EmptyState icon={<FileText className="size-5" />} title="最近的 SMAPI 日志中没有此 Mod 的报错、警告或提醒" description="干净！" />
+              <EmptyState icon={<FileText className="size-5" />} title="最近的 SMAPI 日志中没有此模组的报错、警告或提醒" description="干净！" />
             ) : (
               detail.smapi_log_entries.map((e) => (
                 <div key={e.line_number} className={cx("rounded-xl border px-3.5 py-2.5", e.level === "error" ? "border-clay-line bg-clay-soft/50" : e.level === "alert" ? "border-mist-line bg-mist-soft/50" : "border-amber-line bg-amber-soft/50")}>
@@ -466,7 +464,7 @@ function DrawerClose({ onClose }: { onClose: () => void }) {
 const DEP_STATUS: Record<DependencyRef["status"], { label: string; tone: "pine" | "clay" | "amber" | "stone" }> = {
   ok: { label: "正常", tone: "pine" },
   missing: { label: "缺失", tone: "clay" },
-  disabled: { label: "已禁用", tone: "clay" },
+  disabled: { label: "已停用", tone: "clay" },
   outdated: { label: "版本过低", tone: "amber" },
 };
 
@@ -555,7 +553,7 @@ function PairingTab({ detail, onChanged }: { detail: ModSuiteDetail; onChanged: 
         <div className="rounded-xl border border-dashed border-line-strong bg-canvas px-4 py-6 text-center text-[12.5px] text-ink-mute">
           {s.localization_mode === "overlay_translation"
             ? "这是外部覆盖汉化，但尚未绑定汉化来源 —— 本体更新后中文可能被覆盖。建议自动搜索并绑定。"
-            : "暂无双轨汉化配对"}
+            : "还没有绑定汉化来源"}
         </div>
       ) : (
         s.translation_pairings.map((p) => {
@@ -629,7 +627,7 @@ function PairingTab({ detail, onChanged }: { detail: ModSuiteDetail; onChanged: 
       {s.direct_cn_risk && (
         <div className="flex items-start gap-2 rounded-xl border border-clay-line bg-clay-soft/60 px-3 py-2.5 text-[12px] text-clay-ink">
           <CircleAlert className="mt-0.5 size-4 shrink-0" />
-          该 Mod 的中文是直接改写 content.json 的「直改汉化」，更新本体会覆盖中文。建议寻找 i18n 版汉化或暂缓更新。
+          该模组的中文是直接改写 content.json 的「直改汉化」，更新本体会覆盖中文。建议寻找 i18n 版汉化或暂缓更新。
         </div>
       )}
     </div>

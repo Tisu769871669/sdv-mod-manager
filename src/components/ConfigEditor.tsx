@@ -104,7 +104,7 @@ export function ConfigEditor({ suiteKey }: { suiteKey: string }) {
 
   if (error) return <ErrorState error={error} title="读取 config.json 失败" />;
   if (!data) return <LoadingBlock rows={4} label="读取 config.json…" />;
-  if (data.configs.length === 0) return <EmptyState icon={<FileCog className="size-5" />} title="该 Mod 没有组件" />;
+  if (data.configs.length === 0) return <EmptyState icon={<FileCog className="size-5" />} title="该模组没有组件" />;
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -120,11 +120,11 @@ export function ConfigEditor({ suiteKey }: { suiteKey: string }) {
               }}
               className={cx(
                 "flex h-7 max-w-[240px] items-center gap-1.5 rounded-full border px-2.5 text-[12px] font-medium transition-colors",
-                c.unique_id === active ? "border-pine bg-pine text-white" : "border-line bg-surface text-ink-soft hover:border-line-strong",
+                c.unique_id === active ? "border-pine bg-pine text-n-on-accent" : "border-line bg-surface text-ink-soft hover:border-line-strong",
               )}
               title={c.rel_path}
             >
-              <span className={cx("size-1.5 shrink-0 rounded-full", c.exists ? (c.unique_id === active ? "bg-white" : "bg-pine") : "bg-ink-faint")} />
+              <span className={cx("size-1.5 shrink-0 rounded-full", c.exists ? (c.unique_id === active ? "bg-n-on-accent" : "bg-pine") : "bg-ink-faint")} />
               <span className="truncate">{c.component_name}</span>
               {c.exists && <span className="num text-[10.5px] opacity-75">{c.fields.length}</span>}
             </button>

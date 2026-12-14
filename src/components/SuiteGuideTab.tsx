@@ -123,7 +123,7 @@ export function SuiteGuideTab({
 
       {/* 小白上手提示 */}
       {guide.beginner_tips.length > 0 && (
-        <Section icon={<Lightbulb className="size-3.5" />} title="小白上手提示">
+        <Section icon={<Lightbulb className="size-3.5" />} title="怎么用">
           <ul className="space-y-1.5">
             {guide.beginner_tips.map((t) => (
               <li key={t} className="flex items-start gap-2 rounded-lg border border-pine-line bg-pine-soft/70 px-2.5 py-1.5 text-[12.5px] leading-relaxed text-pine">
@@ -139,10 +139,10 @@ export function SuiteGuideTab({
       <Section
         icon={<Keyboard className="size-3.5" />}
         title="快捷键"
-        extra={guide.hotkeys.length > 0 ? (conflicts > 0 ? <span className="font-medium text-clay">{conflicts} 个按键与其他 Mod 冲突</span> : "点击按键直接去「模组配置」改键") : undefined}
+        extra={guide.hotkeys.length > 0 ? (conflicts > 0 ? <span className="font-medium text-clay">{conflicts} 个按键与其他模组冲突</span> : "点击按键直接去「模组配置」改键") : undefined}
       >
         {guide.hotkeys.length === 0 ? (
-          <p className="rounded-lg bg-canvas px-3 py-2.5 text-[12px] text-ink-mute">未在 config.json 中发现快捷键设置（大多数美化 / 内容包无需按键）</p>
+          <p className="rounded-lg bg-canvas px-3 py-2.5 text-[12px] text-ink-mute">这个模组没有快捷键（美化、内容类模组一般都不需要按键）</p>
         ) : (
           <div className="space-y-1.5">
             {guide.hotkeys.map((h) => (
@@ -234,7 +234,7 @@ function HotkeyRow({ h, suiteEnabled, onClick }: { h: ModHotkeyItem; suiteEnable
         </span>
       </span>
       {conflict && (
-        <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-clay px-2 py-0.5 text-[11px] font-semibold text-white">
+        <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-clay px-2 py-0.5 text-[11px] font-semibold text-n-on-danger">
           <TriangleAlert className="size-3" />
           {suiteEnabled ? `与 ${h.conflict_with.join("、")} 抢键！` : `启用后将与 ${h.conflict_with.join("、")} 抢键`}
         </span>
@@ -289,7 +289,7 @@ function SummaryCard({
       bump();
       if (r.translated_count > 0) toast.success("已译为中文简介", `引擎：${engineLabel(r.engine_used)}`);
       else if (r.failed > 0) toast.error("翻译失败", r.errors[0] ?? "翻译引擎未返回结果");
-      else if (g.summary_zh) toast.info("该 Mod 已有中文简介", "如需覆盖请点「重新翻译」");
+      else if (g.summary_zh) toast.info("该模组已有中文简介", "如需覆盖请点「重新翻译」");
       else toast.info("没有可翻译的英文简介");
     } catch (e) {
       toast.error("翻译简介失败", e);
@@ -336,7 +336,7 @@ function SummaryCard({
           }
         }}
         rows={3}
-        placeholder="用一两句大白话说明这个 Mod 是干什么的，例如：把机器摆在箱子旁边即可自动供料收货"
+        placeholder="用一两句大白话说明这个模组是干什么的，例如：把机器摆在箱子旁边即可自动供料收货"
         className="field h-auto min-h-[72px] resize-y py-2 text-[13px] leading-relaxed"
         aria-label="编辑中文简介"
       />

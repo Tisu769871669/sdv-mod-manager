@@ -43,7 +43,7 @@ export function Keycaps({
 
 type Filter = "all" | "conflicts" | "enabled";
 
-/** 单字符查询只匹配按键本身（避免搜 "P" 命中所有带 p 的 Mod 名）。 */
+/** 单字符查询只匹配按键本身（避免搜 "P" 命中所有带 p 的模组名）。 */
 function matches(e: GlobalHotkeyEntry, q: string): boolean {
   if (!q) return true;
   const tokens = e.binding.split(/[,+]/).map((t) => t.trim().toLowerCase());
@@ -105,7 +105,7 @@ export function HotkeyDirectoryModal({ open, onClose, onLoaded }: { open: boolea
         </ModalIcon>
       }
       title="全局快捷键速查 & 冲突雷达"
-      subtitle="扫描全部 Mod 的 config.json 中的 SMAPI 按键绑定 · 同一按键被多个已启用 Mod 占用即为冲突"
+      subtitle="扫描全部模组的 config.json 中的 SMAPI 按键绑定 · 同一按键被多个已启用模组占用即为冲突"
     >
       {error && !data ? (
         <ErrorState error={error} title="读取快捷键失败" onRetry={() => setTick((t) => t + 1)} />
@@ -114,14 +114,14 @@ export function HotkeyDirectoryModal({ open, onClose, onLoaded }: { open: boolea
       ) : (
         <div className="space-y-4">
           <div className="grid grid-cols-3 gap-3">
-            <Stat label="总快捷键数" icon={<Keyboard className="size-3.5" />} value={formatNumber(data.total_hotkeys)} hint="含已禁用 Mod" />
-            <Stat label="已启用 Mod 按键数" icon={<Zap className="size-3.5" />} value={formatNumber(data.enabled_hotkeys)} tone="pine" hint="进游戏即生效" />
+            <Stat label="总快捷键数" icon={<Keyboard className="size-3.5" />} value={formatNumber(data.total_hotkeys)} hint="含已停用模组" />
+            <Stat label="已启用模组按键数" icon={<Zap className="size-3.5" />} value={formatNumber(data.enabled_hotkeys)} tone="pine" hint="进游戏即生效" />
             <Stat
               label="按键冲突组数"
               icon={<Radar className="size-3.5" />}
               value={formatNumber(data.conflict_count)}
               tone={data.conflict_count > 0 ? "clay" : "pine"}
-              hint={data.conflict_count > 0 ? "同一按键会同时触发多个 Mod" : "没有抢键，放心玩"}
+              hint={data.conflict_count > 0 ? "同一按键会同时触发多个模组" : "没有抢键，放心玩"}
               onClick={data.conflict_count > 0 ? () => setFilter("conflicts") : undefined}
             />
           </div>
@@ -133,10 +133,10 @@ export function HotkeyDirectoryModal({ open, onClose, onLoaded }: { open: boolea
               items={[
                 { value: "all", label: "全部快捷键", count: data.total_hotkeys },
                 { value: "conflicts", label: "仅按键冲突", count: data.conflict_count },
-                { value: "enabled", label: "仅已启用 Mod", count: data.enabled_hotkeys },
+                { value: "enabled", label: "仅已启用模组", count: data.enabled_hotkeys },
               ]}
             />
-            <SearchBox value={query} onChange={setQuery} placeholder="按键（F1 / P / Tab）或 Mod 名…" className="ml-auto w-[260px]" />
+            <SearchBox value={query} onChange={setQuery} placeholder="按键（F1 / P / Tab）或模组名…" className="ml-auto w-[260px]" />
           </div>
 
           {conflictCards.length > 0 && (
@@ -145,7 +145,7 @@ export function HotkeyDirectoryModal({ open, onClose, onLoaded }: { open: boolea
                 <div key={g.normalized_binding} className="overflow-hidden rounded-xl border border-clay-line bg-surface shadow-card">
                   <div className="flex items-center gap-2.5 border-b border-clay-line bg-clay-soft px-3.5 py-2">
                     <Keycaps binding={g.display_binding} tone="clay" />
-                    <span className="text-[12.5px] font-semibold text-clay-ink">被 {g.entries.length} 个已启用 Mod 同时占用</span>
+                    <span className="text-[12.5px] font-semibold text-clay-ink">被 {g.entries.length} 个已启用模组同时占用</span>
                     <span className="ml-auto text-[11.5px] text-clay-ink/80">按下时会同时触发，建议只保留一个</span>
                   </div>
                   <ul className="divide-y divide-line">
@@ -182,7 +182,7 @@ export function HotkeyDirectoryModal({ open, onClose, onLoaded }: { open: boolea
                     <tr>
                       <th className="w-[190px] px-3 py-2 font-medium">按键</th>
                       <th className="px-3 py-2 font-medium">功能</th>
-                      <th className="px-3 py-2 font-medium">所属 Mod</th>
+                      <th className="px-3 py-2 font-medium">所属模组</th>
                       <th className="w-[150px] px-3 py-2 text-right font-medium">状态</th>
                     </tr>
                   </thead>
@@ -210,7 +210,7 @@ export function HotkeyDirectoryModal({ open, onClose, onLoaded }: { open: boolea
                               </Badge>
                             ) : (
                               <Badge size="xs" tone={e.enabled ? "pine" : "stone"}>
-                                {e.enabled ? "已启用" : "已禁用"}
+                                {e.enabled ? "已启用" : "已停用"}
                               </Badge>
                             )}
                             <Button size="xs" variant="ghost" onClick={() => goRebind(e.suite_key)}>
@@ -225,7 +225,7 @@ export function HotkeyDirectoryModal({ open, onClose, onLoaded }: { open: boolea
               </div>
             ))}
           {filter === "conflicts" && conflictCards.length === 0 && (
-            <EmptyState icon={<Radar className="size-5" />} title="没有按键冲突" description="所有已启用 Mod 的快捷键互不重叠" />
+            <EmptyState icon={<Radar className="size-5" />} title="没有按键冲突" description="所有已启用模组的快捷键互不重叠" />
           )}
         </div>
       )}

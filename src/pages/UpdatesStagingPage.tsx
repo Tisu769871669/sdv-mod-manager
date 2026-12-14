@@ -106,8 +106,8 @@ function QueueTab({ onGoStaging, focusKey }: { onGoStaging: () => void; focusKey
       toast.push({
         tone: r.failed ? "warning" : "success",
         title: `GitHub 自动下载完成：${r.succeeded} 成功${r.failed ? ` / ${r.failed} 失败` : ""}`,
-        message: r.errors.join("；") || `${r.staged_items.length} 个归档已进入暂存台`,
-        action: r.staged_items.length ? { label: "前往暂存台", onClick: onGoStaging } : undefined,
+        message: r.errors.join("；") || `${r.staged_items.length} 个归档已进入待安装`,
+        action: r.staged_items.length ? { label: "前往待安装", onClick: onGoStaging } : undefined,
       });
       bump();
     } catch (e) {
@@ -124,8 +124,8 @@ function QueueTab({ onGoStaging, focusKey }: { onGoStaging: () => void; focusKey
       toast.push({
         tone: "success",
         title: `Nexus Premium 批量下载：${r.succeeded} 成功`,
-        message: `${r.staged_items.length} 个归档已进入暂存台`,
-        action: { label: "前往暂存台", onClick: onGoStaging },
+        message: `${r.staged_items.length} 个归档已进入待安装`,
+        action: { label: "前往待安装", onClick: onGoStaging },
       });
       bump();
     } catch (e) {
@@ -133,7 +133,7 @@ function QueueTab({ onGoStaging, focusKey }: { onGoStaging: () => void; focusKey
         toast.push({
           tone: "warning",
           title: "免费账户请使用 nxm:// 流程",
-          message: "逐个点击下方「本体直达」/「汉化直达」，在 Nexus 页面点「Mod Manager Download」，本程序会自动接管 nxm:// 并下载到暂存台。",
+          message: "逐个点击下方「本体直达」/「汉化直达」，在 Nexus 页面点「Mod Manager Download」，本程序会自动接管 nxm:// 并下载到待安装。",
           duration: 9000,
           action: { label: "去注册 nxm:// 协议", onClick: onGoStaging },
         });
@@ -258,7 +258,7 @@ function QueueRow({ item: i, onOpen, onDefer, focused }: { item: QueueItem; onOp
             <button
               type="button"
               onClick={() => openExternalUrl(i.base_direct_file_url ?? i.base_url!)}
-              className="inline-flex items-center gap-1 rounded-md border border-pine-line bg-pine-soft px-1.5 py-px text-[11px] font-medium text-pine hover:bg-[#d9e9df]"
+              className="inline-flex items-center gap-1 rounded-md border border-pine-line bg-pine-soft px-1.5 py-px text-[11px] font-medium text-pine hover:brightness-95"
             >
               <ExternalLink className="size-3" />
               去 N 网下载
@@ -311,7 +311,7 @@ function QueueRow({ item: i, onOpen, onDefer, focused }: { item: QueueItem; onOp
   );
 }
 
-// ─────────────────────────── 安装暂存台 ───────────────────────────
+// ─────────────────────────── 安装待安装 ───────────────────────────
 
 const ROLES: StagingRole[] = ["base_update", "standalone_translation", "overlay_translation", "mixed_bundle", "new_mod", "unknown"];
 
@@ -364,7 +364,7 @@ function StagingTab() {
     run("scan", async () => {
       try {
         const r = await api.scanDownloadsFolder({ folder: null, days: 7 });
-        toast.success(r.length ? `从下载目录导入 ${r.length} 个新压缩包` : "下载目录中没有新的 Mod 压缩包", staging.data?.watch_dir);
+        toast.success(r.length ? `从下载目录导入 ${r.length} 个新压缩包` : "下载目录中没有新的模组压缩包", staging.data?.watch_dir);
         bump();
       } catch (e) {
         toast.error("没能读取下载文件夹", e);
@@ -386,7 +386,7 @@ function StagingTab() {
     run("ingest", async () => {
       try {
         const it = await api.ingestNxmUrl({ nxm_url: nxmUrl.trim() });
-        toast.success("nxm:// 下载已进入暂存台", it.filename);
+        toast.success("nxm:// 下载已进入待安装", it.filename);
         setNxmUrl("");
         bump();
       } catch (e) {
@@ -449,7 +449,7 @@ function StagingTab() {
         <div className="grid gap-3 xl:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)]">
           <div className="rounded-2xl border-2 border-dashed border-pine-line bg-pine-soft/40 px-5 py-4">
             <div className="flex items-center gap-3">
-              <div className="flex size-11 items-center justify-center rounded-xl bg-pine text-white">
+              <div className="flex size-11 items-center justify-center rounded-xl bg-pine text-n-on-accent">
                 <FileArchive className="size-5" />
               </div>
               <div className="min-w-0 flex-1">
@@ -660,7 +660,7 @@ function InstallReportModal({ report, onClose, onHistory }: { report: InstallJob
       tone={ok ? "default" : "warning"}
       icon={<ModalIcon tone={report.dry_run ? "mist" : ok ? "pine" : "amber"}>{report.dry_run ? <FlaskConical className="size-4" /> : <PackageCheck className="size-4" />}</ModalIcon>}
       title={report.dry_run ? "模拟结果（还没真的装）" : "安装完成"}
-      subtitle={`事务 ${report.job_id}${report.backup_path ? ` · 备份 ${report.backup_path}` : ""}`}
+      subtitle={`操作 ${report.job_id}${report.backup_path ? ` · 备份 ${report.backup_path}` : ""}`}
       footer={
         <>
           {!report.dry_run && (

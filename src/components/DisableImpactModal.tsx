@@ -24,7 +24,7 @@ interface ImpactState {
 }
 
 interface ModActions {
-  /** 启用/禁用：禁用前必定调用 preview_disable_impact，存在下游依赖时弹出级联确认 */
+  /** 启用/停用：停用前必定调用 preview_disable_impact，存在下游依赖时弹出级联确认 */
   toggle: (args: ToggleArgs) => Promise<boolean>;
   uninstall: (suites: Pick<ModSuite, "suite_key" | "display_name">[]) => Promise<boolean>;
   pending: Set<string>;

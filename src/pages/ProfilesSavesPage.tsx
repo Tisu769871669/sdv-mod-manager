@@ -84,7 +84,7 @@ export default function ProfilesSavesPage() {
           value={tab}
           onChange={setTab}
           items={[
-            { value: "profiles", label: "Mod 组合预设", icon: <Layers className="size-3.5" />, count: profiles.length },
+            { value: "profiles", label: "Mod 组合方案", icon: <Layers className="size-3.5" />, count: profiles.length },
             { value: "exclusive", label: "互斥单选组（农场地图 / 多选一）", icon: <MapIcon className="size-3.5" />, count: conflicts || groups.data?.length, alert: conflicts > 0 },
             { value: "saves", label: "星露谷存档与备份", icon: <Archive className="size-3.5" />, count: saves.data?.length },
           ]}
@@ -111,11 +111,11 @@ function ProfilesTab({ saves, onWizard }: { saves: SaveGameInfo[]; onWizard: () 
   const saveName = (folder: string | null) => saves.find((s) => s.folder_name === folder)?.farm_name ?? folder;
 
   const recapture = async (p: ModProfile) => {
-    const ok = await confirm({ title: `重新快照「${p.name}」？`, message: "将用当前 Mods/ 中全部组件的启停状态覆盖此预设。", confirmText: "重新快照" });
+    const ok = await confirm({ title: `重新快照「${p.name}」？`, message: "将用当前 Mods/ 中全部组件的启停状态覆盖此方案。", confirmText: "重新快照" });
     if (!ok) return;
     try {
       const r = await api.updateProfile({ profile_id: p.id, recapture_current_state: true });
-      toast.success("已重新快照当前状态", `${r.enabled_count} 启用 / ${r.disabled_count} 禁用`);
+      toast.success("已重新快照当前状态", `${r.enabled_count} 启用 / ${r.disabled_count} 停用`);
       bump();
     } catch (e) {
       toast.error("快照失败", e);
@@ -124,18 +124,18 @@ function ProfilesTab({ saves, onWizard }: { saves: SaveGameInfo[]; onWizard: () 
   const cloneP = async (p: ModProfile) => {
     try {
       const r = await api.createProfile({ name: `${p.name}（副本）`, description: p.description, color: p.color, clone_from_profile_id: p.id, bound_save_folder: null });
-      toast.success("已克隆预设", r.name);
+      toast.success("已克隆方案", r.name);
       bump();
     } catch (e) {
       toast.error("克隆失败", e);
     }
   };
   const del = async (p: ModProfile) => {
-    const ok = await confirm({ title: `删除预设「${p.name}」？`, message: "仅删除预设记录，不会删除或改动任何 Mod 文件。", tone: "danger", confirmText: "删除预设" });
+    const ok = await confirm({ title: `删除方案「${p.name}」？`, message: "仅删除方案记录，不会删除或改动任何模组文件。", tone: "danger", confirmText: "删除方案" });
     if (!ok) return;
     try {
       const r = await api.deleteProfile({ profile_id: p.id });
-      toast.success("已删除预设", r.message ?? undefined);
+      toast.success("已删除方案", r.message ?? undefined);
       bump();
     } catch (e) {
       toast.error("删除失败", e);
@@ -168,11 +168,11 @@ function ProfilesTab({ saves, onWizard }: { saves: SaveGameInfo[]; onWizard: () 
               <div className="mt-3 flex items-center gap-4">
                 <div>
                   <p className="num text-[20px] font-semibold text-pine">{formatNumber(p.enabled_count)}</p>
-                  <p className="text-[10.5px] text-ink-mute">启用组件</p>
+                  <p className="text-[11.5px] text-ink-mute" title="一个模组可能包含多个组件文件夹（比如 SVE 有 3 个），这里按组件数统计">启用的组件</p>
                 </div>
                 <div>
                   <p className="num text-[20px] font-semibold text-ink-soft">{formatNumber(p.disabled_count)}</p>
-                  <p className="text-[10.5px] text-ink-mute">禁用组件</p>
+                  <p className="text-[11.5px] text-ink-mute" title="一个模组可能包含多个组件文件夹，这里按组件数统计">停用的组件</p>
                 </div>
                 <div className="flex h-2 flex-1 overflow-hidden rounded-full bg-linen-deep">
                   <span className="bg-pine" style={{ width: `${(p.enabled_count / Math.max(1, p.enabled_count + p.disabled_count)) * 100}%` }} />
@@ -191,7 +191,7 @@ function ProfilesTab({ saves, onWizard }: { saves: SaveGameInfo[]; onWizard: () 
               </div>
               <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t border-line pt-3">
                 <Button size="xs" variant={p.is_active ? "secondary" : "primary"} disabled={p.is_active} icon={<ArrowRightLeft className="size-3.5" />} onClick={() => setSwitchTarget(p)}>
-                  {p.is_active ? "使用中" : "切换预设"}
+                  {p.is_active ? "使用中" : "切换方案"}
                 </Button>
                 <Button size="xs" variant="ghost" icon={<Camera className="size-3.5" />} onClick={() => recapture(p)}>
                   重新快照当前状态
@@ -200,7 +200,7 @@ function ProfilesTab({ saves, onWizard }: { saves: SaveGameInfo[]; onWizard: () 
                   克隆
                 </Button>
                 <span className="flex-1" />
-                <IconButton size="sm" label="删除预设" disabled={p.is_active} onClick={() => del(p)}>
+                <IconButton size="sm" label="删除方案" disabled={p.is_active} onClick={() => del(p)}>
                   <Trash2 className="size-3.5" />
                 </IconButton>
               </div>
@@ -214,7 +214,7 @@ function ProfilesTab({ saves, onWizard }: { saves: SaveGameInfo[]; onWizard: () 
             className="flex flex-1 flex-col items-center justify-center gap-1.5 rounded-[14px] border-2 border-dashed border-line-strong text-ink-mute transition-colors hover:border-pine hover:bg-pine-soft/40 hover:text-pine"
           >
             <Plus className="size-6" />
-            <span className="text-[13px] font-semibold">+ 新建预设</span>
+            <span className="text-[13px] font-semibold">+ 新建方案</span>
             <span className="text-[11px]">快照当前 Mods/ 启停状态</span>
           </button>
           <button
@@ -264,15 +264,15 @@ function ProfileEditModal({ profile, saves, onClose }: { profile: ModProfile | n
     try {
       if (profile) {
         await api.updateProfile({ profile_id: profile.id, name, description: desc, color, bound_save_folder: bound || "" });
-        toast.success("已保存预设", name);
+        toast.success("已保存方案", name);
       } else {
         await api.createProfile({ name, description: desc, color, bound_save_folder: bound || null, clone_from_profile_id: null });
-        toast.success("已新建预设", `${name}（已快照当前启停状态）`);
+        toast.success("已新建方案", `${name}（已快照当前启停状态）`);
       }
       bump();
       onClose();
     } catch (e) {
-      toast.error("保存预设失败", e);
+      toast.error("保存方案失败", e);
     } finally {
       setSaving(false);
     }
@@ -287,7 +287,7 @@ function ProfileEditModal({ profile, saves, onClose }: { profile: ModProfile | n
           <Layers className="size-4" />
         </ModalIcon>
       }
-      title={profile ? "编辑预设 / 绑定存档" : "新建 Mod 组合预设"}
+      title={profile ? "编辑方案 / 绑定存档" : "新建模组组合方案"}
       subtitle={profile ? undefined : "将快照当前 Mods/ 中全部组件的启停状态"}
       footer={
         <>
@@ -295,13 +295,13 @@ function ProfileEditModal({ profile, saves, onClose }: { profile: ModProfile | n
             取消
           </Button>
           <Button variant="primary" disabled={!name.trim()} loading={saving} onClick={save}>
-            {profile ? "保存" : "创建预设"}
+            {profile ? "保存" : "创建方案"}
           </Button>
         </>
       }
     >
       <div className="space-y-3">
-        <Field label="预设名称">
+        <Field label="方案名称">
           <input autoFocus className="field" value={name} onChange={(e) => setName(e.target.value)} placeholder="例如：SVE + 里村 二周目" />
         </Field>
         <Field label="备注">
@@ -403,7 +403,7 @@ function ExclusiveTab({
     try {
       const r = await api.selectExclusiveOption({ group_id: g.id, selected_suite_key: key, dry_run: false });
       const name = key ? suiteMap.get(key)?.display_name : "原版默认";
-      toast.success(`「${g.name}」已切换为：${name}`, `启用 ${r.enabled_suite_keys.length} 个 · 禁用 ${r.disabled_suite_keys.length} 个（可在时光机回滚）`);
+      toast.success(`「${g.name}」已切换为：${name}`, `启用 ${r.enabled_suite_keys.length} 个 · 停用 ${r.disabled_suite_keys.length} 个（可在后悔药撤销）`);
       bump();
     } catch (e) {
       toast.error("切换失败", e);
@@ -413,7 +413,7 @@ function ExclusiveTab({
   };
 
   const del = async (g: ExclusiveGroup) => {
-    const ok = await confirm({ title: `删除互斥组「${g.name}」？`, message: "只删除分组规则，不会启用 / 禁用任何 Mod。", tone: "danger", confirmText: "删除" });
+    const ok = await confirm({ title: `删除互斥组「${g.name}」？`, message: "只删除分组规则，不会启用 / 停用任何模组。", tone: "danger", confirmText: "删除" });
     if (!ok) return;
     try {
       await api.deleteExclusiveGroup({ group_id: g.id });
@@ -429,7 +429,7 @@ function ExclusiveTab({
   return (
     <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-6 pt-1 pb-8">
       <div className="mb-4 flex flex-wrap items-center gap-2">
-        <p className="min-w-0 flex-1 text-[12.5px] text-ink-mute">同一存档只能使用一个的 Mod（如农场地图、全局重色调）放进互斥组，点选即原子化「启用一个 + 禁用其余」。</p>
+        <p className="min-w-0 flex-1 text-[12.5px] text-ink-mute">同一存档只能使用一个的 Mod（如农场地图、全局重色调）放进互斥组，点选即原子化「启用一个 + 停用其余」。</p>
         <Button size="sm" variant="secondary" icon={<Sparkles className="size-3.5" />} onClick={() => setSuggestOpen(true)}>
           智能识别互斥候选（7 类）
         </Button>
@@ -475,13 +475,13 @@ function ExclusiveTab({
             <div className="grid grid-cols-2 gap-3 p-4 md:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
               {g.allow_none && (
                 <OptionCard
-                  title="原版默认（全部禁用）"
-                  subtitle="不使用该组任何 Mod"
+                  title="原版默认（全部停用）"
+                  subtitle="不使用该组任何模组"
                   active={g.conflict_suite_keys.length === 0 && g.active_suite_key === null}
                   busy={busy === `${g.id}:none`}
                   onClick={() => select(g, null)}
                   cover={
-                    <div className="flex size-full items-center justify-center bg-[repeating-linear-gradient(135deg,#f3ede2_0_10px,#ebe3d5_10px_20px)] text-ink-mute">
+                    <div className="flex size-full items-center justify-center bg-[repeating-linear-gradient(135deg,var(--n-sunk)_0_10px,var(--n-bg)_10px_20px)] text-ink-mute">
                       <RotateCcw className="size-7" />
                     </div>
                   }
@@ -553,12 +553,12 @@ function OptionCard({
         <span
           className={cx(
             "absolute top-2 right-2 flex size-6 items-center justify-center rounded-full border-2 transition-colors",
-            active ? "border-white bg-pine text-white" : "border-white/90 bg-black/15",
+            active ? "border-white bg-pine text-n-on-accent" : "border-white/90 bg-black/15",
           )}
         >
           {busy ? <Spinner className="text-white" /> : active ? <Check className="size-3.5" /> : null}
         </span>
-        {conflict && <span className="absolute top-2 left-2 rounded bg-clay px-1.5 text-[10px] font-semibold text-white">冲突 · 已启用</span>}
+        {conflict && <span className="absolute top-2 left-2 rounded bg-clay px-1.5 text-[11px] font-semibold text-n-on-danger">冲突 · 已启用</span>}
       </div>
       <div className="px-3 py-2">
         <p className={cx("truncate text-[12.5px] font-semibold", active ? "text-pine" : "text-ink")}>{title}</p>
@@ -640,11 +640,11 @@ function GroupEditModal({ group, allSuites, onClose, onSaved }: { group: Exclusi
           <input className="field" value={desc} onChange={(e) => setDesc(e.target.value)} />
         </Field>
         <div className="col-span-2">
-          <Checkbox checked={allowNone} onChange={setAllowNone} label="允许「原版默认（全部禁用）」选项" />
+          <Checkbox checked={allowNone} onChange={setAllowNone} label="允许「原版默认（全部停用）」选项" />
         </div>
       </div>
       <div className="mt-4">
-        <SearchBox value={q} onChange={setQ} placeholder="搜索要加入的 Mod" />
+        <SearchBox value={q} onChange={setQ} placeholder="搜索要加入的模组" />
         <ul className="scroll-thin mt-2 max-h-[300px] divide-y divide-line overflow-y-auto rounded-xl border border-line">
           {shown.map((s) => (
             <li key={s.suite_key}>
@@ -674,11 +674,11 @@ function GroupEditModal({ group, allSuites, onClose, onSaved }: { group: Exclusi
 
 type PresetKind = SuggestExclusiveRequest["preset_kind"];
 
-/** 7 类 Content Patcher 精准预设：标签 / 新建组时的默认图标 / 匹配已有互斥组的规则。 */
+/** 7 类 Content Patcher 精准方案：标签 / 新建组时的默认图标 / 匹配已有互斥组的规则。 */
 const PRESETS: { value: PresetKind; label: string; icon: GroupIconKey; ids: string[]; names: RegExp; desc: string }[] = [
   { value: "farm_map", label: "农场地图", icon: "map", ids: ["farm_maps", "builtin_farm_map"], names: /农场地图/, desc: "整张替换 Maps/Farm 的农场地图只能启用一张" },
   { value: "greenhouse", label: "温室地图", icon: "sparkles", ids: ["greenhouses"], names: /温室/, desc: "整张替换 Maps/Greenhouse 的温室地图只能启用一个" },
-  { value: "interior", label: "农舍/洞穴/酒窖", icon: "home", ids: ["interiors", "farmhouse_interiors"], names: /农舍|室内|酒窖|洞穴/, desc: "替换农舍、农场洞穴、酒窖室内地图的 Mod 只能启用一个" },
+  { value: "interior", label: "农舍/洞穴/酒窖", icon: "home", ids: ["interiors", "farmhouse_interiors"], names: /农舍|室内|酒窖|洞穴/, desc: "替换农舍、农场洞穴、酒窖室内地图的模组只能启用一个" },
   { value: "ui_theme", label: "UI 美化", icon: "palette", ids: ["ui_themes"], names: /UI\s*美化|界面/i, desc: "替换 LooseSprites/Cursors 等界面贴图的主题只能启用一套" },
   { value: "recolor", label: "重色调", icon: "palette", ids: ["recolors", "group_recolor"], names: /重色调/, desc: "全局地图色调美化包只能启用一个" },
   { value: "portrait", label: "人物立绘", icon: "sparkles", ids: ["portraits"], names: /立绘/, desc: "批量替换 Portraits/* 的立绘包只能启用一套" },
@@ -856,7 +856,7 @@ function SuggestModal({ groups, onClose, onSaved }: { groups: ExclusiveGroup[]; 
           <EmptyState
             icon={groupIcon(preset.icon, "size-5")}
             title="未检测到此类互相覆盖的 Mod（AT 贴图包与功能前置已自动排除）"
-            description={`当前 Mod 库中没有整图替换「${preset.label}」相关资源的 Content Patcher 包。`}
+            description={`当前模组库中没有整图替换「${preset.label}」相关资源的 Content Patcher 包。`}
           />
         ) : (
           <ul className="space-y-1.5">
@@ -932,7 +932,7 @@ function PlaythroughWizard({ onClose, groups, saves, suiteMap }: { onClose: () =
       });
       toast.success(
         `已创建存档方案「${r.profile.name}」`,
-        r.switch_report ? `已切换：+${r.switch_report.enabled_count} 启用 / -${r.switch_report.disabled_count} 禁用` : `${r.profile.enabled_count} 个组件启用`,
+        r.switch_report ? `已切换：+${r.switch_report.enabled_count} 启用 / -${r.switch_report.disabled_count} 停用` : `${r.profile.enabled_count} 个组件启用`,
       );
       bump();
       onClose();
@@ -981,7 +981,7 @@ function PlaythroughWizard({ onClose, groups, saves, suiteMap }: { onClose: () =
       <div className="mb-4 flex items-center gap-2">
         {[1, 2].map((n) => (
           <div key={n} className="flex flex-1 items-center gap-2">
-            <span className={cx("num flex size-6 items-center justify-center rounded-full text-[12px] font-semibold", step >= n ? "bg-pine text-white" : "bg-linen text-ink-mute")}>{n}</span>
+            <span className={cx("num flex size-6 items-center justify-center rounded-full text-[12px] font-semibold", step >= n ? "bg-pine text-n-on-accent" : "bg-linen text-ink-mute")}>{n}</span>
             <span className={cx("text-[12.5px]", step === n ? "font-semibold text-ink" : "text-ink-mute")}>{n === 1 ? "方案信息" : "互斥选项"}</span>
             {n === 1 && <span className={cx("h-0.5 flex-1 rounded", step > 1 ? "bg-pine" : "bg-linen-deep")} />}
           </div>
@@ -1034,11 +1034,11 @@ function PlaythroughWizard({ onClose, groups, saves, suiteMap }: { onClose: () =
                 {g.allow_none && (
                   <OptionCard
                     title="原版默认"
-                    subtitle="不使用该组 Mod"
+                    subtitle="不使用该组模组"
                     active={sel[g.id] === null}
                     onClick={() => setSel((s) => ({ ...s, [g.id]: null }))}
                     cover={
-                      <div className="flex size-full items-center justify-center bg-[repeating-linear-gradient(135deg,#f3ede2_0_10px,#ebe3d5_10px_20px)] text-ink-mute">
+                      <div className="flex size-full items-center justify-center bg-[repeating-linear-gradient(135deg,var(--n-sunk)_0_10px,var(--n-bg)_10px_20px)] text-ink-mute">
                         <RotateCcw className="size-7" />
                       </div>
                     }
@@ -1083,7 +1083,7 @@ function SavesTab({ saves, error, reload }: { saves: SaveGameInfo[] | undefined;
   const { profiles } = useApp();
   if (error && !saves) return <ErrorState error={error} onRetry={reload} />;
   if (!saves) return <LoadingBlock rows={4} />;
-  if (saves.length === 0) return <EmptyState icon={<Archive className="size-5" />} title="没有检测到星露谷存档" description="请在便携设置中确认 Saves 目录" />;
+  if (saves.length === 0) return <EmptyState icon={<Archive className="size-5" />} title="没有检测到星露谷存档" description="请在设置中确认 Saves 目录" />;
   return (
     <div className="scroll-thin min-h-0 flex-1 space-y-3 overflow-y-auto px-6 pt-1 pb-8">
       {saves.map((s) => (
@@ -1162,7 +1162,7 @@ function SaveCard({ save: s, profiles }: { save: SaveGameInfo; profiles: ModProf
           </div>
           <div className="mt-1.5 flex flex-wrap gap-1.5">
             {s.bound_profile_ids.length === 0 ? (
-              <span className="text-[11px] text-ink-faint">未绑定预设</span>
+              <span className="text-[11px] text-ink-faint">未绑定方案</span>
             ) : (
               s.bound_profile_ids.map((id) => {
                 const p = profiles.find((x) => x.id === id);

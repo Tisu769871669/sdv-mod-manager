@@ -1,4 +1,4 @@
-// V1.2 · 本次更新内容（Changelog）：更新队列卡片内的可折叠面板 + 时光机安装事务的历史记录条
+// V1.2 · 本次更新内容（Changelog）：更新队列卡片内的可折叠面板 + 后悔药安装操作的历史记录条
 import { useState } from "react";
 import { ChevronDown, ChevronRight, CloudDownload, ExternalLink, FileClock, Languages, ScrollText } from "lucide-react";
 import type { ChangelogVersionBlock, JobRecord, QueueItem, SuiteChangelogResponse } from "../lib/ipc-types";
@@ -192,7 +192,7 @@ export function QueueChangelogPanel({ item }: { item: QueueItem }) {
               <span className="flex-1">作者未在 Nexus/GitHub 填写此版本更新说明</span>
               {pageUrl && (
                 <button type="button" onClick={() => openExternalUrl(pageUrl)} className="inline-flex items-center gap-1 text-[11.5px] font-medium text-pine hover:underline">
-                  <ExternalLink className="size-3" /> 去 Mod 页面查看
+                  <ExternalLink className="size-3" /> 去模组页面查看
                 </button>
               )}
               <Button size="xs" variant="ghost" loading={fetching} onClick={() => fetchLog(true)}>
@@ -233,7 +233,7 @@ export function QueueChangelogPanel({ item }: { item: QueueItem }) {
   );
 }
 
-// ───────────────────── 时光机：安装事务的历史更新内容 ─────────────────────
+// ───────────────────── 后悔药：安装操作的历史更新内容 ─────────────────────
 
 export interface JobChangelog {
   suite_key: string;
@@ -246,7 +246,7 @@ export interface JobChangelog {
 
 const str = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v : null);
 
-/** 解析 install 事务 details_json.changelogs；任何格式异常都安全返回 [] */
+/** 解析 install 操作 details_json.changelogs；任何格式异常都安全返回 [] */
 export function parseJobChangelogs(j: JobRecord): JobChangelog[] {
   if (j.job_type !== "install" || !j.details_json) return [];
   let d: unknown;

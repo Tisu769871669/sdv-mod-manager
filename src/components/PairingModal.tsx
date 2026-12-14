@@ -96,7 +96,7 @@ export function PairingModal({
         </ModalIcon>
       }
       title={draft.candidate ? "确认绑定汉化候选" : "手动绑定双轨汉化"}
-      subtitle={draft.suite_name ? `本体：${draft.suite_name}` : "选择本体 Mod 与汉化来源"}
+      subtitle={draft.suite_name ? `本体：${draft.suite_name}` : "选择本体模组与汉化来源"}
       footer={
         <>
           <Button variant="ghost" onClick={onClose}>
@@ -110,7 +110,7 @@ export function PairingModal({
     >
       <div className="grid grid-cols-2 gap-3">
         {!draft.suite_name && suites && (
-          <Field label="本体 Mod" className="col-span-2">
+          <Field label="本体模组" className="col-span-2">
             <select className="field" value={form.suite_key} onChange={(e) => set("suite_key", e.target.value)}>
               <option value="">选择 Mod…</option>
               {suites.map((s) => (

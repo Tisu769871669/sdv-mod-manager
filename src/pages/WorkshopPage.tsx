@@ -183,7 +183,7 @@ function PairingsTab() {
           <table className="w-full table-fixed text-[12.5px]">
             <thead className="bg-canvas text-left text-[11px] text-ink-mute">
               <tr>
-                <th className="w-[28%] px-4 py-2 font-medium">本体 Mod</th>
+                <th className="w-[28%] px-4 py-2 font-medium">本体模组</th>
                 <th className="w-[30%] px-2 py-2 font-medium">汉化</th>
                 <th className="w-[16%] px-2 py-2 font-medium">版本（已装 → 最新）</th>
                 <th className="w-[14%] px-2 py-2 font-medium">双轨状态 / 更新于</th>
@@ -414,7 +414,7 @@ function I18nTab({ suiteKey, setSuiteKey }: { suiteKey: string | null; setSuiteK
     <div className="flex min-h-0 flex-1">
       <aside className="flex w-[270px] shrink-0 flex-col border-r border-line bg-surface/60">
         <div className="space-y-2 border-b border-line p-3">
-          <SearchBox value={q} onChange={setQ} placeholder="筛选含 i18n 的 Mod" />
+          <SearchBox value={q} onChange={setQ} placeholder="筛选含 i18n 的模组" />
           <Segmented
             size="sm"
             value={onlyMissing ? "missing" : "all"}
@@ -436,7 +436,7 @@ function I18nTab({ suiteKey, setSuiteKey }: { suiteKey: string | null; setSuiteK
         </div>
       </aside>
       <section className="flex min-w-0 flex-1 flex-col">
-        {suiteKey ? <I18nEditor key={suiteKey} suiteKey={suiteKey} /> : <EmptyState title="选择左侧的 Mod 查看词条对比" />}
+        {suiteKey ? <I18nEditor key={suiteKey} suiteKey={suiteKey} /> : <EmptyState title="选择左侧的模组查看词条对比" />}
       </section>
     </div>
   );
@@ -495,7 +495,7 @@ function I18nEditor({ suiteKey }: { suiteKey: string }) {
 
   if (diff.error && !d) return <ErrorState error={diff.error} onRetry={diff.reload} />;
   if (!d) return <LoadingBlock rows={8} />;
-  if (d.components.length === 0) return <EmptyState icon={<FileJson className="size-5" />} title="该 Mod 没有 i18n/default.json" />;
+  if (d.components.length === 0) return <EmptyState icon={<FileJson className="size-5" />} title="该模组没有 i18n/default.json" />;
 
   return (
     <>
@@ -648,7 +648,7 @@ function TranslatePanel({ open, onClose, suiteKey, name, onApplied }: { open: bo
       const r = await api.translateI18n({ suite_keys: [suiteKey], engine, mode, dry_run: dry, max_keys: maxKeys });
       if (dry) setPreview(r);
       else {
-        toast.success(`已写回 ${r.translated_count} 条机翻译文`, `引擎：${r.engine_used}（事务可回滚）`);
+        toast.success(`已写回 ${r.translated_count} 条机翻译文`, `引擎：${r.engine_used}（操作可撤销）`);
         setPreview(null);
         onApplied();
         onClose();
@@ -677,7 +677,7 @@ function TranslatePanel({ open, onClose, suiteKey, name, onApplied }: { open: bo
             取消
           </Button>
           <Button variant="secondary" loading={busy === "dry"} onClick={() => run(true)}>
-            Dry-Run 预览差异
+            预览 预览差异
           </Button>
           <Button variant="primary" loading={busy === "apply"} disabled={!preview || preview.translated_count === 0} onClick={() => run(false)}>
             应用写回 {preview ? preview.translated_count : ""}

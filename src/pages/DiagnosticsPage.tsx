@@ -215,7 +215,7 @@ function DepsTab({ graph, focus, setFocus }: { graph: DependencyGraphResponse; f
 const EDGE_STYLE: Record<DepGraphEdge["status"], { stroke: string; dash?: string; label: string }> = {
   ok: { stroke: "var(--n-accent-line)", label: "正常" },
   missing: { stroke: "var(--n-danger)", dash: "5 4", label: "缺失" },
-  disabled: { stroke: "var(--n-danger)", dash: "2 4", label: "已禁用" },
+  disabled: { stroke: "var(--n-danger)", dash: "2 4", label: "已停用" },
   outdated: { stroke: "var(--n-warn)", label: "版本过低" },
 };
 
@@ -263,7 +263,7 @@ function NeighborhoodGraph({
         onClick={() => (emphasis ? node.suite_key && onOpen(node.suite_key) : onFocus(node.id))}
       >
         <title>
-          {`${node.display_name}\n${node.id}${node.version ? ` v${node.version}` : ""}\n${missing ? "未安装" : node.enabled ? "已启用" : "已禁用"}${edge ? `\n依赖状态：${EDGE_STYLE[edge.status].label}${edge.minimum_version ? `（≥ ${edge.minimum_version}）` : ""}` : ""}\n${emphasis ? "点击打开详情" : "点击以此为中心"}`}
+          {`${node.display_name}\n${node.id}${node.version ? ` v${node.version}` : ""}\n${missing ? "未安装" : node.enabled ? "已启用" : "已停用"}${edge ? `\n依赖状态：${EDGE_STYLE[edge.status].label}${edge.minimum_version ? `（≥ ${edge.minimum_version}）` : ""}` : ""}\n${emphasis ? "点击打开详情" : "点击以此为中心"}`}
         </title>
         <rect width={nodeW} height={h} rx={emphasis ? 12 : 8} fill={fill} stroke={stroke} strokeWidth={emphasis ? 0 : 1.2} />
         {!emphasis && <circle cx={12} cy={h / 2} r={3.5} fill={missing ? "var(--n-danger)" : node.enabled ? "var(--n-accent)" : "var(--n-text-4)"} />}
@@ -348,7 +348,7 @@ function NeighborhoodGraph({
           )}
           {down.length === 0 && (
             <text x={colX.down + 8} y={cy + 4} fontSize={11.5} fill="var(--n-text-4)">
-              没有 Mod 依赖它
+              没有模组依赖它
             </text>
           )}
           {up.length > MAX && (
@@ -535,7 +535,7 @@ function LoadTimeChart({ report, onOpen }: { report: SmapiLogReport; onOpen: (k:
     <section className="card flex flex-col">
       <div className="flex items-center justify-between border-b border-line px-4 py-2.5">
         <h3 className="text-[13px] font-semibold text-ink">最拖慢进游戏的 20 个模组</h3>
-        <span className="text-[11px] text-ink-mute">点击条目打开 Mod 详情</span>
+        <span className="text-[11px] text-ink-mute">点击条目打开模组详情</span>
       </div>
       <ol className="space-y-[2px] px-4 py-3" role="list" aria-label="加载耗时排行">
         {data.map((d, i) => {
@@ -567,7 +567,7 @@ function LoadTimeChart({ report, onOpen }: { report: SmapiLogReport; onOpen: (k:
         })}
       </ol>
       <p className="mt-auto border-t border-line px-4 py-2 text-[11px] text-ink-mute">
-        Top 20 合计 <span className="num">{formatMs(data.reduce((n, d) => n + d.load_ms, 0))}</span> · 全部 Mod 合计 <span className="num">{formatMs(total)}</span>
+        Top 20 合计 <span className="num">{formatMs(data.reduce((n, d) => n + d.load_ms, 0))}</span> · 全部模组合计 <span className="num">{formatMs(total)}</span>
       </p>
     </section>
   );

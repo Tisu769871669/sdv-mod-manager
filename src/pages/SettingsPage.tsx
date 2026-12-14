@@ -1,3 +1,4 @@
+import { setAppearance, useAppearance, type ModePref, type SeasonPref } from "../next/theme";
 import { useEffect, useState, type ReactNode } from "react";
 import {
   BookText,
@@ -18,6 +19,7 @@ import {
   TriangleAlert,
   Undo2,
   X,
+  Palette,
 } from "lucide-react";
 import type { DetectedPaths, I18nStrategy, SettingsPublic, UpdateSettingsRequest } from "../lib/ipc-types";
 import { api, isTauriRuntime, pickDirectory } from "../lib/tauri-bridge";
@@ -27,7 +29,7 @@ import { I18N_STRATEGY } from "../lib/labels";
 import { useToast } from "../components/overlays";
 import { avatarStore } from "../components/ModAvatar";
 import { engineStatusText, useSummaryBatch } from "../components/SummaryTools";
-import { Badge, Button, ErrorState, Field, LoadingBlock, Toggle, ViewHeader } from "../components/ui";
+import { Badge, Button, ErrorState, Field, LoadingBlock, Segmented, Toggle, ViewHeader } from "../components/ui";
 
 type SecretKey = "nexus_api_key" | "github_token" | "llm_api_key";
 type SecretState = { mode: "keep" | "set" | "clear"; value: string };
@@ -175,27 +177,32 @@ export default function SettingsPage() {
       />
       <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-6 pt-1 pb-8">
         <div className="mx-auto max-w-[1100px] space-y-4">
-          {/* 便携横幅 */}
-          <div className="flex items-center gap-4 rounded-2xl border border-pine-line bg-gradient-to-r from-pine-soft to-surface px-5 py-4">
-            <div className="flex size-11 items-center justify-center rounded-xl bg-pine text-white">
+          {/* 外观 */}
+          <AppearanceSection />
+
+          {/* 便携数据 */}
+          <div className="flex flex-wrap items-center gap-4 rounded-[var(--n-radius-lg)] border border-pine-line bg-pine-soft px-5 py-4">
+            <div className="flex size-11 items-center justify-center rounded-xl bg-pine text-n-on-accent">
               <HardDrive className="size-5" />
             </div>
             <div className="min-w-0 flex-1">
-              <p className="flex items-center gap-2 text-[14px] font-semibold text-ink">
-                真·绿色便携模式 <Badge size="xs" tone="pine">./data/</Badge>
-              </p>
-              <p className="num mt-0.5 truncate text-[12px] text-ink-soft">{overview?.portable_data_dir ?? "./data/"}</p>
-              <p className="text-[11px] text-ink-mute">settings.json · manager.db · staging/ · backups/ · vault/ · trash/ · save_backups/</p>
+              <p className="text-[14px] font-semibold text-ink">绿色便携版：所有数据都在软件旁边的 data 文件夹</p>
+              <p className="mt-0.5 text-[12.5px] text-ink-soft">设置、备份、回收站、下载的压缩包都在里面；不往系统盘里乱写东西。</p>
+              <details className="mt-1 text-[12px] text-ink-mute">
+                <summary className="cursor-pointer select-none">查看详细位置</summary>
+                <p className="num mt-1 break-all">{overview?.portable_data_dir ?? "./data/"}</p>
+                <p>settings.json · manager.db · staging/ · backups/ · vault/ · trash/ · save_backups/</p>
+              </details>
             </div>
             <Button variant="secondary" icon={<FolderOpen className="size-4" />} onClick={openData}>
-              在资源管理器中打开数据目录
+              打开 data 文件夹
             </Button>
           </div>
 
           {/* 路径 */}
           <Section
             icon={<FolderSearch className="size-4" />}
-            title="游戏与目录路径"
+            title="游戏和模组文件夹"
             actions={
               <Button size="sm" variant="soft" icon={<Radar className="size-3.5" />} loading={detecting} onClick={detect}>
                 一键自动探测
@@ -206,17 +213,17 @@ export default function SettingsPage() {
               <div className="mb-3 flex items-start gap-2 rounded-lg border border-amber-line bg-amber-soft px-3 py-2 text-[12px] text-amber-ink">
                 <TriangleAlert className="mt-0.5 size-4 shrink-0" />
                 <span>
-                  检测到 Stardrop 使用另一套 Mods 目录：<code className="num">{detected.stardrop_path_mismatch.stardrop_path}</code>。本管理器只管理
+                  检测到 Stardrop 使用另一套模组 目录：<code className="num">{detected.stardrop_path_mismatch.stardrop_path}</code>。本管理器只管理
                   <code className="num"> {detected.stardrop_path_mismatch.active_path}</code>
                 </span>
               </div>
             )}
             <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-              <PathField label="星露谷游戏目录" value={v("game_dir")} changed={"game_dir" in draft} onChange={(x) => set("game_dir", x)} onBrowse={() => browse("game_dir", "选择 Stardew Valley 游戏目录")} />
-              <PathField label="Mods 目录" value={v("mods_dir")} changed={"mods_dir" in draft} onChange={(x) => set("mods_dir", x)} onBrowse={() => browse("mods_dir", "选择 Mods 目录")} />
-              <PathField label="存档目录 (Saves)" value={v("saves_dir")} changed={"saves_dir" in draft} onChange={(x) => set("saves_dir", x)} onBrowse={() => browse("saves_dir", "选择 Saves 目录")} />
+              <PathField label="游戏文件夹" value={v("game_dir")} changed={"game_dir" in draft} onChange={(x) => set("game_dir", x)} onBrowse={() => browse("game_dir", "选择 Stardew Valley 游戏目录")} />
+              <PathField label="模组文件夹（Mods）" value={v("mods_dir")} changed={"mods_dir" in draft} onChange={(x) => set("mods_dir", x)} onBrowse={() => browse("mods_dir", "选择模组 目录")} />
+              <PathField label="存档文件夹（Saves）" value={v("saves_dir")} changed={"saves_dir" in draft} onChange={(x) => set("saves_dir", x)} onBrowse={() => browse("saves_dir", "选择 Saves 目录")} />
               <PathField
-                label="下载目录"
+                label="浏览器下载文件夹"
                 value={v("downloads_dir")}
                 changed={"downloads_dir" in draft}
                 onChange={(x) => set("downloads_dir", x)}
@@ -228,17 +235,17 @@ export default function SettingsPage() {
                   </label>
                 }
               />
-              <PathField label="7-Zip 可执行文件（解压 .7z / .rar）" value={v("seven_zip_path")} changed={"seven_zip_path" in draft} onChange={(x) => set("seven_zip_path", x)} />
+              <PathField label="7-Zip 程序位置（用来解压 .7z / .rar）" value={v("seven_zip_path")} changed={"seven_zip_path" in draft} onChange={(x) => set("seven_zip_path", x)} />
             </div>
           </Section>
 
           {/* 凭据 */}
-          <Section icon={<KeyRound className="size-4" />} title="API 凭据（本地加密存储，绝不回显明文）">
+          <Section icon={<KeyRound className="size-4" />} title="账号与密钥（只存在本机，加密保存，不显示明文）">
             <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
               <SecretField
-                label="Nexus API Key"
+                label="N 网 API Key"
                 saved={settings.has_nexus_api_key}
-                hint="用于查更新、中文汉化发现与 Premium 直链下载；在 Nexus 账户 → API Keys 页面获取"
+                hint="用来检查更新、找汉化、拉封面；会员还能直接下载。在 N 网「账号 → API Keys」页面获取"
                 badge={
                   settings.has_nexus_api_key ? (
                     settings.nexus_account_mode === "premium" ? (
@@ -254,24 +261,24 @@ export default function SettingsPage() {
                 }
                 {...secretProps("nexus_api_key")}
               />
-              <SecretField label="GitHub Token（可选）" saved={settings.has_github_token} hint="提高 GitHub Releases API 速率限制（60 → 5000 次/小时）" {...secretProps("github_token")} />
+              <SecretField label="GitHub Token（可不填）" saved={settings.has_github_token} hint="模组很多时，填了能避免 GitHub 查更新被限速" {...secretProps("github_token")} />
             </div>
             <div className="mt-4 rounded-xl border border-line bg-canvas p-3.5">
               <p className="mb-2.5 flex items-center gap-1.5 text-[12.5px] font-semibold text-ink">
                 <Bot className="size-4 text-mist" /> 机翻引擎
               </p>
               <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
-                <Field label="OpenAI 兼容 Base URL">
+                <Field label="AI 翻译服务地址（OpenAI 兼容，如 DeepSeek）">
                   <input className={cx("field num", "llm_base_url" in draft && "border-amber")} value={v("llm_base_url")} onChange={(e) => set("llm_base_url", e.target.value)} />
                 </Field>
-                <Field label="模型">
+                <Field label="AI 模型名">
                   <input className={cx("field num", "llm_model" in draft && "border-amber")} value={v("llm_model")} onChange={(e) => set("llm_model", e.target.value)} />
                 </Field>
-                <SecretField label="LLM API Key" saved={settings.has_llm_api_key} compact {...secretProps("llm_api_key")} />
-                <Field label="Ollama 地址">
+                <SecretField label="AI 翻译 API Key" saved={settings.has_llm_api_key} compact {...secretProps("llm_api_key")} />
+                <Field label="本机 AI（Ollama）地址">
                   <input className={cx("field num", "ollama_base_url" in draft && "border-amber")} value={v("ollama_base_url")} onChange={(e) => set("ollama_base_url", e.target.value)} />
                 </Field>
-                <Field label="Ollama 模型">
+                <Field label="本机 AI 模型名">
                   <input className={cx("field num", "ollama_model" in draft && "border-amber")} value={v("ollama_model")} onChange={(e) => set("ollama_model", e.target.value)} />
                 </Field>
               </div>
@@ -279,9 +286,9 @@ export default function SettingsPage() {
           </Section>
 
           {/* 默认行为 */}
-          <Section icon={<SlidersHorizontal className="size-4" />} title="默认行为">
+          <Section icon={<SlidersHorizontal className="size-4" />} title="安装与启动">
             <div className="grid grid-cols-1 gap-x-6 gap-y-3 lg:grid-cols-2">
-              <Field label="i18n 合并策略（安装汉化 / 更新本体时）" hint={I18N_STRATEGY[v("default_i18n_strategy") as I18nStrategy].hint}>
+              <Field label="更新模组时，汉化怎么处理" hint={I18N_STRATEGY[v("default_i18n_strategy") as I18nStrategy].hint}>
                 <select className={cx("field", "default_i18n_strategy" in draft && "border-amber")} value={v("default_i18n_strategy")} onChange={(e) => set("default_i18n_strategy", e.target.value as I18nStrategy)}>
                   {(Object.keys(I18N_STRATEGY) as I18nStrategy[]).map((k) => (
                     <option key={k} value={k}>
@@ -290,7 +297,7 @@ export default function SettingsPage() {
                   ))}
                 </select>
               </Field>
-              <Field label="新 Mod 默认中文分类">
+              <Field label="新模组默认放进哪个分类">
                 <select className={cx("field", "default_new_mod_category" in draft && "border-amber")} value={v("default_new_mod_category")} onChange={(e) => set("default_new_mod_category", e.target.value)}>
                   {(overview?.categories ?? []).map((c) => (
                     <option key={c.name} value={c.name}>
@@ -300,14 +307,14 @@ export default function SettingsPage() {
                   {!overview?.categories.some((c) => c.name === v("default_new_mod_category")) && <option value={v("default_new_mod_category")}>{v("default_new_mod_category")}</option>}
                 </select>
               </Field>
-              <ToggleRow label="更新时保留 config.json" desc="覆盖安装本体时自动保留玩家的 Mod 配置" checked={v("preserve_config_json")} onChange={(x) => set("preserve_config_json", x)} />
-              <ToggleRow label="启动 SMAPI 前自动备份绑定存档" desc="备份到 ./data/save_backups/，可随时还原" checked={v("auto_backup_save_on_launch")} onChange={(x) => set("auto_backup_save_on_launch", x)} />
-              <Field label="自定义 SMAPI 启动参数" hint="例如 --mods-path 或 --no-terminal">
+              <ToggleRow label="更新时保留我改过的模组设置" desc="更新模组时，不会把你调过的设置重置掉" checked={v("preserve_config_json")} onChange={(x) => set("preserve_config_json", x)} />
+              <ToggleRow label="开玩前自动备份存档" desc="备份到 data 文件夹，随时能在「玩法方案 → 存档」里还原" checked={v("auto_backup_save_on_launch")} onChange={(x) => set("auto_backup_save_on_launch", x)} />
+              <Field label="高级：游戏启动参数" hint="不懂可以不填。例如 --no-terminal 可以不显示黑色命令行窗口">
                 <input className={cx("field num", "launch_args" in draft && "border-amber")} value={v("launch_args")} placeholder="（无）" onChange={(e) => set("launch_args", e.target.value)} />
               </Field>
               <ToggleRow
-                label="接管 nxm:// 协议"
-                desc={overview?.nxm_registered ? "已注册到 HKCU\\Software\\Classes\\nxm（指向当前便携 exe）" : "Nexus「Mod Manager Download」将唤起本程序"}
+                label="在 N 网点「Mod Manager Download」时用本软件下载"
+                desc={overview?.nxm_registered ? `已开启（N 网账号：${overview?.nexus_account_mode === "premium" ? "会员" : "免费"}）` : "开启后，在 N 网网页上点下载会直接下到这里"}
                 checked={!!overview?.nxm_registered}
                 loading={nxmBusy}
                 onChange={toggleNxm}
@@ -318,17 +325,17 @@ export default function SettingsPage() {
 
           <Section
             icon={<Images className="size-4" />}
-            title="Mod 封面头像"
+            title="模组封面图"
             actions={
               <Button size="sm" variant="secondary" icon={<Images className="size-3.5" />} loading={syncing} onClick={syncCovers}>
                 同步 Nexus 封面图
               </Button>
             }
           >
-            <p className="text-[12px] text-ink-mute">批量获取 Nexus 缩略图并缓存到 ./data/，离线也能显示封面；未匹配的 Mod 显示分类着色字母徽标，可在 Mod 详情中自定义头像。</p>
+            <p className="text-[12px] text-ink-mute">批量获取 Nexus 缩略图并缓存到 ./data/，离线也能显示封面；未匹配的模组显示分类着色字母徽标，可在模组详情中自定义头像。</p>
           </Section>
 
-          <Section icon={<BookText className="size-4" />} title="全库简介与封面维护">
+          <Section icon={<BookText className="size-4" />} title="模组简介">
             <div className="flex flex-wrap items-center gap-3" data-testid="summary-maintenance">
               <div className="min-w-[260px] flex-1">
                 <p className="text-[12.5px] text-ink-soft">
@@ -353,6 +360,35 @@ export default function SettingsPage() {
       </div>
       {summaryBatch.modal}
     </>
+  );
+}
+
+function AppearanceSection() {
+  const ap = useAppearance();
+  const modes: { v: ModePref; label: string }[] = [
+    { v: "system", label: "跟随系统" },
+    { v: "light", label: "白天（浅色）" },
+    { v: "dark", label: "夜晚（深色）" },
+  ];
+  const seasons: { v: SeasonPref; label: string }[] = [
+    { v: "auto", label: "按月份自动" },
+    { v: "spring", label: "春" },
+    { v: "summer", label: "夏" },
+    { v: "autumn", label: "秋" },
+    { v: "winter", label: "冬" },
+  ];
+  return (
+    <Section icon={<Palette className="size-4" />} title="外观">
+      <div className="grid gap-4 md:grid-cols-2">
+        <Field label="深浅色">
+          <Segmented value={ap.mode} onChange={(v) => setAppearance({ mode: v })} items={modes.map((m) => ({ value: m.v, label: m.label }))} />
+        </Field>
+        <Field label={`季节主题（现在是${{ spring: "春", summer: "夏", autumn: "秋", winter: "冬" }[ap.resolvedSeason]}季）`}>
+          <Segmented value={ap.season} onChange={(v) => setAppearance({ season: v })} items={seasons.map((m) => ({ value: m.v, label: m.label }))} />
+        </Field>
+      </div>
+      <p className="mt-3 text-[12.5px] text-ink-mute">系统开启了「减少动画」时，界面会自动关掉动效。</p>
+    </Section>
   );
 }
 

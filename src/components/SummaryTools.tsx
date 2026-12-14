@@ -80,7 +80,7 @@ export function useSummaryBatch() {
       avatarStore.invalidateAll();
       toast.push({
         tone: r.failed ? "warning" : "success",
-        title: `已同步 ${formatNumber(r.fetched_count)} 个 Mod 简介，跳过已缓存 ${formatNumber(r.skipped_cached)} 个`,
+        title: `已同步 ${formatNumber(r.fetched_count)} 个模组简介，跳过已缓存 ${formatNumber(r.skipped_cached)} 个`,
         message: `共 ${formatNumber(r.total_targets)} 个 Nexus Mod${r.failed ? ` · ${r.failed} 个失败（可稍后重试）` : ""} · 封面图已一并更新`,
         action: { label: "批量汉化简介", onClick: () => setTranslateOpen(true) },
         duration: 7000,
@@ -144,7 +144,7 @@ export function TranslateSummariesModal({ open, onClose, onTranslated }: { open:
           <Languages className="size-4" />
         </ModalIcon>
       }
-      title="批量汉化 Mod 英文简介"
+      title="批量汉化模组英文简介"
       subtitle="把英文功能简介翻译成一句中文，列表与「简介」页签立即显示；原版中文与手动编辑的简介不会被覆盖"
       footer={
         result ? (

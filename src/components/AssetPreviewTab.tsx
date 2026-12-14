@@ -331,11 +331,11 @@ export function AssetPreviewTab({ suiteKey }: { suiteKey: string }) {
                 onClick={() => setGroup(g.name)}
                 className={cx(
                   "inline-flex h-7 items-center gap-1 rounded-full border px-2.5 text-[12px] font-medium transition-colors",
-                  active ? "border-pine bg-pine text-white" : "border-line bg-surface text-ink-soft hover:border-line-strong hover:text-ink",
+                  active ? "border-pine bg-pine text-n-on-accent" : "border-line bg-surface text-ink-soft hover:border-line-strong hover:text-ink",
                 )}
               >
                 {g.name ?? "全部"}
-                <span className={cx("num text-[10.5px]", active ? "text-white/80" : "text-ink-faint")}>{g.count}</span>
+                <span className={cx("num text-[10.5px]", active ? "text-n-on-accent opacity-80" : "text-ink-faint")}>{g.count}</span>
               </button>
             );
           })}
@@ -347,8 +347,8 @@ export function AssetPreviewTab({ suiteKey }: { suiteKey: string }) {
       {data.items.length === 0 ? (
         <EmptyState
           icon={<ImageOff className="size-5" />}
-          title="这个 Mod 没有可预览的 PNG 素材"
-          description="多为纯代码 Mod 或前置框架；美化类 Mod 的贴图会在这里按分组展示"
+          title="这个模组没有可预览的 PNG 素材"
+          description="多为纯代码模组或前置框架；美化类模组的贴图会在这里按分组展示"
         />
       ) : items.length === 0 ? (
         <EmptyState icon={<ImageIcon className="size-5" />} title="没有匹配的素材" />

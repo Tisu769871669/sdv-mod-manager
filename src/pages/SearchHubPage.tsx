@@ -85,7 +85,7 @@ export default function SearchHubPage() {
   );
 }
 
-/* ═════════════════════════ 本地 Mod 库检索 ═════════════════════════ */
+/* ═════════════════════════ 本地模组库检索 ═════════════════════════ */
 
 function LocalSearch({ query, setQuery, onGoOnline }: { query: string; setQuery: (q: string) => void; onGoOnline: (q: string) => void }) {
   const { version, openSuite, gameRunning } = useApp();
@@ -129,7 +129,7 @@ function LocalSearch({ query, setQuery, onGoOnline }: { query: string; setQuery:
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="搜本地已安装 Mod：名称 / 中文简介 / N 网尾号 / UniqueID / 作者 / 分类 / 标签 / 我的笔记"
-            aria-label="本地 Mod 检索"
+            aria-label="本地模组检索"
             spellCheck={false}
             className="field h-12 pr-24 pl-11 text-[15px]"
           />
@@ -169,7 +169,7 @@ function LocalSearch({ query, setQuery, onGoOnline }: { query: string; setQuery:
         <>
           {nexusHit && (
             <p className="flex items-center gap-1.5 text-[12px] text-pine">
-              <CircleCheck className="size-3.5" />按 N 网尾号 #{q} 精确命中 {items.filter((s) => s.nexus_mod_id === q).length} 个 Suite
+              <CircleCheck className="size-3.5" />按 N 网尾号 #{q} 精确命中 {items.filter((s) => s.nexus_mod_id === q).length} 个模组
             </p>
           )}
           <div className="grid grid-cols-1 gap-2.5 xl:grid-cols-2" data-testid="local-results">
@@ -220,7 +220,7 @@ function LocalCard({
             {s.display_name}
           </p>
           {s.nexus_mod_id && (
-            <Chip mono className="bg-[#fdf0e6] text-[#b4581a]">
+            <Chip mono className="bg-amber-soft text-amber-ink">
               #{s.nexus_mod_id}
             </Chip>
           )}
@@ -247,7 +247,7 @@ function LocalCard({
           partial={s.enabled_state === "partial"}
           loading={busy}
           disabled={locked}
-          label={`启用 / 禁用 ${s.display_name}`}
+          label={`启用 / 停用 ${s.display_name}`}
           onChange={onToggle}
         />
       </div>
@@ -415,7 +415,7 @@ function Thumb({ src, alt, className }: { src: string | null; alt: string; class
   const [broken, setBroken] = useState(false);
   if (!src || broken)
     return (
-      <div className={cx("flex items-center justify-center bg-[repeating-linear-gradient(135deg,#f3ede2_0_10px,#ebe3d5_10px_20px)] text-ink-faint", className)}>
+      <div className={cx("flex items-center justify-center bg-[repeating-linear-gradient(135deg,var(--n-sunk)_0_10px,var(--n-bg)_10px_20px)] text-ink-faint", className)}>
         <ImageOff className="size-6" />
       </div>
     );
@@ -432,7 +432,7 @@ function NexusCard({ it, onBundle, onOpenLocal }: { it: NexusSearchResultItem; o
           <p className="truncate text-[14px] font-semibold text-ink" title={it.name}>
             {it.name}
           </p>
-          <Chip mono className="bg-[#fdf0e6] text-[#b4581a]">
+          <Chip mono className="bg-amber-soft text-amber-ink">
             #{it.mod_id}
           </Chip>
           {it.version && (
@@ -478,7 +478,7 @@ function NexusCard({ it, onBundle, onOpenLocal }: { it: NexusSearchResultItem; o
 function StepTitle({ n, title, hint }: { n: number; title: string; hint?: string }) {
   return (
     <h4 className="mb-2 flex items-center gap-2 text-[13px] font-semibold text-ink">
-      <span className="num flex size-5 items-center justify-center rounded-full bg-pine text-[11px] text-white">{n}</span>
+      <span className="num flex size-5 items-center justify-center rounded-full bg-pine text-[11px] text-n-on-accent">{n}</span>
       {title}
       {hint && <span className="text-[11.5px] font-normal text-ink-mute">{hint}</span>}
     </h4>
@@ -571,9 +571,9 @@ function BundleModal({ item, onClose, onInstalled }: { item: NexusSearchResultIt
       setResult(r);
       if (r.mode === "free_nxm_guided") {
         for (const u of r.nxm_urls_to_open) await openExternalUrl(u);
-        toast.info("已打开 N 网直达下载页", `${r.nxm_urls_to_open.length} 个页面 · 点 Slow Download 后由 nxm:// 拉入暂存台`);
+        toast.info("已打开 N 网直达下载页", `${r.nxm_urls_to_open.length} 个页面 · 点 Slow Download 后由 nxm:// 拉入待安装`);
       } else {
-        toast.success(r.install_report ? "下载并安装完成" : "已下载到暂存台", r.message);
+        toast.success(r.install_report ? "下载并安装完成" : "已下载到待安装", r.message);
         bump();
         onInstalled();
         setTick((t) => t + 1); // 刷新「已安装」状态，便于直接打开本地详情
@@ -624,7 +624,7 @@ function BundleModal({ item, onClose, onInstalled }: { item: NexusSearchResultIt
             </Button>
             {premium ? (
               <Button variant="primary" icon={<Download className="size-4" />} loading={submitting} disabled={!file || !category} onClick={submit}>
-                {autoInstall ? (withTrans ? "一键下载并解压安装（本体 + 适配汉化）" : "一键下载并解压安装（仅装本体）") : withTrans ? "一键下载到暂存台（本体 + 适配汉化）" : "一键下载到暂存台（仅本体）"}
+                {autoInstall ? (withTrans ? "一键下载并解压安装（本体 + 适配汉化）" : "一键下载并解压安装（仅装本体）") : withTrans ? "一键下载到待安装（本体 + 适配汉化）" : "一键下载到待安装（仅本体）"}
               </Button>
             ) : (
               <Button variant="amber" icon={<ExternalLink className="size-4" />} loading={submitting} disabled={!file || !category} onClick={submit}>
@@ -807,10 +807,10 @@ function BundleModal({ item, onClose, onInstalled }: { item: NexusSearchResultIt
                 label={<span className="text-[12.5px] text-ink-soft">下载后自动拆平并直接解压安装（本体 → 汉化顺序）</span>}
               />
             </div>
-            {installed && <p className="mt-1.5 text-[11.5px] text-ink-mute">本地已安装：将原位更新到现有目录（保留 config.json，i18n 三路合并），分类选择仅对新 Mod 生效。</p>}
+            {installed && <p className="mt-1.5 text-[11.5px] text-ink-mute">本地已安装：将原位更新到现有目录（保留 config.json，i18n 三路合并），分类选择仅对新模组生效。</p>}
             {!premium && (
               <div className="mt-2.5 rounded-xl border border-amber-line bg-amber-soft/60 px-3 py-2.5 text-[12px] leading-relaxed text-amber-ink">
-                当前为 Nexus 免费账号，已记住目标分类并打开官方直达文件页；在网页点 Slow Download 后将由 <code className="num">nxm://</code> 自动拉入暂存台准备解压安装。
+                当前为 Nexus 免费账号，已记住目标分类并打开官方直达文件页；在网页点 Slow Download 后将由 <code className="num">nxm://</code> 自动拉入待安装准备解压安装。
                 {!nxmRegistered && (
                   <button type="button" onClick={registerNxm} className="ml-1 font-semibold text-pine underline-offset-2 hover:underline">
                     尚未注册 nxm:// 协议，点此一键注册 →
@@ -852,7 +852,7 @@ function BundleModal({ item, onClose, onInstalled }: { item: NexusSearchResultIt
                   {result.install_report.results.map((r) => (
                     <li key={r.stage_id} className="flex items-center gap-2 text-[11.5px]">
                       <Badge size="xs" tone={r.status === "installed" ? "pine" : r.status === "blocked" ? "amber" : "clay"}>
-                        {r.status === "installed" ? "已安装" : r.status === "blocked" ? "已拦截" : r.status === "dry_run" ? "预演" : "失败"}
+                        {r.status === "installed" ? "已安装" : r.status === "blocked" ? "已拦截" : r.status === "dry_run" ? "预览" : "失败"}
                       </Badge>
                       <span className="num truncate text-ink-soft">{r.filename}</span>
                       <span className="truncate text-ink-mute">{r.message}</span>

@@ -26,9 +26,9 @@ export default function HistoryTrashPage() {
           value={tab}
           onChange={setTab}
           items={[
-            { value: "jobs", label: "操作事务与回滚", icon: <Undo2 className="size-3.5" />, count: jobs.data?.length },
-            { value: "vault", label: "Vault 里程碑快照", icon: <Vault className="size-3.5" /> },
-            { value: "trash", label: "软卸载回收站", icon: <Trash2 className="size-3.5" />, count: overview?.counts.trash_count },
+            { value: "jobs", label: "操作操作与撤销", icon: <Undo2 className="size-3.5" />, count: jobs.data?.length },
+            { value: "vault", label: "里程碑存档", icon: <Vault className="size-3.5" /> },
+            { value: "trash", label: "卸载回收站", icon: <Trash2 className="size-3.5" />, count: overview?.counts.trash_count },
           ]}
         />
       </ViewHeader>
@@ -55,16 +55,16 @@ function JobsTab({ jobs, error, reload }: { jobs: JobRecord[] | undefined; error
 
   const rollback = async (j: JobRecord) => {
     const ok = await confirm({
-      title: "回滚此操作？",
+      title: "撤销此操作？",
       tone: "danger",
-      confirmText: "回滚",
+      confirmText: "撤销",
       message: (
         <div className="space-y-1.5">
           <p>
             <b>{j.summary}</b>
           </p>
           <p>
-            执行于 {formatBeijing(j.created_at)}，影响 {j.affected_count} 项。回滚会原样恢复该事务前的文件状态（自身也会记录为一条「回滚」事务）。
+            执行于 {formatBeijing(j.created_at)}，影响 {j.affected_count} 项。撤销会原样恢复该操作前的文件状态（自身也会记录为一条「撤销」操作）。
           </p>
         </div>
       ),
@@ -72,10 +72,10 @@ function JobsTab({ jobs, error, reload }: { jobs: JobRecord[] | undefined; error
     if (!ok) return;
     try {
       const r = await api.rollbackJob({ job_id: j.job_id });
-      toast.success("回滚完成", r.message);
+      toast.success("撤销完成", r.message);
       bump();
     } catch (e) {
-      toast.error("回滚失败", e);
+      toast.error("撤销失败", e);
     }
   };
 
@@ -95,7 +95,7 @@ function JobsTab({ jobs, error, reload }: { jobs: JobRecord[] | undefined; error
         <span className="text-[11.5px] text-ink-faint">时间均为北京时间（UTC+8）</span>
       </div>
       {grouped.length === 0 ? (
-        <EmptyState icon={<Clock className="size-5" />} title="没有事务记录" />
+        <EmptyState icon={<Clock className="size-5" />} title="没有操作记录" />
       ) : (
         grouped.map(([date, list]) => (
           <section key={date} className="mb-4">
@@ -135,7 +135,7 @@ function JobRow({ j, locked, onRollback }: { j: JobRecord; locked: boolean; onRo
           {st.label}
         </Badge>
         <Button size="xs" variant="secondary" icon={<RotateCcw className="size-3" />} disabled={!j.can_rollback || locked} onClick={onRollback}>
-          回滚此操作
+          撤销此操作
         </Button>
       </div>
       {open && logs.length > 0 && (
@@ -194,7 +194,7 @@ function VaultTab() {
         <LoadingBlock rows={4} />
       ) : (
         <>
-          <SnapList title="管理器 Vault 快照" list={manager} />
+          <SnapList title="管理器 里程碑存档" list={manager} />
           <SnapList title="历史 SDVModTool 快照（只读识别）" list={legacy} legacy />
         </>
       )}
@@ -274,7 +274,7 @@ function TrashTab() {
   return (
     <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-6 pt-1 pb-8">
       <p className="mb-3 text-[12px] text-ink-mute">
-        共 <span className="num">{trash.data.length}</span> 条 · 占用 <span className="num">{formatBytes(total)}</span> · 软卸载的 Mod 保存在便携 ./data/trash/，可原样还原到原分类目录
+        共 <span className="num">{trash.data.length}</span> 条 · 占用 <span className="num">{formatBytes(total)}</span> · 卸载的模组保存在便携 ./data/trash/，可原样还原到原分类目录
       </p>
       {trash.data.length === 0 ? (
         <EmptyState icon={<Trash2 className="size-5" />} title="回收站是空的" />
