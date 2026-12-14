@@ -24,7 +24,7 @@ import { HotkeyDirectoryModal } from "./HotkeyDirectoryModal";
 import { Toggle } from "./ui";
 
 export function CommandBar() {
-  const { overview, profiles, gameRunning, launch, setLaunch, settings, navigate, bump, lastScanMs, setLastScanMs, isNative, version } = useApp();
+  const { health, overview, profiles, gameRunning, launch, setLaunch, settings, navigate, bump, lastScanMs, setLastScanMs, isNative, version } = useApp();
   const toast = useToast();
   const [profileOpen, setProfileOpen] = useState(false);
   const [launchOpen, setLaunchOpen] = useState(false);
@@ -108,7 +108,7 @@ export function CommandBar() {
           <p className="text-[10.5px] text-ink-mute">SDV Mod Manager</p>
         </div>
         <span className="num hidden rounded-md border border-pine-line bg-pine-soft px-1.5 py-px text-[10.5px] font-semibold text-pine lg:inline">
-          v1.0 Rust 便携版
+          v{health?.version ?? "1.2.0"} Rust 便携版
         </span>
         {!isNative && (
           <span className="hidden rounded-md border border-amber-line bg-amber-soft px-1.5 py-px text-[10.5px] font-semibold text-amber-ink 2xl:inline" title="非 Tauri 环境：使用内存 Mock 后端">
