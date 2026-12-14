@@ -109,7 +109,7 @@ export function ConfigEditor({ suiteKey }: { suiteKey: string }) {
   return (
     <div className="flex h-full min-h-0 flex-col">
       {data.configs.length > 1 && (
-        <div className="flex flex-wrap gap-1.5 border-b border-line px-4 py-2.5">
+        <div className="flex flex-wrap gap-1.5 border-b border-sep px-4 py-2.5">
           {data.configs.map((c) => (
             <button
               key={c.unique_id}
@@ -120,11 +120,11 @@ export function ConfigEditor({ suiteKey }: { suiteKey: string }) {
               }}
               className={cx(
                 "flex h-7 max-w-[240px] items-center gap-1.5 rounded-full border px-2.5 text-[12px] font-medium transition-colors",
-                c.unique_id === active ? "border-pine bg-pine text-n-on-accent" : "border-line bg-surface text-ink-soft hover:border-line-strong",
+                c.unique_id === active ? "border-accent bg-accent text-on-accent" : "border-sep bg-surface text-ink-2 hover:border-sep-strong",
               )}
               title={c.rel_path}
             >
-              <span className={cx("size-1.5 shrink-0 rounded-full", c.exists ? (c.unique_id === active ? "bg-n-on-accent" : "bg-pine") : "bg-ink-faint")} />
+              <span className={cx("size-1.5 shrink-0 rounded-full", c.exists ? (c.unique_id === active ? "bg-on-accent" : "bg-accent") : "bg-ink-4")} />
               <span className="truncate">{c.component_name}</span>
               {c.exists && <span className="num text-[10.5px] opacity-75">{c.fields.length}</span>}
             </button>
@@ -141,7 +141,7 @@ export function ConfigEditor({ suiteKey }: { suiteKey: string }) {
         />
       ) : (
         <>
-          <div className="flex items-center gap-2 border-b border-line px-4 py-2">
+          <div className="flex items-center gap-2 border-b border-sep px-4 py-2">
             <Segmented
               size="sm"
               value={mode}
@@ -161,13 +161,13 @@ export function ConfigEditor({ suiteKey }: { suiteKey: string }) {
               <SearchBox value={filter} onChange={setFilter} placeholder="搜索配置项 / 中文说明" className="ml-auto w-[220px]" />
             )}
           </div>
-          <p className="num truncate border-b border-line bg-canvas px-4 py-1.5 text-[10.5px] text-ink-faint" title={file.config_path}>
+          <p className="num truncate border-b border-sep bg-canvas px-4 py-1.5 text-[10.5px] text-ink-4" title={file.config_path}>
             {file.config_path}
           </p>
 
           <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">
             {mode === "form" ? (
-              <ul className="divide-y divide-line">
+              <ul className="divide-y divide-sep">
                 {fields.map((f) => (
                   <ConfigRow
                     key={`${f.key}:${JSON.stringify(f.value)}:${resetN}`}
@@ -198,13 +198,13 @@ export function ConfigEditor({ suiteKey }: { suiteKey: string }) {
             )}
           </div>
 
-          <div className="flex items-center gap-2 border-t border-line bg-surface px-4 py-2.5">
+          <div className="flex items-center gap-2 border-t border-sep bg-surface px-4 py-2.5">
             {dirty ? (
               <Badge tone="amber" dot>
                 未保存的修改{mode === "form" ? ` · ${Object.keys(draft).length} 项` : ""}
               </Badge>
             ) : (
-              <span className="text-[11.5px] text-ink-mute">无未保存修改</span>
+              <span className="text-[11.5px] text-ink-3">无未保存修改</span>
             )}
             {gameRunning && <Badge tone="clay">游戏运行中，暂不可写入</Badge>}
             <div className="flex-1" />
@@ -281,7 +281,7 @@ function ConfigRow({
     control = (
       <div className="w-[260px]">
         <input
-          className={cx("field num h-8 text-[11.5px]", jsonError && "border-clay")}
+          className={cx("field num h-8 text-[11.5px]", jsonError && "border-danger")}
           value={text}
           onChange={(e) => {
             setText(e.target.value);
@@ -293,22 +293,22 @@ function ConfigRow({
             }
           }}
         />
-        {jsonError && <p className="mt-0.5 truncate text-[10.5px] text-clay">JSON 格式错误</p>}
+        {jsonError && <p className="mt-0.5 truncate text-[10.5px] text-danger">JSON 格式错误</p>}
       </div>
     );
   }
   return (
-    <li className={cx("flex items-start gap-4 px-4 py-2.5", dirty && "bg-amber-soft/40")}>
+    <li className={cx("flex items-start gap-4 px-4 py-2.5", dirty && "bg-warning-soft/40")}>
       <div className="min-w-0 flex-1">
         <p className="flex items-center gap-2 text-[13px] font-medium text-ink">
           {field.label_zh ?? field.key}
-          {dirty && <span className="size-1.5 rounded-full bg-amber" title="已修改" />}
+          {dirty && <span className="size-1.5 rounded-full bg-warning" title="已修改" />}
         </p>
-        <p className="num mt-0.5 flex items-center gap-1.5 text-[10.5px] text-ink-faint">
+        <p className="num mt-0.5 flex items-center gap-1.5 text-[10.5px] text-ink-4">
           {field.key}
-          <span className="rounded bg-linen px-1 text-ink-mute">{t}</span>
+          <span className="rounded bg-fill px-1 text-ink-3">{t}</span>
         </p>
-        {field.desc_zh && <p className="mt-0.5 text-[11.5px] text-ink-mute">{field.desc_zh}</p>}
+        {field.desc_zh && <p className="mt-0.5 text-[11.5px] text-ink-3">{field.desc_zh}</p>}
       </div>
       <div className="flex shrink-0 items-center pt-0.5">{control}</div>
     </li>

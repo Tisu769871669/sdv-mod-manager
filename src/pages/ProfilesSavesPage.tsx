@@ -146,7 +146,7 @@ function ProfilesTab({ saves, onWizard }: { saves: SaveGameInfo[]; onWizard: () 
     <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-6 pt-1 pb-8">
       <div className="grid grid-cols-1 gap-3 lg:grid-cols-2 2xl:grid-cols-3">
         {profiles.map((p) => (
-          <article key={p.id} className={cx("card relative overflow-hidden", p.is_active && "ring-2 ring-pine/60")}>
+          <article key={p.id} className={cx("card relative overflow-hidden", p.is_active && "ring-2 ring-accent/60")}>
             <div className="h-1.5" style={{ background: p.color }} />
             <div className="p-4">
               <div className="flex items-start gap-2">
@@ -159,7 +159,7 @@ function ProfilesTab({ saves, onWizard }: { saves: SaveGameInfo[]; onWizard: () 
                       </Badge>
                     )}
                   </div>
-                  <p className="mt-0.5 line-clamp-2 text-[12px] text-ink-mute">{p.description || "无备注"}</p>
+                  <p className="mt-0.5 line-clamp-2 text-[12px] text-ink-3">{p.description || "无备注"}</p>
                 </div>
                 <IconButton size="sm" label="编辑 / 绑定存档" onClick={() => setEdit(p)}>
                   <Pencil className="size-3.5" />
@@ -167,29 +167,29 @@ function ProfilesTab({ saves, onWizard }: { saves: SaveGameInfo[]; onWizard: () 
               </div>
               <div className="mt-3 flex items-center gap-4">
                 <div>
-                  <p className="num text-[20px] font-semibold text-pine">{formatNumber(p.enabled_count)}</p>
-                  <p className="text-[11.5px] text-ink-mute" title="一个模组可能包含多个组件文件夹（比如 SVE 有 3 个），这里按组件数统计">启用的组件</p>
+                  <p className="num text-[20px] font-semibold text-accent">{formatNumber(p.enabled_count)}</p>
+                  <p className="text-[11.5px] text-ink-3" title="一个模组可能包含多个组件文件夹（比如 SVE 有 3 个），这里按组件数统计">启用的组件</p>
                 </div>
                 <div>
-                  <p className="num text-[20px] font-semibold text-ink-soft">{formatNumber(p.disabled_count)}</p>
-                  <p className="text-[11.5px] text-ink-mute" title="一个模组可能包含多个组件文件夹，这里按组件数统计">停用的组件</p>
+                  <p className="num text-[20px] font-semibold text-ink-2">{formatNumber(p.disabled_count)}</p>
+                  <p className="text-[11.5px] text-ink-3" title="一个模组可能包含多个组件文件夹，这里按组件数统计">停用的组件</p>
                 </div>
-                <div className="flex h-2 flex-1 overflow-hidden rounded-full bg-linen-deep">
-                  <span className="bg-pine" style={{ width: `${(p.enabled_count / Math.max(1, p.enabled_count + p.disabled_count)) * 100}%` }} />
+                <div className="flex h-2 flex-1 overflow-hidden rounded-full bg-fill-2">
+                  <span className="bg-accent" style={{ width: `${(p.enabled_count / Math.max(1, p.enabled_count + p.disabled_count)) * 100}%` }} />
                 </div>
               </div>
               <div className="mt-3 flex flex-wrap items-center gap-1.5 text-[11.5px]">
                 {p.bound_save_folder ? (
-                  <span className="inline-flex items-center gap-1 rounded-full border border-amber-line bg-amber-soft px-2 py-0.5 text-amber-ink">
+                  <span className="inline-flex items-center gap-1 rounded-full border border-sep bg-warning-soft px-2 py-0.5 text-warning">
                     <Wheat className="size-3" />
                     绑定存档：{saveName(p.bound_save_folder)}
                   </span>
                 ) : (
-                  <span className="rounded-full border border-dashed border-line-strong px-2 py-0.5 text-ink-faint">未绑定存档</span>
+                  <span className="rounded-full border border-dashed border-sep-strong px-2 py-0.5 text-ink-4">未绑定存档</span>
                 )}
-                <span className="ml-auto text-ink-faint">更新于 {formatBeijing(p.updated_at).slice(0, 16)}</span>
+                <span className="ml-auto text-ink-4">更新于 {formatBeijing(p.updated_at).slice(0, 16)}</span>
               </div>
-              <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t border-line pt-3">
+              <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t border-sep pt-3">
                 <Button size="xs" variant={p.is_active ? "secondary" : "primary"} disabled={p.is_active} icon={<ArrowRightLeft className="size-3.5" />} onClick={() => setSwitchTarget(p)}>
                   {p.is_active ? "使用中" : "切换方案"}
                 </Button>
@@ -211,7 +211,7 @@ function ProfilesTab({ saves, onWizard }: { saves: SaveGameInfo[]; onWizard: () 
           <button
             type="button"
             onClick={() => setEdit("new")}
-            className="flex flex-1 flex-col items-center justify-center gap-1.5 rounded-[14px] border-2 border-dashed border-line-strong text-ink-mute transition-colors hover:border-pine hover:bg-pine-soft/40 hover:text-pine"
+            className="flex flex-1 flex-col items-center justify-center gap-1.5 rounded-[14px] border-2 border-dashed border-sep-strong text-ink-3 transition-colors hover:border-accent hover:bg-accent-soft/40 hover:text-accent"
           >
             <Plus className="size-6" />
             <span className="text-[13px] font-semibold">+ 新建方案</span>
@@ -220,7 +220,7 @@ function ProfilesTab({ saves, onWizard }: { saves: SaveGameInfo[]; onWizard: () 
           <button
             type="button"
             onClick={onWizard}
-            className="flex h-14 items-center justify-center gap-2 rounded-[14px] border border-plum-line bg-plum-soft text-[13px] font-semibold text-plum hover:brightness-[0.98]"
+            className="flex h-14 items-center justify-center gap-2 rounded-[14px] border border-sep bg-fill text-[13px] font-semibold text-ink-3 hover:brightness-[0.98]"
           >
             <Wand2 className="size-4" /> 新建存档方案向导（选农场地图 / 美化）
           </button>
@@ -429,7 +429,7 @@ function ExclusiveTab({
   return (
     <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-6 pt-1 pb-8">
       <div className="mb-4 flex flex-wrap items-center gap-2">
-        <p className="min-w-0 flex-1 text-[12.5px] text-ink-mute">同一存档只能使用一个的 Mod（如农场地图、全局重色调）放进多选一分组，点选即原子化「启用一个 + 停用其余」。</p>
+        <p className="min-w-0 flex-1 text-[12.5px] text-ink-3">同一存档只能使用一个的 Mod（如农场地图、全局重色调）放进多选一分组，点选即原子化「启用一个 + 停用其余」。</p>
         <Button size="sm" variant="secondary" icon={<Sparkles className="size-3.5" />} onClick={() => setSuggestOpen(true)}>
           自动找出只能选一个的模组
         </Button>
@@ -441,15 +441,15 @@ function ExclusiveTab({
         {groups.length === 0 && <EmptyState icon={<MapIcon className="size-5" />} title="还没有多选一分组" />}
         {groups.map((g) => (
           <section key={g.id} className="card overflow-hidden">
-            <div className="flex items-center gap-2.5 border-b border-line px-4 py-3">
-              <span className="flex size-8 items-center justify-center rounded-lg border border-pine-line bg-pine-soft text-pine">{groupIcon(g.icon)}</span>
+            <div className="flex items-center gap-2.5 border-b border-sep px-4 py-3">
+              <span className="flex size-8 items-center justify-center rounded-lg border border-sep bg-accent-soft text-accent">{groupIcon(g.icon)}</span>
               <div className="min-w-0 flex-1">
                 <h3 className="flex items-center gap-2 text-[14px] font-semibold text-ink">
                   {g.name}
                   {g.is_builtin && <Badge size="xs" tone="mist">内置</Badge>}
-                  <span className="num text-[11.5px] font-normal text-ink-mute">{g.member_suite_keys.length} 个选项</span>
+                  <span className="num text-[11.5px] font-normal text-ink-3">{g.member_suite_keys.length} 个选项</span>
                 </h3>
-                <p className="truncate text-[11.5px] text-ink-mute">{g.description}</p>
+                <p className="truncate text-[11.5px] text-ink-3">{g.description}</p>
               </div>
               {g.member_suite_keys.length >= 2 && (
                 <Button size="xs" variant="mist" icon={<Columns2 className="size-3" />} onClick={() => setComparing(g)}>
@@ -466,7 +466,7 @@ function ExclusiveTab({
               )}
             </div>
             {g.conflict_suite_keys.length > 1 && (
-              <div className="flex items-center gap-2 border-b border-clay-line bg-clay-soft px-4 py-2 text-[12.5px] text-clay-ink">
+              <div className="flex items-center gap-2 border-b border-sep bg-danger-soft px-4 py-2 text-[12.5px] text-danger">
                 <CircleAlert className="size-4 shrink-0" />
                 <b>检测到同时启用了多个「{g.name}」选项，请单选一个！</b>
                 <span className="truncate">当前：{g.conflict_suite_keys.map((k) => suiteMap.get(k)?.display_name ?? k).join("、")}</span>
@@ -481,7 +481,7 @@ function ExclusiveTab({
                   busy={busy === `${g.id}:none`}
                   onClick={() => select(g, null)}
                   cover={
-                    <div className="flex size-full items-center justify-center bg-[repeating-linear-gradient(135deg,var(--n-sunk)_0_10px,var(--n-bg)_10px_20px)] text-ink-mute">
+                    <div className="flex size-full items-center justify-center bg-[repeating-linear-gradient(135deg,var(--c-fill)_0_10px,var(--c-canvas)_10px_20px)] text-ink-3">
                       <RotateCcw className="size-7" />
                     </div>
                   }
@@ -544,8 +544,8 @@ function OptionCard({
       aria-checked={active}
       onClick={onClick}
       className={cx(
-        "group relative overflow-hidden rounded-xl border-2 bg-surface text-left transition-all hover:-translate-y-0.5 hover:shadow-raised",
-        active ? "border-pine shadow-raised" : conflict ? "border-clay" : "border-line",
+        "group relative overflow-hidden rounded-xl border-2 bg-surface text-left transition-all hover:-translate-y-0.5 hover:shadow-float",
+        active ? "border-accent shadow-float" : conflict ? "border-danger" : "border-sep",
       )}
     >
       <div className="relative aspect-[4/3] overflow-hidden">
@@ -553,16 +553,16 @@ function OptionCard({
         <span
           className={cx(
             "absolute top-2 right-2 flex size-6 items-center justify-center rounded-full border-2 transition-colors",
-            active ? "border-white bg-pine text-n-on-accent" : "border-white/90 bg-black/15",
+            active ? "border-white bg-accent text-on-accent" : "border-white/90 bg-black/15",
           )}
         >
           {busy ? <Spinner className="text-white" /> : active ? <Check className="size-3.5" /> : null}
         </span>
-        {conflict && <span className="absolute top-2 left-2 rounded bg-clay px-1.5 text-[11px] font-semibold text-n-on-danger">冲突 · 已启用</span>}
+        {conflict && <span className="absolute top-2 left-2 rounded bg-danger px-1.5 text-[11px] font-semibold text-on-accent">冲突 · 已启用</span>}
       </div>
       <div className="px-3 py-2">
-        <p className={cx("truncate text-[12.5px] font-semibold", active ? "text-pine" : "text-ink")}>{title}</p>
-        <p className="truncate text-[10.5px] text-ink-mute">
+        <p className={cx("truncate text-[12.5px] font-semibold", active ? "text-accent" : "text-ink")}>{title}</p>
+        <p className="truncate text-[10.5px] text-ink-3">
           {subtitle}
           {enabledHint && !active && !conflict ? " · 已启用" : ""}
         </p>
@@ -607,7 +607,7 @@ function GroupEditModal({ group, allSuites, onClose, onSaved }: { group: Exclusi
       title={group ? `管理多选一分组「${group.name}」` : "新建多选一分组"}
       footer={
         <>
-          <span className="mr-auto text-[12px] text-ink-mute">已选 {members.size} 个成员</span>
+          <span className="mr-auto text-[12px] text-ink-3">已选 {members.size} 个成员</span>
           <Button variant="ghost" onClick={onClose}>
             取消
           </Button>
@@ -645,7 +645,7 @@ function GroupEditModal({ group, allSuites, onClose, onSaved }: { group: Exclusi
       </div>
       <div className="mt-4">
         <SearchBox value={q} onChange={setQ} placeholder="搜索要加入的模组" />
-        <ul className="scroll-thin mt-2 max-h-[300px] divide-y divide-line overflow-y-auto rounded-xl border border-line">
+        <ul className="scroll-thin mt-2 max-h-[300px] divide-y divide-sep overflow-y-auto rounded-xl border border-sep">
           {shown.map((s) => (
             <li key={s.suite_key}>
               <label className="flex cursor-pointer items-center gap-2.5 px-3 py-1.5 hover:bg-canvas">
@@ -662,7 +662,7 @@ function GroupEditModal({ group, allSuites, onClose, onSaved }: { group: Exclusi
                 />
                 <ModAvatar suite={s} size="xs" />
                 <span className="min-w-0 flex-1 truncate text-[12.5px] text-ink">{s.display_name}</span>
-                <span className="text-[11px] text-ink-faint">{s.category}</span>
+                <span className="text-[11px] text-ink-4">{s.category}</span>
               </label>
             </li>
           ))}
@@ -828,7 +828,7 @@ function SuggestModal({ groups, onClose, onSaved }: { groups: ExclusiveGroup[]; 
           ),
         }))}
       />
-      <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px] text-ink-mute">
+      <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px] text-ink-3">
         <span>
           {matched ? (
             <>
@@ -864,7 +864,7 @@ function SuggestModal({ groups, onClose, onSaved }: { groups: ExclusiveGroup[]; 
               const inGroup = existing.has(c.suite_key);
               return (
                 <li key={c.suite_key}>
-                  <label className="flex cursor-pointer items-center gap-3 rounded-lg border border-line bg-canvas px-3 py-2 hover:border-line-strong">
+                  <label className="flex cursor-pointer items-center gap-3 rounded-lg border border-sep bg-canvas px-3 py-2 hover:border-sep-strong">
                     <Checkbox
                       checked={picked.has(c.suite_key)}
                       onChange={(v) =>
@@ -886,7 +886,7 @@ function SuggestModal({ groups, onClose, onSaved }: { groups: ExclusiveGroup[]; 
                           </Badge>
                         )}
                       </span>
-                      <span className="block truncate text-[11px] text-ink-mute" title={c.reason}>
+                      <span className="block truncate text-[11px] text-ink-3" title={c.reason}>
                         {c.category} · {c.reason}
                       </span>
                     </span>
@@ -981,9 +981,9 @@ function PlaythroughWizard({ onClose, groups, saves, suiteMap }: { onClose: () =
       <div className="mb-4 flex items-center gap-2">
         {[1, 2].map((n) => (
           <div key={n} className="flex flex-1 items-center gap-2">
-            <span className={cx("num flex size-6 items-center justify-center rounded-full text-[12px] font-semibold", step >= n ? "bg-pine text-n-on-accent" : "bg-linen text-ink-mute")}>{n}</span>
-            <span className={cx("text-[12.5px]", step === n ? "font-semibold text-ink" : "text-ink-mute")}>{n === 1 ? "方案信息" : "多选一选项"}</span>
-            {n === 1 && <span className={cx("h-0.5 flex-1 rounded", step > 1 ? "bg-pine" : "bg-linen-deep")} />}
+            <span className={cx("num flex size-6 items-center justify-center rounded-full text-[12px] font-semibold", step >= n ? "bg-accent text-on-accent" : "bg-fill text-ink-3")}>{n}</span>
+            <span className={cx("text-[12.5px]", step === n ? "font-semibold text-ink" : "text-ink-3")}>{n === 1 ? "方案信息" : "多选一选项"}</span>
+            {n === 1 && <span className={cx("h-0.5 flex-1 rounded", step > 1 ? "bg-accent" : "bg-fill-2")} />}
           </div>
         ))}
       </div>
@@ -1026,7 +1026,7 @@ function PlaythroughWizard({ onClose, groups, saves, suiteMap }: { onClose: () =
           {usable.map((g) => (
             <section key={g.id}>
               <h4 className="mb-2 flex items-center gap-2 text-[13.5px] font-semibold text-ink">
-                <span className="text-pine">{groupIcon(g.icon)}</span>
+                <span className="text-accent">{groupIcon(g.icon)}</span>
                 请选择本存档使用的{g.name}
                 {g.conflict_suite_keys.length > 1 && <Badge size="xs" tone="clay">当前存在冲突</Badge>}
               </h4>
@@ -1038,7 +1038,7 @@ function PlaythroughWizard({ onClose, groups, saves, suiteMap }: { onClose: () =
                     active={sel[g.id] === null}
                     onClick={() => setSel((s) => ({ ...s, [g.id]: null }))}
                     cover={
-                      <div className="flex size-full items-center justify-center bg-[repeating-linear-gradient(135deg,var(--n-sunk)_0_10px,var(--n-bg)_10px_20px)] text-ink-mute">
+                      <div className="flex size-full items-center justify-center bg-[repeating-linear-gradient(135deg,var(--c-fill)_0_10px,var(--c-canvas)_10px_20px)] text-ink-3">
                         <RotateCcw className="size-7" />
                       </div>
                     }
@@ -1141,16 +1141,16 @@ function SaveCard({ save: s, profiles }: { save: SaveGameInfo; profiles: ModProf
   return (
     <article className="card overflow-hidden">
       <div className="flex items-center gap-4 px-4 py-3.5">
-        <div className="flex size-12 shrink-0 items-center justify-center rounded-xl border border-amber-line bg-amber-soft text-amber-ink">
+        <div className="flex size-12 shrink-0 items-center justify-center rounded-xl border border-sep bg-warning-soft text-warning">
           <Wheat className="size-6" />
         </div>
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
             <h3 className="truncate text-[15px] font-semibold text-ink">{s.farm_name}</h3>
-            <span className="text-[12.5px] text-ink-soft">· {s.farmer_name}</span>
-            <span className="num text-[11px] text-ink-faint">{s.folder_name}</span>
+            <span className="text-[12.5px] text-ink-2">· {s.farmer_name}</span>
+            <span className="num text-[11px] text-ink-4">{s.folder_name}</span>
           </div>
-          <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-ink-mute">
+          <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-ink-3">
             <span>
               {gameDate(s.days_played)}（已玩 <span className="num">{s.days_played ?? "—"}</span> 天）
             </span>
@@ -1162,12 +1162,12 @@ function SaveCard({ save: s, profiles }: { save: SaveGameInfo; profiles: ModProf
           </div>
           <div className="mt-1.5 flex flex-wrap gap-1.5">
             {s.bound_profile_ids.length === 0 ? (
-              <span className="text-[11px] text-ink-faint">未绑定方案</span>
+              <span className="text-[11px] text-ink-4">未绑定方案</span>
             ) : (
               s.bound_profile_ids.map((id) => {
                 const p = profiles.find((x) => x.id === id);
                 return (
-                  <span key={id} className="inline-flex items-center gap-1 rounded-full border border-line bg-canvas px-2 py-0.5 text-[11px] text-ink-soft">
+                  <span key={id} className="inline-flex items-center gap-1 rounded-full border border-sep bg-canvas px-2 py-0.5 text-[11px] text-ink-2">
                     <span className="size-2 rounded-full" style={{ background: p?.color ?? "#b3aa9b" }} />
                     {p?.name ?? id}
                   </span>
@@ -1184,19 +1184,19 @@ function SaveCard({ save: s, profiles }: { save: SaveGameInfo; profiles: ModProf
         </Button>
       </div>
       {open && (
-        <div className="border-t border-line bg-canvas/60 px-4 py-3">
+        <div className="border-t border-sep bg-canvas/60 px-4 py-3">
           {!backups.data ? (
             <Spinner label="读取备份…" />
           ) : backups.data.length === 0 ? (
-            <p className="text-[12px] text-ink-mute">还没有备份</p>
+            <p className="text-[12px] text-ink-3">还没有备份</p>
           ) : (
             <ul className="space-y-1.5">
               {backups.data.map((b) => (
-                <li key={b.backup_id} className="flex items-center gap-3 rounded-lg border border-line bg-surface px-3 py-2">
-                  <Archive className="size-4 shrink-0 text-ink-mute" />
+                <li key={b.backup_id} className="flex items-center gap-3 rounded-lg border border-sep bg-surface px-3 py-2">
+                  <Archive className="size-4 shrink-0 text-ink-3" />
                   <div className="min-w-0 flex-1">
                     <p className="truncate text-[12.5px] font-medium text-ink">{b.label}</p>
-                    <p className="num truncate text-[10.5px] text-ink-faint" title={b.archive_path}>
+                    <p className="num truncate text-[10.5px] text-ink-4" title={b.archive_path}>
                       {formatBeijing(b.created_at)} · {formatBytes(b.size_bytes)} · {b.archive_path}
                     </p>
                   </div>

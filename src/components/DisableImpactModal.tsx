@@ -132,7 +132,7 @@ export function ModActionsProvider({ children }: { children: ReactNode }) {
             message: (
               <div className="space-y-2">
                 <p>它们翻译的模组已经卸载，留着也不会生效。要一起放进回收站吗？</p>
-                <ul className="space-y-1 rounded-lg border border-plum-line bg-plum-soft/50 p-2 text-[12.5px] text-plum">
+                <ul className="space-y-1 rounded-lg border border-sep bg-fill/50 p-2 text-[12.5px] text-ink-3">
                   {orphans.map((o) => (
                     <li key={o.suite_key}>· {o.display_name}</li>
                   ))}
@@ -212,29 +212,29 @@ function DisableImpactModal({ state }: { state: ImpactState | null }) {
       }
     >
       <div className="space-y-3">
-        <p className="text-[13px] leading-relaxed text-ink-soft">
+        <p className="text-[13px] leading-relaxed text-ink-2">
           下面这些模组<b className="text-ink">必须</b>有它才能运行。只停用它的话，这些模组进游戏后会失效并报错；
           一起停用能保持干净。两种做法都能在「后悔药」里撤销。
         </p>
-        <div className="scroll-thin max-h-[46vh] space-y-3 overflow-y-auto rounded-xl border border-line bg-canvas p-3">
+        <div className="scroll-thin max-h-[46vh] space-y-3 overflow-y-auto rounded-xl border border-sep bg-canvas p-3">
           {[...byCat.entries()].map(([cat, list]) => (
             <div key={cat}>
-              <div className="mb-1.5 flex items-center gap-2 text-[11.5px] font-semibold text-ink-mute">
+              <div className="mb-1.5 flex items-center gap-2 text-[11.5px] font-semibold text-ink-3">
                 <span>{cat}</span>
                 <span className="num">{list.length}</span>
               </div>
               <ul className="space-y-1">
                 {list.map((d) => (
-                  <li key={d.unique_id} className="flex items-center gap-2 rounded-lg border border-line bg-surface px-3 py-1.5 text-[12.5px]">
-                    <span className="size-1.5 shrink-0 rounded-full bg-pine" />
+                  <li key={d.unique_id} className="flex items-center gap-2 rounded-lg border border-sep bg-surface px-3 py-1.5 text-[12.5px]">
+                    <span className="size-1.5 shrink-0 rounded-full bg-accent" />
                     <button
                       type="button"
-                      className="min-w-0 truncate text-left font-medium text-ink hover:text-pine hover:underline"
+                      className="min-w-0 truncate text-left font-medium text-ink hover:text-accent hover:underline"
                       onClick={() => openSuite(d.suite_key)}
                     >
                       {d.display_name}
                     </button>
-                    <span className="ml-auto flex shrink-0 items-center gap-1 text-[11px] text-ink-mute">
+                    <span className="ml-auto flex shrink-0 items-center gap-1 text-[11px] text-ink-3">
                       需要它
                       <ArrowRight className="size-3" />
                     </span>
@@ -244,8 +244,8 @@ function DisableImpactModal({ state }: { state: ImpactState | null }) {
             </div>
           ))}
         </div>
-        <div className="rounded-lg border border-amber-line bg-amber-soft/60 px-3 py-2">
-          <Checkbox checked={ack} onChange={setAck} label={<span className="text-[12.5px] text-amber-ink">我确认要把这 {n} 个模组也一起停用</span>} />
+        <div className="rounded-lg border border-sep bg-warning-soft/60 px-3 py-2">
+          <Checkbox checked={ack} onChange={setAck} label={<span className="text-[12.5px] text-warning">我确认要把这 {n} 个模组也一起停用</span>} />
         </div>
       </div>
     </Modal>

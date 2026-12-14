@@ -1,0 +1,330 @@
+/* ═══════════════════════════════════════════════════════════════
+   星露谷模组管家 · 设计令牌（唯一来源）
+   - 颜色 / 材质 / 阴影：运行时 CSS 变量（浅色 · 深色 · 季节强调色 · Win11 Mica）
+   - 字号 / 圆角 / 动效：Tailwind @theme
+   页面与组件只使用这里的令牌，不写死色值与阴影。
+   ═══════════════════════════════════════════════════════════════ */
+
+@font-face {
+  font-family: "InterVariable";
+  src: url("../assets/fonts/inter-latin-wght.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191,
+    U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "InterVariable";
+  src: url("../assets/fonts/inter-latin-ext-wght.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4,
+    U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
+@theme {
+  /* 字体：Inter 负责拉丁字母与数字，中文落到系统雅黑（可选打包思源黑体，见设置） */
+  --font-sans: "InterVariable", var(--font-cjk, "Microsoft YaHei UI"), "Microsoft YaHei", "PingFang SC", "Noto Sans SC", "Noto Sans CJK SC",
+    "Source Han Sans SC", system-ui, sans-serif;
+  --font-mono: "Cascadia Mono", "JetBrains Mono", Consolas, ui-monospace, monospace;
+
+  /* 字号阶梯 34 / 28 / 22 / 17 / 15 / 14 / 13 / 12 */
+  --text-display: 34px;
+  --text-display--line-height: 1.12;
+  --text-display--letter-spacing: -0.024em;
+  --text-title1: 28px;
+  --text-title1--line-height: 1.18;
+  --text-title1--letter-spacing: -0.02em;
+  --text-title2: 22px;
+  --text-title2--line-height: 1.25;
+  --text-title2--letter-spacing: -0.016em;
+  --text-title3: 17px;
+  --text-title3--line-height: 1.35;
+  --text-title3--letter-spacing: -0.01em;
+  --text-body: 15px;
+  --text-body--line-height: 1.5;
+  --text-body--letter-spacing: -0.005em;
+  --text-callout: 14px;
+  --text-callout--line-height: 1.45;
+  --text-footnote: 13px;
+  --text-footnote--line-height: 1.4;
+  --text-caption: 12px;
+  --text-caption--line-height: 1.35;
+
+  /* 圆角：控件 10 / 卡片 14 / 面板 20 */
+  --radius-ctl: 10px;
+  --radius-card: 14px;
+  --radius-sheet: 20px;
+
+  /* 动效 */
+  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --ease-soft: cubic-bezier(0.22, 1, 0.36, 1);
+
+  --animate-fade-in: fade-in 180ms var(--ease-soft);
+  --animate-slide-in: slide-in 300ms var(--ease-soft);
+  --animate-pop-in: pop-in 240ms var(--ease-spring);
+  --animate-toast-in: toast-in 300ms var(--ease-spring);
+  --animate-page-in: page-in 260ms var(--ease-soft);
+  --animate-rise: rise 520ms var(--ease-soft) both;
+  --animate-num-tick: num-tick 260ms var(--ease-spring);
+
+  @keyframes fade-in {
+    from {
+      opacity: 0;
+    }
+  }
+  @keyframes slide-in {
+    from {
+      transform: translateX(40px);
+      opacity: 0;
+    }
+  }
+  @keyframes pop-in {
+    from {
+      transform: translateY(6px) scale(0.97);
+      opacity: 0;
+    }
+  }
+  @keyframes toast-in {
+    from {
+      transform: translateY(14px) scale(0.96);
+      opacity: 0;
+    }
+  }
+  @keyframes page-in {
+    from {
+      transform: translateY(6px);
+      opacity: 0;
+    }
+  }
+  @keyframes num-tick {
+    from {
+      transform: translateY(0.4em);
+      opacity: 0;
+    }
+  }
+  @keyframes rise {
+    from {
+      transform: translateY(14px);
+      opacity: 0;
+    }
+  }
+}
+
+/* Tailwind 颜色 / 阴影名 → 运行时变量 */
+@theme inline {
+  --color-canvas: var(--c-canvas);
+  --color-chrome: var(--c-chrome);
+  --color-surface: var(--c-surface);
+  --color-raised: var(--c-raised);
+  --color-thumb: var(--c-thumb);
+  --color-fill: var(--c-fill);
+  --color-fill-2: var(--c-fill-2);
+  --color-fill-3: var(--c-fill-3);
+  --color-sep: var(--c-sep);
+  --color-sep-strong: var(--c-sep-strong);
+  --color-ink: var(--c-ink);
+  --color-ink-2: var(--c-ink-2);
+  --color-ink-3: var(--c-ink-3);
+  --color-ink-4: var(--c-ink-4);
+  --color-accent: var(--c-accent);
+  --color-accent-hover: var(--c-accent-hover);
+  --color-accent-ink: var(--c-accent-ink);
+  --color-accent-soft: var(--c-accent-soft);
+  --color-on-accent: #ffffff;
+  --color-danger: var(--c-danger);
+  --color-danger-soft: var(--c-danger-soft);
+  --color-warning: var(--c-warning);
+  --color-warning-soft: var(--c-warning-soft);
+  --color-success: var(--c-success);
+  --color-success-soft: var(--c-success-soft);
+  --color-knob: #ffffff;
+  --color-scrim: var(--c-scrim);
+
+  --shadow-card: var(--s-card);
+  --shadow-float: var(--s-float);
+  --shadow-sheet: var(--s-sheet);
+  --shadow-knob: 0 2px 4px rgba(0, 0, 0, 0.18), 0 0 0 0.5px rgba(0, 0, 0, 0.06);
+  --shadow-btn: 0 1px 2px rgba(0, 0, 0, 0.12), inset 0 0.5px 0 rgba(255, 255, 255, 0.18);
+  --shadow-accent: 0 8px 24px -8px color-mix(in srgb, var(--c-accent) 70%, transparent), 0 1px 2px rgba(0, 0, 0, 0.12);
+  --shadow-pane: var(--s-pane);
+  --shadow-split: inset 1px 0 0 rgba(255, 255, 255, 0.22);
+  --shadow-inner-ring: inset 0 0 0 0.5px var(--c-sep);
+  --shadow-hairline: inset 0 -0.5px 0 var(--c-sep);
+  --color-season-spring: #b8326a;
+  --color-season-summer: #0b7552;
+  --color-season-autumn: #ad4e16;
+  --color-season-winter: #0a66c2;
+  /* 媒体底板：图片 / 像素素材预览用的固定深色画布（不随深浅色变化） */
+  --color-media: #1c1c1e;
+  --shadow-ring: inset 0 0 0 1px var(--c-sep);
+  --shadow-focus: 0 0 0 3px var(--c-accent-soft-strong);
+}
+
+/* ─────────────── 浅色 ─────────────── */
+:root {
+  color-scheme: light;
+  --c-canvas: #f5f5f3;
+  --c-chrome: #ecebe8;
+  --c-surface: #ffffff;
+  --c-raised: #ffffff;
+  --c-thumb: #ffffff;
+  --c-fill: rgba(28, 26, 22, 0.04);
+  --c-fill-2: rgba(28, 26, 22, 0.07);
+  --c-fill-3: rgba(28, 26, 22, 0.12);
+  --c-sep: rgba(28, 26, 22, 0.09);
+  --c-sep-strong: rgba(28, 26, 22, 0.16);
+  --c-ink: #1d1d1f;
+  --c-ink-2: #424245;
+  --c-ink-3: #6e6e73;
+  --c-ink-4: #a1a1a6;
+  --c-danger: #c8102e;
+  --c-danger-soft: rgba(200, 16, 46, 0.08);
+  --c-warning: #9a5a00;
+  --c-warning-soft: rgba(196, 120, 0, 0.1);
+  --c-success: #1f7a3d;
+  --c-success-soft: rgba(31, 122, 61, 0.09);
+  --c-scrim: rgba(20, 18, 14, 0.32);
+  --c-noise-opacity: 0.03;
+
+  /* 季节强调色（默认冬：蓝） */
+  --c-accent: #0a66c2;
+  --c-accent-hover: #0858a8;
+  --c-accent-ink: #0a66c2;
+  --c-accent-soft: rgba(10, 102, 194, 0.1);
+  --c-accent-soft-strong: rgba(10, 102, 194, 0.28);
+  --mesh-1: #9cc3ea;
+  --mesh-2: #d9e4ef;
+  --mesh-3: #b8c7dc;
+
+  --s-card: 0 0.5px 1px rgba(0, 0, 0, 0.05), 0 2px 6px rgba(0, 0, 0, 0.04), 0 8px 24px -8px rgba(0, 0, 0, 0.06);
+  --s-float: 0 0 0 0.5px rgba(0, 0, 0, 0.06), 0 4px 12px rgba(0, 0, 0, 0.06), 0 18px 48px -12px rgba(0, 0, 0, 0.18);
+  --s-sheet: 0 0 0 0.5px rgba(0, 0, 0, 0.06), 0 24px 80px -20px rgba(0, 0, 0, 0.32);
+  --s-pane: 0 0 0 0.5px var(--c-sep), 0 2px 8px rgba(0, 0, 0, 0.05);
+
+  /* 材质：固定的界面框架（侧栏 / 顶栏 / 弹层） */
+  --m-chrome: rgba(236, 235, 232, 0.78);
+  --m-float: rgba(255, 255, 255, 0.82);
+  --m-blur: saturate(180%) blur(28px);
+}
+:root[data-season="spring"] {
+  --c-accent: #b8326a;
+  --c-accent-hover: #9e2a5a;
+  --c-accent-ink: #b8326a;
+  --c-accent-soft: rgba(184, 50, 106, 0.1);
+  --c-accent-soft-strong: rgba(184, 50, 106, 0.28);
+  --mesh-1: #efb7cc;
+  --mesh-2: #f5e3e0;
+  --mesh-3: #cfe0c8;
+}
+:root[data-season="summer"] {
+  --c-accent: #0b7552;
+  --c-accent-hover: #086244;
+  --c-accent-ink: #0b7552;
+  --c-accent-soft: rgba(11, 117, 82, 0.1);
+  --c-accent-soft-strong: rgba(11, 117, 82, 0.28);
+  --mesh-1: #9fd8c0;
+  --mesh-2: #e3efd9;
+  --mesh-3: #a9cfe6;
+}
+:root[data-season="autumn"] {
+  --c-accent: #ad4e16;
+  --c-accent-hover: #933f10;
+  --c-accent-ink: #ad4e16;
+  --c-accent-soft: rgba(173, 78, 22, 0.1);
+  --c-accent-soft-strong: rgba(173, 78, 22, 0.28);
+  --mesh-1: #f0bf93;
+  --mesh-2: #f4e6d4;
+  --mesh-3: #d8b9a0;
+}
+
+/* ─────────────── 深色：近黑 + 分层灰色抬升（macOS 式，不偏棕） ─────────────── */
+:root[data-mode="dark"] {
+  color-scheme: dark;
+  --c-canvas: #161617;
+  --c-chrome: #1c1c1e;
+  --c-surface: #1f1f21;
+  --c-raised: #2a2a2d;
+  --c-thumb: #4a4a4e;
+  --c-fill: rgba(255, 255, 255, 0.05);
+  --c-fill-2: rgba(255, 255, 255, 0.08);
+  --c-fill-3: rgba(255, 255, 255, 0.14);
+  --c-sep: rgba(255, 255, 255, 0.09);
+  --c-sep-strong: rgba(255, 255, 255, 0.16);
+  --c-ink: #f5f5f7;
+  --c-ink-2: #d1d1d6;
+  --c-ink-3: #98989f;
+  --c-ink-4: #636368;
+  --c-danger: #ff6961;
+  --c-danger-soft: rgba(255, 105, 97, 0.12);
+  --c-warning: #ffb340;
+  --c-warning-soft: rgba(255, 179, 64, 0.12);
+  --c-success: #4cd07d;
+  --c-success-soft: rgba(76, 208, 125, 0.12);
+  --c-scrim: rgba(0, 0, 0, 0.5);
+  --c-noise-opacity: 0.035;
+
+  --c-accent: #1a6fd0;
+  --c-accent-hover: #2b7edd;
+  --c-accent-ink: #6cb2ff;
+  --c-accent-soft: rgba(108, 178, 255, 0.14);
+  --c-accent-soft-strong: rgba(108, 178, 255, 0.36);
+  --mesh-1: #1d3e66;
+  --mesh-2: #1b2331;
+  --mesh-3: #2a3550;
+
+  --s-card: 0 0 0 0.5px rgba(255, 255, 255, 0.07), 0 1px 2px rgba(0, 0, 0, 0.4), 0 8px 24px -8px rgba(0, 0, 0, 0.5);
+  --s-float: 0 0 0 0.5px rgba(255, 255, 255, 0.1), 0 8px 24px rgba(0, 0, 0, 0.45), 0 24px 60px -16px rgba(0, 0, 0, 0.6);
+  --s-sheet: 0 0 0 0.5px rgba(255, 255, 255, 0.1), 0 30px 90px -20px rgba(0, 0, 0, 0.75);
+  --s-pane: 0 0 0 0.5px rgba(255, 255, 255, 0.08), 0 2px 10px rgba(0, 0, 0, 0.35);
+
+  --m-chrome: rgba(28, 28, 30, 0.74);
+  --m-float: rgba(44, 44, 47, 0.8);
+}
+:root[data-mode="dark"][data-season="spring"] {
+  --c-accent: #c13e75;
+  --c-accent-hover: #cf4c83;
+  --c-accent-ink: #ff8fb8;
+  --c-accent-soft: rgba(255, 143, 184, 0.14);
+  --c-accent-soft-strong: rgba(255, 143, 184, 0.36);
+  --mesh-1: #5a2440;
+  --mesh-2: #24202a;
+  --mesh-3: #2c3a2c;
+}
+:root[data-mode="dark"][data-season="summer"] {
+  --c-accent: #0e7b57;
+  --c-accent-hover: #138a63;
+  --c-accent-ink: #5ad6a6;
+  --c-accent-soft: rgba(90, 214, 166, 0.14);
+  --c-accent-soft-strong: rgba(90, 214, 166, 0.36);
+  --mesh-1: #164a3a;
+  --mesh-2: #1a2420;
+  --mesh-3: #1c3346;
+}
+:root[data-mode="dark"][data-season="autumn"] {
+  --c-accent: #b4561e;
+  --c-accent-hover: #c46427;
+  --c-accent-ink: #ffa76a;
+  --c-accent-soft: rgba(255, 167, 106, 0.14);
+  --c-accent-soft-strong: rgba(255, 167, 106, 0.36);
+  --mesh-1: #5a3218;
+  --mesh-2: #24201c;
+  --mesh-3: #3a2c22;
+}
+
+/* ─────────────── Win11 Mica（检测到 Win11 才启用；其它情况窗口背景不透明） ─────────────── */
+:root[data-mica] {
+  --m-chrome: transparent;
+}
+:root[data-mica] body {
+  background: transparent;
+}
+/* 服务器截图用：模拟 Mica（低饱和桌面壁纸色 + 强模糊） */
+:root[data-mica="sim"] body {
+  background:
+    radial-gradient(60% 80% at 15% 10%, color-mix(in srgb, var(--mesh-1) 55%, var(--c-chrome)), transparent 70%),
+    radial-gradient(50% 70% at 85% 90%, color-mix(in srgb, var(--mesh-3) 50%, var(--c-chrome)), transparent 70%),
+    var(--c-chrome);
+}

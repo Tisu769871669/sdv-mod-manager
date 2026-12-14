@@ -1,5 +1,6 @@
 // 外观偏好：深浅色（跟随系统或手动）/ 季节主题。持久化到 localStorage，并同步到 <html> data-* 属性。
-import { useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
+import { isTauriRuntime } from "../lib/tauri-bridge";
 
 export type ModePref = "system" | "light" | "dark";
 export type Season = "spring" | "summer" | "autumn" | "winter";
@@ -43,11 +44,44 @@ export function resolvedSeason(a: Appearance = state): Season {
 
 function apply() {
   const el = document.documentElement;
-  el.dataset.dir = "a";
   el.dataset.mode = resolvedMode();
   el.dataset.season = resolvedSeason();
   const meta = document.querySelector('meta[name="color-scheme"]');
   meta?.setAttribute("content", resolvedMode());
+  void syncWindowTheme();
+}
+
+/** 应用内切换深浅色时同步原生窗口主题，让 Win11 Mica 色调跟着变（仅 Tauri 运行时） */
+async function syncWindowTheme() {
+  if (!isTauriRuntime()) return;
+  try {
+    const { getCurrentWindow } = await import("@tauri-apps/api/window");
+    await getCurrentWindow().setTheme(state.mode === "system" ? null : state.mode);
+  } catch {
+    /* 权限缺失或平台不支持时忽略 */
+  }
+}
+
+/**
+ * Win11 Mica：前端默认不透明背景；只有确认是 Windows 11（platformVersion 主版本 ≥ 13）才切到透出 Mica 的样式。
+ * 开发环境可用 ?mica=sim 查看「模拟 Mica」效果（服务器截图用）。
+ */
+export async function detectMica() {
+  const el = document.documentElement;
+  if (import.meta.env.DEV && new URLSearchParams(location.search).get("mica") === "sim") {
+    el.dataset.mica = "sim";
+    return;
+  }
+  if (!isTauriRuntime()) return;
+  try {
+    const uad = (navigator as Navigator & { userAgentData?: { platform?: string; getHighEntropyValues?: (h: string[]) => Promise<{ platform?: string; platformVersion?: string }> } }).userAgentData;
+    if (!uad?.getHighEntropyValues) return;
+    const v = await uad.getHighEntropyValues(["platformVersion"]);
+    const major = Number((v.platformVersion ?? "").split(".")[0]);
+    if ((v.platform ?? uad.platform) === "Windows" && major >= 13) el.dataset.mica = "win11";
+  } catch {
+    /* 拿不到就按不支持处理 */
+  }
 }
 
 export function setAppearance(patch: Partial<Appearance>) {
@@ -64,6 +98,7 @@ export function setAppearance(patch: Partial<Appearance>) {
 export function initAppearance(overrides?: Partial<Appearance>) {
   if (overrides) state = { ...state, ...overrides };
   apply();
+  void detectMica();
   mql?.addEventListener("change", () => {
     apply();
     subs.forEach((f) => f());
@@ -116,4 +151,22 @@ export function dayPhase(h = beijingHour()): DayPhase {
 
 export function greeting(h = beijingHour()): string {
   return h < 5 ? "夜深了" : h < 11 ? "早上好" : h < 13 ? "中午好" : h < 18 ? "下午好" : "晚上好";
+}
+
+/** 首页渐变流动动画是否应运行：窗口可见且聚焦、游戏没在运行、没开「减少动态效果」 */
+export function useAmbientMotion(gameRunning: boolean): boolean {
+  const reduced = usePrefersReducedMotion();
+  const [active, setActive] = useState(() => !document.hidden && document.hasFocus());
+  useEffect(() => {
+    const upd = () => setActive(!document.hidden && document.hasFocus());
+    document.addEventListener("visibilitychange", upd);
+    window.addEventListener("focus", upd);
+    window.addEventListener("blur", upd);
+    return () => {
+      document.removeEventListener("visibilitychange", upd);
+      window.removeEventListener("focus", upd);
+      window.removeEventListener("blur", upd);
+    };
+  }, []);
+  return active && !reduced && !gameRunning;
 }

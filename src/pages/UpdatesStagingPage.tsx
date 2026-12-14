@@ -176,14 +176,14 @@ function QueueTab({ onGoStaging, focusKey }: { onGoStaging: () => void; focusKey
       <div className="card mb-5 flex flex-wrap items-center gap-4 px-5 py-4">
         <div className="min-w-0 flex-1">
           <p className="text-[16px] font-bold text-ink">
-            <span className="num text-mist">{queue.data.total}</span> 个模组有新版本
+            <span className="num text-accent-ink">{queue.data.total}</span> 个模组有新版本
           </p>
-          <p className="mt-0.5 text-[13px] text-ink-mute">会按「前置 → 大型扩展 → 功能 → 美化」的顺序装，最不容易出错；模组和它的汉化会成对下载。</p>
+          <p className="mt-0.5 text-[13px] text-ink-3">会按「前置 → 大型扩展 → 功能 → 美化」的顺序装，最不容易出错；模组和它的汉化会成对下载。</p>
         </div>
         <Button size="lg" variant="primary" icon={<ArrowDownToLine className="size-4" />} loading={ghBusy || nxBusy} disabled={ghCount === 0 && nexusTargets.length === 0} onClick={updateAll} data-testid="update-all">
           一键下载全部更新
         </Button>
-        <details className="w-full text-[12.5px] text-ink-mute">
+        <details className="w-full text-[12.5px] text-ink-3">
           <summary className="cursor-pointer select-none">分开下载 / 免费账号怎么办</summary>
           <div className="mt-2 flex flex-wrap items-center gap-2">
             <Button size="sm" variant="secondary" icon={<Github className="size-4" />} loading={ghBusy} disabled={ghCount === 0} onClick={github}>
@@ -208,10 +208,10 @@ function QueueTab({ onGoStaging, focusKey }: { onGoStaging: () => void; focusKey
             <section key={tier} className="mb-5">
               <div className="mb-2 flex items-baseline gap-2 px-1">
                 <h3 className="text-[14px] font-semibold text-ink">{meta.groupTitle}</h3>
-                <span className="num text-[12px] text-ink-mute">{g.items.length}</span>
-                <span className="text-[11.5px] text-ink-faint">{meta.groupHint}</span>
+                <span className="num text-[12px] text-ink-3">{g.items.length}</span>
+                <span className="text-[11.5px] text-ink-4">{meta.groupHint}</span>
               </div>
-              <div className="card divide-y divide-line">
+              <div className="card divide-y divide-sep">
                 {g.items.map((i) => (
                   <QueueRow key={i.suite_key} item={i} focused={focusKey === i.suite_key} onOpen={() => openSuite(i.suite_key)} onDefer={(v) => defer(i, v)} />
                 ))}
@@ -228,13 +228,13 @@ function QueueRow({ item: i, onOpen, onDefer, focused }: { item: QueueItem; onOp
   const dual = DUAL_TRACK[i.dual_track_status];
   const via = i.auto_download_via;
   return (
-    <div data-queue-key={i.suite_key} className={cx("flex items-start gap-3 px-4 py-3 transition-colors", i.deferred_until_translation && "bg-amber-soft/25", focused && "bg-mist-soft ring-2 ring-mist ring-inset")}>
+    <div data-queue-key={i.suite_key} className={cx("flex items-start gap-3 px-4 py-3 transition-colors", i.deferred_until_translation && "bg-warning-soft/25", focused && "bg-accent-soft ring-2 ring-accent-ink ring-inset")}>
       <button type="button" onClick={onOpen}>
         <ModAvatar suite={{ suite_key: i.suite_key, display_name: i.display_name, category: i.category }} size="md" />
       </button>
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-1.5">
-          <button type="button" onClick={onOpen} className="truncate text-[13.5px] font-semibold text-ink hover:text-pine hover:underline">
+          <button type="button" onClick={onOpen} className="truncate text-[13.5px] font-semibold text-ink hover:text-accent hover:underline">
             {i.display_name}
           </button>
           <Badge size="xs" tone={dual.tone} title={dual.hint}>
@@ -250,15 +250,15 @@ function QueueRow({ item: i, onOpen, onDefer, focused }: { item: QueueItem; onOp
           {via === "nxm_manual" && <Badge size="xs" tone="stone">需在 N 网点下载</Badge>}
         </div>
         <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px]">
-          <span className="flex items-center gap-1 text-ink-mute">
+          <span className="flex items-center gap-1 text-ink-3">
             版本 <VersionJump from={i.installed_version} to={i.latest_version} />
           </span>
-          <span className="text-ink-faint">{i.category}</span>
+          <span className="text-ink-4">{i.category}</span>
           {(i.base_direct_file_url || i.base_url) && (
             <button
               type="button"
               onClick={() => openExternalUrl(i.base_direct_file_url ?? i.base_url!)}
-              className="inline-flex items-center gap-1 rounded-md border border-pine-line bg-pine-soft px-1.5 py-px text-[11px] font-medium text-pine hover:brightness-95"
+              className="inline-flex items-center gap-1 rounded-md border border-sep bg-accent-soft px-1.5 py-px text-[11px] font-medium text-accent hover:brightness-95"
             >
               <ExternalLink className="size-3" />
               去 N 网下载
@@ -272,15 +272,15 @@ function QueueRow({ item: i, onOpen, onDefer, focused }: { item: QueueItem; onOp
               return (
                 <div key={t.pairing_id}>
                   <div className="flex flex-wrap items-center gap-2 text-[12px]">
-                    <span className="text-ink-faint">└ 配套汉化</span>
+                    <span className="text-ink-4">└ 配套汉化</span>
                     <SourcePill source={t.source_type} />
-                    <span className="truncate text-ink-soft">{t.name}</span>
+                    <span className="truncate text-ink-2">{t.name}</span>
                     <VersionJump from={t.installed_version} to={t.latest_version} tone="amber" />
-                    {!lag && <span className="text-[11px] text-amber-ink">（汉化还没出新版）</span>}
+                    {!lag && <span className="text-[11px] text-warning">（汉化还没出新版）</span>}
                     <button
                       type="button"
                       onClick={() => openExternalUrl(t.direct_file_url ?? t.url)}
-                      className="inline-flex items-center gap-1 rounded-md border border-mist-line bg-mist-soft px-1.5 py-px text-[11px] font-medium text-mist"
+                      className="inline-flex items-center gap-1 rounded-md border border-sep bg-accent-soft px-1.5 py-px text-[11px] font-medium text-accent-ink"
                     >
                       <ExternalLink className="size-3" />
                       下载汉化
@@ -288,7 +288,7 @@ function QueueRow({ item: i, onOpen, onDefer, focused }: { item: QueueItem; onOp
                   </div>
                   {t.changelog_note?.trim() && (
                     <p
-                      className="mt-0.5 ml-[42px] flex w-fit max-w-[calc(100%-42px)] items-center gap-1 rounded-md bg-pine-soft/70 px-1.5 py-0.5 text-[11.5px] text-pine"
+                      className="mt-0.5 ml-[42px] flex w-fit max-w-[calc(100%-42px)] items-center gap-1 rounded-md bg-accent-soft/70 px-1.5 py-0.5 text-[11.5px] text-accent"
                       title={t.changelog_note}
                       data-testid="translation-changelog-note"
                     >
@@ -303,7 +303,7 @@ function QueueRow({ item: i, onOpen, onDefer, focused }: { item: QueueItem; onOp
         )}
         {i.latest_version && i.latest_version !== i.installed_version && <QueueChangelogPanel key={`${i.suite_key}@${i.latest_version}`} item={i} />}
       </div>
-      <label className="flex shrink-0 items-center gap-1.5 pt-1 text-[12.5px] text-ink-mute" title="开着的话先不更新，等汉化出了新版再一起更新">
+      <label className="flex shrink-0 items-center gap-1.5 pt-1 text-[12.5px] text-ink-3" title="开着的话先不更新，等汉化出了新版再一起更新">
         等汉化再更新
         <Toggle size="sm" tone="amber" checked={i.deferred_until_translation} onChange={onDefer} />
       </label>
@@ -447,14 +447,14 @@ function StagingTab() {
       <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-6 pt-1 pb-8">
         {/* 入口区 */}
         <div className="grid gap-3 xl:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)]">
-          <div className="rounded-2xl border-2 border-dashed border-pine-line bg-pine-soft/40 px-5 py-4">
+          <div className="rounded-2xl border-2 border-dashed border-sep bg-accent-soft/40 px-5 py-4">
             <div className="flex items-center gap-3">
-              <div className="flex size-11 items-center justify-center rounded-xl bg-pine text-n-on-accent">
+              <div className="flex size-11 items-center justify-center rounded-xl bg-accent text-on-accent">
                 <FileArchive className="size-5" />
               </div>
               <div className="min-w-0 flex-1">
                 <p className="text-[14px] font-semibold text-ink">把下载好的 .zip / .7z / .rar 拖进窗口任意位置</p>
-                <p className="text-[11.5px] text-ink-mute">会自动认出是哪个模组的更新、还是汉化，套了好几层文件夹也会自动理顺</p>
+                <p className="text-[11.5px] text-ink-3">会自动认出是哪个模组的更新、还是汉化，套了好几层文件夹也会自动理顺</p>
               </div>
             </div>
             <div className="mt-3 flex flex-wrap items-center gap-2">
@@ -464,7 +464,7 @@ function StagingTab() {
               <Button size="sm" variant="secondary" icon={<FolderSearch className="size-3.5" />} loading={busy === "scan"} onClick={scanDl}>
                 从下载文件夹找
               </Button>
-              <span className="num truncate text-[11px] text-ink-mute" title={staging.data?.watch_dir}>
+              <span className="num truncate text-[11px] text-ink-3" title={staging.data?.watch_dir}>
                 {staging.data?.watch_dir}
                 {staging.data?.watch_enabled ? " · 正在自动留意新下载" : ""}
               </span>
@@ -472,7 +472,7 @@ function StagingTab() {
           </div>
           <div className="card px-4 py-3">
             <div className="flex items-center gap-2">
-              <Link2 className="size-4 text-mist" />
+              <Link2 className="size-4 text-accent-ink" />
               <p className="text-[13px] font-semibold text-ink">N 网「Mod Manager Download」按钮</p>
               <Badge size="xs" tone={overview?.nxm_registered ? "pine" : "stone"} dot>
                 {overview?.nxm_registered ? "已注册（HKCU 便携）" : "未注册"}
@@ -480,7 +480,7 @@ function StagingTab() {
               <span className="flex-1" />
               <Toggle checked={!!overview?.nxm_registered} loading={busy === "nxm"} onChange={toggleNxm} label="注册 / 卸载 nxm:// 协议" />
             </div>
-            <p className="mt-1 text-[11.5px] text-ink-mute">打开后，在 N 网点「Mod Manager Download」会直接下载到这里。也可以手动粘贴链接：</p>
+            <p className="mt-1 text-[11.5px] text-ink-3">打开后，在 N 网点「Mod Manager Download」会直接下载到这里。也可以手动粘贴链接：</p>
             <form
               className="mt-2 flex gap-1.5"
               onSubmit={(e) => {
@@ -503,11 +503,11 @@ function StagingTab() {
 
         {/* 暂存列表 */}
         <section className="card mt-4">
-          <div className="flex items-center gap-2 border-b border-line px-4 py-2.5">
+          <div className="flex items-center gap-2 border-b border-sep px-4 py-2.5">
             <h3 className="text-[13px] font-semibold text-ink">
-              下载好待安装 <span className="num text-ink-mute">{pendingItems.length}</span>
+              下载好待安装 <span className="num text-ink-3">{pendingItems.length}</span>
             </h3>
-            <span className="text-[11.5px] text-ink-faint">会按 模组 → 汉化 → 新模组 的顺序装</span>
+            <span className="text-[11.5px] text-ink-4">会按 模组 → 汉化 → 新模组 的顺序装</span>
             <span className="flex-1" />
             <IconButton label="刷新" onClick={staging.reload}>
               <RefreshCw className={cx("size-4", staging.loading && "animate-spin")} />
@@ -520,7 +520,7 @@ function StagingTab() {
           ) : items.length === 0 ? (
             <EmptyState icon={<PackageOpen className="size-5" />} title="没有待安装的压缩包" description="拖入压缩包、扫描下载目录，或通过 nxm:// / GitHub 自动下载" />
           ) : (
-            <div className="divide-y divide-line">
+            <div className="divide-y divide-sep">
               {items.map((it) => {
                 const role = STAGE_ROLE[it.role];
                 const st = STAGE_STATUS[it.status];
@@ -540,7 +540,7 @@ function StagingTab() {
                       />
                     </div>
                     <div className="flex w-9 shrink-0 flex-col items-center pt-0.5">
-                      <span className="num flex size-7 items-center justify-center rounded-lg bg-linen text-[12px] font-semibold text-ink-soft" title="安装顺序">
+                      <span className="num flex size-7 items-center justify-center rounded-lg bg-fill text-[12px] font-semibold text-ink-2" title="安装顺序">
                         {it.order_index}
                       </span>
                     </div>
@@ -552,7 +552,7 @@ function StagingTab() {
                         <span className="num truncate text-[12.5px] font-semibold text-ink" title={it.source_path}>
                           {it.filename}
                         </span>
-                        <span className="num text-[11px] text-ink-faint">{formatBytes(it.size_bytes)}</span>
+                        <span className="num text-[11px] text-ink-4">{formatBytes(it.size_bytes)}</span>
                         <Badge size="xs" tone={st.tone} dot>
                           {st.label}
                         </Badge>
@@ -562,7 +562,7 @@ function StagingTab() {
                             会覆盖掉现有汉化
                           </Badge>
                         )}
-                        {it.detected_version && <span className="num text-[11px] text-pine">v{it.detected_version}</span>}
+                        {it.detected_version && <span className="num text-[11px] text-accent">v{it.detected_version}</span>}
                       </div>
                       <div className="mt-2 grid grid-cols-1 gap-2 md:grid-cols-3">
                         <select className="field h-8 text-[12px]" disabled={installed} value={it.role} onChange={(e) => update(it, { role: e.target.value as StagingRole })}>
@@ -586,7 +586,7 @@ function StagingTab() {
                           ))}
                         </select>
                         <select
-                          className={cx("field h-8 text-[12px]", it.role === "new_mod" && !it.target_category && "border-amber bg-amber-soft/40")}
+                          className={cx("field h-8 text-[12px]", it.role === "new_mod" && !it.target_category && "border-warning bg-warning-soft/40")}
                           disabled={installed}
                           value={it.target_category ?? ""}
                           onChange={(e) => update(it, { target_category: e.target.value || null })}
@@ -599,13 +599,13 @@ function StagingTab() {
                           ))}
                         </select>
                       </div>
-                      <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-ink-mute">
+                      <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-ink-3">
                         {it.manifests_found.length > 0 && <span className="num">manifest：{it.manifests_found.join("、")}</span>}
-                        {it.zh_files_found.length > 0 && <span className="num text-mist">zh：{it.zh_files_found.length} 个</span>}
+                        {it.zh_files_found.length > 0 && <span className="num text-accent-ink">zh：{it.zh_files_found.length} 个</span>}
                         {it.target_dirs.length > 0 && <span className="num truncate">→ {it.target_dirs.slice(0, 2).join("、")}{it.target_dirs.length > 2 ? " …" : ""}</span>}
                       </div>
                       {it.conflict_note && (
-                        <p className={cx("mt-1 text-[11.5px]", it.direct_cn_warning || it.status === "needs_review" ? "text-amber-ink" : "text-ink-soft")}>ℹ {it.conflict_note}</p>
+                        <p className={cx("mt-1 text-[11.5px]", it.direct_cn_warning || it.status === "needs_review" ? "text-warning" : "text-ink-2")}>ℹ {it.conflict_note}</p>
                       )}
                     </div>
                     <IconButton label="从待安装里移除" onClick={() => remove(it)}>
@@ -620,11 +620,11 @@ function StagingTab() {
       </div>
 
       {/* 安装操作栏 */}
-      <div className="flex shrink-0 flex-wrap items-center gap-3 border-t border-line bg-surface px-5 py-2.5">
-        <span className="text-[12.5px] text-ink-soft">
+      <div className="flex shrink-0 flex-wrap items-center gap-3 border-t border-sep bg-surface px-5 py-2.5">
+        <span className="text-[12.5px] text-ink-2">
           已选 <b className="num text-ink">{sel.size}</b> 项
         </span>
-        <label className="flex items-center gap-1.5 text-[12px] text-ink-mute">
+        <label className="flex items-center gap-1.5 text-[12px] text-ink-3">
           汉化怎么处理
           <select className="field h-8 w-[170px] text-[12px]" value={strat} onChange={(e) => setStrategy(e.target.value as I18nStrategy)} title={I18N_STRATEGY[strat].hint}>
             {(Object.keys(I18N_STRATEGY) as I18nStrategy[]).map((k) => (
@@ -634,7 +634,7 @@ function StagingTab() {
             ))}
           </select>
         </label>
-        {hasDirect && <Checkbox tone="clay" checked={allowDirect} onChange={setAllowDirect} label={<span className="text-[12px] text-clay-ink">允许覆盖（会丢掉直接改在原文件里的汉化）</span>} />}
+        {hasDirect && <Checkbox tone="clay" checked={allowDirect} onChange={setAllowDirect} label={<span className="text-[12px] text-danger">允许覆盖（会丢掉直接改在原文件里的汉化）</span>} />}
         <span className="flex-1" />
         <Button variant="secondary" icon={<FlaskConical className="size-4" />} disabled={sel.size === 0} loading={busy === "dry"} onClick={() => apply(true)}>
           先模拟一遍
@@ -675,41 +675,41 @@ function InstallReportModal({ report, onClose, onHistory }: { report: InstallJob
       }
     >
       <div className="mb-3 grid grid-cols-3 gap-2">
-        <div className="rounded-xl border border-pine-line bg-pine-soft px-3 py-2">
-          <p className="text-[11px] text-pine">{report.dry_run ? "可以装" : "已装好"}</p>
-          <p className="num text-[22px] font-semibold text-pine">{formatNumber(report.installed_count)}</p>
+        <div className="rounded-xl border border-sep bg-accent-soft px-3 py-2">
+          <p className="text-[11px] text-accent">{report.dry_run ? "可以装" : "已装好"}</p>
+          <p className="num text-[22px] font-semibold text-accent">{formatNumber(report.installed_count)}</p>
         </div>
-        <div className="rounded-xl border border-amber-line bg-amber-soft px-3 py-2">
-          <p className="text-[11px] text-amber-ink">被拦下</p>
-          <p className="num text-[22px] font-semibold text-amber-ink">{report.blocked_count}</p>
+        <div className="rounded-xl border border-sep bg-warning-soft px-3 py-2">
+          <p className="text-[11px] text-warning">被拦下</p>
+          <p className="num text-[22px] font-semibold text-warning">{report.blocked_count}</p>
         </div>
-        <div className="rounded-xl border border-clay-line bg-clay-soft px-3 py-2">
-          <p className="text-[11px] text-clay-ink">错误</p>
-          <p className="num text-[22px] font-semibold text-clay">{report.error_count}</p>
+        <div className="rounded-xl border border-sep bg-danger-soft px-3 py-2">
+          <p className="text-[11px] text-danger">错误</p>
+          <p className="num text-[22px] font-semibold text-danger">{report.error_count}</p>
         </div>
       </div>
       <ul className="space-y-1.5">
         {report.results.map((r) => (
-          <li key={r.stage_id} className="rounded-lg border border-line bg-canvas px-3 py-2">
+          <li key={r.stage_id} className="rounded-lg border border-sep bg-canvas px-3 py-2">
             <div className="flex items-center gap-2">
               {r.status === "installed" || r.status === "dry_run" ? (
-                <CircleCheck className="size-4 shrink-0 text-pine" />
+                <CircleCheck className="size-4 shrink-0 text-accent" />
               ) : r.status === "blocked" ? (
-                <ShieldAlert className="size-4 shrink-0 text-amber" />
+                <ShieldAlert className="size-4 shrink-0 text-warning" />
               ) : (
-                <CircleAlert className="size-4 shrink-0 text-clay" />
+                <CircleAlert className="size-4 shrink-0 text-danger" />
               )}
               <Badge size="xs" tone={STAGE_ROLE[r.role].tone}>
                 {STAGE_ROLE[r.role].label}
               </Badge>
               <span className="num min-w-0 truncate text-[12.5px] font-medium text-ink">{r.filename}</span>
-              <span className="ml-auto flex shrink-0 gap-2 text-[10.5px] text-ink-mute">
+              <span className="ml-auto flex shrink-0 gap-2 text-[10.5px] text-ink-3">
                 {r.preserved_configs > 0 && <span>保留了 {r.preserved_configs} 个设置文件</span>}
                 {r.merged_i18n_keys > 0 && <span>保住了 {r.merged_i18n_keys} 条中文</span>}
               </span>
             </div>
-            <p className="mt-1 pl-6 text-[11.5px] text-ink-soft">{r.message}</p>
-            {r.target_dirs.length > 0 && <p className="num mt-0.5 truncate pl-6 text-[10.5px] text-ink-faint">→ {r.target_dirs.join("、")}</p>}
+            <p className="mt-1 pl-6 text-[11.5px] text-ink-2">{r.message}</p>
+            {r.target_dirs.length > 0 && <p className="num mt-0.5 truncate pl-6 text-[10.5px] text-ink-4">→ {r.target_dirs.join("、")}</p>}
           </li>
         ))}
       </ul>

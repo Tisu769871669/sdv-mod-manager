@@ -122,9 +122,9 @@ export function ImageLightbox({ image, onClose }: { image: LightboxImage | null;
               像素画 · 锐利缩放
             </Badge>
           )}
-          {image.sizeBytes != null && <span className="num ml-auto text-[11.5px] text-ink-mute">{formatBytes(image.sizeBytes)}</span>}
+          {image.sizeBytes != null && <span className="num ml-auto text-[11.5px] text-ink-3">{formatBytes(image.sizeBytes)}</span>}
         </div>
-        <div className="checker scroll-thin flex max-h-[58vh] min-h-[240px] overflow-auto rounded-xl border border-line p-4" data-testid="lightbox-stage">
+        <div className="checker scroll-thin flex max-h-[58vh] min-h-[240px] overflow-auto rounded-xl border border-sep p-4" data-testid="lightbox-stage">
           <img
             src={image.src}
             alt={image.title}
@@ -134,7 +134,7 @@ export function ImageLightbox({ image, onClose }: { image: LightboxImage | null;
           />
         </div>
         {image.relPath && (
-          <p className="num truncate rounded-lg bg-canvas px-2.5 py-1.5 text-[11.5px] text-ink-mute select-text" title={image.relPath}>
+          <p className="num truncate rounded-lg bg-canvas px-2.5 py-1.5 text-[11.5px] text-ink-3 select-text" title={image.relPath}>
             {image.relPath}
           </p>
         )}
@@ -298,7 +298,7 @@ export function AssetPreviewTab({ suiteKey }: { suiteKey: string }) {
   return (
     <div className="space-y-3.5 p-4" data-testid="asset-preview-tab">
       {cover && (
-        <div className={cx("relative overflow-hidden rounded-xl border border-line bg-linen shadow-card", isMap ? "h-[210px]" : "h-[150px]")}>
+        <div className={cx("relative overflow-hidden rounded-xl border border-sep bg-fill shadow-card", isMap ? "h-[210px]" : "h-[150px]")}>
           <img src={cover} alt={`${data.display_name} 封面`} className="size-full object-cover" draggable={false} />
           <div className="absolute inset-x-0 bottom-0 flex items-end justify-between gap-2 bg-gradient-to-t from-[#2b2620]/70 to-transparent px-3.5 pt-8 pb-2.5">
             <p className="truncate text-[13px] font-semibold text-white drop-shadow">{data.display_name}</p>
@@ -311,7 +311,7 @@ export function AssetPreviewTab({ suiteKey }: { suiteKey: string }) {
         <Badge tone={kind.tone} icon={<Images className="size-3" />}>
           {kind.label}
         </Badge>
-        <span className="num text-[12px] text-ink-mute">
+        <span className="num text-[12px] text-ink-3">
           共 {formatNumber(data.total_png_count)} 张 PNG
           {data.items.length < data.total_png_count && ` · 可预览 ${formatNumber(data.items.length)} 张`}
         </span>
@@ -331,11 +331,11 @@ export function AssetPreviewTab({ suiteKey }: { suiteKey: string }) {
                 onClick={() => setGroup(g.name)}
                 className={cx(
                   "inline-flex h-7 items-center gap-1 rounded-full border px-2.5 text-[12px] font-medium transition-colors",
-                  active ? "border-pine bg-pine text-n-on-accent" : "border-line bg-surface text-ink-soft hover:border-line-strong hover:text-ink",
+                  active ? "border-accent bg-accent text-on-accent" : "border-sep bg-surface text-ink-2 hover:border-sep-strong hover:text-ink",
                 )}
               >
                 {g.name ?? "全部"}
-                <span className={cx("num text-[10.5px]", active ? "text-n-on-accent opacity-80" : "text-ink-faint")}>{g.count}</span>
+                <span className={cx("num text-[10.5px]", active ? "text-on-accent opacity-80" : "text-ink-4")}>{g.count}</span>
               </button>
             );
           })}
@@ -362,12 +362,12 @@ export function AssetPreviewTab({ suiteKey }: { suiteKey: string }) {
               type="button"
               onClick={() => setLightbox(it)}
               title={it.rel_path}
-              className="group overflow-hidden rounded-xl border border-line bg-surface text-left shadow-card transition-all hover:-translate-y-0.5 hover:border-line-strong hover:shadow-raised"
+              className="group overflow-hidden rounded-xl border border-sep bg-surface text-left shadow-card transition-all hover:-translate-y-0.5 hover:border-sep-strong hover:shadow-float"
             >
               <AssetThumb src={images[it.asset_id]} isPortraitSheet={it.is_portrait_sheet} isPixelArt={it.is_pixel_art} alt={it.label} />
-              <div className="border-t border-line px-2 py-1.5">
+              <div className="border-t border-sep px-2 py-1.5">
                 <p className="truncate text-[11.5px] font-medium text-ink">{it.label}</p>
-                <p className="num truncate text-[10px] text-ink-mute">
+                <p className="num truncate text-[10px] text-ink-3">
                   {it.width}×{it.height}
                   {it.is_portrait_sheet ? " · 表情表" : it.is_pixel_art ? " · 像素" : ""}
                 </p>

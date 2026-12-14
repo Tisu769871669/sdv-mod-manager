@@ -1,35 +1,64 @@
-import { forwardRef, type ButtonHTMLAttributes, type ReactNode } from "react";
-import { ArrowRight, CircleAlert, LoaderCircle, RefreshCw, Search, X } from "lucide-react";
+// ═════════════════════════════════════════════════════════════
+//  基础组件系统：所有页面只用这里（+ overlays.tsx 的弹层 + ModAvatar 的 Cover）
+//  只引用设计令牌（src/styles/tokens.css），不写死色值和阴影。
+// ═════════════════════════════════════════════════════════════
+import { forwardRef, useRef, type ButtonHTMLAttributes, type InputHTMLAttributes, type KeyboardEvent as ReactKeyboardEvent, type ReactElement, type ReactNode } from "react";
+import { ArrowRight, Check, ChevronRight, CircleAlert, LoaderCircle, Minus, RefreshCw, Search, X } from "lucide-react";
 import { cx } from "../lib/format";
 import { errorCode, errorHint, errorMessage } from "../lib/errors";
-import type { Tone } from "../lib/labels";
+
+/** 语义色调。旧名（pine/amber/clay/mist/stone/plum）仍可传入，会映射到新语义。 */
+export type Tone = "neutral" | "accent" | "danger" | "warning" | "success" | "pine" | "amber" | "clay" | "mist" | "stone" | "plum" | "season" | "info" | "special" | "warn";
+type CoreTone = "neutral" | "accent" | "danger" | "warning" | "success";
+export function coreTone(t: Tone | undefined): CoreTone {
+  switch (t) {
+    case "accent":
+    case "pine":
+    case "mist":
+    case "info":
+    case "season":
+      return "accent";
+    case "danger":
+    case "clay":
+      return "danger";
+    case "warning":
+    case "amber":
+    case "warn":
+      return "warning";
+    case "success":
+      return "success";
+    default:
+      return "neutral";
+  }
+}
 
 /* ───────────── Button ───────────── */
 
-type Variant = "primary" | "secondary" | "ghost" | "danger" | "danger-ghost" | "amber" | "mist" | "soft";
-type Size = "xs" | "sm" | "md" | "lg";
+export type ButtonVariant = "primary" | "secondary" | "tinted" | "ghost" | "danger" | "danger-ghost" | "amber" | "mist" | "soft";
+type Size = "xs" | "sm" | "md" | "lg" | "xl";
 
-const VARIANT: Record<Variant, string> = {
-  primary: "bg-pine text-n-on-accent hover:bg-pine-hover shadow-card disabled:opacity-50",
-  secondary:
-    "bg-surface text-ink border border-line hover:border-line-strong hover:bg-linen/60 shadow-card disabled:text-ink-faint",
-  ghost: "text-ink-soft hover:bg-linen hover:text-ink disabled:text-ink-faint",
-  "danger-ghost": "text-clay hover:bg-clay-soft hover:text-clay-ink disabled:text-ink-faint",
-  danger: "bg-clay text-n-on-danger hover:brightness-95 shadow-card disabled:opacity-50",
-  amber: "bg-amber text-n-on-warn hover:brightness-95 disabled:opacity-50",
-  mist: "bg-mist text-n-on-info hover:brightness-95 disabled:opacity-50",
-  soft: "bg-pine-soft text-pine border border-pine-line hover:brightness-[0.97] disabled:text-ink-faint disabled:bg-linen",
+const VARIANT: Record<ButtonVariant, string> = {
+  primary: "bg-accent text-on-accent hover:bg-accent-hover shadow-btn",
+  secondary: "bg-fill-2 text-ink hover:bg-fill-3",
+  tinted: "bg-accent-soft text-accent-ink hover:brightness-[0.97]",
+  ghost: "text-ink-2 hover:bg-fill hover:text-ink",
+  danger: "bg-danger text-on-accent hover:brightness-110",
+  "danger-ghost": "text-danger hover:bg-danger-soft",
+  amber: "bg-fill-2 text-ink hover:bg-fill-3",
+  mist: "bg-accent-soft text-accent-ink hover:brightness-[0.97]",
+  soft: "bg-accent-soft text-accent-ink hover:brightness-[0.97]",
 };
 
 const SIZE: Record<Size, string> = {
-  xs: "h-7 px-2.5 text-[12.5px] gap-1 rounded-lg",
-  sm: "h-8 px-3 text-[13px] gap-1.5 rounded-[10px]",
-  md: "h-10 px-4 text-[14px] gap-2 rounded-[12px]",
-  lg: "h-12 px-5 text-[15px] gap-2 rounded-[14px] font-semibold",
+  xs: "h-7 px-2.5 text-caption gap-1 rounded-[8px]",
+  sm: "h-8 px-3 text-footnote gap-1.5 rounded-ctl",
+  md: "h-9 px-3.5 text-callout gap-1.5 rounded-ctl",
+  lg: "h-11 px-5 text-body gap-2 rounded-[12px]",
+  xl: "h-13 px-7 text-title3 gap-2.5 rounded-card",
 };
 
 export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
-  variant?: Variant;
+  variant?: ButtonVariant;
   size?: Size;
   loading?: boolean;
   icon?: ReactNode;
@@ -47,14 +76,14 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
       disabled={disabled || loading}
       aria-busy={loading || undefined}
       className={cx(
-        "inline-flex shrink-0 items-center justify-center font-semibold whitespace-nowrap transition-all duration-150 select-none active:translate-y-px disabled:active:translate-y-0",
+        "press inline-flex shrink-0 items-center justify-center font-medium whitespace-nowrap transition-[background-color,color,filter,box-shadow,transform] duration-150 select-none disabled:pointer-events-none disabled:opacity-45 [&_svg]:shrink-0",
         VARIANT[variant],
         SIZE[size],
         className,
       )}
       {...rest}
     >
-      {loading ? <LoaderCircle className="size-[1.1em] animate-spin" /> : icon}
+      {loading ? <LoaderCircle className="size-[1.05em] animate-spin" /> : icon}
       {children}
       {!loading && iconRight}
     </button>
@@ -67,61 +96,50 @@ export function IconButton({
   children,
   size = "md",
   ...rest
-}: ButtonHTMLAttributes<HTMLButtonElement> & { label: string; size?: "sm" | "md" }) {
+}: ButtonHTMLAttributes<HTMLButtonElement> & { label: string; size?: "sm" | "md" | "lg" }) {
   return (
-    <button
-      type="button"
-      aria-label={label}
-      title={label}
-      className={cx(
-        "inline-flex shrink-0 items-center justify-center rounded-[10px] text-ink-mute transition-colors hover:bg-linen hover:text-ink disabled:opacity-40",
-        size === "sm" ? "size-8" : "size-9",
-        className,
-      )}
-      {...rest}
-    >
-      {children}
-    </button>
+    <Tooltip label={label}>
+      <button
+        type="button"
+        aria-label={label}
+        className={cx(
+          "press inline-flex shrink-0 items-center justify-center rounded-ctl text-ink-3 transition-colors duration-150 hover:bg-fill-2 hover:text-ink disabled:pointer-events-none disabled:opacity-40",
+          size === "sm" ? "size-8" : size === "lg" ? "size-10" : "size-9",
+          className,
+        )}
+        {...rest}
+      >
+        {children}
+      </button>
+    </Tooltip>
   );
 }
 
-/* ───────────── Badge ───────────── */
+/* ───────────── Badge：纯文字 + 极淡描边 ───────────── */
 
-export const TONE_BADGE: Record<Tone, string> = {
-  pine: "bg-pine-soft text-pine border-pine-line",
-  amber: "bg-amber-soft text-amber-ink border-amber-line",
-  clay: "bg-clay-soft text-clay-ink border-clay-line",
-  mist: "bg-mist-soft text-mist border-mist-line",
-  stone: "bg-linen text-ink-soft border-line",
-  plum: "bg-plum-soft text-plum border-plum-line",
+const BADGE_TONE: Record<CoreTone, string> = {
+  neutral: "text-ink-3 ring-sep-strong",
+  accent: "text-accent-ink ring-[color-mix(in_srgb,var(--c-accent-ink)_32%,transparent)]",
+  danger: "text-danger ring-[color-mix(in_srgb,var(--c-danger)_35%,transparent)]",
+  warning: "text-warning ring-[color-mix(in_srgb,var(--c-warning)_35%,transparent)]",
+  success: "text-success ring-[color-mix(in_srgb,var(--c-success)_35%,transparent)]",
 };
-
-export const TONE_DOT: Record<Tone, string> = {
-  pine: "bg-pine",
-  amber: "bg-amber",
-  clay: "bg-clay",
-  mist: "bg-mist",
-  stone: "bg-ink-faint",
-  plum: "bg-plum",
-};
-
-export const TONE_TEXT: Record<Tone, string> = {
-  pine: "text-pine",
-  amber: "text-amber-ink",
-  clay: "text-clay",
-  mist: "text-mist",
-  stone: "text-ink-mute",
-  plum: "text-plum",
-};
+const TEXT_TONE: Record<CoreTone, string> = { neutral: "text-ink-3", accent: "text-accent-ink", danger: "text-danger", warning: "text-warning", success: "text-success" };
+const DOT_TONE: Record<CoreTone, string> = { neutral: "bg-ink-4", accent: "bg-accent", danger: "bg-danger", warning: "bg-warning", success: "bg-success" };
+const proxied = (m: Record<CoreTone, string>) => new Proxy({} as Record<string, string>, { get: (_t, k: string) => m[coreTone(k as Tone)] });
+export const TONE_BADGE = proxied(BADGE_TONE);
+export const TONE_TEXT = proxied(TEXT_TONE);
+export const TONE_DOT = proxied(DOT_TONE);
 
 export function Badge({
-  tone = "stone",
+  tone = "neutral",
   dot,
   icon,
   children,
   className,
   title,
   size = "sm",
+  plain,
 }: {
   tone?: Tone;
   dot?: boolean;
@@ -130,50 +148,41 @@ export function Badge({
   className?: string;
   title?: string;
   size?: "xs" | "sm";
+  /** 不要描边，纯文字 */
+  plain?: boolean;
 }) {
+  const t = coreTone(tone);
   return (
     <span
       title={title}
       className={cx(
-        "inline-flex max-w-full shrink-0 items-center gap-1 rounded-full border font-medium whitespace-nowrap",
-        size === "xs" ? "h-[20px] px-2 text-[11.5px]" : "h-[24px] px-2.5 text-[12.5px]",
-        TONE_BADGE[tone],
+        "inline-flex max-w-full shrink-0 items-center gap-1 rounded-full text-caption font-medium whitespace-nowrap [&_svg]:size-3",
+        plain ? TEXT_TONE[t] : cx("ring-1 ring-inset", BADGE_TONE[t], size === "xs" ? "h-[20px] px-2" : "h-[22px] px-2.5"),
         className,
       )}
     >
-      {dot && <span className={cx("size-1.5 shrink-0 rounded-full", TONE_DOT[tone])} />}
+      {dot && <span className={cx("size-1.5 shrink-0 rounded-full", DOT_TONE[t])} />}
       {icon}
       <span className="truncate">{children}</span>
     </span>
   );
 }
+export const Tag = Badge;
 
-/* ───────────── Card ───────────── */
+/* ───────────── Card / ListRow ───────────── */
 
-export function Card({ className, children }: { className?: string; children: ReactNode }) {
-  return <section className={cx("card", className)}>{children}</section>;
+export function Card({ className, children, interactive }: { className?: string; children: ReactNode; interactive?: boolean }) {
+  return <section className={cx("card", interactive && "lift", className)}>{children}</section>;
 }
 
-export function CardHeader({
-  title,
-  subtitle,
-  icon,
-  actions,
-  className,
-}: {
-  title: ReactNode;
-  subtitle?: ReactNode;
-  icon?: ReactNode;
-  actions?: ReactNode;
-  className?: string;
-}) {
+export function CardHeader({ title, subtitle, icon, actions, className }: { title: ReactNode; subtitle?: ReactNode; icon?: ReactNode; actions?: ReactNode; className?: string }) {
   return (
-    <div className={cx("flex items-center justify-between gap-3 border-b border-line px-4 py-3", className)}>
+    <div className={cx("flex items-center justify-between gap-3 px-5 pt-4 pb-3", className)}>
       <div className="flex min-w-0 items-center gap-2.5">
-        {icon && <div className="text-pine">{icon}</div>}
+        {icon && <div className="text-ink-3 [&_svg]:size-4">{icon}</div>}
         <div className="min-w-0">
-          <h3 className="truncate text-[13.5px] font-semibold text-ink">{title}</h3>
-          {subtitle && <p className="mt-0.5 truncate text-[11.5px] text-ink-mute">{subtitle}</p>}
+          <h3 className="truncate text-title3 text-ink">{title}</h3>
+          {subtitle && <p className="mt-0.5 truncate text-footnote text-ink-3">{subtitle}</p>}
         </div>
       </div>
       {actions && <div className="flex shrink-0 items-center gap-2">{actions}</div>}
@@ -181,104 +190,147 @@ export function CardHeader({
   );
 }
 
-/* ───────────── View header (desktop pane title) ───────────── */
-
-export function ViewHeader({
+/** 列表行：前导 / 标题 / 副标题 / 尾部；行间用发丝线分隔 */
+export function ListRow({
+  leading,
   title,
-  description,
-  actions,
-  icon,
-  children,
+  subtitle,
+  trailing,
+  onClick,
+  className,
+  selected,
 }: {
-  title: string;
-  description?: ReactNode;
-  actions?: ReactNode;
-  icon?: ReactNode;
-  children?: ReactNode;
+  leading?: ReactNode;
+  title: ReactNode;
+  subtitle?: ReactNode;
+  trailing?: ReactNode;
+  onClick?: () => void;
+  className?: string;
+  selected?: boolean;
 }) {
+  const body = (
+    <>
+      {leading && <span className="shrink-0">{leading}</span>}
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-callout font-medium text-ink">{title}</span>
+        {subtitle && <span className="mt-0.5 block truncate text-footnote text-ink-3">{subtitle}</span>}
+      </span>
+      {trailing && <span className="flex shrink-0 items-center gap-2">{trailing}</span>}
+      {onClick && !trailing && <ChevronRight className="size-4 shrink-0 text-ink-4" />}
+    </>
+  );
+  const cls = cx(
+    "relative flex w-full items-center gap-3 px-4 py-2.5 text-left transition-colors duration-150 after:absolute after:right-0 after:bottom-0 after:left-4 after:h-px after:bg-sep last:after:hidden",
+    onClick && "hover:bg-fill",
+    selected && "bg-accent-soft",
+    className,
+  );
+  return onClick ? (
+    <button type="button" className={cls} onClick={onClick}>
+      {body}
+    </button>
+  ) : (
+    <div className={cls}>{body}</div>
+  );
+}
+
+/* ───────────── 页面标题 ───────────── */
+
+export function ViewHeader({ title, description, actions, children }: { title: string; description?: ReactNode; actions?: ReactNode; icon?: ReactNode; children?: ReactNode }) {
   return (
-    <div className="shrink-0 px-6 pt-1 pb-3">
+    <div className="shrink-0 px-8 pt-[calc(var(--bar-h)+12px)] pb-4">
       <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-2">
-        <div className="flex min-w-0 items-center gap-3">
-          {icon && <div className="flex size-10 shrink-0 items-center justify-center rounded-[13px] bg-n-season-soft text-n-season-ink">{icon}</div>}
-          <div className="min-w-0">
-            <h1 className="truncate text-[24px] leading-tight font-bold tracking-tight text-ink">{title}</h1>
-            {description && <p className="mt-0.5 line-clamp-2 text-[13px] text-ink-mute">{description}</p>}
-          </div>
+        <div className="min-w-0">
+          <h1 className="truncate text-title1 text-ink">{title}</h1>
+          {description && <p className="mt-1 line-clamp-2 max-w-[760px] text-footnote text-ink-3">{description}</p>}
         </div>
         {actions && <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">{actions}</div>}
       </div>
-      {children && <div className="mt-4">{children}</div>}
+      {children && <div className="mt-5">{children}</div>}
     </div>
   );
 }
 
-/** 视图标题下的下划线子标签 */
-export function SubTabs<T extends string>({
+/* ───────────── Segmented / Tabs ───────────── */
+
+function rovingKeys(e: ReactKeyboardEvent<HTMLDivElement>) {
+  if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+  const tabs = [...e.currentTarget.querySelectorAll<HTMLButtonElement>("[role=tab]:not([disabled])")];
+  const i = tabs.indexOf(document.activeElement as HTMLButtonElement);
+  if (i < 0) return;
+  e.preventDefault();
+  const n = tabs[(i + (e.key === "ArrowRight" ? 1 : tabs.length - 1)) % tabs.length];
+  n.focus();
+  n.click();
+}
+
+export function Segmented<T extends string>({
   value,
   onChange,
   items,
+  className,
+  size = "md",
+  ariaLabel,
 }: {
   value: T;
   onChange: (v: T) => void;
-  items: { value: T; label: ReactNode; icon?: ReactNode; count?: number; alert?: boolean }[];
+  items: { value: T; label: ReactNode; count?: number; icon?: ReactNode; alert?: boolean; tone?: Tone }[];
+  className?: string;
+  size?: "sm" | "md";
+  ariaLabel?: string;
 }) {
   return (
-    <div role="tablist" className="scroll-thin flex max-w-full items-center gap-1 overflow-x-auto rounded-[14px] bg-n-sunk p-1 [width:fit-content]">
+    <div role="tablist" aria-label={ariaLabel} onKeyDown={rovingKeys} className={cx("scroll-thin inline-flex max-w-full items-center gap-0.5 overflow-x-auto rounded-ctl bg-fill-2 p-[3px]", className)}>
       {items.map((it) => {
         const active = it.value === value;
+        const t = coreTone(it.tone);
         return (
           <button
             key={it.value}
             role="tab"
             type="button"
             aria-selected={active}
+            tabIndex={active ? 0 : -1}
             onClick={() => onChange(it.value)}
             className={cx(
-              "inline-flex h-9 shrink-0 items-center gap-1.5 rounded-[10px] px-3.5 text-[13.5px] font-medium whitespace-nowrap transition-colors",
-              active ? "bg-surface text-ink shadow-card" : "text-ink-mute hover:text-ink",
+              "inline-flex shrink-0 items-center gap-1.5 rounded-[7px] font-medium whitespace-nowrap transition-[background-color,color,box-shadow] duration-200 [&_svg]:size-3.5",
+              size === "sm" ? "h-7 px-2.5 text-caption" : "h-8 px-3 text-footnote",
+              active ? "bg-thumb text-ink shadow-card" : "text-ink-3 hover:text-ink",
             )}
           >
             {it.icon}
             {it.label}
-            {it.count !== undefined && (
-              <span
-                className={cx(
-                  "num rounded-full px-1.5 text-[11.5px] leading-[18px]",
-                  it.alert ? "bg-clay text-n-on-danger font-semibold" : active ? "bg-pine-soft text-pine" : "bg-linen text-ink-mute",
-                )}
-              >
-                {it.count}
-              </span>
-            )}
+            {it.count !== undefined && <Num value={it.count} className={cx("text-caption", it.alert || (t === "danger" && it.count > 0) ? "text-danger" : active ? "text-ink-3" : "text-ink-4")} />}
           </button>
         );
       })}
     </div>
   );
 }
+export const SubTabs = Segmented;
+export const Tabs = Segmented;
 
-/* ───────────── Spinner / Skeleton ───────────── */
+/* ───────────── Spinner / Skeleton / Progress ───────────── */
 
 export function Spinner({ className, label }: { className?: string; label?: string }) {
   return (
-    <span className={cx("inline-flex items-center gap-2 text-ink-mute", className)}>
+    <span className={cx("inline-flex items-center gap-2 text-ink-3", className)} role="status">
       <LoaderCircle className="size-4 animate-spin" />
-      {label && <span className="text-[13px]">{label}</span>}
+      {label && <span className="text-footnote">{label}</span>}
     </span>
   );
 }
 
 export function Skeleton({ className }: { className?: string }) {
-  return <div className={cx("animate-pulse rounded-md bg-linen", className)} />;
+  return <span aria-hidden className={cx("block animate-pulse rounded-[8px] bg-fill-2", className)} />;
 }
 
 export function LoadingBlock({ rows = 5, label = "正在加载…" }: { rows?: number; label?: string }) {
   return (
-    <div className="space-y-3 p-5" aria-busy="true" aria-label={label}>
+    <div className="space-y-4 px-8 py-5" aria-busy="true" aria-label={label}>
       {Array.from({ length: rows }).map((_, i) => (
         <div key={i} className="flex items-center gap-3">
-          <Skeleton className="size-9 rounded-lg" />
+          <Skeleton className="size-10 rounded-ctl" />
           <div className="flex-1 space-y-2">
             <Skeleton className="h-3 w-1/3" />
             <Skeleton className="h-3 w-2/3" />
@@ -289,17 +341,14 @@ export function LoadingBlock({ rows = 5, label = "正在加载…" }: { rows?: n
   );
 }
 
-/* ───────────── Progress ───────────── */
-
-const TONE_FILL: Record<Tone, string> = TONE_DOT;
-
 export function ProgressBar({
   value,
   max = 100,
-  tone = "pine",
+  tone = "accent",
   indeterminate,
   className,
-  height = "h-1.5",
+  height = "h-1",
+  label,
 }: {
   value?: number | null;
   max?: number | null;
@@ -307,47 +356,33 @@ export function ProgressBar({
   indeterminate?: boolean;
   className?: string;
   height?: string;
+  label?: string;
 }) {
   const pct = !indeterminate && value != null && max ? Math.max(0, Math.min(100, (value / max) * 100)) : 100;
   return (
-    <div className={cx("w-full overflow-hidden rounded-full bg-linen-deep", height, className)}>
-      <div
-        className={cx(
-          "h-full rounded-full transition-[width] duration-300 ease-out",
-          TONE_FILL[tone],
-          indeterminate && "stripe-progress opacity-80",
-        )}
-        style={{ width: `${pct}%` }}
-      />
+    <div
+      role="progressbar"
+      aria-label={label}
+      aria-valuenow={indeterminate ? undefined : Math.round(pct)}
+      aria-valuemin={0}
+      aria-valuemax={100}
+      className={cx("w-full overflow-hidden rounded-full bg-fill-2", height, className)}
+    >
+      <div className={cx("h-full rounded-full transition-[width] duration-300", DOT_TONE[coreTone(tone)], indeterminate && "stripe-progress opacity-80")} style={{ width: `${pct}%` }} />
     </div>
   );
 }
+export const Progress = ProgressBar;
 
 /* ───────────── Empty / Error ───────────── */
 
-export function EmptyState({
-  icon,
-  title,
-  description,
-  action,
-  className,
-}: {
-  icon?: ReactNode;
-  title: string;
-  description?: ReactNode;
-  action?: ReactNode;
-  className?: string;
-}) {
+export function EmptyState({ icon, title, description, action, className }: { icon?: ReactNode; title: string; description?: ReactNode; action?: ReactNode; className?: string }) {
   return (
-    <div className={cx("flex flex-col items-center justify-center px-6 py-10 text-center", className)}>
-      {icon && (
-        <div className="mb-3 flex size-11 items-center justify-center rounded-2xl border border-line bg-linen text-ink-mute">
-          {icon}
-        </div>
-      )}
-      <p className="text-[13.5px] font-medium text-ink">{title}</p>
-      {description && <p className="mt-1 max-w-md text-[12px] text-ink-mute">{description}</p>}
-      {action && <div className="mt-4">{action}</div>}
+    <div className={cx("flex flex-col items-center justify-center px-6 py-12 text-center", className)}>
+      {icon && <div className="mb-4 flex size-12 items-center justify-center rounded-full bg-fill-2 text-ink-3 [&_svg]:size-5">{icon}</div>}
+      <p className="text-title3 text-ink">{title}</p>
+      {description && <p className="mt-1.5 max-w-md text-footnote text-ink-3">{description}</p>}
+      {action && <div className="mt-5">{action}</div>}
     </div>
   );
 }
@@ -362,25 +397,20 @@ export function ErrorState({
 }: {
   error: unknown;
   onRetry?: () => void;
-  fix?: { label: string; onClick: () => void };
   title?: string;
   compact?: boolean;
   className?: string;
+  fix?: { label: string; onClick: () => void };
 }) {
   const code = errorCode(error);
   const hint = errorHint(error);
   if (compact) {
     return (
-      <div
-        className={cx(
-          "flex items-center justify-between gap-3 rounded-xl border border-clay-line bg-clay-soft/70 px-4 py-2.5",
-          className,
-        )}
-      >
-        <div className="flex min-w-0 items-center gap-2.5 text-[12.5px] text-clay-ink">
+      <div role="alert" className={cx("flex items-center justify-between gap-3 rounded-card bg-danger-soft px-4 py-2.5", className)}>
+        <div className="flex min-w-0 items-center gap-2.5 text-footnote text-danger">
           <CircleAlert className="size-4 shrink-0" />
           <span className="truncate">
-            <b className="font-semibold">{title}：</b>
+            <b className="font-medium">{title}：</b>
             {errorMessage(error)}
           </span>
         </div>
@@ -394,11 +424,11 @@ export function ErrorState({
   }
   return (
     <div role="alert" className={cx("flex flex-col items-center justify-center px-6 py-14 text-center", className)}>
-      <div className="mb-3 flex size-12 items-center justify-center rounded-2xl border border-clay-line bg-clay-soft text-clay">
+      <div className="mb-4 flex size-12 items-center justify-center rounded-full bg-danger-soft text-danger">
         <CircleAlert className="size-5" />
       </div>
-      <p className="text-[16px] font-semibold text-ink">{title}</p>
-      <p className="mt-1.5 max-w-lg text-[13.5px] text-ink-soft">{hint ?? errorMessage(error)}</p>
+      <p className="text-title3 text-ink">{title}</p>
+      <p className="mt-1.5 max-w-lg text-footnote text-ink-2">{hint ?? errorMessage(error)}</p>
       <div className="mt-5 flex flex-wrap justify-center gap-2">
         {onRetry && (
           <Button variant="primary" icon={<RefreshCw className="size-4" />} onClick={onRetry}>
@@ -411,292 +441,331 @@ export function ErrorState({
           </Button>
         )}
       </div>
-      <details className="mt-4 max-w-lg text-[12px] text-ink-mute">
+      <details className="mt-4 max-w-lg text-caption text-ink-3">
         <summary className="cursor-pointer select-none">查看详情</summary>
         <p className="mt-1 break-words">{errorMessage(error)}</p>
-        {code && <code className="num mt-1 inline-block rounded bg-linen px-1.5 py-0.5 text-[11px]">{code}</code>}
+        {code && <code className="mono mt-1 inline-block rounded bg-fill px-1.5 py-0.5">{code}</code>}
       </details>
     </div>
   );
 }
 
-/* ───────────── Toggle ───────────── */
+/* ───────────── Switch（iOS 式，单一强调色，部分启用 = 混合态） ───────────── */
 
-export function Toggle({
+export function Switch({
   checked,
   onChange,
   disabled,
   label,
   loading,
-  tone = "pine",
   size = "md",
   partial,
+  busy,
 }: {
   checked: boolean;
   onChange: (v: boolean) => void;
   disabled?: boolean;
   label?: string;
   loading?: boolean;
-  tone?: "pine" | "amber";
+  busy?: boolean;
+  tone?: string;
   size?: "sm" | "md";
   partial?: boolean;
 }) {
-  const on = partial ? "bg-amber" : tone === "amber" ? "bg-amber" : "bg-pine";
-  const dims =
-    size === "sm"
-      ? { w: "h-5 w-9", k: "size-4", t: "translate-x-4", h: "translate-x-2" }
-      : { w: "h-6 w-11", k: "size-5", t: "translate-x-5", h: "translate-x-2.5" };
+  const sm = size === "sm";
+  const wait = loading || busy;
   return (
     <button
       type="button"
       role="switch"
       aria-checked={partial ? "mixed" : checked}
       aria-label={label}
-      title={label}
-      disabled={disabled || loading}
+      title={partial ? `${label ?? ""}（部分组件已启用）` : label}
+      disabled={disabled || wait}
       onClick={(e) => {
         e.stopPropagation();
         onChange(!checked);
       }}
       className={cx(
-        "relative inline-flex shrink-0 items-center rounded-full p-0.5 transition-colors duration-200 disabled:opacity-50",
-        dims.w,
-        checked || partial ? on : "bg-line-strong/80",
+        "group/sw relative inline-flex shrink-0 items-center rounded-full transition-[background-color] duration-200 disabled:cursor-not-allowed disabled:opacity-45",
+        sm ? "h-5 w-[34px]" : "h-6 w-10",
+        checked && !partial ? "bg-accent" : partial ? "bg-[color-mix(in_srgb,var(--c-accent)_45%,var(--c-fill-3))]" : "bg-fill-3",
       )}
     >
       <span
         className={cx(
-          "flex items-center justify-center rounded-full bg-white shadow-sm transition-transform duration-200",
-          dims.k,
-          partial ? dims.h : checked ? dims.t : "translate-x-0",
+          "absolute top-[2px] left-[2px] flex items-center justify-center rounded-full bg-knob shadow-knob transition-transform duration-300 ease-[var(--ease-spring)]",
+          sm ? "size-4" : "size-5",
+          partial ? (sm ? "translate-x-[7px]" : "translate-x-2") : checked ? (sm ? "translate-x-[14px]" : "translate-x-4") : "translate-x-0",
         )}
       >
-        {loading && <LoaderCircle className="size-2.5 animate-spin text-ink-mute" />}
+        {wait ? <LoaderCircle className="size-2.5 animate-spin text-ink-3" /> : partial ? <Minus className="size-2.5 text-accent" style={{ strokeWidth: 3 }} /> : null}
       </span>
     </button>
   );
 }
+export const Toggle = Switch;
 
-/* ───────────── Segmented ───────────── */
+/* ───────────── Checkbox ───────────── */
 
-export function Segmented<T extends string>({
-  value,
+export function Checkbox({
+  checked,
   onChange,
-  items,
+  label,
+  disabled,
   className,
-  size = "md",
+  indeterminate,
+  ariaLabel,
 }: {
-  value: T;
-  onChange: (v: T) => void;
-  items: { value: T; label: ReactNode; count?: number }[];
+  checked: boolean;
+  onChange: (v: boolean) => void;
+  label?: ReactNode;
+  tone?: string;
+  disabled?: boolean;
   className?: string;
-  size?: "sm" | "md";
+  indeterminate?: boolean;
+  ariaLabel?: string;
 }) {
   return (
-    <div role="tablist" className={cx("inline-flex items-center gap-0.5 rounded-[12px] bg-linen p-1", className)}>
-      {items.map((it) => {
-        const active = it.value === value;
-        return (
-          <button
-            key={it.value}
-            role="tab"
-            type="button"
-            aria-selected={active}
-            onClick={() => onChange(it.value)}
-            className={cx(
-              "inline-flex items-center gap-1.5 rounded-md font-medium transition-all",
-              size === "sm" ? "h-7 px-2.5 text-[12.5px] rounded-lg" : "h-8 px-3 text-[13px] rounded-[9px]",
-              active ? "bg-surface text-ink shadow-card" : "text-ink-mute hover:text-ink",
-            )}
-          >
-            {it.label}
-            {it.count !== undefined && (
-              <span className={cx("num text-[10.5px]", active ? "text-pine" : "text-ink-faint")}>{it.count}</span>
-            )}
-          </button>
-        );
-      })}
-    </div>
+    <label className={cx("inline-flex cursor-pointer items-center gap-2.5 select-none", disabled && "opacity-45", className)} onClick={(e) => e.stopPropagation()}>
+      <CheckboxBox checked={checked} onChange={onChange} disabled={disabled} indeterminate={indeterminate} ariaLabel={ariaLabel} />
+      {label && <span className="text-callout text-ink-2">{label}</span>}
+    </label>
   );
 }
 
-/* ───────────── Version jump ───────────── */
-
-export function VersionJump({
-  from,
-  to,
-  tone = "pine",
+/** 裸复选框（无文字），用于列表行 */
+export function CheckboxBox({
+  checked,
+  onChange,
+  disabled,
+  indeterminate,
+  ariaLabel,
   className,
 }: {
-  from: string | null | undefined;
-  to: string | null | undefined;
-  tone?: Tone;
+  checked: boolean;
+  onChange: (v: boolean) => void;
+  disabled?: boolean;
+  indeterminate?: boolean;
+  ariaLabel?: string;
   className?: string;
 }) {
-  const changed = !!to && !!from && to !== from;
   return (
-    <span className={cx("num inline-flex items-center gap-1 text-[12px]", className)}>
-      <span className={changed ? "text-ink-mute" : "text-ink-soft"}>{from || "?"}</span>
-      {changed && (
-        <>
-          <ArrowRight className="size-3 text-ink-faint" />
-          <span className={cx("font-semibold", TONE_TEXT[tone])}>{to}</span>
-        </>
-      )}
-    </span>
-  );
-}
-
-const SOURCE_STYLE: Record<string, { label: string; cls: string }> = {
-  nexus: { label: "N 网", cls: "bg-amber-soft text-amber-ink border-amber-line" },
-  github: { label: "GitHub", cls: "bg-linen text-ink-soft border-line" },
-  moddrop: { label: "ModDrop", cls: "bg-mist-soft text-mist border-mist-line" },
-  curseforge: { label: "CurseForge", cls: "bg-clay-soft text-clay-ink border-clay-line" },
-  custom: { label: "自定义", cls: "bg-linen text-ink-soft border-line" },
-};
-
-export function SourcePill({ source, className }: { source: string | null | undefined; className?: string }) {
-  if (!source) return null;
-  const key = source.toLowerCase();
-  const s = SOURCE_STYLE[key] ?? { label: source, cls: "bg-linen text-ink-soft border-line" };
-  return (
-    <span
-      className={cx(
-        "inline-flex h-[20px] shrink-0 items-center rounded-full border px-2 text-[11.5px] font-semibold",
-        s.cls,
-        className,
-      )}
-    >
-      {s.label}
+    <span className={cx("relative inline-flex size-[18px] shrink-0", className)}>
+      <input
+        type="checkbox"
+        aria-label={ariaLabel}
+        checked={checked}
+        disabled={disabled}
+        ref={(el) => {
+          if (el) el.indeterminate = !!indeterminate;
+        }}
+        onClick={(e) => e.stopPropagation()}
+        onChange={(e) => onChange(e.target.checked)}
+        className="peer size-full cursor-pointer appearance-none rounded-[5px] bg-surface shadow-[inset_0_0_0_1.5px_var(--c-sep-strong)] transition-colors duration-150 checked:bg-accent checked:shadow-none indeterminate:bg-accent indeterminate:shadow-none"
+      />
+      <Check className="pointer-events-none absolute inset-[2px] size-[14px] text-on-accent opacity-0 peer-checked:opacity-100" style={{ strokeWidth: 3 }} />
+      {indeterminate && <Minus className="pointer-events-none absolute inset-[2px] size-[14px] text-on-accent" style={{ strokeWidth: 3 }} />}
     </span>
   );
 }
 
 /* ───────────── Inputs ───────────── */
 
-export function SearchBox({
-  value,
-  onChange,
-  placeholder = "搜索…",
-  className,
-  autoFocus,
-}: {
-  value: string;
-  onChange: (v: string) => void;
-  placeholder?: string;
-  className?: string;
-  autoFocus?: boolean;
-}) {
+export const Input = forwardRef<HTMLInputElement, InputHTMLAttributes<HTMLInputElement>>(function Input({ className, ...rest }, ref) {
+  return <input ref={ref} className={cx("field", className)} {...rest} />;
+});
+
+export const SearchBox = forwardRef<
+  HTMLInputElement,
+  {
+    value: string;
+    onChange: (v: string) => void;
+    placeholder?: string;
+    className?: string;
+    autoFocus?: boolean;
+    ariaLabel?: string;
+    size?: "md" | "lg";
+    inputProps?: InputHTMLAttributes<HTMLInputElement> & Record<`data-${string}`, string>;
+  }
+>(function SearchBox({ value, onChange, placeholder = "搜索…", className, autoFocus, ariaLabel, size = "md", inputProps }, ref) {
   return (
     <div className={cx("relative", className)}>
-      <Search className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-ink-faint" />
+      <Search className={cx("pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-ink-3", size === "lg" ? "size-[18px]" : "size-4")} />
       <input
+        ref={ref}
         value={value}
         autoFocus={autoFocus}
         onChange={(e) => onChange(e.target.value)}
+        onKeyDown={(e) => e.key === "Escape" && value && (e.stopPropagation(), onChange(""))}
         placeholder={placeholder}
-        className="field pr-8 pl-8"
+        aria-label={ariaLabel ?? placeholder}
+        className={cx("field pr-9", size === "lg" ? "h-10 rounded-[11px] pl-10 text-callout" : "pl-9")}
         spellCheck={false}
+        {...inputProps}
       />
       {value && (
         <button
           type="button"
           aria-label="清空搜索"
           onClick={() => onChange("")}
-          className="absolute top-1/2 right-2 -translate-y-1/2 rounded p-0.5 text-ink-faint hover:bg-linen hover:text-ink"
+          className="absolute top-1/2 right-2.5 grid size-[18px] -translate-y-1/2 place-items-center rounded-full bg-fill-3 text-ink-2 hover:text-ink"
         >
-          <X className="size-3.5" />
+          <X className="size-3" />
         </button>
       )}
     </div>
   );
-}
+});
 
-export function Field({
-  label,
-  hint,
-  children,
-  className,
-}: {
-  label: ReactNode;
-  hint?: ReactNode;
-  children: ReactNode;
-  className?: string;
-}) {
+export function Field({ label, hint, children, className }: { label: ReactNode; hint?: ReactNode; children: ReactNode; className?: string }) {
   return (
     <label className={cx("block", className)}>
       <span className="label">{label}</span>
       {children}
-      {hint && <span className="mt-1 block text-[11.5px] text-ink-mute">{hint}</span>}
+      {hint && <span className="mt-1.5 block text-caption text-ink-3">{hint}</span>}
     </label>
   );
 }
 
-export function Checkbox({
-  checked,
-  onChange,
-  label,
-  tone = "pine",
+/* ───────────── Tooltip（纯 CSS，悬停 / 键盘聚焦都会出现） ───────────── */
+
+export function Tooltip({ label, children, side = "bottom" }: { label: ReactNode; children: ReactElement; side?: "top" | "bottom" }) {
+  return (
+    <span className="group/tip relative inline-flex">
+      {children}
+      <span
+        role="tooltip"
+        className={cx(
+          "material-float pointer-events-none absolute left-1/2 z-[95] w-max max-w-[240px] -translate-x-1/2 scale-95 rounded-[8px] px-2.5 py-1 text-caption text-ink opacity-0 shadow-float transition-[opacity,transform] duration-150 group-hover/tip:scale-100 group-hover/tip:opacity-100 group-hover/tip:delay-500 group-has-[:focus-visible]/tip:scale-100 group-has-[:focus-visible]/tip:opacity-100",
+          side === "top" ? "bottom-full mb-2" : "top-full mt-2",
+        )}
+      >
+        {label}
+      </span>
+    </span>
+  );
+}
+
+/* ───────────── Menu（放在 Popover 内；方向键可走） ───────────── */
+
+export function Menu({ children, label, className }: { children: ReactNode; label?: string; className?: string }) {
+  const ref = useRef<HTMLDivElement>(null);
+  return (
+    <div
+      ref={ref}
+      role="menu"
+      aria-label={label}
+      className={cx("p-1.5", className)}
+      onKeyDown={(e) => {
+        if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+        const items = [...(ref.current?.querySelectorAll<HTMLElement>("[role=menuitem]:not([disabled])") ?? [])];
+        const i = items.indexOf(document.activeElement as HTMLElement);
+        e.preventDefault();
+        items[(i + (e.key === "ArrowDown" ? 1 : items.length - 1) + items.length) % items.length]?.focus();
+      }}
+    >
+      {children}
+    </div>
+  );
+}
+
+export function MenuItem({
+  icon,
+  children,
+  hint,
+  onClick,
   disabled,
-  className,
-  indeterminate,
+  danger,
+  selected,
+  trailing,
 }: {
-  checked: boolean;
-  onChange: (v: boolean) => void;
-  label?: ReactNode;
-  tone?: "pine" | "clay";
+  icon?: ReactNode;
+  children: ReactNode;
+  hint?: ReactNode;
+  onClick?: () => void;
   disabled?: boolean;
-  className?: string;
-  indeterminate?: boolean;
+  danger?: boolean;
+  selected?: boolean;
+  trailing?: ReactNode;
 }) {
   return (
-    <label
-      className={cx("inline-flex cursor-pointer items-center gap-2 select-none", disabled && "opacity-50", className)}
-      onClick={(e) => e.stopPropagation()}
+    <button
+      type="button"
+      role="menuitem"
+      disabled={disabled}
+      onClick={onClick}
+      className={cx(
+        "flex w-full items-start gap-3 rounded-[8px] px-3 py-2 text-left transition-colors duration-100 hover:bg-fill-2 focus-visible:bg-fill-2 focus-visible:outline-none disabled:opacity-45",
+        danger ? "text-danger" : "text-ink",
+        selected && "bg-accent-soft",
+      )}
     >
-      <input
-        type="checkbox"
-        checked={checked}
-        disabled={disabled}
-        ref={(el) => {
-          if (el) el.indeterminate = !!indeterminate;
-        }}
-        onChange={(e) => onChange(e.target.checked)}
-        className={cx("size-4 rounded border-line-strong", tone === "clay" ? "accent-clay" : "accent-pine")}
-      />
-      {label && <span className="text-[13px]">{label}</span>}
-    </label>
+      {icon && <span className={cx("mt-0.5 shrink-0 [&_svg]:size-4", danger ? "text-danger" : "text-ink-3")}>{icon}</span>}
+      <span className="min-w-0 flex-1">
+        <span className="block text-callout">{children}</span>
+        {hint && <span className="block text-caption text-ink-3">{hint}</span>}
+      </span>
+      {trailing}
+      {selected && <Check className="mt-0.5 size-4 shrink-0 text-accent-ink" />}
+    </button>
+  );
+}
+
+export function MenuSeparator() {
+  return <div role="separator" className="mx-2 my-1 h-px bg-sep" />;
+}
+
+/* ───────────── 数字：等宽 + 变化时轻微上滑渐入（首次渲染不动） ───────────── */
+
+export function Num({ value, className }: { value: ReactNode; className?: string }) {
+  const initial = useRef(value);
+  const changed = initial.current !== value;
+  return (
+    <span key={String(value)} className={cx("num inline-block", changed && "animate-num-tick", className)}>
+      {value}
+    </span>
+  );
+}
+
+/* ───────────── 杂项 ───────────── */
+
+export function VersionJump({ from, to, className }: { from: string | null | undefined; to: string | null | undefined; tone?: Tone; className?: string }) {
+  const changed = !!to && !!from && to !== from;
+  return (
+    <span className={cx("num inline-flex items-center gap-1 text-footnote", className)}>
+      <span className={changed ? "text-ink-3" : "text-ink-2"}>{from || "?"}</span>
+      {changed && (
+        <>
+          <ArrowRight className="size-3 text-ink-4" />
+          <span className="font-medium text-accent-ink">{to}</span>
+        </>
+      )}
+    </span>
+  );
+}
+
+const SOURCE_LABEL: Record<string, string> = { nexus: "N 网", github: "GitHub", moddrop: "ModDrop", curseforge: "CurseForge", custom: "自定义" };
+export function SourcePill({ source, className }: { source: string | null | undefined; className?: string }) {
+  if (!source) return null;
+  return (
+    <Badge size="xs" className={className}>
+      {SOURCE_LABEL[source.toLowerCase()] ?? source}
+    </Badge>
   );
 }
 
 export function Kbd({ children }: { children: ReactNode }) {
   return (
-    <kbd className="num inline-flex h-5 items-center rounded-[5px] border border-line-strong bg-surface px-1.5 text-[11px] font-semibold text-ink-mute">
+    <kbd className="num inline-flex h-5 min-w-5 items-center justify-center rounded-[5px] px-1 font-sans text-[11px] font-medium text-ink-3 shadow-[inset_0_0_0_1px_var(--c-sep-strong)]">
       {children}
     </kbd>
   );
 }
 
-export function Chip({
-  children,
-  className,
-  title,
-  mono,
-}: {
-  children: ReactNode;
-  className?: string;
-  title?: string;
-  mono?: boolean;
-}) {
+export function Chip({ children, className, title, mono }: { children: ReactNode; className?: string; title?: string; mono?: boolean }) {
   return (
-    <span
-      title={title}
-      className={cx(
-        "inline-flex h-[20px] shrink-0 items-center gap-1 rounded-full bg-linen px-2 text-[11.5px] text-ink-mute",
-        mono && "num",
-        className,
-      )}
-    >
+    <span title={title} className={cx("inline-flex h-[20px] shrink-0 items-center gap-1 rounded-full bg-fill-2 px-2 text-caption text-ink-3", mono && "num", className)}>
       {children}
     </span>
   );
@@ -724,27 +793,23 @@ export function Stat({
     <Comp
       type={onClick ? "button" : undefined}
       onClick={onClick}
-      className={cx(
-        "card flex flex-col items-start gap-1 px-4 py-3 text-left",
-        onClick && "transition-all hover:-translate-y-px hover:border-line-strong hover:shadow-raised",
-        className,
-      )}
+      className={cx("flex flex-col items-start gap-1 rounded-card bg-fill px-4 py-3 text-left", onClick && "transition-colors hover:bg-fill-2", className)}
     >
-      <span className="flex items-center gap-1.5 text-[11.5px] font-medium text-ink-mute">
+      <span className="flex items-center gap-1.5 text-caption text-ink-3 [&_svg]:size-3.5">
         {icon}
         {label}
       </span>
-      <span className={cx("num text-[22px] leading-tight font-semibold", tone ? TONE_TEXT[tone] : "text-ink")}>{value}</span>
-      {hint && <span className="text-[11px] text-ink-faint">{hint}</span>}
+      <span className={cx("num text-title2 font-semibold", tone ? TONE_TEXT[tone] : "text-ink")}>{value}</span>
+      {hint && <span className="text-caption text-ink-3">{hint}</span>}
     </Comp>
   );
 }
 
 export function KeyValue({ k, v, mono }: { k: ReactNode; v: ReactNode; mono?: boolean }) {
   return (
-    <div className="flex min-w-0 items-baseline justify-between gap-3 py-1 text-[12.5px]">
-      <span className="shrink-0 text-ink-mute">{k}</span>
-      <span className={cx("min-w-0 truncate text-right text-ink", mono && "num text-[12px]")}>{v}</span>
+    <div className="flex min-w-0 items-baseline justify-between gap-3 py-1 text-footnote">
+      <span className="shrink-0 text-ink-3">{k}</span>
+      <span className={cx("min-w-0 truncate text-right text-ink", mono && "num")}>{v}</span>
     </div>
   );
 }

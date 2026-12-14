@@ -1,6 +1,7 @@
 import { useState, useSyncExternalStore } from "react";
 import type { ModSuite } from "../lib/ipc-types";
 import { api } from "../lib/tauri-bridge";
+import { Inbox, Layers, Map as MapIcon, Mountain, Package, Palette, Sofa, Users, Wrench, type LucideIcon } from "lucide-react";
 import { cx } from "../lib/format";
 
 // ── 本地封面缓存（get_avatar_batch 批量拉取，去抖合并请求） ──
@@ -65,37 +66,32 @@ function useAvatarUrl(key: string, wanted: boolean): string | null | undefined {
   return cache.get(key);
 }
 
-// ── 分类着色字母徽标（永不破图） ──
-const TINTS = [
-  { bg: "#e7f0ea", fg: "#2f6b4f", ring: "#c3d9cb" },
-  { bg: "#fbf0de", fg: "#8f5a12", ring: "#efd4a8" },
-  { bg: "#e6eef6", fg: "#2e6699", ring: "#bdd0e4" },
-  { bg: "#f2eaf5", fg: "#7a4f8c", ring: "#dccbe4" },
-  { bg: "#fae9e5", fg: "#9c3424", ring: "#f0c4bb" },
-  { bg: "#f3ede2", fg: "#5c5448", ring: "#d8cfbf" },
+// ── 无封面兜底：按分类区分的低饱和中性渐变 + 分类图标 + 模组名排版（Cover） ──
+const CAT_STYLE: { re: RegExp; hue: number; icon: LucideIcon; label: string }[] = [
+  { re: /前置|框架|core/i, hue: 220, icon: Layers, label: "前置" },
+  { re: /功能/, hue: 200, icon: Wrench, label: "功能" },
+  { re: /美化|立绘|肖像/, hue: 330, icon: Palette, label: "美化" },
+  { re: /NPC|村民/i, hue: 28, icon: Users, label: "NPC" },
+  { re: /家具|装饰/, hue: 40, icon: Sofa, label: "家具" },
+  { re: /地图|农场/, hue: 120, icon: MapIcon, label: "地图" },
+  { re: /SVE|东斯卡普|里村|阳莓村|扩展/i, hue: 160, icon: Mountain, label: "扩展" },
+  { re: /待整理/, hue: 0, icon: Inbox, label: "待整理" },
 ];
-
-function tintFor(category: string) {
-  let h = 0;
-  for (let i = 0; i < category.length; i++) h = (h * 31 + category.charCodeAt(i)) >>> 0;
-  return TINTS[h % TINTS.length];
+function catStyle(category: string) {
+  return CAT_STYLE.find((c) => c.re.test(category)) ?? { hue: 260, icon: Package, label: "" };
 }
 
-function monogram(name: string): string {
-  const clean = name.replace(/^\[[^\]]*\]\s*/, "").trim();
-  const cjk = clean.match(/[一-鿿]/);
-  if (cjk && clean.indexOf(cjk[0]) < 2) return clean.slice(clean.indexOf(cjk[0]), clean.indexOf(cjk[0]) + 1);
-  const words = clean.split(/[\s\-_:()（）]+/).filter((w) => /^[A-Za-z0-9]/.test(w));
-  if (words.length >= 2) return (words[0][0] + words[1][0]).toUpperCase();
-  return (words[0]?.slice(0, 2) ?? clean.slice(0, 1)).toUpperCase() || "?";
+function cleanName(name: string): string {
+  return name.replace(/^\[[^\]]*\]\s*/, "").trim();
 }
 
 const SIZES = {
-  xs: "size-6 rounded-md text-[9.5px]",
-  sm: "size-7 rounded-md text-[10.5px]",
-  md: "size-9 rounded-lg text-[12px]",
-  lg: "size-14 rounded-xl text-[17px]",
+  xs: "size-6 rounded-[6px]",
+  sm: "size-7 rounded-[7px]",
+  md: "size-9 rounded-[9px]",
+  lg: "size-12 rounded-ctl",
 } as const;
+const ICON = { xs: "size-3", sm: "size-3.5", md: "size-4", lg: "size-5" } as const;
 
 export type AvatarSuite = Pick<ModSuite, "suite_key" | "display_name" | "category"> &
   Partial<Pick<ModSuite, "thumbnail_url" | "has_local_avatar">>;
@@ -118,8 +114,9 @@ export function ModAvatar({
   const [failed, setFailed] = useState<string | null>(null);
   const remote = suite.thumbnail_url && failed !== suite.thumbnail_url ? suite.thumbnail_url : null;
   const src = localDataUrl || stored || remote || null;
-  const tint = tintFor(suite.category);
-  const base = cover ? "size-full rounded-none text-[28px]" : SIZES[size];
+  const cat = catStyle(suite.category);
+  const Icon = cat.icon;
+  const base = cover ? "size-full" : SIZES[size];
 
   if (src) {
     return (
@@ -133,23 +130,21 @@ export function ModAvatar({
           if (src === suite.thumbnail_url) setFailed(src);
           else if (stored && src === stored) avatarStore.set(suite.suite_key, null);
         }}
-        className={cx("shrink-0 border border-n-line bg-linen object-cover", base, cover && "border-0", className)}
+        className={cx("shrink-0 bg-fill object-cover", base, !cover && "shadow-[inset_0_0_0_0.5px_var(--c-sep)]", className)}
       />
     );
   }
+  if (cover) {
+    return (
+      <span aria-hidden data-ph="" className={cx("cover-ph relative flex size-full flex-col justify-between overflow-hidden p-[7%] select-none [container-type:inline-size]", className)} style={{ ["--ph-h" as string]: cat.hue }}>
+        <Icon className="size-[14%] min-h-4 min-w-4 opacity-70" style={{ strokeWidth: 1.5 }} />
+        <span className="line-clamp-2 text-[clamp(12px,7.5cqw,20px)] leading-[1.15] font-semibold tracking-[-0.01em]">{cleanName(suite.display_name)}</span>
+      </span>
+    );
+  }
   return (
-    <span
-      aria-hidden
-      data-ph=""
-      className={cx("flex shrink-0 items-center justify-center border font-semibold tracking-tight select-none", base, className)}
-      style={{
-        ["--ph" as string]: tint.fg,
-        background: cover ? `linear-gradient(140deg, ${tint.bg}, #fff 120%)` : tint.bg,
-        color: tint.fg,
-        borderColor: cover ? "transparent" : tint.ring,
-      }}
-    >
-      {monogram(suite.display_name)}
+    <span aria-hidden data-ph="" className={cx("cover-ph flex shrink-0 items-center justify-center select-none", base, className)} style={{ ["--ph-h" as string]: cat.hue }}>
+      <Icon className={cx(ICON[size], "opacity-80")} style={{ strokeWidth: 1.5 }} />
     </span>
   );
 }

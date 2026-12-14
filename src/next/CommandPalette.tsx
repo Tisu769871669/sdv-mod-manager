@@ -162,9 +162,9 @@ function Palette({ onClose }: { onClose: () => void }) {
   return (
     <div className="fixed inset-0 z-[80] flex items-start justify-center px-4 pt-[12vh]" onKeyDown={(e) => e.key === "Escape" && onClose()}>
       <div className="absolute inset-0 animate-fade-in bg-[#1b140c]/40 backdrop-blur-[2px]" onClick={onClose} />
-      <div role="dialog" aria-modal="true" aria-label="搜索模组或功能" className="relative w-full max-w-[620px] animate-pop-in overflow-hidden rounded-[var(--n-radius-lg)] border border-n-line bg-n-raised shadow-[var(--n-shadow-2)]">
-        <div className="flex items-center gap-3 border-b border-n-line px-5">
-          <Search className="size-5 shrink-0 text-n-text-3" />
+      <div role="dialog" aria-modal="true" aria-label="搜索模组或功能" className="relative w-full max-w-[620px] animate-pop-in overflow-hidden rounded-[var(--radius-sheet)] border border-sep bg-raised shadow-[var(--s-float)]">
+        <div className="flex items-center gap-3 border-b border-sep px-5">
+          <Search className="size-5 shrink-0 text-ink-3" />
           <input
             ref={inputRef}
             value={q}
@@ -190,7 +190,7 @@ function Palette({ onClose }: { onClose: () => void }) {
             aria-expanded="true"
             aria-controls="palette-list"
             aria-activedescendant={results[idx] ? `pal-${idx}` : undefined}
-            className="h-14 flex-1 bg-transparent text-[16px] text-n-text placeholder:text-n-text-4 focus:outline-none focus-visible:outline-none"
+            className="h-14 flex-1 bg-transparent text-[16px] text-ink placeholder:text-ink-4 focus:outline-none focus-visible:outline-none"
           />
           <Kbd>Esc</Kbd>
         </div>
@@ -198,7 +198,7 @@ function Palette({ onClose }: { onClose: () => void }) {
           {results.length === 0 ? (
             <div className="px-4 py-10 text-center">
               <p className="text-[15px] font-semibold">没找到「{q}」</p>
-              <button type="button" onClick={() => exec({ id: "x", group: "操作", label: "", icon: null, run: () => navigate("search", { tab: "online", search: q }) })} className="mt-2 text-[13.5px] font-medium text-n-accent hover:underline">
+              <button type="button" onClick={() => exec({ id: "x", group: "操作", label: "", icon: null, run: () => navigate("search", { tab: "online", search: q }) })} className="mt-2 text-[13.5px] font-medium text-accent hover:underline">
                 去 N 网搜搜看 →
               </button>
             </div>
@@ -208,7 +208,7 @@ function Palette({ onClose }: { onClose: () => void }) {
               lastGroup = c.group;
               return (
                 <div key={c.id}>
-                  {head && <p className="px-3 pt-2 pb-1 text-[12px] font-semibold text-n-text-3">{head}</p>}
+                  {head && <p className="px-3 pt-2 pb-1 text-[12px] font-semibold text-ink-3">{head}</p>}
                   <button
                     type="button"
                     id={`pal-${i}`}
@@ -217,25 +217,25 @@ function Palette({ onClose }: { onClose: () => void }) {
                     aria-selected={i === idx}
                     onMouseMove={() => setIdx(i)}
                     onClick={() => exec(c)}
-                    className={cx("flex w-full items-center gap-3 rounded-[12px] px-3 py-2.5 text-left", i === idx ? "bg-n-season-soft" : "")}
+                    className={cx("flex w-full items-center gap-3 rounded-[12px] px-3 py-2.5 text-left", i === idx ? "bg-accent-soft" : "")}
                   >
                     {c.suite ? (
                       <ModAvatar suite={c.suite} size="sm" className="!size-8 !rounded-[9px]" />
                     ) : (
-                      <span className="grid size-8 shrink-0 place-items-center rounded-[9px] bg-n-sunk text-n-text-2">{c.icon}</span>
+                      <span className="grid size-8 shrink-0 place-items-center rounded-[9px] bg-fill text-ink-2">{c.icon}</span>
                     )}
                     <span className="min-w-0 flex-1">
                       <span className="block truncate text-[14px] font-medium">{c.label}</span>
-                      {c.hint && <span className="block truncate text-[12px] text-n-text-3">{c.hint}</span>}
+                      {c.hint && <span className="block truncate text-[12px] text-ink-3">{c.hint}</span>}
                     </span>
-                    {i === idx && <CornerDownLeft className="size-4 shrink-0 text-n-text-3" />}
+                    {i === idx && <CornerDownLeft className="size-4 shrink-0 text-ink-3" />}
                   </button>
                 </div>
               );
             })
           )}
         </div>
-        <div className="flex items-center gap-4 border-t border-n-line px-5 py-2 text-[12px] text-n-text-3">
+        <div className="flex items-center gap-4 border-t border-sep px-5 py-2 text-[12px] text-ink-3">
           <span className="flex items-center gap-1">
             <Kbd>↑</Kbd>
             <Kbd>↓</Kbd> 选择

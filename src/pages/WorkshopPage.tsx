@@ -150,7 +150,7 @@ function PairingsTab() {
         <Button variant="secondary" icon={<Plus className="size-4" />} onClick={() => setDraft({ suite_key: "" })}>
           手动添加
         </Button>
-        <div className="mx-1 h-6 w-px bg-line" />
+        <div className="mx-1 h-6 w-px bg-sep" />
         <Button size="sm" variant="ghost" icon={<Upload className="size-3.5" />} onClick={() => fileRef.current?.click()}>
           导入 JSON
         </Button>
@@ -181,7 +181,7 @@ function PairingsTab() {
       ) : (
         <div className="card overflow-hidden">
           <table className="w-full table-fixed text-[12.5px]">
-            <thead className="bg-canvas text-left text-[11px] text-ink-mute">
+            <thead className="bg-canvas text-left text-[11px] text-ink-3">
               <tr>
                 <th className="w-[28%] px-4 py-2 font-medium">模组</th>
                 <th className="w-[30%] px-2 py-2 font-medium">汉化</th>
@@ -190,7 +190,7 @@ function PairingsTab() {
                 <th className="w-[12%] px-2 py-2" />
               </tr>
             </thead>
-            <tbody className="divide-y divide-line">
+            <tbody className="divide-y divide-sep">
               {rows.map((p) => {
                 const s = suiteMap.get(p.suite_key);
                 const dual = s ? DUAL_TRACK[s.dual_track_status] : null;
@@ -200,8 +200,8 @@ function PairingsTab() {
                       <button type="button" className="flex min-w-0 items-center gap-2 text-left" onClick={() => openSuite(p.suite_key)}>
                         {s && <ModAvatar suite={s} size="sm" />}
                         <span className="min-w-0">
-                          <span className="block truncate font-semibold text-ink hover:text-pine">{s?.display_name ?? p.suite_key}</span>
-                          <span className="num block truncate text-[10.5px] text-ink-mute">本体 {s?.installed_version ?? "—"}{s?.latest_version && s.latest_version !== s.installed_version ? ` → ${s.latest_version}` : ""}</span>
+                          <span className="block truncate font-semibold text-ink hover:text-accent">{s?.display_name ?? p.suite_key}</span>
+                          <span className="num block truncate text-[10.5px] text-ink-3">本体 {s?.installed_version ?? "—"}{s?.latest_version && s.latest_version !== s.installed_version ? ` → ${s.latest_version}` : ""}</span>
                         </span>
                       </button>
                     </td>
@@ -209,10 +209,10 @@ function PairingsTab() {
                       <p className="truncate font-medium text-ink" title={p.translation_name}>
                         {p.translation_name}
                       </p>
-                      <p className="mt-0.5 flex items-center gap-1 text-[10.5px] text-ink-mute">
+                      <p className="mt-0.5 flex items-center gap-1 text-[10.5px] text-ink-3">
                         <SourcePill source={p.source_type} />
                         {TRANSLATION_KIND[p.translation_kind]}
-                        {p.verified_by_user && <Check className="size-3 text-pine" />}
+                        {p.verified_by_user && <Check className="size-3 text-accent" />}
                       </p>
                     </td>
                     <td className="px-2 py-2.5">
@@ -224,7 +224,7 @@ function PairingsTab() {
                           {dual.label}
                         </Badge>
                       )}
-                      <p className="num mt-0.5 text-[10.5px] text-ink-faint">{formatBeijing(p.updated_at).slice(0, 16)}</p>
+                      <p className="num mt-0.5 text-[10.5px] text-ink-4">{formatBeijing(p.updated_at).slice(0, 16)}</p>
                     </td>
                     <td className="px-2 py-2.5 text-right">
                       <IconButton size="sm" label="打开汉化页面" onClick={() => openExternalUrl(p.translation_url)}>
@@ -282,7 +282,7 @@ function PairingsTab() {
             </>
           }
         >
-          <textarea readOnly value={exportJson} className="num h-[360px] w-full resize-none rounded-lg border border-line bg-canvas p-3 text-[11px] select-text" />
+          <textarea readOnly value={exportJson} className="num h-[360px] w-full resize-none rounded-lg border border-sep bg-canvas p-3 text-[11px] select-text" />
         </Modal>
       )}
     </div>
@@ -361,18 +361,18 @@ function BatchDiscoverModal({
         {result.items.map((i) => {
           const c = i.top_candidate;
           return (
-            <li key={i.suite_key} className="flex items-center gap-3 rounded-lg border border-line bg-canvas px-3 py-2">
+            <li key={i.suite_key} className="flex items-center gap-3 rounded-lg border border-sep bg-canvas px-3 py-2">
               <div className="min-w-0 flex-1">
                 <p className="truncate text-[12.5px] font-semibold text-ink">{i.display_name}</p>
                 {c ? (
-                  <p className="truncate text-[11.5px] text-ink-mute">
+                  <p className="truncate text-[11.5px] text-ink-3">
                     → {c.name} · {c.author} · 👍 {c.endorsements} · 共 {i.candidates_count} 个候选
                   </p>
                 ) : (
-                  <p className="text-[11.5px] text-ink-faint">未找到中文汉化候选</p>
+                  <p className="text-[11.5px] text-ink-4">未找到中文汉化候选</p>
                 )}
               </div>
-              {c && <span className={cx("num text-[12px] font-semibold", c.confidence >= 0.85 ? "text-pine" : "text-amber-ink")}>{Math.round(c.confidence * 100)}%</span>}
+              {c && <span className={cx("num text-[12px] font-semibold", c.confidence >= 0.85 ? "text-accent" : "text-warning")}>{Math.round(c.confidence * 100)}%</span>}
               {c &&
                 (bound.has(i.suite_key) ? (
                   <Badge size="xs" tone="pine">
@@ -412,8 +412,8 @@ function I18nTab({ suiteKey, setSuiteKey }: { suiteKey: string | null; setSuiteK
 
   return (
     <div className="flex min-h-0 flex-1">
-      <aside className="flex w-[270px] shrink-0 flex-col border-r border-line bg-surface/60">
-        <div className="space-y-2 border-b border-line p-3">
+      <aside className="flex w-[270px] shrink-0 flex-col border-r border-sep bg-surface/60">
+        <div className="space-y-2 border-b border-sep p-3">
           <SearchBox value={q} onChange={setQ} placeholder="筛选含 i18n 的模组" />
           <Segmented
             size="sm"
@@ -449,19 +449,19 @@ function SuitePick({ s, active, onClick }: { s: ModSuite; active: boolean; onCli
     <button
       type="button"
       onClick={onClick}
-      className={cx("flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors", active ? "bg-pine-soft" : "hover:bg-linen")}
+      className={cx("flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors", active ? "bg-accent-soft" : "hover:bg-fill")}
     >
       <ModAvatar suite={s} size="sm" />
       <span className="min-w-0 flex-1">
-        <span className={cx("block truncate text-[12.5px]", active ? "font-semibold text-pine" : "text-ink")}>{s.display_name}</span>
-        <span className="block truncate text-[10.5px] text-ink-mute">{loc.label}</span>
+        <span className={cx("block truncate text-[12.5px]", active ? "font-semibold text-accent" : "text-ink")}>{s.display_name}</span>
+        <span className="block truncate text-[10.5px] text-ink-3">{loc.label}</span>
       </span>
       {gap > 0 ? (
-        <span className="num shrink-0 rounded-full bg-amber-soft px-1.5 text-[10.5px] font-semibold text-amber-ink" title={`缺 ${s.missing_zh_keys} · 变更 ${s.changed_en_keys}`}>
+        <span className="num shrink-0 rounded-full bg-warning-soft px-1.5 text-[10.5px] font-semibold text-warning" title={`缺 ${s.missing_zh_keys} · 变更 ${s.changed_en_keys}`}>
           {gap}
         </span>
       ) : (
-        <Check className="size-3.5 shrink-0 text-pine" />
+        <Check className="size-3.5 shrink-0 text-accent" />
       )}
     </button>
   );
@@ -499,9 +499,9 @@ function I18nEditor({ suiteKey }: { suiteKey: string }) {
 
   return (
     <>
-      <div className="shrink-0 border-b border-line bg-surface/70 px-4 py-3">
+      <div className="shrink-0 border-b border-sep bg-surface/70 px-4 py-3">
         <div className="flex items-center gap-2">
-          <button type="button" className="truncate text-[15px] font-semibold text-ink hover:text-pine" onClick={() => openSuite(suiteKey)}>
+          <button type="button" className="truncate text-[15px] font-semibold text-ink hover:text-accent" onClick={() => openSuite(suiteKey)}>
             {d.display_name}
           </button>
           <span className="flex-1" />
@@ -515,16 +515,16 @@ function I18nEditor({ suiteKey }: { suiteKey: string }) {
               key={x.unique_id + x.rel_path}
               type="button"
               onClick={() => setComp(i)}
-              className={cx("rounded-xl border px-3 py-2 text-left transition-colors", i === comp ? "border-pine bg-pine-soft/50" : "border-line bg-surface hover:border-line-strong")}
+              className={cx("rounded-xl border px-3 py-2 text-left transition-colors", i === comp ? "border-accent bg-accent-soft/50" : "border-sep bg-surface hover:border-sep-strong")}
             >
               <div className="flex items-center gap-2">
                 <span className="min-w-0 flex-1 truncate text-[12.5px] font-semibold text-ink">{x.component_name}</span>
-                <span className={cx("num text-[12px] font-semibold", x.coverage_pct >= 99.9 ? "text-pine" : x.coverage_pct >= 80 ? "text-amber-ink" : "text-clay")}>
+                <span className={cx("num text-[12px] font-semibold", x.coverage_pct >= 99.9 ? "text-accent" : x.coverage_pct >= 80 ? "text-warning" : "text-danger")}>
                   {formatPct(x.coverage_pct, 1)}
                 </span>
               </div>
               <ProgressBar className="mt-1.5" value={x.coverage_pct} tone={x.coverage_pct >= 99.9 ? "pine" : x.coverage_pct >= 80 ? "amber" : "clay"} />
-              <p className="num mt-1 text-[10.5px] text-ink-mute">
+              <p className="num mt-1 text-[10.5px] text-ink-3">
                 {x.total_keys} 键 · 缺 {x.missing_keys} · 英文变更 {x.changed_en_keys} · 已译 {x.preserved_keys}
               </p>
             </button>
@@ -534,7 +534,7 @@ function I18nEditor({ suiteKey }: { suiteKey: string }) {
 
       {c && (
         <>
-          <div className="flex shrink-0 items-center gap-2 border-b border-line px-4 py-2">
+          <div className="flex shrink-0 items-center gap-2 border-b border-sep px-4 py-2">
             <Segmented
               size="sm"
               value={filter}
@@ -546,7 +546,7 @@ function I18nEditor({ suiteKey }: { suiteKey: string }) {
                 { value: "all", label: "全部", count: c.total_keys },
               ]}
             />
-            <span className="num truncate text-[10.5px] text-ink-faint">
+            <span className="num truncate text-[10.5px] text-ink-4">
               {c.file} ⇄ {c.zh_file}
             </span>
             <span className="flex-1" />
@@ -556,7 +556,7 @@ function I18nEditor({ suiteKey }: { suiteKey: string }) {
             {entries.length === 0 ? (
               <EmptyState title="没有匹配的词条" />
             ) : (
-              <div className="divide-y divide-line">
+              <div className="divide-y divide-sep">
                 {entries.map((e) => (
                   <EntryRow key={e.key} e={e} uniqueId={c.unique_id} file={c.zh_file} locked={gameRunning} onSaved={bump} />
                 ))}
@@ -602,9 +602,9 @@ function EntryRow({ e, uniqueId, file, locked, onSaved }: { e: I18nEntryDiff; un
           <Badge size="xs" tone={st.tone}>
             {st.label}
           </Badge>
-          <span className="num truncate text-[11px] text-ink-mute select-text">{e.key}</span>
+          <span className="num truncate text-[11px] text-ink-3 select-text">{e.key}</span>
         </p>
-        <p className="mt-1 text-[12.5px] leading-relaxed break-words text-ink-soft select-text">{e.en_value}</p>
+        <p className="mt-1 text-[12.5px] leading-relaxed break-words text-ink-2 select-text">{e.en_value}</p>
       </div>
       <div className="min-w-0">
         <textarea
@@ -616,11 +616,11 @@ function EntryRow({ e, uniqueId, file, locked, onSaved }: { e: I18nEntryDiff; un
           onKeyDown={(ev) => {
             if (ev.key === "Enter" && (ev.ctrlKey || ev.metaKey)) void save();
           }}
-          className={cx("field h-auto min-h-[52px] resize-y py-1.5 text-[12.5px] leading-relaxed select-text", dirty && "border-amber bg-amber-soft/30")}
+          className={cx("field h-auto min-h-[52px] resize-y py-1.5 text-[12.5px] leading-relaxed select-text", dirty && "border-warning bg-warning-soft/30")}
         />
         {dirty && (
           <div className="mt-1 flex items-center justify-end gap-1.5">
-            <span className="text-[10.5px] text-ink-faint">Ctrl+Enter 保存</span>
+            <span className="text-[10.5px] text-ink-4">Ctrl+Enter 保存</span>
             <Button size="xs" variant="ghost" onClick={() => setValue(e.zh_value ?? "")}>
               撤销
             </Button>
@@ -710,7 +710,7 @@ function TranslatePanel({ open, onClose, suiteKey, name, onApplied }: { open: bo
       </div>
       {preview && (
         <div className="mt-4">
-          <p className="mb-2 text-[12px] text-ink-mute">
+          <p className="mb-2 text-[12px] text-ink-3">
             引擎 <b className="text-ink">{preview.engine_used}</b> · 预览 <b className="num text-ink">{preview.translated_count}</b> 条（尚未写入）
           </p>
           {preview.items.length === 0 ? (
@@ -718,11 +718,11 @@ function TranslatePanel({ open, onClose, suiteKey, name, onApplied }: { open: bo
           ) : (
             <ul className="scroll-thin max-h-[46vh] space-y-1.5 overflow-y-auto">
               {preview.items.map((it) => (
-                <li key={it.unique_id + it.key} className="rounded-lg border border-line bg-canvas px-3 py-2 text-[12px]">
-                  <p className="num text-[10.5px] text-ink-faint">{it.key}</p>
-                  <p className="mt-0.5 text-ink-soft">{it.en_value}</p>
-                  {it.old_zh && <p className="mt-0.5 text-clay line-through decoration-clay/50">{it.old_zh}</p>}
-                  <p className="mt-0.5 font-medium text-pine">{it.new_zh}</p>
+                <li key={it.unique_id + it.key} className="rounded-lg border border-sep bg-canvas px-3 py-2 text-[12px]">
+                  <p className="num text-[10.5px] text-ink-4">{it.key}</p>
+                  <p className="mt-0.5 text-ink-2">{it.en_value}</p>
+                  {it.old_zh && <p className="mt-0.5 text-danger line-through decoration-danger/50">{it.old_zh}</p>}
+                  <p className="mt-0.5 font-medium text-accent">{it.new_zh}</p>
                 </li>
               ))}
             </ul>

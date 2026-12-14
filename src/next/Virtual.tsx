@@ -148,6 +148,7 @@ export function VirtualGrid<T>({
   rowHeight,
   gap = 16,
   padding = 24,
+  padTop,
   overscan = 3,
   getKey,
   renderCell,
@@ -162,6 +163,8 @@ export function VirtualGrid<T>({
   rowHeight: number | ((colWidth: number) => number);
   gap?: number;
   padding?: number;
+  /** 顶部内边距（默认同 padding） */
+  padTop?: number;
   overscan?: number;
   getKey: (item: T) => string;
   renderCell: (item: T, index: number) => ReactNode;
@@ -191,7 +194,7 @@ export function VirtualGrid<T>({
   const rh = typeof rowHeight === "function" ? rowHeight(colW) : rowHeight;
   const rows = Math.ceil(items.length / cols);
   const stride = rh + gap;
-  const top = Math.max(0, vp.top - headerH - padding);
+  const top = Math.max(0, vp.top - headerH - (padTop ?? padding));
   const r0 = Math.max(0, Math.floor(top / stride) - overscan);
   const r1 = Math.min(rows, Math.ceil((top + vp.height + 120) / stride) + overscan);
   const onKeyDown = (e: ReactKeyboardEvent) => {
@@ -202,7 +205,7 @@ export function VirtualGrid<T>({
     if (d === null || Number.isNaN(cur)) return;
     e.preventDefault();
     const next = d === "home" ? 0 : d === "end" ? items.length - 1 : Math.max(0, Math.min(items.length - 1, cur + d));
-    if (ref.current) focusIndex(ref.current, next, padding + Math.floor(next / cols) * stride, rh, headerH);
+    if (ref.current) focusIndex(ref.current, next, (padTop ?? padding) + Math.floor(next / cols) * stride, rh, headerH);
   };
   const cells: ReactNode[] = [];
   for (let r = r0; r < r1; r++) {
@@ -227,7 +230,7 @@ export function VirtualGrid<T>({
   return (
     <div ref={ref} className={className} style={{ overflowY: "auto", position: "relative" }} onKeyDown={onKeyDown}>
       <div ref={headerRef}>{header}</div>
-      <div style={{ padding }}>
+      <div style={{ padding: `${padTop ?? padding}px ${padding}px ${padding}px` }}>
         <div role="list" aria-label={ariaLabel} style={{ position: "relative", height: Math.max(0, rows * stride - gap) }}>
           {cells}
         </div>

@@ -68,11 +68,11 @@ export function ProfileSwitchDialog({ profile, onClose }: { profile: ModProfile 
       }
     >
       <div className="space-y-3">
-        <div className="flex items-center gap-3 rounded-xl border border-line bg-canvas px-3 py-2.5">
+        <div className="flex items-center gap-3 rounded-xl border border-sep bg-canvas px-3 py-2.5">
           <span className="h-9 w-1.5 rounded-full" style={{ background: profile.color }} />
           <div className="min-w-0">
             <p className="truncate text-[14px] font-semibold text-ink">{profile.name}</p>
-            <p className="truncate text-[12px] text-ink-mute">{profile.description || "无备注"}</p>
+            <p className="truncate text-[12px] text-ink-3">{profile.description || "无备注"}</p>
           </div>
         </div>
         {error ? (
@@ -84,12 +84,12 @@ export function ProfileSwitchDialog({ profile, onClose }: { profile: ModProfile 
         ) : (
           <>
             <div className="grid grid-cols-3 gap-2">
-              <DiffCell icon={<CirclePlus className="size-4 text-pine" />} label="将启用" value={preview.enabled_count} cls="text-pine" />
-              <DiffCell icon={<CircleMinus className="size-4 text-clay" />} label="将停用" value={preview.disabled_count} cls="text-clay" />
-              <DiffCell icon={<Layers className="size-4 text-ink-mute" />} label="保持不变" value={preview.unchanged_count} cls="text-ink-soft" />
+              <DiffCell icon={<CirclePlus className="size-4 text-accent" />} label="将启用" value={preview.enabled_count} cls="text-accent" />
+              <DiffCell icon={<CircleMinus className="size-4 text-danger" />} label="将停用" value={preview.disabled_count} cls="text-danger" />
+              <DiffCell icon={<Layers className="size-4 text-ink-3" />} label="保持不变" value={preview.unchanged_count} cls="text-ink-2" />
             </div>
             {preview.missing_components.length > 0 && (
-              <div className="rounded-lg border border-amber-line bg-amber-soft/60 px-3 py-2 text-[12px] text-amber-ink">
+              <div className="rounded-lg border border-sep bg-warning-soft/60 px-3 py-2 text-[12px] text-warning">
                 <p className="flex items-center gap-1.5 font-semibold">
                   <TriangleAlert className="size-3.5" />
                   方案中有 {preview.missing_components.length} 个组件已不在 Mods/ 中（将被忽略）
@@ -98,7 +98,7 @@ export function ProfileSwitchDialog({ profile, onClose }: { profile: ModProfile 
               </div>
             )}
             {gameRunning && (
-              <p className="rounded-lg border border-clay-line bg-clay-soft px-3 py-2 text-[12px] text-clay-ink">游戏运行中，无法切换方案。请先退出星露谷。</p>
+              <p className="rounded-lg border border-sep bg-danger-soft px-3 py-2 text-[12px] text-danger">游戏运行中，无法切换方案。请先退出星露谷。</p>
             )}
           </>
         )}
@@ -109,8 +109,8 @@ export function ProfileSwitchDialog({ profile, onClose }: { profile: ModProfile 
 
 function DiffCell({ icon, label, value, cls }: { icon: ReactNode; label: string; value: number; cls: string }) {
   return (
-    <div className="rounded-xl border border-line bg-surface px-3 py-2.5">
-      <p className="flex items-center gap-1.5 text-[11.5px] text-ink-mute">
+    <div className="rounded-xl border border-sep bg-surface px-3 py-2.5">
+      <p className="flex items-center gap-1.5 text-[11.5px] text-ink-3">
         {icon}
         {label}
       </p>

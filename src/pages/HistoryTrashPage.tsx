@@ -92,15 +92,15 @@ function JobsTab({ jobs, error, reload }: { jobs: JobRecord[] | undefined; error
           items={[{ value: "all" as const, label: "全部", count: jobs.length }, ...types.map((t) => ({ value: t, label: JOB_TYPE[t].label, count: jobs.filter((j) => j.job_type === t).length }))]}
         />
         <span className="flex-1" />
-        <span className="text-[11.5px] text-ink-faint">时间均为北京时间（UTC+8）</span>
+        <span className="text-[11.5px] text-ink-4">时间均为北京时间（UTC+8）</span>
       </div>
       {grouped.length === 0 ? (
         <EmptyState icon={<Clock className="size-5" />} title="没有操作记录" />
       ) : (
         grouped.map(([date, list]) => (
           <section key={date} className="mb-4">
-            <h3 className="num mb-1.5 px-1 text-[12px] font-semibold text-ink-mute">{date}</h3>
-            <div className="card divide-y divide-line">
+            <h3 className="num mb-1.5 px-1 text-[12px] font-semibold text-ink-3">{date}</h3>
+            <div className="card divide-y divide-sep">
               {list.map((j) => (
                 <JobRow key={j.job_id} j={j} locked={gameRunning} onRollback={() => rollback(j)} />
               ))}
@@ -120,13 +120,13 @@ function JobRow({ j, locked, onRollback }: { j: JobRecord; locked: boolean; onRo
   return (
     <div className={cx("px-4 py-2.5", j.status === "rolled_back" && "opacity-60")}>
       <div className="flex items-center gap-3">
-        <span className="num w-[64px] shrink-0 text-[12px] text-ink-soft">{formatBeijing(j.created_at).slice(11)}</span>
+        <span className="num w-[64px] shrink-0 text-[12px] text-ink-2">{formatBeijing(j.created_at).slice(11)}</span>
         <Badge size="xs" tone={t.tone}>
           {t.label}
         </Badge>
         <div className="min-w-0 flex-1">
-          <p className={cx("truncate text-[13px] text-ink", j.status === "rolled_back" && "line-through decoration-ink-faint")}>{j.summary}</p>
-          <p className="num text-[10.5px] text-ink-faint">
+          <p className={cx("truncate text-[13px] text-ink", j.status === "rolled_back" && "line-through decoration-ink-4")}>{j.summary}</p>
+          <p className="num text-[10.5px] text-ink-4">
             {j.job_id} · 影响 {formatNumber(j.affected_count)} 项 · 耗时 {formatMs(j.duration_ms)} · {formatRelative(j.created_at)}
           </p>
           {logs.length > 0 && <JobChangelogToggle count={logs.length} open={open} onToggle={() => setOpen((v) => !v)} />}
@@ -178,10 +178,10 @@ function VaultTab() {
           if (label.trim()) void create();
         }}
       >
-        <PackageCheck className="size-5 text-pine" />
+        <PackageCheck className="size-5 text-accent" />
         <div className="min-w-0 flex-1">
           <p className="text-[13px] font-semibold text-ink">创建命名里程碑快照</p>
-          <p className="text-[11.5px] text-ink-mute">全量保存 i18n / config.json / manifest，大版本更新前强烈推荐</p>
+          <p className="text-[11.5px] text-ink-3">全量保存 i18n / config.json / manifest，大版本更新前强烈推荐</p>
         </div>
         <input className="field h-9 w-[280px]" placeholder="例如：SVE 1.15.12 更新前" value={label} onChange={(e) => setLabel(e.target.value)} />
         <Button type="submit" variant="primary" icon={<Plus className="size-4" />} loading={busy} disabled={!label.trim()}>
@@ -205,16 +205,16 @@ function VaultTab() {
 function SnapList({ title, list, legacy }: { title: string; list: import("../lib/ipc-types").VaultSnapshotSummary[]; legacy?: boolean }) {
   return (
     <section className="mb-5">
-      <h3 className="mb-1.5 px-1 text-[12.5px] font-semibold text-ink-mute">
+      <h3 className="mb-1.5 px-1 text-[12.5px] font-semibold text-ink-3">
         {title} <span className="num">{list.length}</span>
       </h3>
       {list.length === 0 ? (
-        <p className="rounded-xl border border-dashed border-line-strong px-4 py-5 text-center text-[12px] text-ink-mute">暂无快照</p>
+        <p className="rounded-xl border border-dashed border-sep-strong px-4 py-5 text-center text-[12px] text-ink-3">暂无快照</p>
       ) : (
         <div className="grid grid-cols-1 gap-2.5 lg:grid-cols-2">
           {list.map((s) => (
             <div key={s.snapshot_id} className={cx("card flex items-center gap-3 px-4 py-3", legacy && "bg-canvas")}>
-              <span className={cx("flex size-9 shrink-0 items-center justify-center rounded-xl border", legacy ? "border-line bg-linen text-ink-mute" : "border-pine-line bg-pine-soft text-pine")}>
+              <span className={cx("flex size-9 shrink-0 items-center justify-center rounded-xl border", legacy ? "border-sep bg-fill text-ink-3" : "border-sep bg-accent-soft text-accent")}>
                 <Vault className="size-4" />
               </span>
               <div className="min-w-0 flex-1">
@@ -222,10 +222,10 @@ function SnapList({ title, list, legacy }: { title: string; list: import("../lib
                   {s.label}
                   {legacy && <Badge size="xs">只读</Badge>}
                 </p>
-                <p className="num truncate text-[11px] text-ink-mute">
+                <p className="num truncate text-[11px] text-ink-3">
                   {formatBeijing(s.created_at)} · {formatNumber(s.mod_count)} Mod · {formatNumber(s.file_count)} 文件 · {formatBytes(s.size_bytes)}
                 </p>
-                <p className="num truncate text-[10.5px] text-ink-faint" title={s.path}>
+                <p className="num truncate text-[10.5px] text-ink-4" title={s.path}>
                   {s.path}
                 </p>
               </div>
@@ -273,25 +273,25 @@ function TrashTab() {
   const total = trash.data.reduce((n, t) => n + t.size_bytes, 0);
   return (
     <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-6 pt-1 pb-8">
-      <p className="mb-3 text-[12px] text-ink-mute">
+      <p className="mb-3 text-[12px] text-ink-3">
         共 <span className="num">{trash.data.length}</span> 条 · 占用 <span className="num">{formatBytes(total)}</span> · 卸载的模组保存在便携 ./data/trash/，可原样还原到原分类目录
       </p>
       {trash.data.length === 0 ? (
         <EmptyState icon={<Trash2 className="size-5" />} title="回收站是空的" />
       ) : (
-        <div className="card divide-y divide-line">
+        <div className="card divide-y divide-sep">
           {trash.data.map((t) => (
             <div key={t.trash_id} className="flex items-start gap-3 px-4 py-3">
-              <span className="flex size-9 shrink-0 items-center justify-center rounded-xl border border-clay-line bg-clay-soft text-clay">
+              <span className="flex size-9 shrink-0 items-center justify-center rounded-xl border border-sep bg-danger-soft text-danger">
                 <Archive className="size-4" />
               </span>
               <div className="min-w-0 flex-1">
                 <p className="truncate text-[13.5px] font-semibold text-ink">{t.display_name}</p>
-                <p className="text-[11.5px] text-ink-mute">
-                  原分类 <b className="text-amber-ink">{t.original_category}</b> · {formatBytes(t.size_bytes)} · 删除于 <span className="num">{formatBeijing(t.deleted_at)}</span>
+                <p className="text-[11.5px] text-ink-3">
+                  原分类 <b className="text-warning">{t.original_category}</b> · {formatBytes(t.size_bytes)} · 删除于 <span className="num">{formatBeijing(t.deleted_at)}</span>
                 </p>
                 {t.original_paths.map((p) => (
-                  <p key={p} className="num truncate text-[10.5px] text-ink-faint" title={p}>
+                  <p key={p} className="num truncate text-[10.5px] text-ink-4" title={p}>
                     {p}
                   </p>
                 ))}

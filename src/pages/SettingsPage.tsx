@@ -181,14 +181,14 @@ export default function SettingsPage() {
           <AppearanceSection />
 
           {/* 便携数据 */}
-          <div className="flex flex-wrap items-center gap-4 rounded-[var(--n-radius-lg)] border border-pine-line bg-pine-soft px-5 py-4">
-            <div className="flex size-11 items-center justify-center rounded-xl bg-pine text-n-on-accent">
+          <div className="flex flex-wrap items-center gap-4 rounded-[var(--radius-sheet)] border border-sep bg-accent-soft px-5 py-4">
+            <div className="flex size-11 items-center justify-center rounded-xl bg-accent text-on-accent">
               <HardDrive className="size-5" />
             </div>
             <div className="min-w-0 flex-1">
               <p className="text-[14px] font-semibold text-ink">绿色便携版：所有数据都在软件旁边的 data 文件夹</p>
-              <p className="mt-0.5 text-[12.5px] text-ink-soft">设置、备份、回收站、下载的压缩包都在里面；不往系统盘里乱写东西。</p>
-              <details className="mt-1 text-[12px] text-ink-mute">
+              <p className="mt-0.5 text-[12.5px] text-ink-2">设置、备份、回收站、下载的压缩包都在里面；不往系统盘里乱写东西。</p>
+              <details className="mt-1 text-[12px] text-ink-3">
                 <summary className="cursor-pointer select-none">查看详细位置</summary>
                 <p className="num mt-1 break-all">{overview?.portable_data_dir ?? "./data/"}</p>
                 <p>settings.json · manager.db · staging/ · backups/ · vault/ · trash/ · save_backups/</p>
@@ -210,7 +210,7 @@ export default function SettingsPage() {
             }
           >
             {detected?.stardrop_path_mismatch.detected && (
-              <div className="mb-3 flex items-start gap-2 rounded-lg border border-amber-line bg-amber-soft px-3 py-2 text-[12px] text-amber-ink">
+              <div className="mb-3 flex items-start gap-2 rounded-lg border border-sep bg-warning-soft px-3 py-2 text-[12px] text-warning">
                 <TriangleAlert className="mt-0.5 size-4 shrink-0" />
                 <span>
                   检测到 Stardrop 使用另一套模组 目录：<code className="num">{detected.stardrop_path_mismatch.stardrop_path}</code>。本管理器只管理
@@ -229,7 +229,7 @@ export default function SettingsPage() {
                 onChange={(x) => set("downloads_dir", x)}
                 onBrowse={() => browse("downloads_dir", "选择下载目录")}
                 extra={
-                  <label className="flex shrink-0 items-center gap-1.5 text-[11.5px] text-ink-mute">
+                  <label className="flex shrink-0 items-center gap-1.5 text-[11.5px] text-ink-3">
                     自动监听
                     <Toggle size="sm" checked={v("watch_downloads")} onChange={(x) => set("watch_downloads", x)} />
                   </label>
@@ -263,23 +263,23 @@ export default function SettingsPage() {
               />
               <SecretField label="GitHub Token（可不填）" saved={settings.has_github_token} hint="模组很多时，填了能避免 GitHub 查更新被限速" {...secretProps("github_token")} />
             </div>
-            <div className="mt-4 rounded-xl border border-line bg-canvas p-3.5">
+            <div className="mt-4 rounded-xl border border-sep bg-canvas p-3.5">
               <p className="mb-2.5 flex items-center gap-1.5 text-[12.5px] font-semibold text-ink">
-                <Bot className="size-4 text-mist" /> 机翻引擎
+                <Bot className="size-4 text-accent-ink" /> 机翻引擎
               </p>
               <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">
                 <Field label="AI 翻译服务地址（OpenAI 兼容，如 DeepSeek）">
-                  <input className={cx("field num", "llm_base_url" in draft && "border-amber")} value={v("llm_base_url")} onChange={(e) => set("llm_base_url", e.target.value)} />
+                  <input className={cx("field num", "llm_base_url" in draft && "border-warning")} value={v("llm_base_url")} onChange={(e) => set("llm_base_url", e.target.value)} />
                 </Field>
                 <Field label="AI 模型名">
-                  <input className={cx("field num", "llm_model" in draft && "border-amber")} value={v("llm_model")} onChange={(e) => set("llm_model", e.target.value)} />
+                  <input className={cx("field num", "llm_model" in draft && "border-warning")} value={v("llm_model")} onChange={(e) => set("llm_model", e.target.value)} />
                 </Field>
                 <SecretField label="AI 翻译 API Key" saved={settings.has_llm_api_key} compact {...secretProps("llm_api_key")} />
                 <Field label="本机 AI（Ollama）地址">
-                  <input className={cx("field num", "ollama_base_url" in draft && "border-amber")} value={v("ollama_base_url")} onChange={(e) => set("ollama_base_url", e.target.value)} />
+                  <input className={cx("field num", "ollama_base_url" in draft && "border-warning")} value={v("ollama_base_url")} onChange={(e) => set("ollama_base_url", e.target.value)} />
                 </Field>
                 <Field label="本机 AI 模型名">
-                  <input className={cx("field num", "ollama_model" in draft && "border-amber")} value={v("ollama_model")} onChange={(e) => set("ollama_model", e.target.value)} />
+                  <input className={cx("field num", "ollama_model" in draft && "border-warning")} value={v("ollama_model")} onChange={(e) => set("ollama_model", e.target.value)} />
                 </Field>
               </div>
             </div>
@@ -289,7 +289,7 @@ export default function SettingsPage() {
           <Section icon={<SlidersHorizontal className="size-4" />} title="安装与启动">
             <div className="grid grid-cols-1 gap-x-6 gap-y-3 lg:grid-cols-2">
               <Field label="更新模组时，汉化怎么处理" hint={I18N_STRATEGY[v("default_i18n_strategy") as I18nStrategy].hint}>
-                <select className={cx("field", "default_i18n_strategy" in draft && "border-amber")} value={v("default_i18n_strategy")} onChange={(e) => set("default_i18n_strategy", e.target.value as I18nStrategy)}>
+                <select className={cx("field", "default_i18n_strategy" in draft && "border-warning")} value={v("default_i18n_strategy")} onChange={(e) => set("default_i18n_strategy", e.target.value as I18nStrategy)}>
                   {(Object.keys(I18N_STRATEGY) as I18nStrategy[]).map((k) => (
                     <option key={k} value={k}>
                       {I18N_STRATEGY[k].label}（{k}）
@@ -298,7 +298,7 @@ export default function SettingsPage() {
                 </select>
               </Field>
               <Field label="新模组默认放进哪个分类">
-                <select className={cx("field", "default_new_mod_category" in draft && "border-amber")} value={v("default_new_mod_category")} onChange={(e) => set("default_new_mod_category", e.target.value)}>
+                <select className={cx("field", "default_new_mod_category" in draft && "border-warning")} value={v("default_new_mod_category")} onChange={(e) => set("default_new_mod_category", e.target.value)}>
                   {(overview?.categories ?? []).map((c) => (
                     <option key={c.name} value={c.name}>
                       {c.name}
@@ -310,7 +310,7 @@ export default function SettingsPage() {
               <ToggleRow label="更新时保留我改过的模组设置" desc="更新模组时，不会把你调过的设置重置掉" checked={v("preserve_config_json")} onChange={(x) => set("preserve_config_json", x)} />
               <ToggleRow label="开玩前自动备份存档" desc="备份到 data 文件夹，随时能在「玩法方案 → 存档」里还原" checked={v("auto_backup_save_on_launch")} onChange={(x) => set("auto_backup_save_on_launch", x)} />
               <Field label="高级：游戏启动参数" hint="不懂可以不填。例如 --no-terminal 可以不显示黑色命令行窗口">
-                <input className={cx("field num", "launch_args" in draft && "border-amber")} value={v("launch_args")} placeholder="（无）" onChange={(e) => set("launch_args", e.target.value)} />
+                <input className={cx("field num", "launch_args" in draft && "border-warning")} value={v("launch_args")} placeholder="（无）" onChange={(e) => set("launch_args", e.target.value)} />
               </Field>
               <ToggleRow
                 label="在 N 网点「Mod Manager Download」时用本软件下载"
@@ -318,7 +318,7 @@ export default function SettingsPage() {
                 checked={!!overview?.nxm_registered}
                 loading={nxmBusy}
                 onChange={toggleNxm}
-                icon={<Link2 className="size-3.5 text-mist" />}
+                icon={<Link2 className="size-3.5 text-accent-ink" />}
               />
             </div>
           </Section>
@@ -332,18 +332,18 @@ export default function SettingsPage() {
               </Button>
             }
           >
-            <p className="text-[12px] text-ink-mute">批量获取 Nexus 缩略图并缓存到 ./data/，离线也能显示封面；未匹配的模组显示分类着色字母徽标，可在模组详情中自定义头像。</p>
+            <p className="text-[12px] text-ink-3">批量获取 Nexus 缩略图并缓存到 ./data/，离线也能显示封面；未匹配的模组显示分类着色字母徽标，可在模组详情中自定义头像。</p>
           </Section>
 
           <Section icon={<BookText className="size-4" />} title="模组简介">
             <div className="flex flex-wrap items-center gap-3" data-testid="summary-maintenance">
               <div className="min-w-[260px] flex-1">
-                <p className="text-[12.5px] text-ink-soft">
+                <p className="text-[12.5px] text-ink-2">
                   一次性拉取全部 Nexus Mod 的作者简介与封面，再批量翻译成一句中文；库列表每行都会显示中文功能说明，并支持用中文关键词搜索（如「自动」「立绘」「礼物」）。
                 </p>
-                <p className="mt-1.5 text-[11.5px] leading-relaxed text-ink-mute">
+                <p className="mt-1.5 text-[11.5px] leading-relaxed text-ink-3">
                   提示：在上方「机翻引擎」配置 OpenAI 兼容 API（如 DeepSeek）或本地 Ollama 后，批量汉化会比免费 MyMemory 快得多、译文也更通顺。
-                  <span className="mt-0.5 block text-ink-faint">当前：{engineStatusText(settings)}</span>
+                  <span className="mt-0.5 block text-ink-4">当前：{engineStatusText(settings)}</span>
                 </p>
               </div>
               <div className="flex shrink-0 flex-wrap gap-2">
@@ -387,7 +387,7 @@ function AppearanceSection() {
           <Segmented value={ap.season} onChange={(v) => setAppearance({ season: v })} items={seasons.map((m) => ({ value: m.v, label: m.label }))} />
         </Field>
       </div>
-      <p className="mt-3 text-[12.5px] text-ink-mute">系统开启了「减少动画」时，界面会自动关掉动效。</p>
+      <p className="mt-3 text-[12.5px] text-ink-3">系统开启了「减少动画」时，界面会自动关掉动效。</p>
     </Section>
   );
 }
@@ -395,8 +395,8 @@ function AppearanceSection() {
 function Section({ icon, title, actions, children }: { icon: ReactNode; title: string; actions?: ReactNode; children: ReactNode }) {
   return (
     <section className="card">
-      <div className="flex items-center gap-2 border-b border-line px-4 py-3">
-        <span className="text-pine">{icon}</span>
+      <div className="flex items-center gap-2 border-b border-sep px-4 py-3">
+        <span className="text-accent">{icon}</span>
         <h3 className="flex-1 text-[13.5px] font-semibold text-ink">{title}</h3>
         {actions}
       </div>
@@ -424,10 +424,10 @@ function PathField({
     <div>
       <span className="label flex items-center gap-1.5">
         {label}
-        {changed && <span className="size-1.5 rounded-full bg-amber" title="未保存" />}
+        {changed && <span className="size-1.5 rounded-full bg-warning" title="未保存" />}
       </span>
       <div className="flex items-center gap-1.5">
-        <input className={cx("field num text-[12px]", changed && "border-amber")} value={value} onChange={(e) => onChange(e.target.value)} spellCheck={false} />
+        <input className={cx("field num text-[12px]", changed && "border-warning")} value={value} onChange={(e) => onChange(e.target.value)} spellCheck={false} />
         {onBrowse && (
           <Button size="sm" variant="secondary" className="h-9" icon={<FolderOpen className="size-3.5" />} onClick={onBrowse}>
             浏览
@@ -479,13 +479,13 @@ function SecretField({
             type={show ? "text" : "password"}
             autoComplete="off"
             spellCheck={false}
-            className={cx("field num pr-8", state.mode === "set" && state.value && "border-amber")}
+            className={cx("field num pr-8", state.mode === "set" && state.value && "border-warning")}
             value={state.mode === "set" ? state.value : ""}
             disabled={state.mode === "clear"}
             placeholder={state.mode === "clear" ? "将被清除" : saved ? "•••••••• 已保存（留空保持不变）" : "未设置，粘贴以保存"}
             onChange={(e) => onChange({ mode: e.target.value ? "set" : "keep", value: e.target.value })}
           />
-          <button type="button" aria-label={show ? "隐藏" : "显示"} className="absolute top-1/2 right-2 -translate-y-1/2 text-ink-faint hover:text-ink" onClick={() => setShow((x) => !x)}>
+          <button type="button" aria-label={show ? "隐藏" : "显示"} className="absolute top-1/2 right-2 -translate-y-1/2 text-ink-4 hover:text-ink" onClick={() => setShow((x) => !x)}>
             {show ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
           </button>
         </div>
@@ -501,7 +501,7 @@ function SecretField({
           </Button>
         )}
       </div>
-      {hint && <span className="mt-1 block text-[11.5px] text-ink-mute">{hint}</span>}
+      {hint && <span className="mt-1 block text-[11.5px] text-ink-3">{hint}</span>}
     </div>
   );
 }
@@ -522,13 +522,13 @@ function ToggleRow({
   icon?: ReactNode;
 }) {
   return (
-    <div className="flex items-center gap-3 rounded-xl border border-line bg-canvas/60 px-3.5 py-2.5">
+    <div className="flex items-center gap-3 rounded-xl border border-sep bg-canvas/60 px-3.5 py-2.5">
       <div className="min-w-0 flex-1">
         <p className="flex items-center gap-1.5 text-[13px] font-medium text-ink">
           {icon}
           {label}
         </p>
-        <p className="truncate text-[11.5px] text-ink-mute">{desc}</p>
+        <p className="truncate text-[11.5px] text-ink-3">{desc}</p>
       </div>
       <Toggle checked={checked} onChange={onChange} loading={loading} label={label} />
     </div>

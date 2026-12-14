@@ -13,14 +13,18 @@
     "windows": [
       {
         "label": "main",
-        "title": "星露谷 Mod 管理器 · SDV Mod Manager",
+        "title": "星露谷模组管家",
         "width": 1440,
         "height": 900,
         "minWidth": 1120,
         "minHeight": 700,
         "center": true,
         "resizable": true,
-        "dragDropEnabled": true
+        "dragDropEnabled": true,
+        "transparent": true,
+        "windowEffects": {
+          "effects": ["mica"]
+        }
       }
     ],
     "security": {

@@ -1,6 +1,6 @@
-// 我的模组：列表 / 封面网格两种视图（均为虚拟滚动）、即时搜索（含拼音首字母）、分类与标签筛选、批量操作
-import { memo, useDeferredValue, useMemo, useState, type ReactNode } from "react";
-import { ArrowDownUp, BookText, ChevronRight, FolderInput, FolderPlus, Images, Keyboard, LayoutGrid, Languages, List, Power, PowerOff, RefreshCw, Search, Tag as TagIcon, Tags, Trash2, Wrench, X } from "lucide-react";
+// 我的模组：列表 / 封面网格两种视图（均为虚拟滚动，不做逐行动画）、即时搜索（含拼音首字母）、分类与标签筛选、批量操作
+import { memo, useDeferredValue, useMemo, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
+import { ArrowDownUp, BookText, Ellipsis, FolderInput, FolderPlus, Images, Keyboard, LayoutGrid, Languages, List, Power, PowerOff, RefreshCw, Tag as TagIcon, Tags, Trash2, X } from "lucide-react";
 import type { ModSuite } from "../lib/ipc-types";
 import { api, isTauriRuntime } from "../lib/tauri-bridge";
 import { useApp, useIntent } from "../lib/app-context";
@@ -10,8 +10,7 @@ import { Modal, ModalIcon, Popover, useToast } from "../components/overlays";
 import { useModActions } from "../components/DisableImpactModal";
 import { avatarStore, ModAvatar } from "../components/ModAvatar";
 import { useSummaryBatch } from "../components/SummaryTools";
-import { Field } from "../components/ui";
-import { NBtn, NSwitch, Segmented, Skeleton, Tag } from "./kit";
+import { Badge, Button, CheckboxBox, Field, Menu, MenuItem, MenuSeparator, SearchBox, Segmented, Skeleton, Switch } from "../components/ui";
 import { BUCKET_LABEL, bucketCounts, filterSuites, prettyCategory, useAllSuites, type Bucket } from "./model";
 import { VirtualGrid, VirtualList } from "./Virtual";
 import { statusChips, zhLabel } from "./words";
@@ -161,33 +160,25 @@ export default function LibraryPage() {
   };
 
   const header = (
-    <div className="space-y-3 px-6 pb-3">
-      <div className="flex flex-wrap items-center gap-3">
+    <div className="space-y-4 px-8 pt-[calc(var(--bar-h)+12px)] pb-4">
+      <div className="flex flex-wrap items-end gap-4">
         <div className="mr-auto">
-          <h1 className="text-[24px] leading-tight font-bold tracking-tight">我的模组</h1>
-          <p className="text-[13px] text-n-text-3">
-            共 {formatNumber(counts.all)} 个 · {formatNumber(counts.enabled)} 个已启用
+          <h1 className="text-title1 text-ink">我的模组</h1>
+          <p className="num mt-1 text-footnote text-ink-3">
+            {formatNumber(counts.all)} 个 · {formatNumber(counts.enabled)} 个已启用
             <span className="sr-only">。在列表里可以用方向键上下移动，回车打开详情。</span>
           </p>
         </div>
-        <label className="relative flex h-11 w-full max-w-[380px] min-w-[220px] flex-1 items-center">
-          <Search className="pointer-events-none absolute left-3.5 size-4 text-n-text-3" />
-          <input
-            data-mod-search
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={(e) => e.key === "Escape" && setQuery("")}
-            placeholder="搜名称、作者、简介，或拼音首字母（如 sve、lc）"
-            aria-label="搜索我的模组（Ctrl+F）"
-            className="h-full w-full rounded-full border border-n-line bg-n-surface pr-9 pl-10 text-[14px] text-n-text shadow-[var(--n-shadow-1)] placeholder:text-n-text-4 focus:border-n-accent focus:outline-none"
-          />
-          {query && (
-            <button type="button" aria-label="清空搜索" onClick={() => setQuery("")} className="absolute right-3 rounded-full p-0.5 text-n-text-3 hover:text-n-text">
-              <X className="size-4" />
-            </button>
-          )}
-        </label>
-        <div className="flex rounded-full border border-n-line bg-n-surface p-0.5 shadow-[var(--n-shadow-1)]" role="radiogroup" aria-label="显示方式">
+        <SearchBox
+          size="lg"
+          className="w-full max-w-[360px] min-w-[220px] flex-1"
+          value={query}
+          onChange={setQuery}
+          placeholder="搜名称、作者、简介，或拼音首字母"
+          ariaLabel="搜索我的模组（Ctrl+F）"
+          inputProps={{ "data-mod-search": "" }}
+        />
+        <div className="flex rounded-ctl bg-fill-2 p-[3px]" role="radiogroup" aria-label="显示方式">
           {(["list", "grid"] as const).map((v) => (
             <button
               key={v}
@@ -197,23 +188,38 @@ export default function LibraryPage() {
               aria-label={v === "list" ? "列表视图" : "封面视图"}
               title={v === "list" ? "列表视图" : "封面视图"}
               onClick={() => setViewP(v)}
-              className={cx("grid size-9 place-items-center rounded-full", view === v ? "bg-n-season text-white" : "text-n-text-3 hover:text-n-text")}
+              className={cx("grid h-[34px] w-9 place-items-center rounded-[7px] transition-colors duration-200", view === v ? "bg-thumb text-ink shadow-card" : "text-ink-3 hover:text-ink")}
             >
               {v === "list" ? <List className="size-4" /> : <LayoutGrid className="size-4" />}
             </button>
           ))}
         </div>
         <div className="relative">
-          <NBtn variant="secondary" className="!h-10 !rounded-full" icon={<Wrench className="size-4" />} onClick={() => setToolsOpen((v) => !v)} aria-expanded={toolsOpen}>
+          <Button variant="secondary" className="h-10 rounded-[11px]" icon={<Ellipsis className="size-4" />} onClick={() => setToolsOpen((v) => !v)} aria-expanded={toolsOpen} aria-label="整理工具">
             <span className="max-[1280px]:hidden">整理工具</span>
-          </NBtn>
-          <Popover open={toolsOpen} onClose={() => setToolsOpen(false)} anchorClass="right-0 top-full mt-2" className="w-[300px] p-1.5">
-            <ToolItem icon={<Images className="size-4" />} label="更新所有封面图" hint="从 N 网拿封面，存到本地" busy={syncingCovers} onClick={() => (setToolsOpen(false), void syncCovers())} />
-            <ToolItem icon={<BookText className="size-4" />} label="拉取所有模组简介" hint="从 N 网拿作者简介，已有的自动跳过" busy={summary.syncing} onClick={() => (setToolsOpen(false), void summary.syncSummaries())} />
-            <ToolItem icon={<Languages className="size-4" />} label="把简介翻译成中文" hint="列表里每个模组下面显示一句中文说明" onClick={() => (setToolsOpen(false), summary.openTranslate())} />
-            <ToolItem icon={<Keyboard className="size-4" />} label="按键速查 / 按键冲突" hint="看看哪些模组抢了同一个按键" onClick={() => (setToolsOpen(false), setUi({ hotkeys: true }))} />
-            <ToolItem icon={<FolderPlus className="size-4" />} label="新建分类文件夹" hint="在 Mods 里多建一个分类，用来整理" onClick={() => (setToolsOpen(false), setNewCat(true))} />
-            <ToolItem icon={<RefreshCw className="size-4" />} label="刷新列表" onClick={() => (setToolsOpen(false), list.reload())} />
+          </Button>
+          <Popover open={toolsOpen} onClose={() => setToolsOpen(false)} anchorClass="right-0 top-full mt-2" className="w-[300px]">
+            <Menu label="整理工具">
+              <MenuItem icon={syncingCovers ? <RefreshCw className="animate-spin" /> : <Images />} hint="从 N 网拿封面，存到本地" disabled={syncingCovers} onClick={() => (setToolsOpen(false), void syncCovers())}>
+                更新所有封面图
+              </MenuItem>
+              <MenuItem icon={<BookText />} hint="从 N 网拿作者简介，已有的自动跳过" disabled={summary.syncing} onClick={() => (setToolsOpen(false), void summary.syncSummaries())}>
+                拉取所有模组简介
+              </MenuItem>
+              <MenuItem icon={<Languages />} hint="列表里每个模组下面显示一句中文说明" onClick={() => (setToolsOpen(false), summary.openTranslate())}>
+                把简介翻译成中文
+              </MenuItem>
+              <MenuSeparator />
+              <MenuItem icon={<Keyboard />} hint="看看哪些模组抢了同一个按键" onClick={() => (setToolsOpen(false), setUi({ hotkeys: true }))}>
+                按键速查 / 按键冲突
+              </MenuItem>
+              <MenuItem icon={<FolderPlus />} hint="在 Mods 里多建一个分类，用来整理" onClick={() => (setToolsOpen(false), setNewCat(true))}>
+                新建分类文件夹
+              </MenuItem>
+              <MenuItem icon={<RefreshCw />} onClick={() => (setToolsOpen(false), list.reload())}>
+                刷新列表
+              </MenuItem>
+            </Menu>
           </Popover>
         </div>
       </div>
@@ -226,33 +232,22 @@ export default function LibraryPage() {
             value: b,
             label: BUCKET_LABEL[b],
             count: counts[b],
-            tone: b === "issues" ? "danger" : b === "updatable" ? "info" : undefined,
+            tone: b === "issues" ? "danger" : undefined,
           }))}
         />
         {directCn > 0 && (
-          <button
-            type="button"
-            aria-pressed={bucket === "direct_cn"}
-            onClick={() => setBucket(bucket === "direct_cn" ? "all" : "direct_cn")}
-            title="这些模组的汉化直接改在原文件里，更新本体会把中文覆盖掉"
-            className={cx("h-10 rounded-[var(--n-radius)] border px-3 text-[13px] font-medium", bucket === "direct_cn" ? "border-n-warn bg-n-warn-soft text-n-warn-ink" : "border-n-line text-n-text-2 hover:border-n-line-strong")}
-          >
-            汉化易丢失 <span className="num text-[11.5px]">{directCn}</span>
-          </button>
+          <FilterButton active={bucket === "direct_cn"} onClick={() => setBucket(bucket === "direct_cn" ? "all" : "direct_cn")} title="这些模组的汉化直接改在原文件里，更新本体会把中文覆盖掉">
+            汉化易丢失 <span className="num text-ink-4">{directCn}</span>
+          </FilterButton>
         )}
         <div className="relative">
-          <button
-            type="button"
-            onClick={() => setTagOpen((v) => !v)}
-            aria-expanded={tagOpen}
-            className={cx("flex h-10 items-center gap-1.5 rounded-[var(--n-radius)] border px-3 text-[13px] font-medium", tag ? "border-n-season bg-n-season-soft text-n-season-ink" : "border-n-line text-n-text-2 hover:border-n-line-strong")}
-          >
+          <FilterButton active={!!tag} onClick={() => setTagOpen((v) => !v)} aria-expanded={tagOpen}>
             <TagIcon className="size-3.5" />
             {tag ? `#${tag}` : "标签"}
-          </button>
+          </FilterButton>
           <Popover open={tagOpen} onClose={() => setTagOpen(false)} className="w-[280px] p-3">
             {(tags.data ?? []).length === 0 ? (
-              <p className="text-[13px] text-n-text-3">还没有标签。多选模组后可以「加标签」。</p>
+              <p className="text-footnote text-ink-3">还没有标签。多选模组后可以「加标签」。</p>
             ) : (
               <div className="flex flex-wrap gap-1.5">
                 {tags.data!.map((t) => (
@@ -260,7 +255,7 @@ export default function LibraryPage() {
                     key={t.tag}
                     type="button"
                     onClick={() => (setTag(tag === t.tag ? null : t.tag), setTagOpen(false))}
-                    className={cx("inline-flex h-7 items-center gap-1 rounded-full border px-2.5 text-[12.5px]", tag === t.tag ? "border-n-season bg-n-season text-white" : "border-n-line hover:border-n-line-strong")}
+                    className={cx("inline-flex h-7 items-center gap-1 rounded-full px-2.5 text-footnote transition-colors", tag === t.tag ? "bg-accent text-on-accent" : "bg-fill-2 text-ink-2 hover:bg-fill-3")}
                   >
                     #{t.tag} <span className="num opacity-70">{t.count}</span>
                   </button>
@@ -269,10 +264,10 @@ export default function LibraryPage() {
             )}
           </Popover>
         </div>
-        <label className="flex items-center gap-1.5 text-[13px] text-n-text-3">
-          <ArrowDownUp className="size-3.5" />
+        <label className="relative flex items-center text-ink-3">
+          <ArrowDownUp className="pointer-events-none absolute left-2.5 size-3.5" />
           <span className="sr-only">排序</span>
-          <select value={sort} onChange={(e) => setSort(e.target.value as SortKey)} className="field h-10 w-[150px] rounded-[var(--n-radius)]">
+          <select aria-label="排序" value={sort} onChange={(e) => setSort(e.target.value as SortKey)} className="field h-[34px] w-auto rounded-ctl pl-8 text-footnote">
             {SORTS.map((s) => (
               <option key={s.v} value={s.v}>
                 {s.label}
@@ -289,7 +284,7 @@ export default function LibraryPage() {
               setTag(null);
               setQuery("");
             }}
-            className="flex h-8 items-center gap-1 rounded-full px-3 text-[13px] font-medium text-n-accent hover:bg-n-accent-soft"
+            className="flex h-8 items-center gap-1 rounded-full px-2.5 text-footnote font-medium text-accent-ink hover:bg-accent-soft"
           >
             <X className="size-3.5" />
             清除筛选（{formatNumber(items.length)} 个结果）
@@ -297,20 +292,20 @@ export default function LibraryPage() {
         )}
       </div>
       <div className="flex items-center gap-2">
-        <div className="scroll-thin -mx-1 flex min-w-0 flex-1 gap-2 overflow-x-auto px-1 pb-1" role="group" aria-label="按分类筛选">
+        <div className="scroll-thin -mx-1 flex min-w-0 flex-1 gap-1.5 overflow-x-auto px-1 pb-1" role="group" aria-label="按分类筛选">
           <CatChip active={!category} onClick={() => setCategory(null)} label="全部分类" />
           {cats.map((c) => (
-            <CatChip key={c.name} active={category === c.name} onClick={() => setCategory(category === c.name ? null : c.name)} label={prettyCategory(c.name)} count={c.total} dot={c.issues > 0} />
+            <CatChip key={c.name} active={category === c.name} onClick={() => setCategory(category === c.name ? null : c.name)} label={prettyCategory(c.name)} count={c.total} />
           ))}
         </div>
         {catInfo && (
           <div className="flex shrink-0 items-center gap-1.5 pb-1">
-            <NBtn size="sm" icon={<Power className="size-3.5" />} disabled={gameRunning || catInfo.total === 0 || catInfo.disabled === 0} onClick={() => toggle({ target_type: "category", targets: [catInfo.name], enable: true, label: `「${prettyCategory(catInfo.name)}」全部模组` })}>
+            <Button size="sm" variant="secondary" icon={<Power className="size-3.5" />} disabled={gameRunning || catInfo.total === 0 || catInfo.disabled === 0} onClick={() => toggle({ target_type: "category", targets: [catInfo.name], enable: true, label: `「${prettyCategory(catInfo.name)}」全部模组` })}>
               全部启用
-            </NBtn>
-            <NBtn size="sm" icon={<PowerOff className="size-3.5" />} disabled={gameRunning || catInfo.total === catInfo.disabled} onClick={() => toggle({ target_type: "category", targets: [catInfo.name], enable: false, label: `「${prettyCategory(catInfo.name)}」全部模组` })}>
+            </Button>
+            <Button size="sm" variant="secondary" icon={<PowerOff className="size-3.5" />} disabled={gameRunning || catInfo.total === catInfo.disabled} onClick={() => toggle({ target_type: "category", targets: [catInfo.name], enable: false, label: `「${prettyCategory(catInfo.name)}」全部模组` })}>
               全部停用
-            </NBtn>
+            </Button>
           </div>
         )}
       </div>
@@ -321,24 +316,26 @@ export default function LibraryPage() {
   if (list.error && !list.data) {
     body = (
       <div className="p-12 text-center" role="alert">
-        <p className="text-[16px] font-semibold">模组列表没读出来</p>
-        <p className="mt-1 text-[13px] text-n-text-3">可能是 Mods 文件夹路径不对，或者文件被别的程序占用了。</p>
-        <div className="mt-4 flex justify-center gap-2">
-          <NBtn variant="primary" onClick={list.reload}>
+        <p className="text-title3 text-ink">模组列表没读出来</p>
+        <p className="mt-1.5 text-footnote text-ink-3">可能是 Mods 文件夹路径不对，或者文件被别的程序占用了。</p>
+        <div className="mt-5 flex justify-center gap-2">
+          <Button variant="primary" onClick={list.reload}>
             再试一次
-          </NBtn>
-          <NBtn onClick={() => setUi({ onboarding: true })}>检查游戏路径</NBtn>
+          </Button>
+          <Button variant="secondary" onClick={() => setUi({ onboarding: true })}>
+            检查游戏路径
+          </Button>
         </div>
       </div>
     );
   } else if (!list.data) {
     body = (
-      <div className="space-y-3 p-5" aria-busy="true" aria-label="正在加载模组列表">
+      <div className="space-y-4 px-8 py-4" aria-busy="true" aria-label="正在加载模组列表">
         {Array.from({ length: 8 }, (_, i) => (
           <div key={i} className="flex items-center gap-4">
-            <Skeleton className="size-11 rounded-[12px]" />
+            <Skeleton className="size-10 rounded-[9px]" />
             <div className="flex-1 space-y-2">
-              <Skeleton className="h-4 w-1/3" />
+              <Skeleton className="h-3.5 w-1/3" />
               <Skeleton className="h-3 w-2/3" />
             </div>
           </div>
@@ -347,13 +344,13 @@ export default function LibraryPage() {
     );
   } else if (items.length === 0) {
     body = (
-      <div className="p-12 text-center">
-        <p className="text-[16px] font-semibold">{all.length === 0 ? "还没有装任何模组" : "没找到符合条件的模组"}</p>
-        <p className="mt-1 text-[13px] text-n-text-3">{all.length === 0 ? "去「发现新模组」挑几个，或把下载好的压缩包拖进窗口。" : "换个关键词试试，或者去 N 网上找找。"}</p>
+      <div className="p-14 text-center">
+        <p className="text-title3 text-ink">{all.length === 0 ? "还没有装任何模组" : "没找到符合条件的模组"}</p>
+        <p className="mt-1.5 text-footnote text-ink-3">{all.length === 0 ? "去「发现新模组」挑几个，或把下载好的压缩包拖进窗口。" : "换个关键词试试，或者去 N 网上找找。"}</p>
         {q && (
-          <NBtn className="mt-4" variant="primary" onClick={() => navigate("search", { tab: "online", search: q })}>
+          <Button className="mt-5" variant="primary" onClick={() => navigate("search", { tab: "online", search: q })}>
             去 N 网搜「{q}」
-          </NBtn>
+          </Button>
         )}
       </div>
     );
@@ -362,10 +359,11 @@ export default function LibraryPage() {
       <VirtualGrid
         className="scroll-thin min-h-0 flex-1"
         items={items}
-        minColWidth={220}
-        gap={16}
-        padding={20}
-        rowHeight={(w) => Math.round(w * 0.5625) + 112}
+        minColWidth={208}
+        gap={24}
+        padding={32}
+        padTop={8}
+        rowHeight={(w) => Math.round(w * 0.625) + 60}
         getKey={(s) => s.suite_key}
         resetKey={resetKey}
         ariaLabel="模组列表（封面）"
@@ -379,21 +377,17 @@ export default function LibraryPage() {
       <VirtualList
         className="scroll-thin min-h-0 flex-1"
         items={items}
-        rowHeight={68}
+        rowHeight={64}
         getKey={(s) => s.suite_key}
         resetKey={resetKey}
         ariaLabel="模组列表"
         header={
-          <div className="sticky top-0 z-[1] grid h-9 items-center gap-4 border-b border-n-line bg-n-surface px-5 text-[12px] font-medium text-n-text-3 [grid-template-columns:var(--lib-cols)]">
-            <input
-              type="checkbox"
-              aria-label="全选当前列表"
-              className="size-4 accent-[var(--n-accent)]"
+          <div className="sticky top-0 z-[1] grid h-9 items-center gap-4 bg-canvas px-8 text-caption font-medium text-ink-3 shadow-hairline [grid-template-columns:var(--lib-cols)]">
+            <CheckboxBox
+              ariaLabel="全选当前列表"
               checked={items.length > 0 && items.every((s) => sel.has(s.suite_key))}
-              ref={(el) => {
-                if (el) el.indeterminate = sel.size > 0 && !items.every((s) => sel.has(s.suite_key));
-              }}
-              onChange={(e) => setSel(e.target.checked ? new Set(items.map((s) => s.suite_key)) : new Set())}
+              indeterminate={sel.size > 0 && !items.every((s) => sel.has(s.suite_key))}
+              onChange={(v) => setSel(v ? new Set(items.map((s) => s.suite_key)) : new Set())}
             />
             <span>模组</span>
             <span className="hidden min-[1600px]:block">简介</span>
@@ -424,7 +418,7 @@ export default function LibraryPage() {
     <div className="flex min-h-0 flex-1 flex-col">
       {header}
       <div
-        className="relative mx-6 mb-5 flex min-h-0 flex-1 flex-col overflow-hidden rounded-[var(--n-radius-lg)] border border-n-line bg-n-surface shadow-[var(--n-shadow-1)] [--lib-cols:18px_minmax(0,1fr)_120px_120px_130px_64px] min-[1600px]:[--lib-cols:18px_minmax(300px,1fr)_minmax(0,1fr)_120px_130px_130px_64px] max-[1439px]:[--lib-cols:18px_minmax(0,1fr)_120px_120px_64px] max-[1279px]:[--lib-cols:18px_minmax(0,1fr)_64px]"
+        className="relative flex min-h-0 flex-1 flex-col [--lib-cols:18px_minmax(0,1fr)_120px_120px_130px_56px] max-[1439px]:[--lib-cols:18px_minmax(0,1fr)_120px_120px_56px] max-[1279px]:[--lib-cols:18px_minmax(0,1fr)_56px] min-[1600px]:[--lib-cols:18px_minmax(300px,1fr)_minmax(0,1fr)_120px_130px_130px_56px]"
         data-testid="library"
       >
         {body}
@@ -448,32 +442,32 @@ export default function LibraryPage() {
   );
 }
 
-function ToolItem({ icon, label, hint, onClick, busy }: { icon: ReactNode; label: string; hint?: string; onClick: () => void; busy?: boolean }) {
+function FilterButton({ active, children, ...rest }: { active: boolean; children: ReactNode } & ButtonHTMLAttributes<HTMLButtonElement>) {
   return (
-    <button type="button" onClick={onClick} disabled={busy} className="flex w-full items-start gap-3 rounded-[12px] px-3 py-2.5 text-left hover:bg-n-sunk disabled:opacity-60">
-      <span className="mt-0.5 text-n-text-3">{busy ? <RefreshCw className="size-4 animate-spin" /> : icon}</span>
-      <span className="min-w-0">
-        <span className="block text-[13.5px] font-medium">{label}</span>
-        {hint && <span className="block text-[12px] text-n-text-3">{hint}</span>}
-      </span>
+    <button
+      type="button"
+      aria-pressed={active}
+      className={cx("press flex h-[34px] items-center gap-1.5 rounded-ctl px-3 text-footnote font-medium transition-colors duration-150", active ? "bg-accent-soft text-accent-ink" : "bg-fill-2 text-ink-2 hover:bg-fill-3 hover:text-ink")}
+      {...rest}
+    >
+      {children}
     </button>
   );
 }
 
-function CatChip({ active, onClick, label, count, dot }: { active: boolean; onClick: () => void; label: string; count?: number; dot?: boolean }) {
+function CatChip({ active, onClick, label, count }: { active: boolean; onClick: () => void; label: string; count?: number }) {
   return (
     <button
       type="button"
       aria-pressed={active}
       onClick={onClick}
       className={cx(
-        "inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-3.5 text-[13px] font-medium transition-colors",
-        active ? "border-n-season bg-n-season text-white" : "border-n-line bg-n-surface text-n-text-2 hover:border-n-line-strong hover:text-n-text",
+        "press inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full px-3 text-footnote transition-colors duration-150",
+        active ? "bg-ink font-medium text-canvas" : "text-ink-2 hover:bg-fill-2 hover:text-ink",
       )}
     >
       {label}
-      {count != null && <span className={cx("num text-[11.5px]", active ? "text-white/85" : "text-n-text-3")}>{count}</span>}
-      {dot && !active && <span className="size-1.5 rounded-full bg-n-danger" aria-label="有问题" />}
+      {count != null && <span className={cx("num text-caption", active ? "opacity-70" : "text-ink-4")}>{count}</span>}
     </button>
   );
 }
@@ -493,67 +487,66 @@ interface ItemProps {
   onExplorer?: () => void;
 }
 
+/** 只把真正需要用户处理的状态做成带颜色的标记；其余信息用灰色文字 */
+function ItemFlags({ s, max = 2 }: { s: ModSuite; max?: number }) {
+  const chips = statusChips(s).filter((c) => c.tone === "danger" || c.tone === "warn" || c.tone === "info").slice(0, max);
+  return (
+    <>
+      {chips.map((c) => (
+        <Badge key={c.label} size="xs" tone={c.tone === "info" ? "accent" : c.tone === "warn" ? "warning" : "danger"} title={c.hint}>
+          {c.label}
+        </Badge>
+      ))}
+    </>
+  );
+}
+
 const Row = memo(function Row({ s, checked, selecting, busy, locked, onCheck, onToggle, onOpen, onExplorer }: ItemProps) {
   const off = s.enabled_state === "disabled";
   const zh = zhLabel(s);
-  const chips = statusChips(s);
   return (
     <div
       onDoubleClick={onExplorer}
-      className={cx("group grid h-full items-center gap-4 border-b border-n-line/70 px-5 transition-colors [grid-template-columns:var(--lib-cols)]", checked ? "bg-n-accent-soft" : "hover:bg-n-bg/70")}
+      className={cx(
+        "group grid h-full items-center gap-4 px-8 transition-colors duration-150 [grid-template-columns:var(--lib-cols)]",
+        "relative after:absolute after:right-8 after:bottom-0 after:left-[calc(2rem+18px+16px+56px)] after:h-px after:bg-sep",
+        checked ? "bg-accent-soft" : "hover:bg-fill",
+      )}
     >
-      <input
-        type="checkbox"
-        aria-label={`选择 ${s.display_name}`}
-        checked={checked}
-        onChange={(e) => onCheck(e.target.checked)}
-        className={cx("size-4 accent-[var(--n-accent)] transition-opacity", selecting || checked ? "opacity-100" : "opacity-0 group-hover:opacity-100 focus:opacity-100")}
-      />
-      <button type="button" data-row-focus="" onClick={onOpen} className="flex min-w-0 items-center gap-3.5 rounded-[10px] text-left" aria-label={`${s.display_name}，${off ? "已停用" : "已启用"}，查看详情`}>
-        <span className={cx("shrink-0", off && "opacity-50 grayscale")}>
-          <ModAvatar suite={s} size="lg" className="!size-11 !rounded-[12px]" />
+      <CheckboxBox ariaLabel={`选择 ${s.display_name}`} checked={checked} onChange={onCheck} className={cx("transition-opacity", selecting || checked ? "opacity-100" : "opacity-0 group-hover:opacity-100 focus-within:opacity-100")} />
+      <button type="button" data-row-focus="" onClick={onOpen} className="flex min-w-0 items-center gap-4 rounded-[8px] text-left" aria-label={`${s.display_name}，${off ? "已停用" : "已启用"}，查看详情`}>
+        <span className={cx("shrink-0 transition-[filter,opacity] duration-200", off && "opacity-45 grayscale")}>
+          <ModAvatar suite={s} size="lg" className="!size-10 !rounded-[9px]" />
         </span>
         <span className="min-w-0 flex-1">
-          <span className="flex min-w-0 items-center gap-1.5">
-            <span className={cx("truncate text-[14.5px] font-semibold", off ? "text-n-text-3" : "text-n-text")}>{s.display_name}</span>
+          <span className="flex min-w-0 items-center gap-2">
+            <span className={cx("truncate text-body font-medium", off ? "text-ink-3" : "text-ink")}>{s.display_name}</span>
             {s.component_count > 1 && (
-              <span className="num shrink-0 text-[11.5px] text-n-text-3" title={`包含 ${s.component_count} 个组件，已启用 ${s.enabled_count} 个`}>
+              <span className="num shrink-0 text-caption text-ink-4" title={`包含 ${s.component_count} 个组件，已启用 ${s.enabled_count} 个`}>
                 {s.enabled_count}/{s.component_count}
               </span>
             )}
-            {zh && (
-              <Tag tone={zh.tone} title={zh.hint}>
-                {zh.label}
-              </Tag>
-            )}
-            {chips.slice(0, 2).map((c) => (
-              <Tag key={c.label} tone={c.tone} title={c.hint}>
-                {c.label}
-              </Tag>
-            ))}
-            {s.tags.slice(0, 2).map((t) => (
-              <span key={t} className="hidden shrink-0 text-[11.5px] text-n-season-ink 2xl:inline">
-                #{t}
-              </span>
-            ))}
+            <ItemFlags s={s} />
           </span>
-          <span className="mt-0.5 block truncate text-[12.5px] text-n-text-3 min-[1600px]:hidden">{s.summary_zh || `作者 ${s.author}`}</span>
-          <span className="mt-0.5 hidden truncate text-[12.5px] text-n-text-3 min-[1600px]:block">作者 {s.author}</span>
+          <span className="mt-0.5 block truncate text-footnote text-ink-3 min-[1600px]:hidden">{s.summary_zh || `作者 ${s.author}`}</span>
+          <span className="mt-0.5 hidden truncate text-footnote text-ink-3 min-[1600px]:block">
+            {s.author}
+            {zh && <span className="text-ink-4"> · {zh.label}</span>}
+          </span>
         </span>
       </button>
-      <span className={cx("hidden text-[13px] leading-snug min-[1600px]:line-clamp-2", s.summary_zh ? "text-n-text-2" : "text-n-text-3")}>{s.summary_zh || "还没有中文简介"}</span>
-      <span className="truncate text-[13px] text-n-text-2 max-[1279px]:hidden">{prettyCategory(s.category)}</span>
-      <span className="num truncate text-[13px] text-n-text-2 max-[1279px]:hidden">
+      <span className={cx("hidden text-footnote leading-snug min-[1600px]:line-clamp-2", s.summary_zh ? "text-ink-2" : "text-ink-4")}>{s.summary_zh || "还没有中文简介"}</span>
+      <span className="truncate text-footnote text-ink-2 max-[1279px]:hidden">{prettyCategory(s.category)}</span>
+      <span className="num truncate text-footnote text-ink-2 max-[1279px]:hidden">
         {s.installed_version}
-        {s.has_base_update && s.latest_version && <span className="text-n-info"> → {s.latest_version}</span>}
+        {s.has_base_update && s.latest_version && <span className="text-accent-ink"> → {s.latest_version}</span>}
       </span>
-      <span className="num truncate text-right text-[12.5px] text-n-text-3 max-[1439px]:hidden">
+      <span className="num truncate text-right text-footnote text-ink-3 max-[1439px]:hidden">
         {formatBytes(s.disk_bytes)}
-        {s.last_load_ms ? <span className={cx(s.last_load_ms > 1000 && "text-n-warn-ink")}> · {formatMs(s.last_load_ms)}</span> : null}
+        {s.last_load_ms ? <span className={cx(s.last_load_ms > 1000 && "text-warning")}> · {formatMs(s.last_load_ms)}</span> : null}
       </span>
-      <span className="flex items-center justify-end gap-1">
-        <NSwitch checked={s.enabled_state === "enabled"} partial={s.enabled_state === "partial"} busy={busy} disabled={locked} label={`${off ? "启用" : "停用"} ${s.display_name}`} onChange={onToggle} />
-        <ChevronRight className="size-4 text-n-text-3 max-[1279px]:hidden" aria-hidden />
+      <span className="flex items-center justify-end">
+        <Switch size="sm" checked={s.enabled_state === "enabled"} partial={s.enabled_state === "partial"} busy={busy} disabled={locked} label={`${off ? "启用" : "停用"} ${s.display_name}`} onChange={onToggle} />
       </span>
     </div>
   );
@@ -561,53 +554,43 @@ const Row = memo(function Row({ s, checked, selecting, busy, locked, onCheck, on
 
 const Card = memo(function Card({ s, checked, selecting, busy, locked, onCheck, onToggle, onOpen }: ItemProps) {
   const off = s.enabled_state === "disabled";
-  const chips = statusChips(s);
-  const zh = zhLabel(s);
+  const flag = statusChips(s).find((c) => c.tone === "danger" || c.tone === "warn" || c.tone === "info");
   return (
-    <div
-      className={cx(
-        "group relative flex h-full flex-col overflow-hidden rounded-[var(--n-radius-lg)] border bg-n-surface shadow-[var(--n-shadow-1)] transition-[border-color,transform,box-shadow] duration-200 hover:-translate-y-0.5 hover:shadow-[var(--n-shadow-2)]",
-        checked ? "border-n-accent ring-2 ring-n-accent/40" : "border-n-line hover:border-n-line-strong",
-      )}
-    >
-      <button type="button" data-row-focus="" onClick={onOpen} className="relative block aspect-[16/9] w-full overflow-hidden bg-n-sunk" aria-label={`${s.display_name}，${off ? "已停用" : "已启用"}，查看详情`}>
-        <span className={cx("block size-full transition-transform duration-500 group-hover:scale-[1.03]", off && "opacity-45 grayscale")}>
+    <div className="group relative flex h-full flex-col">
+      <button
+        type="button"
+        data-row-focus=""
+        onClick={onOpen}
+        className={cx("lift relative block aspect-[16/10] w-full overflow-hidden rounded-card bg-fill shadow-card", checked && "ring-2 ring-accent ring-offset-2 ring-offset-canvas")}
+        aria-label={`${s.display_name}，${off ? "已停用" : "已启用"}，查看详情`}
+      >
+        <span className={cx("block size-full transition-[transform,filter,opacity] duration-500 ease-[var(--ease-soft)] group-hover:scale-[1.03]", off && "opacity-40 grayscale")}>
           <ModAvatar suite={s} cover />
         </span>
-        {chips.length > 0 && (
-          <span className="absolute top-2.5 left-2.5 flex max-w-[80%] flex-wrap gap-1">
-            {chips.slice(0, 2).map((c) => (
-              <Tag key={c.label} tone={c.tone} title={c.hint} className="shadow-[var(--n-shadow-1)]">
-                {c.label}
-              </Tag>
-            ))}
-          </span>
-        )}
-        {off && <span className="absolute right-2.5 bottom-2.5 rounded-full bg-[#1b1713]/70 px-2.5 py-0.5 text-[12px] font-semibold text-white">已停用</span>}
       </button>
-      <input
-        type="checkbox"
-        aria-label={`选择 ${s.display_name}`}
-        checked={checked}
-        onChange={(e) => onCheck(e.target.checked)}
-        className={cx("absolute top-2.5 right-2.5 size-[18px] accent-[var(--n-accent)] transition-opacity", selecting || checked ? "opacity-100" : "opacity-0 group-hover:opacity-100 focus:opacity-100")}
-      />
-      <div className="flex min-h-0 flex-1 items-start gap-2 px-3.5 pt-3 pb-3">
+      <span className={cx("absolute top-2.5 right-2.5 transition-opacity", selecting || checked ? "opacity-100" : "opacity-0 group-hover:opacity-100 focus-within:opacity-100")}>
+        <CheckboxBox ariaLabel={`选择 ${s.display_name}`} checked={checked} onChange={onCheck} />
+      </span>
+      <div className="flex min-h-0 flex-1 items-start gap-3 pt-3">
         <div className="min-w-0 flex-1">
-          <p className={cx("truncate text-[14.5px] font-semibold", off && "text-n-text-3")} title={s.display_name}>
+          <p className={cx("truncate text-callout font-medium", off ? "text-ink-3" : "text-ink")} title={s.display_name}>
             {s.display_name}
           </p>
-          <p className="mt-0.5 truncate text-[12.5px] text-n-text-3">{s.summary_zh || `${s.author} · ${prettyCategory(s.category)}`}</p>
-          <div className="mt-2 flex items-center gap-1.5">
-            {zh && (
-              <Tag tone={zh.tone} title={zh.hint}>
-                {zh.label}
-              </Tag>
+          <p className="mt-0.5 truncate text-footnote text-ink-3">
+            {flag ? (
+              <span className={cx("font-medium", flag.tone === "danger" ? "text-danger" : flag.tone === "warn" ? "text-warning" : "text-accent-ink")} title={flag.hint}>
+                {flag.label}
+              </span>
+            ) : off ? (
+              "已停用"
+            ) : (
+              <>
+                {prettyCategory(s.category)} · <span className="num">v{s.installed_version}</span>
+              </>
             )}
-            <span className="num truncate text-[12px] text-n-text-3">v{s.installed_version}</span>
-          </div>
+          </p>
         </div>
-        <NSwitch size="sm" checked={s.enabled_state === "enabled"} partial={s.enabled_state === "partial"} busy={busy} disabled={locked} label={`${off ? "启用" : "停用"} ${s.display_name}`} onChange={onToggle} />
+        <Switch size="sm" checked={s.enabled_state === "enabled"} partial={s.enabled_state === "partial"} busy={busy} disabled={locked} label={`${off ? "启用" : "停用"} ${s.display_name}`} onChange={onToggle} />
       </div>
     </div>
   );
@@ -638,35 +621,32 @@ function BatchBar({
   const [tagOpen, setTagOpen] = useState(false);
   const [tagText, setTagText] = useState("");
   return (
-    <div className="absolute inset-x-4 bottom-4 z-10 flex animate-pop-in flex-wrap items-center gap-2 rounded-[18px] border border-n-line-strong bg-n-raised px-4 py-2.5 shadow-[var(--n-shadow-2)]" role="toolbar" aria-label="批量操作">
-      <span className="text-[14px] font-semibold">已选 {count} 个</span>
-      <span className="flex-1" />
-      <NBtn size="sm" variant="primary" icon={<Power className="size-3.5" />} disabled={locked} onClick={onEnable}>
+    <div className="material-float absolute bottom-5 left-1/2 z-10 flex -translate-x-1/2 animate-pop-in flex-wrap items-center gap-1.5 rounded-full py-2 pr-2 pl-5 shadow-float" role="toolbar" aria-label="批量操作">
+      <span className="num mr-2 text-callout font-medium">已选 {count} 个</span>
+      <Button size="sm" variant="primary" className="rounded-full" icon={<Power className="size-3.5" />} disabled={locked} onClick={onEnable}>
         启用
-      </NBtn>
-      <NBtn size="sm" icon={<PowerOff className="size-3.5" />} disabled={locked} onClick={onDisable}>
+      </Button>
+      <Button size="sm" variant="secondary" className="rounded-full" icon={<PowerOff className="size-3.5" />} disabled={locked} onClick={onDisable}>
         停用
-      </NBtn>
+      </Button>
       <div className="relative">
-        <NBtn size="sm" icon={<FolderInput className="size-3.5" />} disabled={locked} onClick={() => setMoveOpen((v) => !v)}>
+        <Button size="sm" variant="secondary" className="rounded-full" icon={<FolderInput className="size-3.5" />} disabled={locked} onClick={() => setMoveOpen((v) => !v)}>
           移到分类
-        </NBtn>
-        <Popover open={moveOpen} onClose={() => setMoveOpen(false)} anchorClass="bottom-full mb-2 right-0" className="w-[220px] p-1">
-          <ul className="scroll-thin max-h-[280px] overflow-y-auto">
+        </Button>
+        <Popover open={moveOpen} onClose={() => setMoveOpen(false)} anchorClass="bottom-full mb-2 right-0" className="w-[220px]">
+          <Menu label="移到分类" className="scroll-thin max-h-[280px] overflow-y-auto">
             {categories.map((c) => (
-              <li key={c}>
-                <button type="button" className="w-full rounded-[10px] px-3 py-2 text-left text-[13.5px] hover:bg-n-sunk" onClick={() => (setMoveOpen(false), onMove(c))}>
-                  {prettyCategory(c)}
-                </button>
-              </li>
+              <MenuItem key={c} onClick={() => (setMoveOpen(false), onMove(c))}>
+                {prettyCategory(c)}
+              </MenuItem>
             ))}
-          </ul>
+          </Menu>
         </Popover>
       </div>
       <div className="relative">
-        <NBtn size="sm" icon={<Tags className="size-3.5" />} onClick={() => setTagOpen((v) => !v)}>
+        <Button size="sm" variant="secondary" className="rounded-full" icon={<Tags className="size-3.5" />} onClick={() => setTagOpen((v) => !v)}>
           加标签
-        </NBtn>
+        </Button>
         <Popover open={tagOpen} onClose={() => setTagOpen(false)} anchorClass="bottom-full mb-2 right-0" className="w-[260px] p-2.5">
           <form
             className="flex gap-1.5"
@@ -678,19 +658,20 @@ function BatchBar({
               setTagOpen(false);
             }}
           >
-            <input autoFocus className="field h-9" placeholder="比如：必装、测试中" value={tagText} onChange={(e) => setTagText(e.target.value)} aria-label="标签名" />
-            <NBtn size="sm" variant="primary" type="submit">
+            <input autoFocus className="field h-8" placeholder="比如：必装、测试中" value={tagText} onChange={(e) => setTagText(e.target.value)} aria-label="标签名" />
+            <Button size="sm" variant="primary" type="submit">
               添加
-            </NBtn>
+            </Button>
           </form>
         </Popover>
       </div>
-      <NBtn size="sm" variant="ghost" className="text-n-danger" icon={<Trash2 className="size-3.5" />} disabled={locked} onClick={onUninstall}>
+      <Button size="sm" variant="danger-ghost" className="rounded-full" icon={<Trash2 className="size-3.5" />} disabled={locked} onClick={onUninstall}>
         卸载
-      </NBtn>
-      <NBtn size="sm" variant="ghost" icon={<X className="size-3.5" />} onClick={onClear}>
-        取消选择
-      </NBtn>
+      </Button>
+      <Button size="sm" variant="ghost" className="rounded-full" aria-label="取消选择" onClick={onClear}>
+        <X className="size-4" />
+        <span className="sr-only">取消选择</span>
+      </Button>
     </div>
   );
 }
@@ -720,7 +701,7 @@ function NewCategoryModal({ open, onClose, onCreated }: { open: boolean; onClose
       onClose={onClose}
       width="max-w-md"
       icon={
-        <ModalIcon tone="amber">
+        <ModalIcon>
           <FolderPlus className="size-4" />
         </ModalIcon>
       }
@@ -728,12 +709,12 @@ function NewCategoryModal({ open, onClose, onCreated }: { open: boolean; onClose
       subtitle="只是用来整理，不影响模组加载"
       footer={
         <>
-          <NBtn variant="ghost" onClick={onClose}>
+          <Button variant="secondary" onClick={onClose}>
             取消
-          </NBtn>
-          <NBtn variant="primary" loading={saving} disabled={!name.trim()} onClick={create}>
+          </Button>
+          <Button variant="primary" loading={saving} disabled={!name.trim()} onClick={create}>
             创建
-          </NBtn>
+          </Button>
         </>
       }
     >
@@ -743,3 +724,4 @@ function NewCategoryModal({ open, onClose, onCreated }: { open: boolean; onClose
     </Modal>
   );
 }
+

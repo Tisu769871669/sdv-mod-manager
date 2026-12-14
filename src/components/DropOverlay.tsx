@@ -112,27 +112,27 @@ export function DropOverlay() {
   if (!active && !importing) return null;
   return (
     <div className="pointer-events-none fixed inset-0 z-[100] flex animate-fade-in items-center justify-center bg-[#2b2620]/35 p-10 backdrop-blur-[3px]">
-      <div className="paper relative flex w-full max-w-[620px] animate-pop-in flex-col items-center rounded-[28px] border-[3px] border-dashed border-pine bg-canvas/95 px-10 py-12 text-center shadow-raised">
-        <div className="absolute inset-3 rounded-[20px] border border-pine-line/70" />
-        <div className="relative mb-5 flex size-20 items-center justify-center rounded-[22px] bg-pine text-n-on-accent shadow-[0_10px_30px_-8px_rgba(47,107,79,0.6)]">
+      <div className="paper relative flex w-full max-w-[620px] animate-pop-in flex-col items-center rounded-[28px] border-[3px] border-dashed border-accent bg-canvas/95 px-10 py-12 text-center shadow-float">
+        <div className="absolute inset-3 rounded-[20px] border border-sep/70" />
+        <div className="relative mb-5 flex size-20 items-center justify-center rounded-[22px] bg-accent text-on-accent shadow-[0_10px_30px_-8px_rgba(47,107,79,0.6)]">
           <PackageOpen className="size-10" />
-          <span className="absolute -right-2 -bottom-2 flex size-8 items-center justify-center rounded-xl border-2 border-canvas bg-amber text-n-on-warn">
+          <span className="absolute -right-2 -bottom-2 flex size-8 items-center justify-center rounded-xl border-2 border-canvas bg-warning text-on-accent">
             <FileArchive className="size-4" />
           </span>
         </div>
         <p className="relative text-[20px] font-semibold tracking-tight text-ink">
           {importing ? "正在导入待安装…" : "松开鼠标即可导入模组压缩包到待安装"}
         </p>
-        <p className="relative mt-2 text-[13px] text-ink-soft">支持多选与自动拆平嵌套目录 · .zip / .7z / .rar</p>
-        <p className="relative mt-1 text-[12px] text-ink-mute">自动识别：本体更新 → 独立汉化 → 覆盖汉化 → 新模组，安装前可逐项确认</p>
+        <p className="relative mt-2 text-[13px] text-ink-2">支持多选与自动拆平嵌套目录 · .zip / .7z / .rar</p>
+        <p className="relative mt-1 text-[12px] text-ink-3">自动识别：本体更新 → 独立汉化 → 覆盖汉化 → 新模组，安装前可逐项确认</p>
         {names.length > 0 && (
           <div className="relative mt-5 flex max-w-full flex-wrap justify-center gap-1.5">
             {names.slice(0, 6).map((n) => (
-              <span key={n} className="num max-w-[260px] truncate rounded-lg border border-pine-line bg-pine-soft px-2 py-1 text-[11.5px] text-pine">
+              <span key={n} className="num max-w-[260px] truncate rounded-lg border border-sep bg-accent-soft px-2 py-1 text-[11.5px] text-accent">
                 {n}
               </span>
             ))}
-            {names.length > 6 && <span className="text-[12px] text-ink-mute">+{names.length - 6}</span>}
+            {names.length > 6 && <span className="text-[12px] text-ink-3">+{names.length - 6}</span>}
           </div>
         )}
       </div>

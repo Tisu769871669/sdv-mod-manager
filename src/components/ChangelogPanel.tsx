@@ -45,8 +45,8 @@ function Bullets({ lines, tone = "ink" }: { lines: string[]; tone?: "ink" | "sof
   return (
     <ul className="space-y-1">
       {lines.map((l, i) => (
-        <li key={`${i}-${l}`} className={cx("flex items-start gap-2 text-[12.5px] leading-relaxed select-text", tone === "ink" ? "text-ink" : "text-ink-soft")}>
-          <span className={cx("mt-[8px] size-1.5 shrink-0 rounded-full", tone === "ink" ? "bg-pine" : "bg-ink-faint")} />
+        <li key={`${i}-${l}`} className={cx("flex items-start gap-2 text-[12.5px] leading-relaxed select-text", tone === "ink" ? "text-ink" : "text-ink-2")}>
+          <span className={cx("mt-[8px] size-1.5 shrink-0 rounded-full", tone === "ink" ? "bg-accent" : "bg-ink-4")} />
           <span className="min-w-0">{l}</span>
         </li>
       ))}
@@ -56,9 +56,9 @@ function Bullets({ lines, tone = "ink" }: { lines: string[]; tone?: "ink" | "sof
 
 function VersionHeader({ version, date }: { version: string; date?: string | null }) {
   return (
-    <p className="num mb-1 flex items-center gap-1.5 text-[11.5px] font-semibold text-ink-soft">
-      <span className="rounded bg-linen px-1.5 py-px">v{version.replace(/^v/i, "")}</span>
-      {date && <span className="font-normal text-ink-faint">{formatBeijingDate(date)}</span>}
+    <p className="num mb-1 flex items-center gap-1.5 text-[11.5px] font-semibold text-ink-2">
+      <span className="rounded bg-fill px-1.5 py-px">v{version.replace(/^v/i, "")}</span>
+      {date && <span className="font-normal text-ink-4">{formatBeijingDate(date)}</span>}
     </p>
   );
 }
@@ -72,7 +72,7 @@ export function ChangelogEnglish({ entries }: { entries: ChangelogVersionBlock[]
           {e.bullets.length > 0 ? (
             <Bullets lines={e.bullets} tone="soft" />
           ) : (
-            <pre className="font-sans text-[12px] leading-relaxed whitespace-pre-wrap text-ink-soft select-text">{e.raw_text || "（无文字说明）"}</pre>
+            <pre className="font-sans text-[12px] leading-relaxed whitespace-pre-wrap text-ink-2 select-text">{e.raw_text || "（无文字说明）"}</pre>
           )}
         </div>
       ))}
@@ -163,35 +163,35 @@ export function QueueChangelogPanel({ item }: { item: QueueItem }) {
             onClick={() => setOpen((v) => !v)}
             className={cx(
               "inline-flex h-6 items-center gap-1 rounded-md border px-2 text-[11.5px] font-medium transition-colors",
-              open ? "border-pine-line bg-pine-soft text-pine" : "border-line bg-canvas text-ink-soft hover:border-line-strong hover:bg-linen/60",
+              open ? "border-sep bg-accent-soft text-accent" : "border-sep bg-canvas text-ink-2 hover:border-sep-strong hover:bg-fill/60",
             )}
           >
             {open ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}
             <ScrollText className="size-3" />
             更新内容（<span className="num">{range}</span>）
             {hasContent ? (
-              <span className="num ml-0.5 rounded-full bg-surface px-1.5 text-[10.5px] text-ink-mute">查看本次更新 {total} 条改动</span>
+              <span className="num ml-0.5 rounded-full bg-surface px-1.5 text-[10.5px] text-ink-3">查看本次更新 {total} 条改动</span>
             ) : (
-              <span className="ml-0.5 text-[10.5px] text-ink-faint">作者未填写</span>
+              <span className="ml-0.5 text-[10.5px] text-ink-4">作者未填写</span>
             )}
           </button>
         ) : (
-          <Button size="xs" variant="ghost" className="h-6 border border-dashed border-line-strong text-[11.5px]" icon={<CloudDownload className="size-3" />} loading={fetching} onClick={() => fetchLog()}>
+          <Button size="xs" variant="ghost" className="h-6 border border-dashed border-sep-strong text-[11.5px]" icon={<CloudDownload className="size-3" />} loading={fetching} onClick={() => fetchLog()}>
             拉取更新内容（<span className="num">{range}</span>）
           </Button>
         )}
         {st.fetched && <SourcePill source={changelogSourcePill(st.source)} />}
-        {st.zh && <span className="rounded border border-pine-line bg-pine-soft px-1.5 text-[10.5px] font-medium text-pine">已译中文</span>}
+        {st.zh && <span className="rounded border border-sep bg-accent-soft px-1.5 text-[10.5px] font-medium text-accent">已译中文</span>}
       </div>
 
       {open && st.fetched && (
-        <div className="mt-1.5 animate-fade-in rounded-lg border border-line bg-canvas px-3 py-2.5">
+        <div className="mt-1.5 animate-fade-in rounded-lg border border-sep bg-canvas px-3 py-2.5">
           {!hasContent ? (
-            <div className="flex flex-wrap items-center gap-2 text-[12px] text-ink-mute">
-              <FileClock className="size-4 text-ink-faint" />
+            <div className="flex flex-wrap items-center gap-2 text-[12px] text-ink-3">
+              <FileClock className="size-4 text-ink-4" />
               <span className="flex-1">作者未在 Nexus/GitHub 填写此版本更新说明</span>
               {pageUrl && (
-                <button type="button" onClick={() => openExternalUrl(pageUrl)} className="inline-flex items-center gap-1 text-[11.5px] font-medium text-pine hover:underline">
+                <button type="button" onClick={() => openExternalUrl(pageUrl)} className="inline-flex items-center gap-1 text-[11.5px] font-medium text-accent hover:underline">
                   <ExternalLink className="size-3" /> 去模组页面查看
                 </button>
               )}
@@ -203,8 +203,8 @@ export function QueueChangelogPanel({ item }: { item: QueueItem }) {
             <>
               {st.zh ? <ChangelogChinese text={st.zh} /> : <ChangelogEnglish entries={st.entries} />}
               {st.zh && showEn && st.entries.length > 0 && (
-                <div className="mt-2.5 border-t border-dashed border-line-strong pt-2.5">
-                  <p className="mb-1.5 text-[10.5px] font-semibold tracking-wide text-ink-faint">英文原文</p>
+                <div className="mt-2.5 border-t border-dashed border-sep-strong pt-2.5">
+                  <p className="mb-1.5 text-[10.5px] font-semibold tracking-wide text-ink-4">英文原文</p>
                   <ChangelogEnglish entries={st.entries} />
                 </div>
               )}
@@ -283,7 +283,7 @@ export function JobChangelogToggle({ count, open, onToggle }: { count: number; o
       onClick={onToggle}
       className={cx(
         "mt-1 inline-flex h-6 items-center gap-1 rounded-md border px-2 text-[11.5px] font-medium transition-colors",
-        open ? "border-pine-line bg-pine-soft text-pine" : "border-line bg-canvas text-ink-soft hover:border-line-strong hover:bg-linen/60",
+        open ? "border-sep bg-accent-soft text-accent" : "border-sep bg-canvas text-ink-2 hover:border-sep-strong hover:bg-fill/60",
       )}
     >
       {open ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}
@@ -307,22 +307,22 @@ function JobChangelogCard({ c }: { c: JobChangelog }) {
   const [showEn, setShowEn] = useState(false);
   const empty = !c.summary_zh && c.bullets.length === 0;
   return (
-    <div className="rounded-lg border border-line bg-canvas px-3 py-2.5">
+    <div className="rounded-lg border border-sep bg-canvas px-3 py-2.5">
       <div className="mb-1.5 flex min-w-0 items-center gap-2">
         <span className="truncate text-[12.5px] font-semibold text-ink" title={c.display_name}>
           {c.display_name}
         </span>
         <VersionJump from={c.from_version} to={c.to_version} className="text-[11.5px]" />
-        {c.summary_zh && <span className="ml-auto shrink-0 rounded border border-pine-line bg-pine-soft px-1.5 text-[10.5px] font-medium text-pine">中文</span>}
+        {c.summary_zh && <span className="ml-auto shrink-0 rounded border border-sep bg-accent-soft px-1.5 text-[10.5px] font-medium text-accent">中文</span>}
       </div>
       {empty ? (
-        <p className="text-[12px] text-ink-mute">作者未填写此版本更新说明</p>
+        <p className="text-[12px] text-ink-3">作者未填写此版本更新说明</p>
       ) : c.summary_zh ? (
         <>
           <ChangelogChinese text={c.summary_zh} />
           {c.bullets.length > 0 && (
             <>
-              <button type="button" onClick={() => setShowEn((v) => !v)} className="mt-1.5 text-[11px] font-medium text-ink-mute hover:text-pine">
+              <button type="button" onClick={() => setShowEn((v) => !v)} className="mt-1.5 text-[11px] font-medium text-ink-3 hover:text-accent">
                 {showEn ? "收起英文原文" : "查看英文原文"}
               </button>
               {showEn && (

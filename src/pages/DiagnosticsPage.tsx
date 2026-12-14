@@ -146,14 +146,14 @@ function DepsTab({ graph, focus, setFocus }: { graph: DependencyGraphResponse; f
             ...ISSUE_ORDER.filter((t) => counts.get(t)).map((t) => ({ value: t, label: ISSUE_TYPE[t].label, count: counts.get(t) })),
           ]}
         />
-        <span className="text-[12.5px] text-n-text-3">红色的会让模组失效，建议先处理</span>
+        <span className="text-[12.5px] text-ink-3">红色的会让模组失效，建议先处理</span>
       </div>
       {issues.length === 0 ? (
-        <div className="mt-4 flex items-center gap-4 rounded-[var(--n-radius-lg)] border border-dashed border-n-accent-line bg-n-accent-soft px-6 py-8">
-          <Stethoscope className="size-8 text-n-accent" />
+        <div className="mt-4 flex items-center gap-4 rounded-[var(--radius-sheet)] border border-dashed border-sep bg-accent-soft px-6 py-8">
+          <Stethoscope className="size-8 text-accent" />
           <div>
             <p className="text-[16px] font-semibold">没有发现问题</p>
-            <p className="text-[13px] text-n-text-2">所有模组的前置都齐了，安心开玩吧。</p>
+            <p className="text-[13px] text-ink-2">所有模组的前置都齐了，安心开玩吧。</p>
           </div>
         </div>
       ) : (
@@ -165,34 +165,34 @@ function DepsTab({ graph, focus, setFocus }: { graph: DependencyGraphResponse; f
       )}
 
       <details className="group mt-6" open={showGraph} onToggle={(e) => setShowGraph((e.target as HTMLDetailsElement).open)}>
-        <summary className="flex cursor-pointer list-none items-center gap-2 text-[14px] font-semibold text-n-text-2 select-none hover:text-n-text">
+        <summary className="flex cursor-pointer list-none items-center gap-2 text-[14px] font-semibold text-ink-2 select-none hover:text-ink">
           <GitBranch className="size-4" />
           高级：查看模组之间的依赖关系图
-          <span className="text-[12.5px] font-normal text-n-text-3">（谁需要谁，一目了然）</span>
+          <span className="text-[12.5px] font-normal text-ink-3">（谁需要谁，一目了然）</span>
         </summary>
       <div className="mt-3">
         {/* 关系图 */}
         <section className="card flex min-h-[420px] flex-col">
-          <div className="flex items-center gap-2 border-b border-line px-4 py-2.5">
-            <GitBranch className="size-4 text-pine" />
+          <div className="flex items-center gap-2 border-b border-sep px-4 py-2.5">
+            <GitBranch className="size-4 text-accent" />
             <h3 className="shrink-0 text-[13px] font-semibold text-ink">依赖关系图</h3>
-            <span className="hidden truncate text-[12px] text-ink-mute 2xl:inline">只显示选中模组需要谁、谁需要它</span>
+            <span className="hidden truncate text-[12px] text-ink-3 2xl:inline">只显示选中模组需要谁、谁需要它</span>
             <div className="relative ml-auto w-[200px]">
               <SearchBox value={nodeSearch} onChange={setNodeSearch} placeholder="找一个模组" />
               {searchHits.length > 0 && (
-                <ul className="absolute top-full right-0 z-20 mt-1 w-[280px] overflow-hidden rounded-xl border border-line bg-surface shadow-raised">
+                <ul className="absolute top-full right-0 z-20 mt-1 w-[280px] overflow-hidden rounded-xl border border-sep bg-surface shadow-float">
                   {searchHits.map((n) => (
                     <li key={n.id}>
                       <button
                         type="button"
-                        className="flex w-full flex-col px-3 py-1.5 text-left hover:bg-linen"
+                        className="flex w-full flex-col px-3 py-1.5 text-left hover:bg-fill"
                         onClick={() => {
                           setFocus(n.id);
                           setNodeSearch("");
                         }}
                       >
                         <span className="truncate text-[12.5px] font-medium text-ink">{n.display_name}</span>
-                        <span className="num truncate text-[10.5px] text-ink-mute">{n.id}</span>
+                        <span className="num truncate text-[10.5px] text-ink-3">{n.id}</span>
                       </button>
                     </li>
                   ))}
@@ -213,10 +213,10 @@ function DepsTab({ graph, focus, setFocus }: { graph: DependencyGraphResponse; f
 }
 
 const EDGE_STYLE: Record<DepGraphEdge["status"], { stroke: string; dash?: string; label: string }> = {
-  ok: { stroke: "var(--n-accent-line)", label: "正常" },
-  missing: { stroke: "var(--n-danger)", dash: "5 4", label: "缺失" },
-  disabled: { stroke: "var(--n-danger)", dash: "2 4", label: "已停用" },
-  outdated: { stroke: "var(--n-warn)", label: "版本过低" },
+  ok: { stroke: "var(--c-sep)", label: "正常" },
+  missing: { stroke: "var(--c-danger)", dash: "5 4", label: "缺失" },
+  disabled: { stroke: "var(--c-danger)", dash: "2 4", label: "已停用" },
+  outdated: { stroke: "var(--c-warning)", label: "版本过低" },
 };
 
 function NeighborhoodGraph({
@@ -250,9 +250,9 @@ function NeighborhoodGraph({
 
   const NodeBox = ({ node, x, y, emphasis, edge }: { node: DepGraphNode; x: number; y: number; emphasis?: boolean; edge?: DepGraphEdge }) => {
     const missing = !node.installed;
-    const fill = emphasis ? "var(--n-accent)" : missing ? "var(--n-danger-soft)" : node.enabled ? "var(--n-surface)" : "var(--n-sunk)";
-    const stroke = emphasis ? "var(--n-accent-hover)" : missing ? "var(--n-danger-line)" : hover === node.id ? "var(--n-accent)" : "var(--n-line-strong)";
-    const text = emphasis ? "var(--n-on-accent)" : missing ? "var(--n-danger-ink)" : node.enabled ? "var(--n-text)" : "var(--n-text-3)";
+    const fill = emphasis ? "var(--c-accent)" : missing ? "var(--c-danger-soft)" : node.enabled ? "var(--c-surface)" : "var(--c-fill)";
+    const stroke = emphasis ? "var(--c-accent-hover)" : missing ? "var(--c-sep)" : hover === node.id ? "var(--c-accent)" : "var(--c-sep-strong)";
+    const text = emphasis ? "var(--c-on-accent)" : missing ? "var(--c-danger)" : node.enabled ? "var(--c-ink)" : "var(--c-ink-3)";
     const h = emphasis ? 52 : 30;
     return (
       <g
@@ -266,12 +266,12 @@ function NeighborhoodGraph({
           {`${node.display_name}\n${node.id}${node.version ? ` v${node.version}` : ""}\n${missing ? "未安装" : node.enabled ? "已启用" : "已停用"}${edge ? `\n依赖状态：${EDGE_STYLE[edge.status].label}${edge.minimum_version ? `（≥ ${edge.minimum_version}）` : ""}` : ""}\n${emphasis ? "点击打开详情" : "点击以此为中心"}`}
         </title>
         <rect width={nodeW} height={h} rx={emphasis ? 12 : 8} fill={fill} stroke={stroke} strokeWidth={emphasis ? 0 : 1.2} />
-        {!emphasis && <circle cx={12} cy={h / 2} r={3.5} fill={missing ? "var(--n-danger)" : node.enabled ? "var(--n-accent)" : "var(--n-text-4)"} />}
+        {!emphasis && <circle cx={12} cy={h / 2} r={3.5} fill={missing ? "var(--c-danger)" : node.enabled ? "var(--c-accent)" : "var(--c-ink-4)"} />}
         <text x={emphasis ? 14 : 22} y={emphasis ? 22 : h / 2 + 4} fontSize={emphasis ? 13.5 : 11.5} fontWeight={600} fill={text}>
           {truncate(node.display_name, emphasis ? 26 : 26)}
         </text>
         {emphasis && (
-          <text x={14} y={39} fontSize={10.5} fill="var(--n-on-accent)" opacity={0.75} fontFamily="var(--font-mono)">
+          <text x={14} y={39} fontSize={10.5} fill="var(--c-on-accent)" opacity={0.75} fontFamily="var(--font-mono)">
             {truncate(node.id, 32)} {node.version ? `v${node.version}` : ""}
           </text>
         )}
@@ -281,7 +281,7 @@ function NeighborhoodGraph({
 
   return (
     <div className="flex flex-1 flex-col">
-      <div className="flex items-center gap-3 border-b border-line bg-canvas px-4 py-1.5 text-[11px] text-ink-mute">
+      <div className="flex items-center gap-3 border-b border-sep bg-canvas px-4 py-1.5 text-[11px] text-ink-3">
         <span>
           ← 上游前置 <b className="num text-ink">{up.length}</b>
         </span>
@@ -292,7 +292,7 @@ function NeighborhoodGraph({
         {(Object.keys(EDGE_STYLE) as DepGraphEdge["status"][]).map((k) => (
           <span key={k} className="flex items-center gap-1">
             <svg width="18" height="6">
-              <line x1="0" y1="3" x2="18" y2="3" stroke={EDGE_STYLE[k].stroke === "var(--n-accent-line)" ? "var(--n-accent)" : EDGE_STYLE[k].stroke} strokeWidth="2" strokeDasharray={EDGE_STYLE[k].dash} />
+              <line x1="0" y1="3" x2="18" y2="3" stroke={EDGE_STYLE[k].stroke === "var(--c-sep)" ? "var(--c-accent)" : EDGE_STYLE[k].stroke} strokeWidth="2" strokeDasharray={EDGE_STYLE[k].dash} />
             </svg>
             {EDGE_STYLE[k].label}
           </span>
@@ -310,7 +310,7 @@ function NeighborhoodGraph({
                 key={`u${e.to_id}`}
                 d={`M${x1},${cy} C${x1 - 70},${cy} ${x2 + 70},${y} ${x2},${y}`}
                 fill="none"
-                stroke={hover === e.to_id ? "var(--n-accent)" : st.stroke === "var(--n-accent-line)" ? "var(--n-accent-line)" : st.stroke}
+                stroke={hover === e.to_id ? "var(--c-accent)" : st.stroke === "var(--c-sep)" ? "var(--c-sep)" : st.stroke}
                 strokeWidth={e.is_required ? 2 : 1.2}
                 strokeDasharray={st.dash ?? (e.is_required ? undefined : "3 3")}
               />
@@ -326,7 +326,7 @@ function NeighborhoodGraph({
                 key={`d${e.from_id}`}
                 d={`M${x1},${cy} C${x1 + 70},${cy} ${x2 - 70},${y} ${x2},${y}`}
                 fill="none"
-                stroke={hover === e.from_id ? "var(--n-accent)" : st.stroke === "var(--n-accent-line)" ? "var(--n-accent-line)" : st.stroke}
+                stroke={hover === e.from_id ? "var(--c-accent)" : st.stroke === "var(--c-sep)" ? "var(--c-sep)" : st.stroke}
                 strokeWidth={e.is_required ? 2 : 1.2}
                 strokeDasharray={st.dash ?? (e.is_required ? undefined : "3 3")}
               />
@@ -342,28 +342,28 @@ function NeighborhoodGraph({
           })}
           <NodeBox node={center} x={colX.center} y={cy} emphasis />
           {up.length === 0 && (
-            <text x={colX.up + 8} y={cy + 4} fontSize={11.5} fill="var(--n-text-4)">
+            <text x={colX.up + 8} y={cy + 4} fontSize={11.5} fill="var(--c-ink-4)">
               无前置依赖
             </text>
           )}
           {down.length === 0 && (
-            <text x={colX.down + 8} y={cy + 4} fontSize={11.5} fill="var(--n-text-4)">
+            <text x={colX.down + 8} y={cy + 4} fontSize={11.5} fill="var(--c-ink-4)">
               没有模组依赖它
             </text>
           )}
           {up.length > MAX && (
-            <text x={colX.up + 8} y={H - 8} fontSize={11} fill="var(--n-text-3)">
+            <text x={colX.up + 8} y={H - 8} fontSize={11} fill="var(--c-ink-3)">
               … 另有 {up.length - MAX} 个前置
             </text>
           )}
           {down.length > MAX && (
-            <text x={colX.down + 8} y={H - 8} fontSize={11} fill="var(--n-text-3)">
+            <text x={colX.down + 8} y={H - 8} fontSize={11} fill="var(--c-ink-3)">
               … 另有 {down.length - MAX} 个下游
             </text>
           )}
         </svg>
       </div>
-      <div className="flex items-center gap-2 border-t border-line px-4 py-2 text-[11.5px] text-ink-mute">
+      <div className="flex items-center gap-2 border-t border-sep px-4 py-2 text-[11.5px] text-ink-3">
         <span className="truncate">
           中心：<b className="text-ink">{center.display_name}</b> · {center.category ?? "未安装"} · 入度 {center.in_degree} / 出度 {center.out_degree}
         </span>
@@ -424,7 +424,7 @@ function LogTab() {
   return (
     <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-6 pb-8">
       <div className="mb-4 flex flex-wrap items-center gap-2">
-        <span className="text-[13px] text-n-text-3">看哪一次的游戏记录：</span>
+        <span className="text-[13px] text-ink-3">看哪一次的游戏记录：</span>
         <select className="field h-9 w-[360px]" value={path ?? ""} onChange={(e) => setPath(e.target.value || null)}>
           <option value="">最近一次游戏</option>
           {(files.data ?? [])
@@ -435,7 +435,7 @@ function LogTab() {
               </option>
             ))}
         </select>
-        {r && <span className="truncate text-[12px] text-ink-mute" title={r.log_path}>记录于 {formatBeijing(r.modified_at)}</span>}
+        {r && <span className="truncate text-[12px] text-ink-3" title={r.log_path}>记录于 {formatBeijing(r.modified_at)}</span>}
         <span className="flex-1" />
         <Button size="sm" variant="secondary" icon={<RefreshCw className={cx("size-3.5", report.loading && "animate-spin")} />} onClick={report.reload}>
           重新读取
@@ -460,7 +460,7 @@ function LogTab() {
           <div className="mt-4 grid gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
             <LoadTimeChart report={r} onOpen={openSuite} />
             <section className="card flex min-h-[420px] flex-col">
-              <div className="flex items-center gap-2 border-b border-line px-4 py-2.5">
+              <div className="flex items-center gap-2 border-b border-sep px-4 py-2.5">
                 <Segmented
                   size="sm"
                   className="flex-wrap"
@@ -469,7 +469,7 @@ function LogTab() {
                   items={[
                     { value: "errors", label: "报错", count: r.error_count },
                     { value: "warnings", label: "警告", count: r.warn_count },
-                    { value: "alerts", label: <span className="text-mist">提醒 / 更新</span>, count: r.alert_count },
+                    { value: "alerts", label: <span className="text-accent-ink">提醒 / 更新</span>, count: r.alert_count },
                     { value: "skipped", label: "没加载的模组", count: r.skipped_count },
                   ]}
                 />
@@ -519,8 +519,8 @@ function LogTab() {
 function MiniStat({ label, value, tone }: { label: string; value: ReactNode; tone?: "amber" | "clay" }) {
   return (
     <div className="card px-3.5 py-2.5">
-      <p className="text-[11px] font-medium text-ink-mute">{label}</p>
-      <p className={cx("num mt-0.5 truncate text-[18px] font-semibold", tone === "amber" ? "text-amber-ink" : tone === "clay" ? "text-clay" : "text-ink")}>{value}</p>
+      <p className="text-[11px] font-medium text-ink-3">{label}</p>
+      <p className={cx("num mt-0.5 truncate text-[18px] font-semibold", tone === "amber" ? "text-warning" : tone === "clay" ? "text-danger" : "text-ink")}>{value}</p>
     </div>
   );
 }
@@ -533,9 +533,9 @@ function LoadTimeChart({ report, onOpen }: { report: SmapiLogReport; onOpen: (k:
   const [hover, setHover] = useState<number | null>(null);
   return (
     <section className="card flex flex-col">
-      <div className="flex items-center justify-between border-b border-line px-4 py-2.5">
+      <div className="flex items-center justify-between border-b border-sep px-4 py-2.5">
         <h3 className="text-[13px] font-semibold text-ink">最拖慢进游戏的 20 个模组</h3>
-        <span className="text-[11px] text-ink-mute">点击条目打开模组详情</span>
+        <span className="text-[11px] text-ink-3">点击条目打开模组详情</span>
       </div>
       <ol className="space-y-[2px] px-4 py-3" role="list" aria-label="加载耗时排行">
         {data.map((d, i) => {
@@ -549,24 +549,24 @@ function LoadTimeChart({ report, onOpen }: { report: SmapiLogReport; onOpen: (k:
                 onClick={() => d.matched_suite_key && onOpen(d.matched_suite_key)}
                 onMouseEnter={() => setHover(i)}
                 onMouseLeave={() => setHover(null)}
-                className={cx("grid w-full grid-cols-[18px_minmax(0,170px)_minmax(0,1fr)_56px] items-center gap-2 rounded-md px-1 py-[3px] text-left", hover === i && "bg-linen")}
+                className={cx("grid w-full grid-cols-[18px_minmax(0,170px)_minmax(0,1fr)_56px] items-center gap-2 rounded-md px-1 py-[3px] text-left", hover === i && "bg-fill")}
                 title={`${d.mod_name}\n${d.category ?? "未知分类"}\n加载耗时 ${formatMs(d.load_ms)}（占总耗时 ${share.toFixed(1)}%）`}
               >
-                <span className="num text-right text-[10.5px] text-ink-faint">{i + 1}</span>
+                <span className="num text-right text-[10.5px] text-ink-4">{i + 1}</span>
                 <span className="truncate text-[12px] text-ink">{d.mod_name}</span>
                 <span className="relative h-3.5">
                   <span
-                    className={cx("absolute inset-y-0 left-0 rounded-r-[4px] transition-colors", hover === i ? "bg-pine-hover" : "bg-pine")}
+                    className={cx("absolute inset-y-0 left-0 rounded-r-[4px] transition-colors", hover === i ? "bg-accent-hover" : "bg-accent")}
                     style={{ width: `max(${pct}%, 3px)` }}
                   />
                 </span>
-                <span className="num text-right text-[11.5px] text-ink-soft">{formatMs(d.load_ms)}</span>
+                <span className="num text-right text-[11.5px] text-ink-2">{formatMs(d.load_ms)}</span>
               </button>
             </li>
           );
         })}
       </ol>
-      <p className="mt-auto border-t border-line px-4 py-2 text-[11px] text-ink-mute">
+      <p className="mt-auto border-t border-sep px-4 py-2 text-[11px] text-ink-3">
         Top 20 合计 <span className="num">{formatMs(data.reduce((n, d) => n + d.load_ms, 0))}</span> · 全部模组合计 <span className="num">{formatMs(total)}</span>
       </p>
     </section>
@@ -605,15 +605,15 @@ function LogCard({
   onCopy?: () => void;
 }) {
   return (
-    <div className={cx("rounded-xl border px-3.5 py-2.5", tone === "clay" ? "border-clay-line bg-clay-soft/40" : tone === "mist" ? "border-mist-line bg-mist-soft/40" : "border-amber-line bg-amber-soft/40")}>
+    <div className={cx("rounded-xl border px-3.5 py-2.5", tone === "clay" ? "border-sep bg-danger-soft/40" : tone === "mist" ? "border-sep bg-accent-soft/40" : "border-sep bg-warning-soft/40")}>
       <div className="flex items-center gap-2">
-        {tone === "clay" ? <CircleAlert className="size-4 shrink-0 text-clay" /> : tone === "mist" ? <Bell className="size-4 shrink-0 text-mist" /> : <TriangleAlert className="size-4 shrink-0 text-amber" />}
+        {tone === "clay" ? <CircleAlert className="size-4 shrink-0 text-danger" /> : tone === "mist" ? <Bell className="size-4 shrink-0 text-accent-ink" /> : <TriangleAlert className="size-4 shrink-0 text-warning" />}
         <span className="min-w-0 truncate text-[13px] font-semibold text-ink">{title}</span>
       </div>
       <p className="mt-1.5 text-[13px] font-medium text-ink">{hint ?? "这条信息还没有中文解释，可以把原文复制给模组作者或群友看看。"}</p>
       <details className="mt-1">
-        <summary className="cursor-pointer text-[12px] text-ink-mute select-none">查看日志原文{meta ? `（${meta}）` : ""}</summary>
-        <p className="num mt-1 text-[11.5px] leading-relaxed break-words text-ink-mute select-text">{raw}</p>
+        <summary className="cursor-pointer text-[12px] text-ink-3 select-none">查看日志原文{meta ? `（${meta}）` : ""}</summary>
+        <p className="num mt-1 text-[11.5px] leading-relaxed break-words text-ink-3 select-text">{raw}</p>
       </details>
       <div className="mt-2 flex items-center gap-1.5">
         {action && (
@@ -688,8 +688,8 @@ function IssueCard({
   const blockedByGame = gameRunning && (i.issue_type === "disabled_required" || i.issue_type === "orphan_translation");
 
   return (
-    <li className="flex gap-4 rounded-[var(--n-radius-lg)] border border-n-line bg-n-surface p-4 shadow-[var(--n-shadow-1)]">
-      <span className={cx("mt-0.5 grid size-9 shrink-0 place-items-center rounded-full", err ? "bg-n-danger-soft text-n-danger" : "bg-n-warn-soft text-n-warn-ink")}>
+    <li className="flex gap-4 rounded-[var(--radius-sheet)] border border-sep bg-surface p-4 shadow-[var(--s-card)]">
+      <span className={cx("mt-0.5 grid size-9 shrink-0 place-items-center rounded-full", err ? "bg-danger-soft text-danger" : "bg-warning-soft text-warning")}>
         {err ? <CircleAlert className="size-[18px]" /> : <TriangleAlert className="size-[18px]" />}
       </span>
       <div className="min-w-0 flex-1">
@@ -701,7 +701,7 @@ function IssueCard({
             {i.mod_name}
           </button>
         </div>
-        <p className="mt-1 text-[13.5px] text-n-text-2">{explain}</p>
+        <p className="mt-1 text-[13.5px] text-ink-2">{explain}</p>
         <div className="mt-3 flex flex-wrap items-center gap-2">
           {fix && (
             <Button
@@ -733,7 +733,7 @@ function IssueCard({
             </Button>
           )}
         </div>
-        <details className="mt-2 text-[12px] text-n-text-3">
+        <details className="mt-2 text-[12px] text-ink-3">
           <summary className="cursor-pointer select-none">查看详情</summary>
           <p className="mt-1">{i.message}</p>
           <p className="num mt-0.5 break-all">

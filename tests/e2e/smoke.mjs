@@ -140,7 +140,7 @@ await check("L02,L03", "分类筛选 + 整个分类启用/停用按钮", async (
 });
 await check("L04", "新建分类", async () => {
   await main.getByRole("button", { name: /整理工具/ }).click();
-  await page.getByRole("button", { name: /新建分类文件夹/ }).click();
+  await page.getByRole("menuitem", { name: /新建分类文件夹/ }).click();
   await dialog().getByRole("button", { name: "创建" }).click();
   await page.getByRole("status").filter({ hasText: "分类建好了" }).first().waitFor();
 });
@@ -164,13 +164,13 @@ await check("L07", "排序", async () => {
 });
 await check("L10,L11,L12", "整理工具：封面 / 拉简介 / 翻译简介", async () => {
   await main.getByRole("button", { name: /整理工具/ }).click();
-  await page.getByRole("button", { name: /更新所有封面图/ }).click();
+  await page.getByRole("menuitem", { name: /更新所有封面图/ }).click();
   await page.getByRole("status").filter({ hasText: "封面图" }).first().waitFor();
   await main.getByRole("button", { name: /整理工具/ }).click();
-  await page.getByRole("button", { name: /拉取所有模组简介/ }).click();
+  await page.getByRole("menuitem", { name: /拉取所有模组简介/ }).click();
   await page.getByRole("status").filter({ hasText: /简介/ }).first().waitFor();
   await main.getByRole("button", { name: /整理工具/ }).click();
-  await page.getByRole("button", { name: /把简介翻译成中文/ }).click();
+  await page.getByRole("menuitem", { name: /把简介翻译成中文/ }).click();
   await see(/批量汉化|英文简介/, dialog());
   await closeDialog();
 });

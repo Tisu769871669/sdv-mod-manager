@@ -43,10 +43,10 @@ export interface ToastApi {
 const ToastCtx = createContext<ToastApi | null>(null);
 
 const TOAST_STYLE: Record<ToastTone, { icon: ReactNode; bar: string }> = {
-  success: { icon: <CircleCheck className="size-[18px] text-pine" />, bar: "bg-pine" },
-  error: { icon: <CircleAlert className="size-[18px] text-clay" />, bar: "bg-clay" },
-  warning: { icon: <TriangleAlert className="size-[18px] text-amber" />, bar: "bg-amber" },
-  info: { icon: <Info className="size-[18px] text-mist" />, bar: "bg-mist" },
+  success: { icon: <CircleCheck className="size-[18px] text-success" />, bar: "" },
+  error: { icon: <CircleAlert className="size-[18px] text-danger" />, bar: "" },
+  warning: { icon: <TriangleAlert className="size-[18px] text-warning" />, bar: "" },
+  info: { icon: <Info className="size-[18px] text-ink-3" />, bar: "" },
 };
 
 export function ToastProvider({ children }: { children: ReactNode }) {
@@ -78,9 +78,9 @@ export function ToastProvider({ children }: { children: ReactNode }) {
           message: (
             <span>
               {errorMessage(err)}
-              {hint && <span className="mt-0.5 block text-ink-mute">{hint}</span>}
+              {hint && <span className="mt-0.5 block text-ink-3">{hint}</span>}
               {code && (
-                <details className="mt-1 text-[11.5px] text-ink-mute">
+                <details className="mt-1 text-caption text-ink-3">
                   <summary className="cursor-pointer select-none">查看详情</summary>
                   <code className="num">{code}</code>
                 </details>
@@ -99,23 +99,22 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     <ToastCtx.Provider value={api}>
       {children}
       {createPortal(
-        <div className="pointer-events-none fixed right-5 bottom-12 z-[90] flex w-[380px] max-w-[calc(100vw-40px)] flex-col gap-2" aria-live="polite">
+        <div className="pointer-events-none fixed right-5 bottom-12 z-[90] flex w-[360px] max-w-[calc(100vw-40px)] flex-col gap-2" aria-live="polite">
           {items.map((t) => (
             <div
               key={t.id}
               role="status"
-              className="pointer-events-auto relative flex animate-toast-in items-start gap-3 overflow-hidden rounded-[16px] border border-line bg-n-raised py-3.5 pr-3 pl-4 shadow-raised"
+              className="material-float pointer-events-auto relative flex animate-toast-in items-start gap-3 overflow-hidden rounded-card py-3 pr-3 pl-4 shadow-float"
             >
-              <span className={cx("absolute inset-y-0 left-0 w-1", TOAST_STYLE[t.tone].bar)} />
               <div className="mt-px">{TOAST_STYLE[t.tone].icon}</div>
               <div className="min-w-0 flex-1">
-                <p className="text-[14px] font-semibold text-ink">{t.title}</p>
-                {t.message && <div className="mt-0.5 text-[12.5px] break-words text-ink-soft">{t.message}</div>}
+                <p className="text-callout font-semibold text-ink">{t.title}</p>
+                {t.message && <div className="mt-0.5 text-footnote break-words text-ink-2">{t.message}</div>}
                 {t.action && (
                   <button
                     type="button"
                     data-toast-action=""
-                    className="mt-2 rounded-lg bg-pine-soft px-2.5 py-1 text-[12.5px] font-semibold text-pine hover:brightness-95"
+                    className="press mt-2 rounded-[8px] bg-fill-2 px-2.5 py-1 text-footnote font-medium text-accent-ink hover:bg-fill-3"
                     onClick={() => {
                       t.action?.onClick();
                       dismiss(t.id);
@@ -129,7 +128,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
                 type="button"
                 aria-label="关闭"
                 onClick={() => dismiss(t.id)}
-                className="rounded p-0.5 text-ink-faint hover:bg-linen hover:text-ink"
+                className="rounded-full p-1 text-ink-4 hover:bg-fill-2 hover:text-ink"
               >
                 <X className="size-3.5" />
               </button>
@@ -232,32 +231,32 @@ export function Modal({
   if (!open) return null;
   return createPortal(
     <div className="fixed inset-0 z-[75] flex items-center justify-center p-6">
-      <div className="absolute inset-0 animate-fade-in bg-[#1b140c]/40 backdrop-blur-[2px]" onClick={onClose} />
+      <div className="absolute inset-0 animate-fade-in bg-scrim" onClick={onClose} />
       <div
         role="dialog"
         aria-modal="true"
         aria-label={typeof title === "string" ? title : undefined}
         ref={dialogRef}
         className={cx(
-          "relative flex max-h-[88vh] w-full animate-pop-in flex-col overflow-hidden rounded-[var(--n-radius-lg)] border bg-surface shadow-raised",
-          tone === "danger" ? "border-clay-line" : tone === "warning" ? "border-amber-line" : "border-line",
+          "material-float relative flex max-h-[88vh] w-full animate-pop-in flex-col overflow-hidden rounded-sheet shadow-sheet",
+          tone === "danger" && "ring-1 ring-danger/30",
           width,
         )}
       >
-        <div className="flex items-start justify-between gap-3 border-b border-line px-6 py-4">
+        <div className="flex items-start justify-between gap-3 px-6 pt-5 pb-3">
           <div className="flex min-w-0 items-center gap-2.5">
             {icon}
             <div className="min-w-0">
-              <h2 className="text-[17px] font-bold text-ink">{title}</h2>
-              {subtitle && <p className="mt-0.5 text-[13px] text-ink-mute">{subtitle}</p>}
+              <h2 className="text-title3 font-semibold text-ink">{title}</h2>
+              {subtitle && <p className="mt-0.5 text-footnote text-ink-3">{subtitle}</p>}
             </div>
           </div>
-          <button type="button" aria-label="关闭" onClick={onClose} className="rounded-lg p-1.5 text-ink-mute hover:bg-linen hover:text-ink">
-            <X className="size-4" />
+          <button type="button" aria-label="关闭" onClick={onClose} className="grid size-7 place-items-center rounded-full bg-fill-2 text-ink-3 hover:bg-fill-3 hover:text-ink">
+            <X className="size-3.5" />
           </button>
         </div>
-        <div className="scroll-thin flex-1 overflow-y-auto px-6 py-5">{children}</div>
-        {footer && <div className="flex flex-wrap items-center justify-end gap-2 border-t border-line bg-canvas/60 px-6 py-3.5">{footer}</div>}
+        <div className="scroll-thin flex-1 overflow-y-auto px-6 pt-2 pb-5">{children}</div>
+        {footer && <div className="flex flex-wrap items-center justify-end gap-2 px-6 pt-2 pb-5">{footer}</div>}
       </div>
     </div>,
     document.body,
@@ -265,13 +264,8 @@ export function Modal({
 }
 
 export function ModalIcon({ tone = "pine", children }: { tone?: "pine" | "clay" | "amber" | "mist"; children: ReactNode }) {
-  const cls = {
-    pine: "bg-pine-soft text-pine",
-    clay: "bg-clay-soft text-clay",
-    amber: "bg-amber-soft text-amber-ink",
-    mist: "bg-mist-soft text-mist",
-  }[tone];
-  return <span className={cx("flex size-8 shrink-0 items-center justify-center rounded-lg", cls)}>{children}</span>;
+  const cls = { pine: "text-ink-2", clay: "text-danger", amber: "text-warning", mist: "text-ink-2" }[tone];
+  return <span className={cx("flex size-9 shrink-0 items-center justify-center rounded-full bg-fill-2 [&_svg]:size-[18px]", cls)}>{children}</span>;
 }
 
 /* ══════════════════════════ Confirm ══════════════════════════ */
@@ -343,11 +337,11 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
           </>
         }
       >
-        <div className="space-y-3 text-[13px] leading-relaxed text-ink-soft">
+        <div className="space-y-3 text-callout leading-relaxed text-ink-2">
           {state?.message}
           {state?.acknowledge && (
-            <div className="rounded-lg border border-clay-line bg-clay-soft/60 px-3 py-2.5">
-              <Checkbox tone="clay" checked={ack} onChange={setAck} label={<span className="text-clay-ink">{state.acknowledge}</span>} />
+            <div className="rounded-ctl bg-danger-soft px-3 py-2.5">
+              <Checkbox tone="clay" checked={ack} onChange={setAck} label={<span className="text-danger">{state.acknowledge}</span>} />
             </div>
           )}
         </div>
@@ -399,14 +393,14 @@ export function Drawer({
   if (!open) return null;
   return createPortal(
     <div className="fixed inset-0 z-[60] flex justify-end">
-      <div className="absolute inset-0 animate-fade-in bg-[#1b140c]/25" onClick={onClose} />
+      <div className="absolute inset-0 animate-fade-in bg-scrim/60" onClick={onClose} />
       <aside
         ref={asideRef}
         tabIndex={-1}
         role="dialog"
         aria-label="模组详情"
         className={cx(
-          "relative flex h-full max-w-[94vw] animate-slide-in outline-none flex-col rounded-l-[var(--n-radius-lg)] border-l border-line bg-canvas shadow-drawer",
+          "material-float relative my-2 mr-2 flex h-[calc(100%-16px)] max-w-[94vw] animate-slide-in flex-col overflow-hidden rounded-sheet shadow-sheet outline-none",
           width,
         )}
       >
@@ -454,7 +448,7 @@ export function Popover({
     <div
       ref={ref}
       className={cx(
-        "absolute z-[65] animate-pop-in overflow-hidden rounded-[16px] border border-line bg-n-raised shadow-raised",
+        "material-float absolute z-[65] animate-pop-in overflow-hidden rounded-card shadow-float",
         anchorClass,
         className,
       )}

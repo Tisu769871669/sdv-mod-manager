@@ -15,10 +15,10 @@ const SUMMARY_MAX = 600;
 function Section({ icon, title, extra, children }: { icon: ReactNode; title: string; extra?: ReactNode; children: ReactNode }) {
   return (
     <section className="card p-3.5">
-      <h4 className="mb-2.5 flex items-center gap-1.5 text-[12.5px] font-semibold text-ink-soft">
+      <h4 className="mb-2.5 flex items-center gap-1.5 text-[12.5px] font-semibold text-ink-2">
         {icon}
         {title}
-        {extra && <span className="ml-auto text-[11px] font-normal text-ink-mute">{extra}</span>}
+        {extra && <span className="ml-auto text-[11px] font-normal text-ink-3">{extra}</span>}
       </h4>
       {children}
     </section>
@@ -126,8 +126,8 @@ export function SuiteGuideTab({
         <Section icon={<Lightbulb className="size-3.5" />} title="怎么用">
           <ul className="space-y-1.5">
             {guide.beginner_tips.map((t) => (
-              <li key={t} className="flex items-start gap-2 rounded-lg border border-pine-line bg-pine-soft/70 px-2.5 py-1.5 text-[12.5px] leading-relaxed text-pine">
-                <span className="mt-[7px] size-1.5 shrink-0 rounded-full bg-pine" />
+              <li key={t} className="flex items-start gap-2 rounded-lg border border-sep bg-accent-soft/70 px-2.5 py-1.5 text-[12.5px] leading-relaxed text-accent">
+                <span className="mt-[7px] size-1.5 shrink-0 rounded-full bg-accent" />
                 {t}
               </li>
             ))}
@@ -139,10 +139,10 @@ export function SuiteGuideTab({
       <Section
         icon={<Keyboard className="size-3.5" />}
         title="快捷键"
-        extra={guide.hotkeys.length > 0 ? (conflicts > 0 ? <span className="font-medium text-clay">{conflicts} 个按键与其他模组冲突</span> : "点击按键直接去「模组配置」改键") : undefined}
+        extra={guide.hotkeys.length > 0 ? (conflicts > 0 ? <span className="font-medium text-danger">{conflicts} 个按键与其他模组冲突</span> : "点击按键直接去「模组配置」改键") : undefined}
       >
         {guide.hotkeys.length === 0 ? (
-          <p className="rounded-lg bg-canvas px-3 py-2.5 text-[12px] text-ink-mute">这个模组没有快捷键（美化、内容类模组一般都不需要按键）</p>
+          <p className="rounded-lg bg-canvas px-3 py-2.5 text-[12px] text-ink-3">这个模组没有快捷键（美化、内容类模组一般都不需要按键）</p>
         ) : (
           <div className="space-y-1.5">
             {guide.hotkeys.map((h) => (
@@ -179,7 +179,7 @@ export function SuiteGuideTab({
           aria-label="我的中文笔记"
         />
         <div className="mt-2 flex items-center gap-2">
-          <span className="num text-[11px] text-ink-faint">
+          <span className="num text-[11px] text-ink-4">
             {note.length} / {NOTE_MAX} · 失焦自动保存 · Ctrl+S
           </span>
           <Button data-note-save="1" size="xs" variant={dirty ? "primary" : "secondary"} className="ml-auto" icon={<Save className="size-3" />} loading={saving} disabled={!dirty} onClick={() => saveNote()}>
@@ -195,14 +195,14 @@ export function SuiteGuideTab({
             type="button"
             aria-expanded={readmeOpen}
             onClick={() => setReadmeOpen((v) => !v)}
-            className="flex w-full items-center gap-1.5 px-3.5 py-2.5 text-left text-[12.5px] font-semibold text-ink-soft hover:bg-linen/50"
+            className="flex w-full items-center gap-1.5 px-3.5 py-2.5 text-left text-[12.5px] font-semibold text-ink-2 hover:bg-fill/50"
           >
             <FileText className="size-3.5" />
             本地说明文档 ({guide.readme_filename ?? "README"})
-            <span className="ml-auto text-ink-faint">{readmeOpen ? <ChevronDown className="size-4" /> : <ChevronRight className="size-4" />}</span>
+            <span className="ml-auto text-ink-4">{readmeOpen ? <ChevronDown className="size-4" /> : <ChevronRight className="size-4" />}</span>
           </button>
           {readmeOpen && (
-            <pre className="scroll-thin max-h-[320px] overflow-auto border-t border-line bg-canvas px-3.5 py-3 font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap text-ink-soft select-text">
+            <pre className="scroll-thin max-h-[320px] overflow-auto border-t border-sep bg-canvas px-3.5 py-3 font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap text-ink-2 select-text">
               {guide.readme_excerpt}
             </pre>
           )}
@@ -221,7 +221,7 @@ function HotkeyRow({ h, suiteEnabled, onClick }: { h: ModHotkeyItem; suiteEnable
       title="点击跳转到「模组配置」改键"
       className={cx(
         "flex w-full items-center gap-3 rounded-lg border px-2.5 py-2 text-left transition-colors",
-        conflict ? "border-clay-line bg-clay-soft/40 hover:bg-clay-soft/70" : "border-line bg-surface hover:border-line-strong hover:bg-linen/40",
+        conflict ? "border-sep bg-danger-soft/40 hover:bg-danger-soft/70" : "border-sep bg-surface hover:border-sep-strong hover:bg-fill/40",
       )}
     >
       <span className="w-[176px] shrink-0">
@@ -229,12 +229,12 @@ function HotkeyRow({ h, suiteEnabled, onClick }: { h: ModHotkeyItem; suiteEnable
       </span>
       <span className="min-w-0 flex-1">
         <span className="block truncate text-[12.5px] font-medium text-ink">{h.label_zh ?? h.config_key}</span>
-        <span className="num block truncate text-[10.5px] text-ink-mute">
+        <span className="num block truncate text-[10.5px] text-ink-3">
           {h.component_name} · {h.config_key}
         </span>
       </span>
       {conflict && (
-        <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-clay px-2 py-0.5 text-[11px] font-semibold text-n-on-danger">
+        <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-danger px-2 py-0.5 text-[11px] font-semibold text-on-accent">
           <TriangleAlert className="size-3" />
           {suiteEnabled ? `与 ${h.conflict_with.join("、")} 抢键！` : `启用后将与 ${h.conflict_with.join("、")} 抢键`}
         </span>
@@ -341,7 +341,7 @@ function SummaryCard({
         aria-label="编辑中文简介"
       />
       <div className="flex items-center gap-2">
-        <span className="num text-[11px] text-ink-faint">
+        <span className="num text-[11px] text-ink-4">
           {draft.length} / {SUMMARY_MAX} · Ctrl+S 保存 · 留空即清除
         </span>
         <Button size="xs" variant="ghost" className="ml-auto" onClick={() => setEditing(false)}>
@@ -368,7 +368,7 @@ function SummaryCard({
         {editing ? (
           editor
         ) : zh ? (
-          <div className="rounded-lg border border-pine-line/70 bg-pine-soft/40 px-3 py-2.5">
+          <div className="rounded-lg border border-sep/70 bg-accent-soft/40 px-3 py-2.5">
             <p className="text-[14px] leading-relaxed text-ink select-text" data-testid="summary-zh-text">
               {zh}
             </p>
@@ -388,21 +388,21 @@ function SummaryCard({
         ) : (
           <div className="space-y-2.5">
             {nexus || manifest ? (
-              <p className="text-[12.5px] leading-relaxed text-ink-soft select-text" lang="en">
+              <p className="text-[12.5px] leading-relaxed text-ink-2 select-text" lang="en">
                 {nexus ?? manifest}
-                <span className="ml-1.5 text-[10.5px] text-ink-faint">— {nexus ? "Nexus 简介" : "manifest.json"}</span>
+                <span className="ml-1.5 text-[10.5px] text-ink-4">— {nexus ? "Nexus 简介" : "manifest.json"}</span>
               </p>
             ) : (
-              <p className="text-[12px] text-ink-mute">作者没有提供任何描述</p>
+              <p className="text-[12px] text-ink-3">作者没有提供任何描述</p>
             )}
             {nexus && manifest && manifest !== nexus && (
-              <blockquote className="border-l-2 border-line-strong pl-2.5 text-[12px] leading-relaxed text-ink-mute italic select-text" lang="en">
+              <blockquote className="border-l-2 border-sep-strong pl-2.5 text-[12px] leading-relaxed text-ink-3 italic select-text" lang="en">
                 {manifest}
-                <span className="ml-1.5 text-[10.5px] text-ink-faint not-italic">— manifest.json</span>
+                <span className="ml-1.5 text-[10.5px] text-ink-4 not-italic">— manifest.json</span>
               </blockquote>
             )}
-            <div className="flex flex-wrap items-center gap-2 rounded-lg border border-dashed border-line-strong bg-canvas px-3 py-2">
-              <span className="min-w-0 flex-1 text-[12px] text-ink-mute">还没有中文简介 · 一键机翻后，库列表每行都会显示这句中文说明</span>
+            <div className="flex flex-wrap items-center gap-2 rounded-lg border border-dashed border-sep-strong bg-canvas px-3 py-2">
+              <span className="min-w-0 flex-1 text-[12px] text-ink-3">还没有中文简介 · 一键机翻后，库列表每行都会显示这句中文说明</span>
               {!nexus && nexusModId && (
                 <Button size="xs" variant="secondary" icon={<CloudDownload className="size-3" />} loading={fetching} onClick={onFetch}>
                   拉取 Nexus 简介
@@ -426,7 +426,7 @@ function SummaryCard({
               type="button"
               aria-expanded={enOpen}
               onClick={() => setEnOpen((v) => !v)}
-              className="inline-flex items-center gap-1 text-[11.5px] font-medium text-ink-mute hover:text-pine"
+              className="inline-flex items-center gap-1 text-[11.5px] font-medium text-ink-3 hover:text-accent"
             >
               {enOpen ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}
               查看英文原文
@@ -434,9 +434,9 @@ function SummaryCard({
             {enOpen && (
               <div className="mt-1.5 space-y-2 animate-fade-in">
                 {originals.map((o) => (
-                  <blockquote key={o.label} className="border-l-2 border-line-strong pl-2.5 text-[12px] leading-relaxed text-ink-soft select-text" lang="en">
+                  <blockquote key={o.label} className="border-l-2 border-sep-strong pl-2.5 text-[12px] leading-relaxed text-ink-2 select-text" lang="en">
                     {o.text}
-                    <span className="ml-1.5 text-[10.5px] text-ink-faint">— {o.label}</span>
+                    <span className="ml-1.5 text-[10.5px] text-ink-4">— {o.label}</span>
                   </blockquote>
                 ))}
               </div>
