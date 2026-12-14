@@ -130,7 +130,7 @@ pub async fn link(
         .map(String::from)
         .ok_or_else(|| network("缺少下载链接"))
 }
-async fn graphql(http: &reqwest::Client, q: String) -> AppResult<Value> {
+pub(super) async fn graphql(http: &reqwest::Client, q: String) -> AppResult<Value> {
     let mut v: Value = http
         .post("https://api.nexusmods.com/v2/graphql")
         .json(&json!({"query":format!("query {{ {q} }}")}))
@@ -144,13 +144,13 @@ async fn graphql(http: &reqwest::Client, q: String) -> AppResult<Value> {
     }
     Ok(v["data"].take())
 }
-fn by_id(n: &str, fields: &str) -> AppResult<String> {
+pub(super) fn by_id(n: &str, fields: &str) -> AppResult<String> {
     numeric(n)?;
     Ok(format!(
-        r#"mods(filter:{{gameId:[{{value:"1303",op:EQUALS}}],modId:[{{value:"{n}",op:EQUALS}}]}}){{nodes{{{fields}}}}}"#
+        r#"mods(filter:{{gameId:[{{value:"1303",op:EQUALS}}],modId:[{{value:"{n}",op:EQUALS}}]}}){{totalCount nodes{{{fields}}}}}"#
     ))
 }
-fn int(v: &Value) -> Option<i64> {
+pub(super) fn int(v: &Value) -> Option<i64> {
     v.as_i64().or_else(|| v.as_str()?.parse().ok())
 }
 pub fn thumb(v: &Value) -> Option<String> {
@@ -223,7 +223,10 @@ pub fn fill(t: &mut TranslationPairing, v: &Value) {
     t.endorsements = int(&v["endorsements"]).unwrap_or_default();
     t.updated_at = v["updatedAt"].as_str().map(String::from);
 }
-async fn discover(http: &reqwest::Client, s: &ModSuite) -> AppResult<Vec<PairingCandidate>> {
+pub(super) async fn discover(
+    http: &reqwest::Client,
+    s: &ModSuite,
+) -> AppResult<Vec<PairingCandidate>> {
     let name = re!(r"^(?:[\[(][A-Za-z0-9#+\- ]{1,8}[\])]\s*)+").replace(&s.display_name, "");
     let mut q = String::new();
     for (i, w) in ["Chinese", "汉化", "中文", "CN"].iter().enumerate() {
@@ -382,7 +385,10 @@ impl Engine {
         }
         Ok(r)
     }
-    fn upsert(&self, mut t: TranslationPairing) -> AppResult<(TranslationPairing, bool)> {
+    pub(super) fn upsert(
+        &self,
+        mut t: TranslationPairing,
+    ) -> AppResult<(TranslationPairing, bool)> {
         if t.source_type == "nexus" {
             numeric(&t.source_id)?;
         }

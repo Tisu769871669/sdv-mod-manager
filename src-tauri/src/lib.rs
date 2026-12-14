@@ -27,6 +27,7 @@ mod i18n_engine;
 mod installer;
 mod jsonc;
 pub mod models;
+mod nexus_bundle;
 mod nexus_client;
 mod nxm;
 mod ops;
@@ -224,6 +225,9 @@ dispatch(state.inner().clone(),move|e|e.$name($($p)?)).await
 };
 }
 commands! {
+search_nexus_mods(payload:NexusSearchRequest)->NexusSearchResponse;
+get_nexus_mod_bundle(payload:NexusModIdPayload)->NexusModBundleResponse;
+install_nexus_bundle(payload:InstallNexusBundleRequest)->InstallNexusBundleResponse;
 list_suite_preview_assets(payload:PreviewAssetsRequest)->SuitePreviewResponse;
 read_preview_images(payload:ReadPreviewImagesRequest)->HashMap<String,String>;
 get_exclusive_comparison(payload:ExclusiveGroupIdPayload)->ExclusiveComparisonResponse;
@@ -349,6 +353,9 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            search_nexus_mods,
+            get_nexus_mod_bundle,
+            install_nexus_bundle,
             list_suite_preview_assets,
             read_preview_images,
             get_exclusive_comparison,

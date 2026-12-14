@@ -1306,3 +1306,111 @@ pub struct GlobalHotkeysResponse {
     pub items: Vec<GlobalHotkeyEntry>,
     pub conflicts: Vec<HotkeyConflictGroup>,
 }
+
+// L. Nexus 在线搜索、本体及汉化组合安装
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NexusSearchRequest {
+    pub query: String,
+    pub sort: Option<String>,
+    pub page: Option<u64>,
+    pub page_size: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NexusSearchResultItem {
+    pub mod_id: String,
+    pub name: String,
+    pub summary: String,
+    pub version: Option<String>,
+    pub author: String,
+    pub endorsements: i64,
+    pub downloads: i64,
+    pub updated_at: Option<String>,
+    pub thumbnail_url: Option<String>,
+    pub picture_url: Option<String>,
+    pub url: String,
+    pub installed_suite_key: Option<String>,
+    pub installed_version: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NexusSearchResponse {
+    pub query: String,
+    pub is_id_lookup: bool,
+    pub total_count: u64,
+    pub page: u64,
+    pub page_size: u64,
+    pub items: Vec<NexusSearchResultItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NexusModIdPayload {
+    pub mod_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NexusFileOption {
+    pub file_id: i64,
+    pub name: String,
+    pub version: Option<String>,
+    pub category: String,
+    pub size_kb: Option<u64>,
+    pub uploaded_at: Option<String>,
+    pub direct_file_url: String,
+    pub is_recommended: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NexusTranslationOption {
+    pub mod_id: String,
+    pub name: String,
+    pub version: Option<String>,
+    pub author: String,
+    pub summary: String,
+    pub endorsements: i64,
+    pub updated_at: Option<String>,
+    pub url: String,
+    pub match_reason: String,
+    pub confidence: f64,
+    pub recommended_file_id: Option<i64>,
+    pub recommended_file_name: Option<String>,
+    pub direct_file_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NexusModBundleResponse {
+    pub mod_info: NexusSearchResultItem,
+    pub files: Vec<NexusFileOption>,
+    pub recommended_file_id: Option<i64>,
+    pub chinese_translations: Vec<NexusTranslationOption>,
+    pub nexus_account_mode: String,
+    pub nxm_registered: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InstallNexusBundleRequest {
+    pub base_mod_id: String,
+    pub base_file_id: i64,
+    pub base_name: String,
+    pub translation_mod_id: Option<String>,
+    pub translation_file_id: Option<i64>,
+    pub translation_name: Option<String>,
+    pub translation_kind: Option<String>,
+    pub target_category: String,
+    #[serde(default = "default_true")]
+    pub auto_install: bool,
+    #[serde(default = "default_true")]
+    pub auto_save_pairing: bool,
+    pub i18n_strategy: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InstallNexusBundleResponse {
+    pub mode: String,
+    pub message: String,
+    pub staged_items: Vec<StagingItem>,
+    pub install_report: Option<InstallJobReport>,
+    pub pairing_saved: bool,
+    pub nxm_urls_to_open: Vec<String>,
+}

@@ -206,6 +206,45 @@ impl Engine {
         })
     }
     pub fn list_suites(&mut self, p: SuiteQuery) -> AppResult<SuiteListResponse> {
+        let query = p
+            .search
+            .as_deref()
+            .unwrap_or_default()
+            .trim()
+            .to_lowercase();
+        let nexus_id = nexus_bundle::parse_id(&query);
+        let notes = if query.is_empty() {
+            HashMap::new()
+        } else {
+            self.db.suite_notes()?
+        };
+        let contains = |s: &str| s.to_lowercase().contains(&query);
+        let search = |s: &ModSuite| {
+            query.is_empty()
+                || nexus_id.is_some_and(|n| {
+                    s.nexus_mod_id.as_deref() == Some(n)
+                        || s.translation_pairings.iter().any(|t| t.source_id == n)
+                })
+                || [
+                    &s.display_name,
+                    &s.primary_unique_id,
+                    &s.author,
+                    &s.category,
+                ]
+                .iter()
+                .any(|x| contains(x))
+                || (nexus_id.is_none() && contains(&s.suite_key))
+                || s.components.iter().any(|c| {
+                    [&c.name, &c.author, &c.rel_path, &c.unique_id]
+                        .iter()
+                        .any(|x| contains(x))
+                })
+                || s.tags.iter().any(|t| contains(t))
+                || s.translation_pairings
+                    .iter()
+                    .any(|t| contains(&t.translation_name))
+                || notes.get(&s.suite_key).is_some_and(|n| contains(n))
+        };
         let matches = |opt: &Option<String>, v: &str| {
             opt.as_ref()
                 .is_none_or(|x| x.is_empty() || x == "all" || x == v)
@@ -225,18 +264,17 @@ impl Engine {
                         .is_none_or(|b| b != s.translation_pairings.is_empty())
                     && (!p.has_issues_only.unwrap_or(false) || issue(s))
                     && (!p.updatable_only.unwrap_or(false) || s.has_base_update || paired_update(s))
-                    && p.search.as_ref().is_none_or(|q| {
-                        let q = q.to_lowercase();
-                        s.components.iter().any(|c| {
-                            [&c.name, &c.author, &c.rel_path, &c.unique_id, &s.suite_key]
-                                .iter()
-                                .any(|x| x.to_lowercase().contains(&q))
-                        }) || s.tags.iter().any(|t| t.to_lowercase().contains(&q))
-                    })
+                    && search(s)
             })
             .cloned()
             .collect();
         items.sort_by(|a, b| {
+            if let Some(n) = nexus_id {
+                let exact = |s: &ModSuite| s.nexus_mod_id.as_deref() == Some(n);
+                if exact(a) != exact(b) {
+                    return exact(b).cmp(&exact(a));
+                }
+            }
             match p.sort.as_deref() {
                 Some("priority") => priority(a).cmp(&priority(b)),
                 Some("status") => a.dual_track_status.cmp(&b.dual_track_status),
