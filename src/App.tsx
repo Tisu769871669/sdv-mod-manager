@@ -1,12 +1,65 @@
+import { lazy, Suspense, type ReactNode } from "react";
+import { AppProvider, useApp, type ViewId } from "./lib/app-context";
+import { ConfirmProvider, ToastProvider } from "./components/overlays";
+import { ModActionsProvider } from "./components/DisableImpactModal";
+import { CommandBar } from "./components/CommandBar";
+import { NavRail } from "./components/NavRail";
+import { StatusBar } from "./components/StatusBar";
+import { DropOverlay } from "./components/DropOverlay";
+import { ModDetailDrawer } from "./components/ModDetailDrawer";
+import { ErrorBoundary } from "./components/ErrorBoundary";
+import { LoadingBlock } from "./components/ui";
+import LibraryPage from "./pages/LibraryPage";
+
+const OverviewPage = lazy(() => import("./pages/OverviewPage"));
+const DiagnosticsPage = lazy(() => import("./pages/DiagnosticsPage"));
+const UpdatesStagingPage = lazy(() => import("./pages/UpdatesStagingPage"));
+const WorkshopPage = lazy(() => import("./pages/WorkshopPage"));
+const ProfilesSavesPage = lazy(() => import("./pages/ProfilesSavesPage"));
+const HistoryTrashPage = lazy(() => import("./pages/HistoryTrashPage"));
+const SettingsPage = lazy(() => import("./pages/SettingsPage"));
+
+const PAGES: Record<ViewId, () => ReactNode> = {
+  overview: () => <OverviewPage />,
+  library: () => <LibraryPage />,
+  diagnostics: () => <DiagnosticsPage />,
+  updates: () => <UpdatesStagingPage />,
+  workshop: () => <WorkshopPage />,
+  profiles: () => <ProfilesSavesPage />,
+  history: () => <HistoryTrashPage />,
+  settings: () => <SettingsPage />,
+};
+
+function Shell() {
+  const { view } = useApp();
+  return (
+    <div className="flex h-screen w-screen flex-col overflow-hidden bg-canvas text-ink">
+      <CommandBar />
+      <div className="flex min-h-0 flex-1">
+        <NavRail />
+        <main className="paper flex min-w-0 flex-1 flex-col overflow-hidden">
+          <ErrorBoundary key={view}>
+            <Suspense fallback={<LoadingBlock rows={6} />}>{PAGES[view]()}</Suspense>
+          </ErrorBoundary>
+        </main>
+      </div>
+      <StatusBar />
+      <ModDetailDrawer />
+      <DropOverlay />
+    </div>
+  );
+}
+
 export default function App() {
   return (
-    <div className="flex h-screen items-center justify-center bg-canvas text-ink">
-      <div className="card p-8 text-center">
-        <h1 className="text-xl font-semibold">SDV Mod Manager · M0 Scaffold</h1>
-        <p className="mt-2 text-sm text-ink-soft">
-          Rust + Tauri v2 绿色便携星露谷 Mod 管理器初始化骨架
-        </p>
-      </div>
-    </div>
+    <ToastProvider>
+      <ConfirmProvider>
+        <AppProvider>
+          <ModActionsProvider>
+            <Shell />
+          </ModActionsProvider>
+        </AppProvider>
+      </ConfirmProvider>
+    </ToastProvider>
   );
 }

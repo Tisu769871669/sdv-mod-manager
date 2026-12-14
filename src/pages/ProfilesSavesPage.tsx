@@ -1,0 +1,1059 @@
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+import {
+  Archive,
+  ArrowLeft,
+  ArrowRight,
+  ArrowRightLeft,
+  Camera,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  CircleAlert,
+  Copy,
+  Home,
+  Layers,
+  Map as MapIcon,
+  Palette,
+  Pencil,
+  Plus,
+  RotateCcw,
+  Save,
+  Sparkles,
+  Trash2,
+  UsersRound,
+  Wand2,
+  Wheat,
+} from "lucide-react";
+import type { ExclusiveCandidate, ExclusiveGroup, ModProfile, ModSuite, SaveGameInfo, SuggestExclusiveRequest } from "../lib/ipc-types";
+import { api } from "../lib/tauri-bridge";
+import { useApp, useIntent } from "../lib/app-context";
+import { useAsync } from "../lib/hooks";
+import { cx, formatBeijing, formatBytes, formatNumber, formatRelative } from "../lib/format";
+import { Modal, ModalIcon, useConfirm, useToast } from "../components/overlays";
+import { ProfileSwitchDialog } from "../components/ProfileSwitchDialog";
+import { ModAvatar } from "../components/ModAvatar";
+import {
+  Badge,
+  Button,
+  Checkbox,
+  EmptyState,
+  ErrorState,
+  Field,
+  IconButton,
+  LoadingBlock,
+  SearchBox,
+  Segmented,
+  Spinner,
+  SubTabs,
+  ViewHeader,
+} from "../components/ui";
+
+type Tab = "profiles" | "exclusive" | "saves";
+
+const COLORS = ["#2f6b4f", "#2e6699", "#c98324", "#7a4f8c", "#c94a38", "#5c5448", "#3b8a7a", "#b5658f"];
+
+export default function ProfilesSavesPage() {
+  const { profiles, version } = useApp();
+  const [tab, setTab] = useState<Tab>("profiles");
+  const [wizard, setWizard] = useState(false);
+  const groups = useAsync(() => api.listExclusiveGroups(), [version]);
+  const saves = useAsync(() => api.listSaves(), [version]);
+  const suites = useAsync(() => api.listSuites({ sort: "name" }), [version]);
+  const suiteMap = useMemo(() => new Map((suites.data?.items ?? []).map((s) => [s.suite_key, s])), [suites.data]);
+
+  useIntent("profiles", (i) => {
+    if (i.tab === "wizard") setWizard(true);
+    else if (i.tab === "profiles" || i.tab === "exclusive" || i.tab === "saves") setTab(i.tab);
+  });
+
+  const conflicts = (groups.data ?? []).filter((g) => g.conflict_suite_keys.length > 1).length;
+
+  return (
+    <>
+      <ViewHeader
+        title="预设与存档"
+        icon={<UsersRound className="size-[18px]" />}
+        description="Mod 组合预设 · 互斥单选组（农场地图 / 美化多选一） · 存档绑定与启动前自动备份"
+        actions={
+          <Button size="sm" variant="primary" icon={<Wand2 className="size-3.5" />} onClick={() => setWizard(true)}>
+            新建存档方案向导
+          </Button>
+        }
+      >
+        <SubTabs
+          value={tab}
+          onChange={setTab}
+          items={[
+            { value: "profiles", label: "Mod 组合预设", icon: <Layers className="size-3.5" />, count: profiles.length },
+            { value: "exclusive", label: "互斥单选组（农场地图 / 多选一）", icon: <MapIcon className="size-3.5" />, count: conflicts || groups.data?.length, alert: conflicts > 0 },
+            { value: "saves", label: "星露谷存档与备份", icon: <Archive className="size-3.5" />, count: saves.data?.length },
+          ]}
+        />
+      </ViewHeader>
+      {tab === "profiles" && <ProfilesTab saves={saves.data ?? []} onWizard={() => setWizard(true)} />}
+      {tab === "exclusive" && (
+        <ExclusiveTab groups={groups.data} error={groups.error} reload={groups.reload} suiteMap={suiteMap} allSuites={suites.data?.items ?? []} />
+      )}
+      {tab === "saves" && <SavesTab saves={saves.data} error={saves.error} reload={saves.reload} />}
+      {wizard && <PlaythroughWizard onClose={() => setWizard(false)} groups={groups.data ?? []} saves={saves.data ?? []} suiteMap={suiteMap} />}
+    </>
+  );
+}
+
+// ─────────────────────────── Profiles ───────────────────────────
+
+function ProfilesTab({ saves, onWizard }: { saves: SaveGameInfo[]; onWizard: () => void }) {
+  const { profiles, bump } = useApp();
+  const toast = useToast();
+  const confirm = useConfirm();
+  const [switchTarget, setSwitchTarget] = useState<ModProfile | null>(null);
+  const [edit, setEdit] = useState<ModProfile | "new" | null>(null);
+  const saveName = (folder: string | null) => saves.find((s) => s.folder_name === folder)?.farm_name ?? folder;
+
+  const recapture = async (p: ModProfile) => {
+    const ok = await confirm({ title: `重新快照「${p.name}」？`, message: "将用当前 Mods/ 中全部组件的启停状态覆盖此预设。", confirmText: "重新快照" });
+    if (!ok) return;
+    try {
+      const r = await api.updateProfile({ profile_id: p.id, recapture_current_state: true });
+      toast.success("已重新快照当前状态", `${r.enabled_count} 启用 / ${r.disabled_count} 禁用`);
+      bump();
+    } catch (e) {
+      toast.error("快照失败", e);
+    }
+  };
+  const cloneP = async (p: ModProfile) => {
+    try {
+      const r = await api.createProfile({ name: `${p.name}（副本）`, description: p.description, color: p.color, clone_from_profile_id: p.id, bound_save_folder: null });
+      toast.success("已克隆预设", r.name);
+      bump();
+    } catch (e) {
+      toast.error("克隆失败", e);
+    }
+  };
+  const del = async (p: ModProfile) => {
+    const ok = await confirm({ title: `删除预设「${p.name}」？`, message: "仅删除预设记录，不会删除或改动任何 Mod 文件。", tone: "danger", confirmText: "删除预设" });
+    if (!ok) return;
+    try {
+      const r = await api.deleteProfile({ profile_id: p.id });
+      toast.success("已删除预设", r.message ?? undefined);
+      bump();
+    } catch (e) {
+      toast.error("删除失败", e);
+    }
+  };
+
+  return (
+    <div className="scroll-thin min-h-0 flex-1 overflow-y-auto p-5">
+      <div className="grid grid-cols-1 gap-3 lg:grid-cols-2 2xl:grid-cols-3">
+        {profiles.map((p) => (
+          <article key={p.id} className={cx("card relative overflow-hidden", p.is_active && "ring-2 ring-pine/60")}>
+            <div className="h-1.5" style={{ background: p.color }} />
+            <div className="p-4">
+              <div className="flex items-start gap-2">
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2">
+                    <h3 className="truncate text-[15px] font-semibold text-ink">{p.name}</h3>
+                    {p.is_active && (
+                      <Badge size="xs" tone="pine" dot>
+                        当前激活
+                      </Badge>
+                    )}
+                  </div>
+                  <p className="mt-0.5 line-clamp-2 text-[12px] text-ink-mute">{p.description || "无备注"}</p>
+                </div>
+                <IconButton size="sm" label="编辑 / 绑定存档" onClick={() => setEdit(p)}>
+                  <Pencil className="size-3.5" />
+                </IconButton>
+              </div>
+              <div className="mt-3 flex items-center gap-4">
+                <div>
+                  <p className="num text-[20px] font-semibold text-pine">{formatNumber(p.enabled_count)}</p>
+                  <p className="text-[10.5px] text-ink-mute">启用组件</p>
+                </div>
+                <div>
+                  <p className="num text-[20px] font-semibold text-ink-soft">{formatNumber(p.disabled_count)}</p>
+                  <p className="text-[10.5px] text-ink-mute">禁用组件</p>
+                </div>
+                <div className="flex h-2 flex-1 overflow-hidden rounded-full bg-linen-deep">
+                  <span className="bg-pine" style={{ width: `${(p.enabled_count / Math.max(1, p.enabled_count + p.disabled_count)) * 100}%` }} />
+                </div>
+              </div>
+              <div className="mt-3 flex flex-wrap items-center gap-1.5 text-[11.5px]">
+                {p.bound_save_folder ? (
+                  <span className="inline-flex items-center gap-1 rounded-full border border-amber-line bg-amber-soft px-2 py-0.5 text-amber-ink">
+                    <Wheat className="size-3" />
+                    绑定存档：{saveName(p.bound_save_folder)}
+                  </span>
+                ) : (
+                  <span className="rounded-full border border-dashed border-line-strong px-2 py-0.5 text-ink-faint">未绑定存档</span>
+                )}
+                <span className="ml-auto text-ink-faint">更新于 {formatBeijing(p.updated_at).slice(0, 16)}</span>
+              </div>
+              <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t border-line pt-3">
+                <Button size="xs" variant={p.is_active ? "secondary" : "primary"} disabled={p.is_active} icon={<ArrowRightLeft className="size-3.5" />} onClick={() => setSwitchTarget(p)}>
+                  {p.is_active ? "使用中" : "切换预设"}
+                </Button>
+                <Button size="xs" variant="ghost" icon={<Camera className="size-3.5" />} onClick={() => recapture(p)}>
+                  重新快照当前状态
+                </Button>
+                <Button size="xs" variant="ghost" icon={<Copy className="size-3.5" />} onClick={() => cloneP(p)}>
+                  克隆
+                </Button>
+                <span className="flex-1" />
+                <IconButton size="sm" label="删除预设" disabled={p.is_active} onClick={() => del(p)}>
+                  <Trash2 className="size-3.5" />
+                </IconButton>
+              </div>
+            </div>
+          </article>
+        ))}
+        <div className="flex min-h-[200px] flex-col gap-2">
+          <button
+            type="button"
+            onClick={() => setEdit("new")}
+            className="flex flex-1 flex-col items-center justify-center gap-1.5 rounded-[14px] border-2 border-dashed border-line-strong text-ink-mute transition-colors hover:border-pine hover:bg-pine-soft/40 hover:text-pine"
+          >
+            <Plus className="size-6" />
+            <span className="text-[13px] font-semibold">+ 新建预设</span>
+            <span className="text-[11px]">快照当前 Mods/ 启停状态</span>
+          </button>
+          <button
+            type="button"
+            onClick={onWizard}
+            className="flex h-14 items-center justify-center gap-2 rounded-[14px] border border-plum-line bg-plum-soft text-[13px] font-semibold text-plum hover:brightness-[0.98]"
+          >
+            <Wand2 className="size-4" /> 新建存档方案向导（选农场地图 / 美化）
+          </button>
+        </div>
+      </div>
+      <ProfileSwitchDialog profile={switchTarget} onClose={() => setSwitchTarget(null)} />
+      {edit && <ProfileEditModal profile={edit === "new" ? null : edit} saves={saves} onClose={() => setEdit(null)} />}
+    </div>
+  );
+}
+
+function ColorPicker({ value, onChange }: { value: string; onChange: (c: string) => void }) {
+  return (
+    <div className="flex flex-wrap gap-1.5">
+      {COLORS.map((c) => (
+        <button
+          key={c}
+          type="button"
+          aria-label={`颜色 ${c}`}
+          onClick={() => onChange(c)}
+          className={cx("flex size-7 items-center justify-center rounded-lg ring-offset-2 transition-transform hover:scale-105", value === c && "ring-2 ring-ink/40")}
+          style={{ background: c }}
+        >
+          {value === c && <Check className="size-3.5 text-white" />}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function ProfileEditModal({ profile, saves, onClose }: { profile: ModProfile | null; saves: SaveGameInfo[]; onClose: () => void }) {
+  const { bump } = useApp();
+  const toast = useToast();
+  const [name, setName] = useState(profile?.name ?? "");
+  const [desc, setDesc] = useState(profile?.description ?? "");
+  const [color, setColor] = useState(profile?.color ?? COLORS[3]);
+  const [bound, setBound] = useState(profile?.bound_save_folder ?? "");
+  const [saving, setSaving] = useState(false);
+  const save = async () => {
+    setSaving(true);
+    try {
+      if (profile) {
+        await api.updateProfile({ profile_id: profile.id, name, description: desc, color, bound_save_folder: bound || "" });
+        toast.success("已保存预设", name);
+      } else {
+        await api.createProfile({ name, description: desc, color, bound_save_folder: bound || null, clone_from_profile_id: null });
+        toast.success("已新建预设", `${name}（已快照当前启停状态）`);
+      }
+      bump();
+      onClose();
+    } catch (e) {
+      toast.error("保存预设失败", e);
+    } finally {
+      setSaving(false);
+    }
+  };
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      width="max-w-md"
+      icon={
+        <ModalIcon>
+          <Layers className="size-4" />
+        </ModalIcon>
+      }
+      title={profile ? "编辑预设 / 绑定存档" : "新建 Mod 组合预设"}
+      subtitle={profile ? undefined : "将快照当前 Mods/ 中全部组件的启停状态"}
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose}>
+            取消
+          </Button>
+          <Button variant="primary" disabled={!name.trim()} loading={saving} onClick={save}>
+            {profile ? "保存" : "创建预设"}
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-3">
+        <Field label="预设名称">
+          <input autoFocus className="field" value={name} onChange={(e) => setName(e.target.value)} placeholder="例如：SVE + 里村 二周目" />
+        </Field>
+        <Field label="备注">
+          <input className="field" value={desc} onChange={(e) => setDesc(e.target.value)} />
+        </Field>
+        <Field label="颜色">
+          <ColorPicker value={color} onChange={setColor} />
+        </Field>
+        <Field label="绑定存档" hint="启动 SMAPI 时可自动备份绑定的存档">
+          <select className="field" value={bound} onChange={(e) => setBound(e.target.value)}>
+            <option value="">不绑定</option>
+            {saves.map((s) => (
+              <option key={s.folder_name} value={s.folder_name}>
+                {s.farm_name}（{s.farmer_name}）· {s.folder_name}
+              </option>
+            ))}
+          </select>
+        </Field>
+      </div>
+    </Modal>
+  );
+}
+
+// ─────────────────────────── 互斥单选组 ───────────────────────────
+
+const GROUP_ICON: Record<string, ReactNode> = {
+  map: <MapIcon className="size-4" />,
+  sparkles: <Sparkles className="size-4" />,
+  home: <Home className="size-4" />,
+  palette: <Palette className="size-4" />,
+  layers: <Layers className="size-4" />,
+};
+
+function ExclusiveTab({
+  groups,
+  error,
+  reload,
+  suiteMap,
+  allSuites,
+}: {
+  groups: ExclusiveGroup[] | undefined;
+  error: unknown;
+  reload: () => void;
+  suiteMap: Map<string, ModSuite>;
+  allSuites: ModSuite[];
+}) {
+  const { bump, gameRunning } = useApp();
+  const toast = useToast();
+  const confirm = useConfirm();
+  const [busy, setBusy] = useState<string | null>(null);
+  const [editing, setEditing] = useState<ExclusiveGroup | "new" | null>(null);
+  const [suggestOpen, setSuggestOpen] = useState(false);
+
+  const select = async (g: ExclusiveGroup, key: string | null) => {
+    if (gameRunning) {
+      toast.warning("游戏运行中", "请先退出星露谷再切换");
+      return;
+    }
+    setBusy(`${g.id}:${key ?? "none"}`);
+    try {
+      const r = await api.selectExclusiveOption({ group_id: g.id, selected_suite_key: key, dry_run: false });
+      const name = key ? suiteMap.get(key)?.display_name : "原版默认";
+      toast.success(`「${g.name}」已切换为：${name}`, `启用 ${r.enabled_suite_keys.length} 个 · 禁用 ${r.disabled_suite_keys.length} 个（可在时光机回滚）`);
+      bump();
+    } catch (e) {
+      toast.error("切换失败", e);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const del = async (g: ExclusiveGroup) => {
+    const ok = await confirm({ title: `删除互斥组「${g.name}」？`, message: "只删除分组规则，不会启用 / 禁用任何 Mod。", tone: "danger", confirmText: "删除" });
+    if (!ok) return;
+    try {
+      await api.deleteExclusiveGroup({ group_id: g.id });
+      toast.success("已删除互斥组");
+      reload();
+    } catch (e) {
+      toast.error("删除失败", e);
+    }
+  };
+
+  if (error && !groups) return <ErrorState error={error} onRetry={reload} />;
+  if (!groups) return <LoadingBlock rows={6} />;
+  return (
+    <div className="scroll-thin min-h-0 flex-1 overflow-y-auto p-5">
+      <div className="mb-4 flex flex-wrap items-center gap-2">
+        <p className="min-w-0 flex-1 text-[12.5px] text-ink-mute">同一存档只能使用一个的 Mod（如农场地图、全局重色调）放进互斥组，点选即原子化「启用一个 + 禁用其余」。</p>
+        <Button size="sm" variant="secondary" icon={<Sparkles className="size-3.5" />} onClick={() => setSuggestOpen(true)}>
+          智能识别农场地图 / 美化候选
+        </Button>
+        <Button size="sm" variant="primary" icon={<Plus className="size-3.5" />} onClick={() => setEditing("new")}>
+          新建互斥组
+        </Button>
+      </div>
+      <div className="space-y-4">
+        {groups.length === 0 && <EmptyState icon={<MapIcon className="size-5" />} title="还没有互斥组" />}
+        {groups.map((g) => (
+          <section key={g.id} className="card overflow-hidden">
+            <div className="flex items-center gap-2.5 border-b border-line px-4 py-3">
+              <span className="flex size-8 items-center justify-center rounded-lg border border-pine-line bg-pine-soft text-pine">{GROUP_ICON[g.icon] ?? <Layers className="size-4" />}</span>
+              <div className="min-w-0 flex-1">
+                <h3 className="flex items-center gap-2 text-[14px] font-semibold text-ink">
+                  {g.name}
+                  {g.is_builtin && <Badge size="xs" tone="mist">内置</Badge>}
+                  <span className="num text-[11.5px] font-normal text-ink-mute">{g.member_suite_keys.length} 个选项</span>
+                </h3>
+                <p className="truncate text-[11.5px] text-ink-mute">{g.description}</p>
+              </div>
+              <Button size="xs" variant="secondary" icon={<Plus className="size-3" />} onClick={() => setEditing(g)}>
+                管理组成员
+              </Button>
+              {!g.is_builtin && (
+                <IconButton size="sm" label="删除互斥组" onClick={() => del(g)}>
+                  <Trash2 className="size-3.5" />
+                </IconButton>
+              )}
+            </div>
+            {g.conflict_suite_keys.length > 1 && (
+              <div className="flex items-center gap-2 border-b border-clay-line bg-clay-soft px-4 py-2 text-[12.5px] text-clay-ink">
+                <CircleAlert className="size-4 shrink-0" />
+                <b>检测到同时启用了多个{g.name.includes("地图") ? "农场地图" : "选项"}，请单选一个！</b>
+                <span className="truncate">当前：{g.conflict_suite_keys.map((k) => suiteMap.get(k)?.display_name ?? k).join("、")}</span>
+              </div>
+            )}
+            <div className="grid grid-cols-2 gap-3 p-4 md:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
+              {g.allow_none && (
+                <OptionCard
+                  title="原版默认（全部禁用）"
+                  subtitle="不使用该组任何 Mod"
+                  active={g.conflict_suite_keys.length === 0 && g.active_suite_key === null}
+                  busy={busy === `${g.id}:none`}
+                  onClick={() => select(g, null)}
+                  cover={
+                    <div className="flex size-full items-center justify-center bg-[repeating-linear-gradient(135deg,#f3ede2_0_10px,#ebe3d5_10px_20px)] text-ink-mute">
+                      <RotateCcw className="size-7" />
+                    </div>
+                  }
+                />
+              )}
+              {g.member_suite_keys.map((k) => {
+                const s = suiteMap.get(k);
+                if (!s) return null;
+                const on = s.enabled_state !== "disabled";
+                return (
+                  <OptionCard
+                    key={k}
+                    title={s.display_name}
+                    subtitle={`v${s.installed_version} · ${s.category}`}
+                    active={g.active_suite_key === k}
+                    conflict={g.conflict_suite_keys.includes(k)}
+                    enabledHint={on}
+                    busy={busy === `${g.id}:${k}`}
+                    onClick={() => select(g, k)}
+                    cover={<ModAvatar suite={s} cover />}
+                  />
+                );
+              })}
+            </div>
+          </section>
+        ))}
+      </div>
+      {editing && (
+        <GroupEditModal group={editing === "new" ? null : editing} allSuites={allSuites} onClose={() => setEditing(null)} onSaved={reload} />
+      )}
+      {suggestOpen && <SuggestModal groups={groups} onClose={() => setSuggestOpen(false)} onSaved={reload} />}
+    </div>
+  );
+}
+
+function OptionCard({
+  title,
+  subtitle,
+  active,
+  conflict,
+  enabledHint,
+  busy,
+  onClick,
+  cover,
+}: {
+  title: string;
+  subtitle: string;
+  active: boolean;
+  conflict?: boolean;
+  enabledHint?: boolean;
+  busy?: boolean;
+  onClick: () => void;
+  cover: ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      role="radio"
+      aria-checked={active}
+      onClick={onClick}
+      className={cx(
+        "group relative overflow-hidden rounded-xl border-2 bg-surface text-left transition-all hover:-translate-y-0.5 hover:shadow-raised",
+        active ? "border-pine shadow-raised" : conflict ? "border-clay" : "border-line",
+      )}
+    >
+      <div className="relative aspect-[4/3] overflow-hidden">
+        {cover}
+        <span
+          className={cx(
+            "absolute top-2 right-2 flex size-6 items-center justify-center rounded-full border-2 transition-colors",
+            active ? "border-white bg-pine text-white" : "border-white/90 bg-black/15",
+          )}
+        >
+          {busy ? <Spinner className="text-white" /> : active ? <Check className="size-3.5" /> : null}
+        </span>
+        {conflict && <span className="absolute top-2 left-2 rounded bg-clay px-1.5 text-[10px] font-semibold text-white">冲突 · 已启用</span>}
+      </div>
+      <div className="px-3 py-2">
+        <p className={cx("truncate text-[12.5px] font-semibold", active ? "text-pine" : "text-ink")}>{title}</p>
+        <p className="truncate text-[10.5px] text-ink-mute">
+          {subtitle}
+          {enabledHint && !active && !conflict ? " · 已启用" : ""}
+        </p>
+      </div>
+    </button>
+  );
+}
+
+function GroupEditModal({ group, allSuites, onClose, onSaved }: { group: ExclusiveGroup | null; allSuites: ModSuite[]; onClose: () => void; onSaved: () => void }) {
+  const toast = useToast();
+  const [name, setName] = useState(group?.name ?? "");
+  const [desc, setDesc] = useState(group?.description ?? "");
+  const [icon, setIcon] = useState(group?.icon ?? "layers");
+  const [allowNone, setAllowNone] = useState(group?.allow_none ?? true);
+  const [members, setMembers] = useState<Set<string>>(new Set(group?.member_suite_keys ?? []));
+  const [q, setQ] = useState("");
+  const [saving, setSaving] = useState(false);
+  const shown = allSuites.filter((s) => !q || s.display_name.toLowerCase().includes(q.toLowerCase()) || s.category.includes(q)).slice(0, 200);
+  const save = async () => {
+    setSaving(true);
+    try {
+      await api.saveExclusiveGroup({ id: group?.id ?? null, name, description: desc, icon, allow_none: allowNone, member_suite_keys: [...members] });
+      toast.success(group ? "已更新互斥组" : "已新建互斥组", name);
+      onSaved();
+      onClose();
+    } catch (e) {
+      toast.error("保存互斥组失败", e);
+    } finally {
+      setSaving(false);
+    }
+  };
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      width="max-w-2xl"
+      icon={
+        <ModalIcon>
+          <Layers className="size-4" />
+        </ModalIcon>
+      }
+      title={group ? `管理互斥组「${group.name}」` : "新建互斥组"}
+      footer={
+        <>
+          <span className="mr-auto text-[12px] text-ink-mute">已选 {members.size} 个成员</span>
+          <Button variant="ghost" onClick={onClose}>
+            取消
+          </Button>
+          <Button variant="primary" loading={saving} disabled={!name.trim()} onClick={save}>
+            保存
+          </Button>
+        </>
+      }
+    >
+      <div className="grid grid-cols-2 gap-3">
+        <Field label="组名称">
+          <input className="field" value={name} onChange={(e) => setName(e.target.value)} disabled={group?.is_builtin} placeholder="例如：建筑外观风格" />
+        </Field>
+        <Field label="图标">
+          <Segmented
+            size="sm"
+            value={icon}
+            onChange={setIcon}
+            items={Object.keys(GROUP_ICON).map((k) => ({ value: k, label: GROUP_ICON[k] }))}
+          />
+        </Field>
+        <Field label="说明" className="col-span-2">
+          <input className="field" value={desc} onChange={(e) => setDesc(e.target.value)} />
+        </Field>
+        <div className="col-span-2">
+          <Checkbox checked={allowNone} onChange={setAllowNone} label="允许「原版默认（全部禁用）」选项" />
+        </div>
+      </div>
+      <div className="mt-4">
+        <SearchBox value={q} onChange={setQ} placeholder="搜索要加入的 Mod" />
+        <ul className="scroll-thin mt-2 max-h-[300px] divide-y divide-line overflow-y-auto rounded-xl border border-line">
+          {shown.map((s) => (
+            <li key={s.suite_key}>
+              <label className="flex cursor-pointer items-center gap-2.5 px-3 py-1.5 hover:bg-canvas">
+                <Checkbox
+                  checked={members.has(s.suite_key)}
+                  onChange={(v) =>
+                    setMembers((m) => {
+                      const n = new Set(m);
+                      if (v) n.add(s.suite_key);
+                      else n.delete(s.suite_key);
+                      return n;
+                    })
+                  }
+                />
+                <ModAvatar suite={s} size="xs" />
+                <span className="min-w-0 flex-1 truncate text-[12.5px] text-ink">{s.display_name}</span>
+                <span className="text-[11px] text-ink-faint">{s.category}</span>
+              </label>
+            </li>
+          ))}
+        </ul>
+      </div>
+    </Modal>
+  );
+}
+
+const PRESETS: { value: SuggestExclusiveRequest["preset_kind"]; label: string }[] = [
+  { value: "farm_map", label: "农场地图" },
+  { value: "recolor", label: "重色调" },
+  { value: "portrait", label: "立绘" },
+  { value: "building", label: "建筑外观" },
+];
+
+function SuggestModal({ groups, onClose, onSaved }: { groups: ExclusiveGroup[]; onClose: () => void; onSaved: () => void }) {
+  const toast = useToast();
+  const [kind, setKind] = useState<SuggestExclusiveRequest["preset_kind"]>("farm_map");
+  const [cands, setCands] = useState<ExclusiveCandidate[] | null>(null);
+  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const [target, setTarget] = useState<string>("__new__");
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    let alive = true;
+    setCands(null);
+    api
+      .suggestExclusiveCandidates({ preset_kind: kind })
+      .then((r) => {
+        if (!alive) return;
+        setCands(r);
+        setPicked(new Set(r.filter((c) => c.confidence >= 0.7).map((c) => c.suite_key)));
+      })
+      .catch((e) => alive && toast.error("智能识别失败", e));
+    const builtin = groups.find((g) => (kind === "farm_map" ? g.icon === "map" : kind === "recolor" ? g.icon === "palette" : false));
+    setTarget(builtin?.id ?? "__new__");
+    return () => {
+      alive = false;
+    };
+  }, [kind, groups, toast]);
+
+  const save = async () => {
+    setSaving(true);
+    try {
+      const label = PRESETS.find((p) => p.value === kind)!.label;
+      const g = groups.find((x) => x.id === target);
+      await api.saveExclusiveGroup({
+        id: g?.id ?? null,
+        name: g?.name ?? label,
+        description: g?.description ?? `智能识别的${label}互斥组`,
+        icon: g?.icon ?? (kind === "farm_map" ? "map" : kind === "recolor" ? "palette" : kind === "building" ? "home" : "sparkles"),
+        allow_none: g?.allow_none ?? true,
+        member_suite_keys: [...new Set([...(g?.member_suite_keys ?? []), ...picked])],
+      });
+      toast.success(`已加入 ${picked.size} 个候选到互斥组`);
+      onSaved();
+      onClose();
+    } catch (e) {
+      toast.error("保存失败", e);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      width="max-w-2xl"
+      icon={
+        <ModalIcon tone="amber">
+          <Sparkles className="size-4" />
+        </ModalIcon>
+      }
+      title="智能识别互斥候选"
+      subtitle="根据名称、FTM 依赖与替换的资源路径识别可能互相覆盖的 Mod"
+      footer={
+        <>
+          <select className="field mr-auto h-8 w-[220px] text-[12px]" value={target} onChange={(e) => setTarget(e.target.value)}>
+            <option value="__new__">新建互斥组</option>
+            {groups.map((g) => (
+              <option key={g.id} value={g.id}>
+                加入「{g.name}」
+              </option>
+            ))}
+          </select>
+          <Button variant="ghost" onClick={onClose}>
+            取消
+          </Button>
+          <Button variant="primary" loading={saving} disabled={picked.size === 0} onClick={save}>
+            加入 {picked.size} 个
+          </Button>
+        </>
+      }
+    >
+      <Segmented value={kind} onChange={setKind} items={PRESETS} />
+      <div className="mt-3">
+        {!cands ? (
+          <Spinner label="正在识别…" />
+        ) : cands.length === 0 ? (
+          <EmptyState title="没有识别到候选" />
+        ) : (
+          <ul className="space-y-1.5">
+            {cands.map((c) => (
+              <li key={c.suite_key}>
+                <label className="flex cursor-pointer items-center gap-3 rounded-lg border border-line bg-canvas px-3 py-2 hover:border-line-strong">
+                  <Checkbox
+                    checked={picked.has(c.suite_key)}
+                    onChange={(v) =>
+                      setPicked((p) => {
+                        const n = new Set(p);
+                        if (v) n.add(c.suite_key);
+                        else n.delete(c.suite_key);
+                        return n;
+                      })
+                    }
+                  />
+                  <ModAvatar suite={c} size="sm" />
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-[12.5px] font-semibold text-ink">{c.display_name}</span>
+                    <span className="block truncate text-[11px] text-ink-mute">
+                      {c.category} · {c.reason}
+                    </span>
+                  </span>
+                  <span className={cx("num text-[12px] font-semibold", c.confidence >= 0.8 ? "text-pine" : "text-amber-ink")}>{Math.round(c.confidence * 100)}%</span>
+                </label>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </Modal>
+  );
+}
+
+// ─────────────────────────── 建档向导 ───────────────────────────
+
+function PlaythroughWizard({ onClose, groups, saves, suiteMap }: { onClose: () => void; groups: ExclusiveGroup[]; saves: SaveGameInfo[]; suiteMap: Map<string, ModSuite> }) {
+  const { profiles, bump } = useApp();
+  const toast = useToast();
+  const [step, setStep] = useState<1 | 2>(1);
+  const [name, setName] = useState("");
+  const [color, setColor] = useState(COLORS[3]);
+  const [desc, setDesc] = useState("");
+  const [base, setBase] = useState<string>("");
+  const [bound, setBound] = useState("");
+  const [sel, setSel] = useState<Record<string, string | null>>(() => Object.fromEntries(groups.map((g) => [g.id, g.active_suite_key ?? (g.allow_none ? null : g.member_suite_keys[0] ?? null)])));
+  const [activate, setActivate] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const usable = groups.filter((g) => g.member_suite_keys.length > 0);
+
+  const finish = async () => {
+    setSaving(true);
+    try {
+      const r = await api.createPlaythroughProfile({
+        name: name.trim(),
+        description: desc,
+        color,
+        bound_save_folder: bound || null,
+        clone_from_profile_id: base || null,
+        exclusive_selections: Object.fromEntries(usable.map((g) => [g.id, sel[g.id] ?? null])),
+        activate_now: activate,
+      });
+      toast.success(
+        `已创建存档方案「${r.profile.name}」`,
+        r.switch_report ? `已切换：+${r.switch_report.enabled_count} 启用 / -${r.switch_report.disabled_count} 禁用` : `${r.profile.enabled_count} 个组件启用`,
+      );
+      bump();
+      onClose();
+    } catch (e) {
+      toast.error("创建方案失败", e);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      width="max-w-4xl"
+      icon={
+        <ModalIcon tone="amber">
+          <Wand2 className="size-4" />
+        </ModalIcon>
+      }
+      title="新建存档方案向导"
+      subtitle={step === 1 ? "第 1 步 / 共 2 步 · 方案信息" : "第 2 步 / 共 2 步 · 为本存档选择互斥选项"}
+      footer={
+        step === 1 ? (
+          <>
+            <Button variant="ghost" onClick={onClose}>
+              取消
+            </Button>
+            <Button variant="primary" disabled={!name.trim()} iconRight={<ArrowRight className="size-4" />} onClick={() => setStep(2)}>
+              下一步：选择农场地图 / 美化
+            </Button>
+          </>
+        ) : (
+          <>
+            <Button variant="ghost" icon={<ArrowLeft className="size-4" />} onClick={() => setStep(1)} className="mr-auto">
+              上一步
+            </Button>
+            <Checkbox checked={activate} onChange={setActivate} label="创建后立即切换到此方案" />
+            <Button variant="primary" loading={saving} icon={<Save className="size-4" />} onClick={finish}>
+              完成创建
+            </Button>
+          </>
+        )
+      }
+    >
+      <div className="mb-4 flex items-center gap-2">
+        {[1, 2].map((n) => (
+          <div key={n} className="flex flex-1 items-center gap-2">
+            <span className={cx("num flex size-6 items-center justify-center rounded-full text-[12px] font-semibold", step >= n ? "bg-pine text-white" : "bg-linen text-ink-mute")}>{n}</span>
+            <span className={cx("text-[12.5px]", step === n ? "font-semibold text-ink" : "text-ink-mute")}>{n === 1 ? "方案信息" : "互斥选项"}</span>
+            {n === 1 && <span className={cx("h-0.5 flex-1 rounded", step > 1 ? "bg-pine" : "bg-linen-deep")} />}
+          </div>
+        ))}
+      </div>
+      {step === 1 ? (
+        <div className="grid grid-cols-2 gap-3">
+          <Field label="方案名称" className="col-span-2">
+            <input autoFocus className="field" value={name} onChange={(e) => setName(e.target.value)} placeholder="例如：边境农场 · SVE 全扩展二周目" />
+          </Field>
+          <Field label="颜色">
+            <ColorPicker value={color} onChange={setColor} />
+          </Field>
+          <Field label="备注">
+            <input className="field" value={desc} onChange={(e) => setDesc(e.target.value)} />
+          </Field>
+          <Field label="继承基础方案" hint="新方案以此为起点，再应用下一步的互斥选择">
+            <select className="field" value={base} onChange={(e) => setBase(e.target.value)}>
+              <option value="">当前 Mods/ 启停状态</option>
+              {profiles.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Field label="绑定存档（可选）" hint="新开档可先不绑定，进游戏建档后再绑定">
+            <select className="field" value={bound} onChange={(e) => setBound(e.target.value)}>
+              <option value="">暂不绑定</option>
+              {saves.map((s) => (
+                <option key={s.folder_name} value={s.folder_name}>
+                  {s.farm_name}（{s.farmer_name}）
+                </option>
+              ))}
+            </select>
+          </Field>
+        </div>
+      ) : usable.length === 0 ? (
+        <EmptyState title="还没有配置互斥组" description="可直接完成创建，或稍后在「互斥单选组」中添加农场地图等分组" />
+      ) : (
+        <div className="space-y-5">
+          {usable.map((g) => (
+            <section key={g.id}>
+              <h4 className="mb-2 flex items-center gap-2 text-[13.5px] font-semibold text-ink">
+                <span className="text-pine">{GROUP_ICON[g.icon] ?? <Layers className="size-4" />}</span>
+                请选择本存档使用的{g.name}
+                {g.conflict_suite_keys.length > 1 && <Badge size="xs" tone="clay">当前存在冲突</Badge>}
+              </h4>
+              <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+                {g.allow_none && (
+                  <OptionCard
+                    title="原版默认"
+                    subtitle="不使用该组 Mod"
+                    active={sel[g.id] === null}
+                    onClick={() => setSel((s) => ({ ...s, [g.id]: null }))}
+                    cover={
+                      <div className="flex size-full items-center justify-center bg-[repeating-linear-gradient(135deg,#f3ede2_0_10px,#ebe3d5_10px_20px)] text-ink-mute">
+                        <RotateCcw className="size-7" />
+                      </div>
+                    }
+                  />
+                )}
+                {g.member_suite_keys.map((k) => {
+                  const s = suiteMap.get(k);
+                  if (!s) return null;
+                  return (
+                    <OptionCard
+                      key={k}
+                      title={s.display_name}
+                      subtitle={`v${s.installed_version}`}
+                      active={sel[g.id] === k}
+                      onClick={() => setSel((x) => ({ ...x, [g.id]: k }))}
+                      cover={<ModAvatar suite={s} cover />}
+                    />
+                  );
+                })}
+              </div>
+            </section>
+          ))}
+        </div>
+      )}
+    </Modal>
+  );
+}
+
+// ─────────────────────────── 存档 ───────────────────────────
+
+const SEASONS = ["春", "夏", "秋", "冬"];
+function gameDate(days: number | null): string {
+  if (days == null) return "—";
+  const d = Math.max(0, days - 1);
+  const year = Math.floor(d / 112) + 1;
+  const season = SEASONS[Math.floor((d % 112) / 28)];
+  const day = (d % 28) + 1;
+  return `第 ${year} 年 ${season} ${day} 日`;
+}
+
+function SavesTab({ saves, error, reload }: { saves: SaveGameInfo[] | undefined; error: unknown; reload: () => void }) {
+  const { profiles } = useApp();
+  if (error && !saves) return <ErrorState error={error} onRetry={reload} />;
+  if (!saves) return <LoadingBlock rows={4} />;
+  if (saves.length === 0) return <EmptyState icon={<Archive className="size-5" />} title="没有检测到星露谷存档" description="请在便携设置中确认 Saves 目录" />;
+  return (
+    <div className="scroll-thin min-h-0 flex-1 space-y-3 overflow-y-auto p-5">
+      {saves.map((s) => (
+        <SaveCard key={s.folder_name} save={s} profiles={profiles} />
+      ))}
+    </div>
+  );
+}
+
+function SaveCard({ save: s, profiles }: { save: SaveGameInfo; profiles: ModProfile[] }) {
+  const { version, bump, gameRunning } = useApp();
+  const toast = useToast();
+  const confirm = useConfirm();
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const backups = useAsync(() => (open ? api.listSaveBackups({ save_folder: s.folder_name }) : Promise.resolve([])), [open, version, s.folder_name]);
+
+  const backup = async () => {
+    setBusy(true);
+    try {
+      const r = await api.backupSave({ save_folder: s.folder_name, label: "手动备份" });
+      toast.success("存档已备份", `${r.farm_name} · ${formatBytes(r.size_bytes)}`);
+      bump();
+    } catch (e) {
+      toast.error("备份失败", e);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const restore = async (id: string, label: string, at: string) => {
+    const ok = await confirm({
+      title: `还原「${s.farm_name}」到此备份？`,
+      tone: "danger",
+      confirmText: "还原此备份",
+      message: (
+        <div className="space-y-1.5">
+          <p>
+            备份：<b>{label}</b>（{formatBeijing(at)}）
+          </p>
+          <p>还原前会先自动备份当前存档，可随时再还原回来。游戏运行中将被拒绝。</p>
+        </div>
+      ),
+      acknowledge: "我已退出游戏，并确认用此备份覆盖当前存档",
+    });
+    if (!ok) return;
+    try {
+      const r = await api.restoreSaveBackup({ backup_id: id });
+      toast.success("存档已还原", r.message ?? undefined);
+      bump();
+    } catch (e) {
+      toast.error("还原失败", e);
+    }
+  };
+
+  return (
+    <article className="card overflow-hidden">
+      <div className="flex items-center gap-4 px-4 py-3.5">
+        <div className="flex size-12 shrink-0 items-center justify-center rounded-xl border border-amber-line bg-amber-soft text-amber-ink">
+          <Wheat className="size-6" />
+        </div>
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-2">
+            <h3 className="truncate text-[15px] font-semibold text-ink">{s.farm_name}</h3>
+            <span className="text-[12.5px] text-ink-soft">· {s.farmer_name}</span>
+            <span className="num text-[11px] text-ink-faint">{s.folder_name}</span>
+          </div>
+          <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-ink-mute">
+            <span>
+              {gameDate(s.days_played)}（已玩 <span className="num">{s.days_played ?? "—"}</span> 天）
+            </span>
+            <span className="num">v{s.game_version ?? "?"}</span>
+            <span className="num">{formatBytes(s.size_bytes)}</span>
+            <span>
+              最后游玩 <span className="num">{formatBeijing(s.last_played_at)}</span>（{formatRelative(s.last_played_at)}）
+            </span>
+          </div>
+          <div className="mt-1.5 flex flex-wrap gap-1.5">
+            {s.bound_profile_ids.length === 0 ? (
+              <span className="text-[11px] text-ink-faint">未绑定预设</span>
+            ) : (
+              s.bound_profile_ids.map((id) => {
+                const p = profiles.find((x) => x.id === id);
+                return (
+                  <span key={id} className="inline-flex items-center gap-1 rounded-full border border-line bg-canvas px-2 py-0.5 text-[11px] text-ink-soft">
+                    <span className="size-2 rounded-full" style={{ background: p?.color ?? "#b3aa9b" }} />
+                    {p?.name ?? id}
+                  </span>
+                );
+              })
+            )}
+          </div>
+        </div>
+        <Button size="sm" variant="primary" icon={<Archive className="size-3.5" />} loading={busy} onClick={backup}>
+          立即备份
+        </Button>
+        <Button size="sm" variant="ghost" icon={open ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />} onClick={() => setOpen((v) => !v)}>
+          备份历史 <span className="num">{s.backup_count}</span>
+        </Button>
+      </div>
+      {open && (
+        <div className="border-t border-line bg-canvas/60 px-4 py-3">
+          {!backups.data ? (
+            <Spinner label="读取备份…" />
+          ) : backups.data.length === 0 ? (
+            <p className="text-[12px] text-ink-mute">还没有备份</p>
+          ) : (
+            <ul className="space-y-1.5">
+              {backups.data.map((b) => (
+                <li key={b.backup_id} className="flex items-center gap-3 rounded-lg border border-line bg-surface px-3 py-2">
+                  <Archive className="size-4 shrink-0 text-ink-mute" />
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-[12.5px] font-medium text-ink">{b.label}</p>
+                    <p className="num truncate text-[10.5px] text-ink-faint" title={b.archive_path}>
+                      {formatBeijing(b.created_at)} · {formatBytes(b.size_bytes)} · {b.archive_path}
+                    </p>
+                  </div>
+                  <Button size="xs" variant="danger-ghost" icon={<RotateCcw className="size-3" />} disabled={gameRunning} onClick={() => restore(b.backup_id, b.label, b.created_at)}>
+                    还原此备份
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+    </article>
+  );
+}

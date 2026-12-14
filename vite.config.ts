@@ -14,5 +14,13 @@ export default defineConfig({
     target: "es2022",
     outDir: "dist",
     emptyOutDir: true,
+    chunkSizeWarningLimit: 800,
+    rolldownOptions: {
+      onwarn(warning, defaultHandler) {
+        // lucide-react 的 "use client" 指令对纯客户端 Tauri 应用无意义
+        if (warning.code === "MODULE_LEVEL_DIRECTIVE") return;
+        defaultHandler(warning);
+      },
+    },
   },
 });

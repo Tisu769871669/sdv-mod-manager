@@ -1,9 +1,27 @@
 // SDV Mod Manager — Tauri v2 IPC Bridge
 // 生产运行于 Tauri WebView2 时直接调用原生 Rust invoke / listen；
-// 在纯浏览器预览/无头视觉验收模式下提供类型安全回退。
+// 在纯浏览器预览/无头视觉验收模式下回退到有状态内存 Mock 后端（src/lib/mock-backend.ts）。
 
 import type {
   AppErrorPayload,
+  AvatarResult,
+  CreatePlaythroughRequest,
+  ExclusiveCandidate,
+  ExclusiveGroup,
+  ExclusiveGroupIdPayload,
+  ExclusiveSelectResult,
+  ModConfigFile,
+  PlaythroughCreateResult,
+  SaveExclusiveGroupRequest,
+  SaveModConfigRequest,
+  SelectExclusiveOptionRequest,
+  SetSuiteAvatarRequest,
+  SuggestExclusiveRequest,
+  SuiteConfigsResponse,
+  SuiteKeysPayload,
+  SyncThumbnailsRequest,
+  SyncThumbnailsResult,
+  UniqueIdPayload,
   AppEvent,
   ApplyStagingRequest,
   AutoGithubDownloadRequest,
@@ -97,15 +115,38 @@ export class IpcError extends Error {
   }
 }
 
+/**
+ * 浏览器预览模式下的有状态 Mock 后端（懒加载，独立 chunk）。
+ * Tauri 运行时绝不会加载该模块：所有调用 100% 走原生 `@tauri-apps/api/core` invoke。
+ */
+let mockModule: Promise<typeof import("./mock-backend")> | null = null;
+function loadMock() {
+  if (!mockModule) mockModule = import("./mock-backend");
+  return mockModule;
+}
+
+function toIpcError(err: unknown): IpcError {
+  if (err instanceof IpcError) return err;
+  if (err && typeof err === "object" && "error" in err && "message" in err) {
+    return new IpcError(err as AppErrorPayload);
+  }
+  return new IpcError({
+    error: "IPC_ERROR",
+    message: typeof err === "string" ? err : err instanceof Error ? err.message : String(err),
+  });
+}
+
 export async function invokeCommand<R>(
   command: string,
   payload?: unknown,
 ): Promise<R> {
   if (!isTauriRuntime()) {
-    throw new IpcError({
-      error: "NON_TAURI_RUNTIME",
-      message: `当前处于非 Tauri 预览环境，未连接原生后端（命令：${command}）`,
-    });
+    const { mockInvoke } = await loadMock();
+    try {
+      return await mockInvoke<R>(command, payload);
+    } catch (err: unknown) {
+      throw toIpcError(err);
+    }
   }
   const { invoke } = await import("@tauri-apps/api/core");
   try {
@@ -114,13 +155,7 @@ export async function invokeCommand<R>(
     }
     return await invoke<R>(command, { payload });
   } catch (err: unknown) {
-    if (err && typeof err === "object" && "error" in err && "message" in err) {
-      throw new IpcError(err as AppErrorPayload);
-    }
-    throw new IpcError({
-      error: "IPC_ERROR",
-      message: typeof err === "string" ? err : String(err),
-    });
+    throw toIpcError(err);
   }
 }
 
@@ -128,13 +163,35 @@ export async function subscribeAppEvents(
   handler: (event: AppEvent) => void,
 ): Promise<() => void> {
   if (!isTauriRuntime()) {
-    return () => {};
+    const { mockSubscribe } = await loadMock();
+    return mockSubscribe(handler);
   }
   const { listen } = await import("@tauri-apps/api/event");
   const unlisten = await listen<AppEvent>("app_event", (ev) => {
     handler(ev.payload);
   });
   return unlisten;
+}
+
+/** Tauri v2 原生文件拖拽（仅 Tauri 运行时；浏览器预览返回空操作）。 */
+export type NativeDragDrop =
+  | { type: "enter"; paths: string[] }
+  | { type: "over" }
+  | { type: "drop"; paths: string[] }
+  | { type: "leave" };
+
+export async function subscribeNativeDragDrop(
+  handler: (event: NativeDragDrop) => void,
+): Promise<() => void> {
+  if (!isTauriRuntime()) return () => {};
+  const { getCurrentWebview } = await import("@tauri-apps/api/webview");
+  return getCurrentWebview().onDragDropEvent((ev) => {
+    const p = ev.payload;
+    if (p.type === "enter") handler({ type: "enter", paths: p.paths });
+    else if (p.type === "over") handler({ type: "over" });
+    else if (p.type === "drop") handler({ type: "drop", paths: p.paths });
+    else handler({ type: "leave" });
+  });
 }
 
 export async function openExternalUrl(url: string): Promise<void> {
@@ -158,6 +215,17 @@ export async function pickArchiveFiles(): Promise<string[]> {
   return Array.isArray(selected) ? selected : [selected];
 }
 
+export async function pickImageFile(): Promise<string | null> {
+  if (!isTauriRuntime()) return null;
+  const { open } = await import("@tauri-apps/plugin-dialog");
+  const selected = await open({
+    multiple: false,
+    title: "选择 Mod 封面头像",
+    filters: [{ name: "图片", extensions: ["png", "jpg", "jpeg", "webp"] }],
+  });
+  return typeof selected === "string" ? selected : null;
+}
+
 export async function pickDirectory(title = "选择目录"): Promise<string | null> {
   if (!isTauriRuntime()) return null;
   const { open } = await import("@tauri-apps/plugin-dialog");
@@ -165,7 +233,7 @@ export async function pickDirectory(title = "选择目录"): Promise<string | nu
   return typeof selected === "string" ? selected : null;
 }
 
-// ── Typed API Facade (52 Commands matching docs/IPC_CONTRACT.md) ─────────
+// ── Typed API Facade (52 + 12 = 64 Commands matching docs/IPC_CONTRACT.md + M0.1) ──
 
 export const api = {
   // A. Health & Overview
@@ -257,4 +325,30 @@ export const api = {
   getSettings: () => invokeCommand<SettingsPublic>("get_settings"),
   updateSettings: (payload: UpdateSettingsRequest) =>
     invokeCommand<SettingsPublic>("update_settings", payload),
+
+  // G. Exclusive Option Groups & Playthrough Wizard (M0.1)
+  listExclusiveGroups: () => invokeCommand<ExclusiveGroup[]>("list_exclusive_groups"),
+  saveExclusiveGroup: (payload: SaveExclusiveGroupRequest) =>
+    invokeCommand<ExclusiveGroup>("save_exclusive_group", payload),
+  deleteExclusiveGroup: (payload: ExclusiveGroupIdPayload) =>
+    invokeCommand<SimpleOk>("delete_exclusive_group", payload),
+  selectExclusiveOption: (payload: SelectExclusiveOptionRequest) =>
+    invokeCommand<ExclusiveSelectResult>("select_exclusive_option", payload),
+  suggestExclusiveCandidates: (payload: SuggestExclusiveRequest) =>
+    invokeCommand<ExclusiveCandidate[]>("suggest_exclusive_candidates", payload),
+  createPlaythroughProfile: (payload: CreatePlaythroughRequest) =>
+    invokeCommand<PlaythroughCreateResult>("create_playthrough_profile", payload),
+
+  // H. Mod Avatars / Cover Thumbnails (M0.1)
+  getAvatarBatch: (payload: SuiteKeysPayload) =>
+    invokeCommand<Record<string, string>>("get_avatar_batch", payload),
+  setSuiteAvatar: (payload: SetSuiteAvatarRequest) => invokeCommand<AvatarResult>("set_suite_avatar", payload),
+  syncNexusThumbnails: (payload: SyncThumbnailsRequest) =>
+    invokeCommand<SyncThumbnailsResult>("sync_nexus_thumbnails", payload),
+
+  // I. Visual config.json Editor (M0.1)
+  getModConfigs: (payload: SuiteKeyPayload) => invokeCommand<SuiteConfigsResponse>("get_mod_configs", payload),
+  saveModConfig: (payload: SaveModConfigRequest) => invokeCommand<ModConfigFile>("save_mod_config", payload),
+  restoreModConfigBackup: (payload: UniqueIdPayload) =>
+    invokeCommand<ModConfigFile>("restore_mod_config_backup", payload),
 };

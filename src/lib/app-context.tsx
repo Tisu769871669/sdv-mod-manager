@@ -1,0 +1,274 @@
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import type { AppEvent, HealthStatus, ModProfile, OverviewResponse, SettingsPublic } from "./ipc-types";
+import { api, isTauriRuntime, subscribeAppEvents } from "./tauri-bridge";
+import { useToast } from "../components/overlays";
+import { EVENT_LABEL } from "./labels";
+
+export type ViewId = "overview" | "library" | "diagnostics" | "updates" | "workshop" | "profiles" | "history" | "settings";
+
+export type LibraryBucket = "all" | "enabled" | "disabled" | "updatable" | "issues" | "direct_cn";
+
+export interface NavIntent {
+  tab?: string;
+  category?: string | null;
+  bucket?: LibraryBucket;
+  tag?: string | null;
+  search?: string;
+  suiteKey?: string;
+}
+
+export interface ActiveTask {
+  key: string;
+  type: AppEvent["event_type"];
+  label: string;
+  message: string;
+  current: number;
+  total: number;
+  done: boolean;
+  updatedAt: number;
+}
+
+export interface LaunchState {
+  phase: "idle" | "starting" | "loading" | "ready" | "exited";
+  message: string;
+  current: number;
+  total: number;
+  errors: number;
+  warnings: number;
+}
+
+interface AppCtx {
+  view: ViewId;
+  intent: (NavIntent & { view: ViewId; nonce: number }) | null;
+  navigate: (view: ViewId, intent?: NavIntent) => void;
+
+  health: HealthStatus | null;
+  overview: OverviewResponse | null;
+  profiles: ModProfile[];
+  settings: SettingsPublic | null;
+  setSettings: (s: SettingsPublic) => void;
+  coreError: unknown;
+  refreshCore: () => Promise<void>;
+
+  /** 数据版本号：任何写操作成功后 +1，页面据此刷新 */
+  version: number;
+  bump: () => void;
+
+  drawerSuite: string | null;
+  openSuite: (suiteKey: string) => void;
+  closeSuite: () => void;
+
+  tasks: ActiveTask[];
+  lastEvent: AppEvent | null;
+  gameRunning: boolean;
+  launch: LaunchState;
+  setLaunch: (l: Partial<LaunchState>) => void;
+  lastScanMs: number | null;
+  setLastScanMs: (ms: number) => void;
+  railCollapsed: boolean;
+  setRailCollapsed: (v: boolean) => void;
+  isNative: boolean;
+}
+
+const Ctx = createContext<AppCtx | null>(null);
+
+export function AppProvider({ children }: { children: ReactNode }) {
+  const toast = useToast();
+  const [view, setView] = useState<ViewId>("library");
+  const [intent, setIntent] = useState<AppCtx["intent"]>(null);
+  const nonce = useRef(0);
+  const [health, setHealth] = useState<HealthStatus | null>(null);
+  const [overview, setOverview] = useState<OverviewResponse | null>(null);
+  const [profiles, setProfiles] = useState<ModProfile[]>([]);
+  const [settings, setSettings] = useState<SettingsPublic | null>(null);
+  const [coreError, setCoreError] = useState<unknown>(null);
+  const [version, setVersion] = useState(0);
+  const [drawerSuite, setDrawerSuite] = useState<string | null>(null);
+  const [tasks, setTasks] = useState<ActiveTask[]>([]);
+  const [lastEvent, setLastEvent] = useState<AppEvent | null>(null);
+  const [gameRunning, setGameRunning] = useState(false);
+  const [launch, setLaunchState] = useState<LaunchState>({ phase: "idle", message: "", current: 0, total: 0, errors: 0, warnings: 0 });
+  const [lastScanMs, setLastScanMs] = useState<number | null>(null);
+  // 窄窗口（< 1200px）默认收起导航栏，给高密度列表让出空间
+  const [railCollapsed, setRailCollapsed] = useState(() => typeof window !== "undefined" && window.innerWidth < 1200);
+
+  const navigate = useCallback((v: ViewId, i?: NavIntent) => {
+    setView(v);
+    nonce.current += 1;
+    setIntent(i ? { ...i, view: v, nonce: nonce.current } : null);
+  }, []);
+
+  const refreshCore = useCallback(async () => {
+    try {
+      const [h, o, p] = await Promise.all([api.getHealth(), api.getOverview(), api.listProfiles()]);
+      setHealth(h);
+      setOverview(o);
+      setProfiles(p);
+      setGameRunning(h.game_running || o.game_running);
+      setLastScanMs((prev) => prev ?? o.last_scan_ms);
+      setCoreError(null);
+    } catch (e) {
+      setCoreError(e);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshCore();
+    api.getSettings().then(setSettings).catch(() => undefined);
+  }, [refreshCore]);
+
+  const bump = useCallback(() => {
+    setVersion((v) => v + 1);
+    void refreshCore();
+  }, [refreshCore]);
+
+  const bumpRef = useRef(bump);
+  bumpRef.current = bump;
+  const toastRef = useRef(toast);
+  toastRef.current = toast;
+  const navRef = useRef(navigate);
+  navRef.current = navigate;
+
+  // ── 全局实时事件订阅（app_event） ──
+  useEffect(() => {
+    let unlisten: (() => void) | null = null;
+    let disposed = false;
+    const timers = new Set<number>();
+    // 兜底：30 秒未更新的进度任务自动移除，避免后端漏发完成事件导致常驻转圈
+    const sweep = window.setInterval(() => {
+      const now = Date.now();
+      setTasks((ts) => (ts.some((t) => now - t.updatedAt > 30_000) ? ts.filter((t) => now - t.updatedAt <= 30_000) : ts));
+    }, 5000);
+    subscribeAppEvents((ev) => {
+      setLastEvent(ev);
+      const key = ev.job_id ?? ev.event_type;
+      // total = 0 表示无可度量进度：通知型事件视为已完成，其余视为不确定进度（由下方过期清理兜底）
+      const done =
+        ev.total > 0
+          ? ev.current >= ev.total
+          : ["staging_updated", "game_status_changed", "nxm_received", "profile_switched"].includes(ev.event_type);
+      if (ev.event_type !== "game_status_changed" && ev.event_type !== "smapi_launch_update") {
+        setTasks((ts) => {
+          const rest = ts.filter((t) => t.key !== key);
+          return [
+            ...rest,
+            { key, type: ev.event_type, label: EVENT_LABEL[ev.event_type], message: ev.message, current: ev.current, total: ev.total, done, updatedAt: Date.now() },
+          ];
+        });
+        if (done) {
+          const t = window.setTimeout(() => {
+            setTasks((ts) => ts.filter((x) => !(x.key === key && x.done)));
+            timers.delete(t);
+          }, 2600);
+          timers.add(t);
+        }
+      }
+      switch (ev.event_type) {
+        case "staging_updated":
+          toastRef.current.push({
+            tone: "info",
+            title: "暂存台已更新",
+            message: ev.message,
+            action: { label: "前往暂存台", onClick: () => navRef.current("updates", { tab: "staging" }) },
+          });
+          bumpRef.current();
+          break;
+        case "nxm_received":
+          toastRef.current.info("收到 nxm:// 下载请求", ev.message);
+          break;
+        case "game_status_changed": {
+          const running = !!(ev.data && typeof ev.data === "object" && (ev.data as { running?: boolean }).running);
+          setGameRunning(running);
+          if (!running) setLaunchState((l) => ({ ...l, phase: "exited", message: ev.message }));
+          bumpRef.current();
+          break;
+        }
+        case "smapi_launch_update": {
+          const d = (ev.data ?? {}) as { phase?: string; errors?: number; warnings?: number };
+          const phase = d.phase === "ready" ? "ready" : d.phase === "exited" ? "exited" : "loading";
+          setLaunchState((l) => ({
+            phase,
+            message: ev.message,
+            current: ev.current,
+            total: ev.total,
+            errors: d.errors ?? l.errors,
+            warnings: d.warnings ?? l.warnings,
+          }));
+          if (phase === "ready") toastRef.current.success("SMAPI 已加载完成", ev.message);
+          break;
+        }
+        case "profile_switched":
+          if (done) bumpRef.current();
+          break;
+        default:
+          break;
+      }
+    })
+      .then((u) => {
+        if (disposed) u();
+        else unlisten = u;
+      })
+      .catch(() => undefined);
+    return () => {
+      disposed = true;
+      unlisten?.();
+      timers.forEach((t) => window.clearTimeout(t));
+      window.clearInterval(sweep);
+    };
+  }, []);
+
+  const setLaunch = useCallback((l: Partial<LaunchState>) => setLaunchState((prev) => ({ ...prev, ...l })), []);
+
+  const value = useMemo<AppCtx>(
+    () => ({
+      view,
+      intent,
+      navigate,
+      health,
+      overview,
+      profiles,
+      settings,
+      setSettings,
+      coreError,
+      refreshCore,
+      version,
+      bump,
+      drawerSuite,
+      openSuite: setDrawerSuite,
+      closeSuite: () => setDrawerSuite(null),
+      tasks,
+      lastEvent,
+      gameRunning,
+      launch,
+      setLaunch,
+      lastScanMs,
+      setLastScanMs,
+      railCollapsed,
+      setRailCollapsed,
+      isNative: isTauriRuntime(),
+    }),
+    [view, intent, navigate, health, overview, profiles, settings, coreError, refreshCore, version, bump, drawerSuite, tasks, lastEvent, gameRunning, launch, setLaunch, lastScanMs, railCollapsed],
+  );
+
+  return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
+}
+
+export function useApp(): AppCtx {
+  const c = useContext(Ctx);
+  if (!c) throw new Error("useApp must be used inside AppProvider");
+  return c;
+}
+
+/** 当导航意图指向当前视图时触发（含首次挂载）。 */
+export function useIntent(view: ViewId, handler: (i: NavIntent) => void) {
+  const { intent } = useApp();
+  const h = useRef(handler);
+  h.current = handler;
+  const seen = useRef<number | null>(null);
+  useEffect(() => {
+    if (intent && intent.view === view && seen.current !== intent.nonce) {
+      seen.current = intent.nonce;
+      h.current(intent);
+    }
+  }, [intent, view]);
+}

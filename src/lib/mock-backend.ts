@@ -1,0 +1,2260 @@
+// SDV Mod Manager — 浏览器预览模式的有状态内存 Mock 后端
+// 仅在 !isTauriRuntime() 时由 tauri-bridge.ts 动态加载；Tauri 运行时 100% 走原生 invoke。
+// 模拟 445 个 manifest 的真实中文玩家环境：中文分类目录、双轨汉化配对、依赖问题、SMAPI 日志等。
+
+import type {
+  AppErrorPayload,
+  AvatarResult,
+  CreatePlaythroughRequest,
+  ExclusiveCandidate,
+  ExclusiveGroup,
+  ExclusiveGroupIdPayload,
+  ExclusiveSelectResult,
+  ModConfigFile,
+  PlaythroughCreateResult,
+  SaveExclusiveGroupRequest,
+  SaveModConfigRequest,
+  SelectExclusiveOptionRequest,
+  SetSuiteAvatarRequest,
+  SuggestExclusiveRequest,
+  SuiteConfigsResponse,
+  SuiteKeysPayload,
+  SyncThumbnailsRequest,
+  SyncThumbnailsResult,
+  UniqueIdPayload,
+  AppEvent,
+  AppEventType,
+  ApplyStagingRequest,
+  AutoGithubDownloadRequest,
+  BackupSaveRequest,
+  BatchDiscoverRequest,
+  BatchDiscoverResponse,
+  CategoryNode,
+  CreateCategoryRequest,
+  CreateProfileRequest,
+  DeferSuiteRequest,
+  DependencyGraphResponse,
+  DependencyIssue,
+  DependencyRef,
+  DependentSummary,
+  DepGraphEdge,
+  DepGraphNode,
+  DetectedPaths,
+  DisableImpactRequest,
+  DisableImpactResponse,
+  DiscoverPairingsResponse,
+  DownloadBatchResult,
+  DualTrackStatus,
+  HealthStatus,
+  I18nComponentDiff,
+  I18nDiffResponse,
+  I18nEntryDiff,
+  ImportPairingsRequest,
+  ImportPairingsResponse,
+  InstallActionResult,
+  InstallJobReport,
+  JobIdPayload,
+  JobRecord,
+  JobReport,
+  LaunchGameRequest,
+  LaunchGameResult,
+  ModComponent,
+  ModProfile,
+  ModSuite,
+  ModSuiteDetail,
+  MoveCategoryRequest,
+  NexusPremiumDownloadRequest,
+  NxmIngestRequest,
+  NxmStatus,
+  OptionalSaveFolderPayload,
+  OverviewResponse,
+  PairingCandidate,
+  PairingIdPayload,
+  PathPayload,
+  ProfileIdPayload,
+  ProfileSwitchReport,
+  QueueGroup,
+  QueueItem,
+  SaveBackupIdPayload,
+  SaveBackupRecord,
+  SaveGameInfo,
+  SavePairingRequest,
+  ScanFolderRequest,
+  ScanRequest,
+  ScanResponse,
+  SetTagsRequest,
+  SettingsPublic,
+  SimpleOk,
+  SmapiLogEntry,
+  SmapiLogFileSummary,
+  SmapiLogReport,
+  SmapiLogRequest,
+  StageIdPayload,
+  StagePathsRequest,
+  StagingItem,
+  StagingListResponse,
+  StagingRole,
+  SuiteKeyPayload,
+  SuiteListResponse,
+  SuiteQuery,
+  SwitchProfileRequest,
+  TagCount,
+  ToggleModsRequest,
+  ToggleModsResult,
+  TranslateI18nRequest,
+  TranslateI18nResponse,
+  TranslatedPreviewItem,
+  TranslationPairing,
+  TrashEntry,
+  TrashIdPayload,
+  UninstallRequest,
+  UpdateI18nEntryRequest,
+  UpdateProfileRequest,
+  UpdateQueueResponse,
+  UpdateSettingsRequest,
+  UpdateStagingRequest,
+  VaultSnapshotRequest,
+  VaultSnapshotSummary,
+} from "./ipc-types";
+import { buildFillerSuites, CORE_SUITES, I18N_POOL, type CompSeed, type SuiteSeed } from "./mock-seed";
+import { configFor, sceneSvg, toFields } from "./mock-extras";
+
+// ─────────────────────────── helpers ───────────────────────────
+
+const GAME_DIR = "D:\\steam\\steamapps\\common\\Stardew Valley";
+const MODS_DIR = `${GAME_DIR}\\Mods`;
+const SAVES_DIR = "C:\\Users\\Player\\AppData\\Roaming\\StardewValley\\Saves";
+const LOG_DIR = "C:\\Users\\Player\\AppData\\Roaming\\StardewValley\\ErrorLogs";
+const DATA_DIR = "E:\\Tools\\SDV-Mod-Manager\\data";
+const SMAPI_VERSION = "4.5.2";
+
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+const iso = (minutesAgo = 0) => new Date(Date.now() - minutesAgo * 60_000).toISOString();
+let seq = 1000;
+const newId = (prefix: string) => `${prefix}_${Date.now().toString(36)}${(seq++).toString(36)}`;
+
+function fail(error: string, message: string, details: unknown = null): never {
+  const payload: AppErrorPayload = { error, message, details };
+  throw payload;
+}
+
+function cmpVer(a: string | null | undefined, b: string | null | undefined): number {
+  const pa = (a ?? "0").split(/[.-]/).map((x) => parseInt(x, 10) || 0);
+  const pb = (b ?? "0").split(/[.-]/).map((x) => parseInt(x, 10) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const d = (pa[i] ?? 0) - (pb[i] ?? 0);
+    if (d !== 0) return d;
+  }
+  return 0;
+}
+
+function hash(s: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
+
+// ─────────────────────────── event bus ───────────────────────────
+
+type Listener = (e: AppEvent) => void;
+const listeners = new Set<Listener>();
+
+function emit(event_type: AppEventType, current: number, total: number, message: string, job_id: string | null = null, data: unknown = null) {
+  const ev: AppEvent = { event_type, job_id, current, total, message, data, timestamp: new Date().toISOString() };
+  for (const l of listeners) {
+    try {
+      l(ev);
+    } catch {
+      /* ignore listener errors */
+    }
+  }
+}
+
+export function mockSubscribe(handler: Listener): () => void {
+  listeners.add(handler);
+  return () => listeners.delete(handler);
+}
+
+// ─────────────────────────── state ───────────────────────────
+
+interface I18nStore {
+  file: string;
+  zh_file: string;
+  entries: I18nEntryDiff[];
+}
+
+interface UndoJob {
+  undo: () => void;
+}
+
+interface State {
+  suites: ModSuite[];
+  extraCategories: Set<string>;
+  pairings: TranslationPairing[];
+  nextPairingId: number;
+  i18n: Map<string, I18nStore>;
+  profiles: ModProfile[];
+  profileStates: Map<string, Record<string, boolean>>;
+  activeProfileId: string | null;
+  saves: SaveGameInfo[];
+  backups: SaveBackupRecord[];
+  staging: StagingItem[];
+  trash: TrashEntry[];
+  trashSuites: Map<string, ModSuite[]>;
+  jobs: JobRecord[];
+  undo: Map<string, UndoJob>;
+  vault: VaultSnapshotSummary[];
+  settings: SettingsPublic;
+  nxmRegistered: boolean;
+  gameRunning: boolean;
+  lastScanAt: string;
+  lastScanMs: number;
+  lastCheckAt: string;
+  brokenManifests: { rel_path: string; message: string }[];
+  groups: Omit<ExclusiveGroup, "active_suite_key" | "conflict_suite_keys">[];
+  customAvatars: Map<string, string>;
+  cachedThumbs: Set<string>;
+  configs: Map<string, { data: Record<string, unknown>; labels: Record<string, [string, string | null]>; backup: Record<string, unknown> | null }>;
+}
+
+function compFromSeed(seed: CompSeed, suite: SuiteSeed, primary: boolean): ModComponent {
+  const enabled = seed.enabled ?? true;
+  const parts = seed.folder.split("/");
+  const base = parts[parts.length - 1];
+  const folder_name = enabled ? base : `.${base}`;
+  parts[parts.length - 1] = folder_name;
+  const raw = seed.rawKeys ?? (suite.nexus ? [`Nexus:${suite.nexus}`] : suite.github ? [`GitHub:${suite.github}`] : []);
+  const isSub = seed.sub ?? false;
+  const normalized = isSub
+    ? []
+    : suite.nexus
+      ? [`Nexus:${suite.nexus}`, ...(suite.github ? [`GitHub:${suite.github}`] : [])]
+      : suite.github
+        ? [`GitHub:${suite.github}`]
+        : [];
+  const deps: DependencyRef[] = [];
+  if (seed.cp) deps.push({ unique_id: seed.cp, minimum_version: null, is_required: true, is_content_pack_for: true, resolved_suite_key: null, status: "ok" });
+  for (const d of seed.deps ?? []) {
+    const dd = typeof d === "string" ? { id: d } : d;
+    deps.push({
+      unique_id: dd.id,
+      minimum_version: dd.min ?? null,
+      is_required: dd.req ?? true,
+      is_content_pack_for: false,
+      resolved_suite_key: null,
+      status: "ok",
+    });
+  }
+  const i18n = seed.i18n ?? 0;
+  const zh = seed.zh ?? "none";
+  return {
+    unique_id: seed.id,
+    name: seed.name ?? suite.name,
+    author: seed.author ?? suite.author,
+    installed_version: seed.ver ?? suite.ver,
+    minimum_api_version: seed.minApi ?? (primary ? "4.0.0" : null),
+    rel_path: `${suite.cat}/${parts.join("/")}`,
+    folder_name,
+    category: suite.cat,
+    enabled,
+    disk_bytes: (seed.kb ?? 120) * 1024 + (hash(seed.id) % 1024),
+    raw_update_keys: raw,
+    normalized_update_keys: normalized,
+    is_subordinate: isSub,
+    has_config: seed.config ?? false,
+    has_i18n_default: i18n > 0,
+    has_i18n_zh: i18n > 0 && zh !== "none",
+    zh_files: i18n > 0 && zh !== "none" ? ["i18n/zh.json"] : [],
+    zh_newer_than_manifest: zh === "newer",
+    cjk_in_content_or_manifest: seed.cjk ?? false,
+    dependencies: deps,
+  };
+}
+
+function suiteKeyFor(seed: SuiteSeed, used: Set<string>): string {
+  let key = seed.nexus ? `nexus:${seed.nexus}` : seed.github ? `github:${seed.github.toLowerCase()}` : `local:${seed.comps[0].id.toLowerCase()}`;
+  if (used.has(key)) key = `local:${seed.comps[0].id.toLowerCase()}`;
+  let k = key;
+  let i = 2;
+  while (used.has(k)) k = `${key}#${i++}`;
+  used.add(k);
+  return k;
+}
+
+function suiteFromSeed(seed: SuiteSeed, key: string): ModSuite {
+  const components = seed.comps.map((c, i) => compFromSeed(c, seed, i === 0));
+  const nexusUrl = seed.nexus ? `https://www.nexusmods.com/stardewvalley/mods/${seed.nexus}` : null;
+  const latest = seed.latest ?? (seed.nexus || seed.github ? seed.ver : null);
+  return {
+    suite_key: key,
+    display_name: seed.name,
+    category: seed.cat,
+    primary_unique_id: seed.comps[0].id,
+    author: seed.author,
+    installed_version: seed.ver,
+    latest_version: latest,
+    enabled_state: "enabled",
+    enabled_count: 0,
+    component_count: components.length,
+    disk_bytes: 0,
+    last_load_ms: seed.load ?? null,
+    tags: seed.tags ? [...seed.tags] : [],
+    has_base_update: false,
+    update_source: seed.github && !seed.nexus ? "github" : seed.nexus ? "nexus" : null,
+    nexus_mod_id: seed.nexus ?? null,
+    github_repo: seed.github ?? null,
+    base_url: nexusUrl ?? (seed.github ? `https://github.com/${seed.github}/releases` : null),
+    base_direct_file_url: seed.fileId && seed.nexus ? `${nexusUrl}?tab=files&file_id=${seed.fileId}` : null,
+    auto_downloadable: !!seed.github,
+    priority_tier: seed.tier,
+    localization_mode: seed.loc,
+    dual_track_status: "untracked",
+    direct_cn_risk: !!seed.directCn,
+    deferred_until_translation: !!seed.defer,
+    smapi_status: "ok",
+    smapi_message: null,
+    missing_dep_count: 0,
+    smapi_log_error_count: 0,
+    smapi_log_warning_count: 0,
+    missing_zh_keys: 0,
+    changed_en_keys: 0,
+    components,
+    translation_pairings: [],
+    thumbnail_url: null,
+    has_local_avatar: false,
+  };
+}
+
+function buildI18n(comp: ModComponent, total: number, zh: CompSeed["zh"]): I18nStore {
+  const entries: I18nEntryDiff[] = [];
+  const prefix = comp.unique_id.split(".").pop()!.replace(/[^A-Za-z]/g, "").toLowerCase().slice(0, 10) || "mod";
+  const h = hash(comp.unique_id);
+  const missingRatio = zh === "full" ? 0 : zh === "partial" ? 0.06 + (h % 20) / 100 : zh === "newer" ? 0.02 : 1;
+  const changedRatio = zh === "full" || zh === "none" ? 0 : 0.03;
+  const sections = ["dialogue", "event", "item", "config", "mail", "quest", "npc", "shop"];
+  for (let i = 0; i < total; i++) {
+    const [en, cn] = I18N_POOL[(h + i * 7) % I18N_POOL.length];
+    const r = ((h >>> (i % 16)) + i * 2654435761) % 1000 / 1000;
+    const key = `${sections[(i + h) % sections.length]}.${prefix}.${String(i + 1).padStart(3, "0")}`;
+    if (r < missingRatio) entries.push({ key, en_value: en, zh_value: null, status: "missing" });
+    else if (r < missingRatio + changedRatio) entries.push({ key, en_value: en.replace(/\.$/, "!"), zh_value: cn, status: "changed_en" });
+    else entries.push({ key, en_value: en, zh_value: cn, status: "translated" });
+  }
+  return { file: "i18n/default.json", zh_file: "i18n/zh.json", entries };
+}
+
+function poolTranslate(en: string): string {
+  const exact = I18N_POOL.find(([e]) => e === en || e.replace(/\.$/, "!") === en);
+  if (exact) return exact[1];
+  return `【机翻】${en}`;
+}
+
+function createState(): State {
+  const core = CORE_SUITES;
+  const coreManifests = core.reduce((n, s) => n + s.comps.length, 0);
+  const seeds = [...core, ...buildFillerSuites(445, coreManifests)];
+  const used = new Set<string>();
+  const suites = seeds.map((s) => suiteFromSeed(s, suiteKeyFor(s, used)));
+  const i18n = new Map<string, I18nStore>();
+  seeds.forEach((seed, si) => {
+    seed.comps.forEach((c, ci) => {
+      if ((c.i18n ?? 0) > 0) {
+        const comp = suites[si].components[ci];
+        // 大文件按比例缩小采样，避免内存过大；保留真实总数感受
+        i18n.set(comp.unique_id + "@" + comp.rel_path, buildI18n(comp, Math.min(c.i18n ?? 0, 260), c.zh));
+      }
+    });
+  });
+
+  const byName = (n: string) => suites.find((s) => s.display_name === n)!;
+  const now = (m: number) => iso(m);
+  const pairings: TranslationPairing[] = [];
+  let pid = 1;
+  const addPair = (suiteName: string, p: Omit<TranslationPairing, "id" | "suite_key">) => {
+    const s = byName(suiteName);
+    if (!s) return;
+    pairings.push({ id: pid++, suite_key: s.suite_key, ...p });
+  };
+  addPair("Stardew Valley Expanded", {
+    translation_kind: "nexus_overlay", source_type: "nexus", source_id: "15462", translation_unique_id: null,
+    translation_name: "SVE 简体中文汉化修正补丁", translation_url: "https://www.nexusmods.com/stardewvalley/mods/15462",
+    installed_version: "1.15.11-zh.2", latest_version: "1.15.12-zh.1", latest_file_id: 132188, latest_file_name: "SVE_zh_1.15.12.zip",
+    updated_at: now(60 * 20), endorsements: 3840, verified_by_user: true, notes: "汉化组每次随本体 48 小时内跟进",
+  });
+  addPair("East Scarp", {
+    translation_kind: "nexus_overlay", source_type: "nexus", source_id: "16120", translation_unique_id: null,
+    translation_name: "东斯卡普 East Scarp 中文汉化", translation_url: "https://www.nexusmods.com/stardewvalley/mods/16120",
+    installed_version: "2.4.22", latest_version: "2.4.22", latest_file_id: 128001, latest_file_name: "EastScarp_CN_2.4.22.zip",
+    updated_at: now(60 * 24 * 12), endorsements: 1260, verified_by_user: true, notes: "",
+  });
+  addPair("Ridgeside Village", {
+    translation_kind: "standalone_mod", source_type: "nexus", source_id: "12008", translation_unique_id: "Yuki.RSVChinese",
+    translation_name: "里村 Ridgeside Village 简体中文汉化", translation_url: "https://www.nexusmods.com/stardewvalley/mods/12008",
+    installed_version: "2.5.16", latest_version: "2.5.17", latest_file_id: 131902, latest_file_name: "RSV_Chinese_2.5.17.zip",
+    updated_at: now(60 * 30), endorsements: 2905, verified_by_user: true, notes: "独立 UniqueID，安装顺序：本体 → 汉化",
+  });
+  addPair("Sunberry Village", {
+    translation_kind: "nexus_overlay", source_type: "nexus", source_id: "18220", translation_unique_id: null,
+    translation_name: "阳莓村 Sunberry Village 汉化", translation_url: "https://www.nexusmods.com/stardewvalley/mods/18220",
+    installed_version: "1.0.6", latest_version: "1.0.6", latest_file_id: 126700, latest_file_name: "SBV_zh_1.0.6.zip",
+    updated_at: now(60 * 24 * 40), endorsements: 640, verified_by_user: false, notes: "本体已更新 1.0.7，汉化尚未跟进",
+  });
+  addPair("Atelier Cauldron", {
+    translation_kind: "standalone_mod", source_type: "nexus", source_id: "23110", translation_unique_id: "wildflour.AtelierChinese.CP",
+    translation_name: "[CP] Atelier Cauldron Chinese Translation Pack", translation_url: "https://www.nexusmods.com/stardewvalley/mods/23110",
+    installed_version: "2.0", latest_version: "2.0", latest_file_id: 120044, latest_file_name: null,
+    updated_at: now(60 * 24 * 60), endorsements: 210, verified_by_user: true, notes: "",
+  });
+  addPair("UI Info Suite 2", {
+    translation_kind: "github_overlay", source_type: "github", source_id: "sdv-zh/UIInfoSuite2-zh", translation_unique_id: null,
+    translation_name: "UI Info Suite 2 中文补全", translation_url: "https://github.com/sdv-zh/UIInfoSuite2-zh/releases",
+    installed_version: "2.3.6", latest_version: "2.3.7", latest_file_id: null, latest_file_name: "UIInfoSuite2-zh-2.3.7.zip",
+    updated_at: now(60 * 5), endorsements: 0, verified_by_user: true, notes: "",
+  });
+  addPair("Sophia - East Scarp NPC", {
+    translation_kind: "nexus_overlay", source_type: "nexus", source_id: "16121", translation_unique_id: null,
+    translation_name: "东斯卡普 Sophia 中文", translation_url: "https://www.nexusmods.com/stardewvalley/mods/16121",
+    installed_version: "1.4.0", latest_version: "1.4.0", latest_file_id: 120400, latest_file_name: null,
+    updated_at: now(60 * 24 * 90), endorsements: 188, verified_by_user: true, notes: "",
+  });
+
+  // profiles
+  const current: Record<string, boolean> = {};
+  for (const s of suites) for (const c of s.components) current[c.unique_id] = c.enabled;
+  const vanillaPlus: Record<string, boolean> = {};
+  const sveOnly: Record<string, boolean> = {};
+  for (const s of suites)
+    for (const c of s.components) {
+      vanillaPlus[c.unique_id] = s.priority_tier !== "expansion" && !["[2]NPC扩充"].includes(s.category) && c.enabled;
+      sveOnly[c.unique_id] = !["[1]东斯卡普", "[1]里村", "[1]阳莓村"].includes(s.category) && c.enabled;
+    }
+  const count = (st: Record<string, boolean>) => {
+    const v = Object.values(st);
+    return { en: v.filter(Boolean).length, dis: v.filter((x) => !x).length };
+  };
+  const mkProfile = (id: string, name: string, description: string, color: string, st: Record<string, boolean>, bound: string | null, ago: number): ModProfile => {
+    const c = count(st);
+    return {
+      id, name, description, color, bound_save_folder: bound, enabled_count: c.en, disabled_count: c.dis,
+      is_active: false, created_at: now(ago), updated_at: now(Math.floor(ago / 3)),
+    };
+  };
+  const profiles = [
+    mkProfile("profile_full", "全量扩展 · 主存档", "SVE + 东斯卡普 + 里村 + 阳莓村 全开，日常主力档", "#2f6b4f", current, "Sunflower_352718935", 60 * 24 * 41),
+    mkProfile("profile_vanilla", "原版+功能 · 纯净档", "关闭所有大型扩展与 NPC，保留功能性与美化", "#2e6699", vanillaPlus, "Riverside_418820771", 60 * 24 * 18),
+    mkProfile("profile_sve", "SVE 单开测试", "仅保留 SVE 系列，用于排查兼容问题", "#c98324", sveOnly, null, 60 * 24 * 3),
+  ];
+  profiles[0].is_active = true;
+  const profileStates = new Map<string, Record<string, boolean>>([
+    ["profile_full", current],
+    ["profile_vanilla", vanillaPlus],
+    ["profile_sve", sveOnly],
+  ]);
+
+  const saves: SaveGameInfo[] = [
+    {
+      folder_name: "Sunflower_352718935", path: `${SAVES_DIR}\\Sunflower_352718935`, farm_name: "向日葵农场", farmer_name: "小麦",
+      days_played: 412, game_version: "1.6.15", size_bytes: 9_812_440, last_played_at: now(60 * 26), backup_count: 0, bound_profile_ids: ["profile_full"],
+    },
+    {
+      folder_name: "Riverside_418820771", path: `${SAVES_DIR}\\Riverside_418820771`, farm_name: "溪谷农场", farmer_name: "晴空",
+      days_played: 87, game_version: "1.6.15", size_bytes: 3_402_118, last_played_at: now(60 * 24 * 6), backup_count: 0, bound_profile_ids: ["profile_vanilla"],
+    },
+  ];
+  const backups: SaveBackupRecord[] = [
+    { backup_id: "bk_1", save_folder: saves[0].folder_name, farm_name: saves[0].farm_name, label: "启动前自动备份", archive_path: `${DATA_DIR}\\save_backups\\Sunflower_352718935\\20261213-2140.zip`, size_bytes: 2_210_400, created_at: now(60 * 26 + 2) },
+    { backup_id: "bk_2", save_folder: saves[0].folder_name, farm_name: saves[0].farm_name, label: "更新 SVE 1.15.11 前", archive_path: `${DATA_DIR}\\save_backups\\Sunflower_352718935\\20261210-1922.zip`, size_bytes: 2_180_002, created_at: now(60 * 24 * 4 + 300) },
+    { backup_id: "bk_3", save_folder: saves[0].folder_name, farm_name: saves[0].farm_name, label: "第二年春 · 手动", archive_path: `${DATA_DIR}\\save_backups\\Sunflower_352718935\\20261201-0850.zip`, size_bytes: 2_002_118, created_at: now(60 * 24 * 13 + 30) },
+    { backup_id: "bk_4", save_folder: saves[1].folder_name, farm_name: saves[1].farm_name, label: "启动前自动备份", archive_path: `${DATA_DIR}\\save_backups\\Riverside_418820771\\20261208-2010.zip`, size_bytes: 802_990, created_at: now(60 * 24 * 6 + 3) },
+  ];
+  for (const s of saves) s.backup_count = backups.filter((b) => b.save_folder === s.folder_name).length;
+
+  const settings: SettingsPublic = {
+    game_dir: GAME_DIR,
+    mods_dir: MODS_DIR,
+    saves_dir: SAVES_DIR,
+    downloads_dir: "C:\\Users\\Player\\Downloads",
+    watch_downloads: true,
+    seven_zip_path: "C:\\Program Files\\7-Zip\\7z.exe",
+    has_nexus_api_key: true,
+    nexus_account_mode: "free",
+    has_github_token: false,
+    llm_base_url: "https://api.deepseek.com/v1",
+    llm_model: "deepseek-chat",
+    has_llm_api_key: true,
+    ollama_base_url: "http://127.0.0.1:11434",
+    ollama_model: "qwen2.5:7b",
+    default_i18n_strategy: "merge_missing",
+    preserve_config_json: true,
+    auto_backup_save_on_launch: true,
+    launch_args: "",
+    default_new_mod_category: "[1]功能性",
+  };
+
+  const st: State = {
+    suites,
+    extraCategories: new Set(["[9]待整理"]),
+    pairings,
+    nextPairingId: pid,
+    i18n,
+    profiles,
+    profileStates,
+    activeProfileId: "profile_full",
+    saves,
+    backups,
+    staging: [],
+    trash: [],
+    trashSuites: new Map(),
+    jobs: [],
+    undo: new Map(),
+    vault: [
+      { snapshot_id: "vault_20261210", label: "SVE 1.15.11 升级前里程碑", source: "manager_vault", mod_count: 445, file_count: 1388, size_bytes: 41_200_330, created_at: now(60 * 24 * 4 + 320), path: `${DATA_DIR}\\vault\\20261210-1920` },
+      { snapshot_id: "vault_20261201", label: "第二年春 稳定版", source: "manager_vault", mod_count: 438, file_count: 1342, size_bytes: 39_880_120, created_at: now(60 * 24 * 13 + 40), path: `${DATA_DIR}\\vault\\20261201-0848` },
+      { snapshot_id: "legacy_20260915", label: "SDVModTool 自动快照", source: "sdvmodtool_legacy", mod_count: 402, file_count: 1190, size_bytes: 33_120_400, created_at: "2026-09-15T12:20:00Z", path: "E:\\Tools\\SDVModTool\\vault\\2026-09-15" },
+      { snapshot_id: "legacy_20260801", label: "SDVModTool 1.6 迁移前", source: "sdvmodtool_legacy", mod_count: 371, file_count: 1022, size_bytes: 29_040_220, created_at: "2026-08-01T03:05:00Z", path: "E:\\Tools\\SDVModTool\\vault\\2026-08-01" },
+    ],
+    settings,
+    nxmRegistered: false,
+    gameRunning: false,
+    lastScanAt: now(3),
+    lastScanMs: 340,
+    lastCheckAt: now(42),
+    brokenManifests: [{ rel_path: "[1]功能性/OldHUD (broken)", message: "manifest.json 第 7 行：缺少 UniqueID 字段" }],
+    groups: [],
+    customAvatars: new Map(),
+    cachedThumbs: new Set(),
+    configs: new Map(),
+  };
+
+  // 封面：核心 Mod 已有 Nexus 缩略图 URL（演示用 SVG data URL），部分已缓存到本地
+  suites.forEach((s, i) => {
+    if (i < CORE_SUITES.length && s.nexus_mod_id) {
+      s.thumbnail_url = sceneSvg(s.suite_key);
+      if (i % 3 === 0) st.cachedThumbs.add(s.suite_key);
+    }
+  });
+  // 互斥单选组：内置「农场地图」（Grandpa's Farm 与 Frontier Farm 同时启用 → 冲突演示）
+  const keyOf = (n: string) => suites.find((s) => s.display_name === n)?.suite_key;
+  const farmMembers = ["Grandpa's Farm", "Frontier Farm", "Immersive Farm 2 Remastered", "Lumisteria Mountain Farm"].map(keyOf).filter((k): k is string => !!k);
+  st.groups.push({
+    id: "builtin_farm_map", name: "农场地图", description: "同一存档只能使用一张自定义农场地图，多张同时启用会互相覆盖", icon: "map",
+    allow_none: true, is_builtin: true, member_suite_keys: farmMembers,
+  });
+  const recolor = ["DaisyNiko's Earthy Recolor", "Vibrant Pastoral Recolor"].map(keyOf).filter((k): k is string => !!k);
+  st.groups.push({
+    id: "group_recolor", name: "地图重色调", description: "全局地图色调美化包只能选一个", icon: "palette",
+    allow_none: true, is_builtin: false, member_suite_keys: recolor,
+  });
+
+  // 回收站
+  const trashed = suiteFromSeed(
+    { name: "Ferngill Simple Economy", cat: "[1]功能性", author: "paulsteele", ver: "1.9.2", tier: "normal", loc: "builtin_i18n", nexus: "21414", comps: [{ id: "paulsteele.fse", folder: "FerngillSimpleEconomy", kb: 980, i18n: 10, zh: "full" }] },
+    "nexus:21414",
+  );
+  const trashed2 = suiteFromSeed(
+    { name: "Hats Won't Mess Up Hair", cat: "[1]美化", author: "Hime", ver: "1.2.0", tier: "cosmetic", loc: "untranslated", nexus: "10014", comps: [{ id: "Hime.HatsHair", folder: "[CP] Hats Won't Mess Up Hair", kb: 4200, cp: "Pathoschild.ContentPatcher" }] },
+    "nexus:10014",
+  );
+  for (const [s, ago] of [[trashed, 60 * 24 * 2], [trashed2, 60 * 24 * 9]] as const) {
+    const job_id = newId("job");
+    const trash_id = newId("trash");
+    st.trash.push({
+      trash_id, job_id, suite_key: s.suite_key, display_name: s.display_name, original_category: s.category,
+      original_paths: s.components.map((c) => `${MODS_DIR}\\${c.rel_path.replace(/\//g, "\\")}`),
+      size_bytes: s.components.reduce((n, c) => n + c.disk_bytes, 0), deleted_at: now(ago),
+    });
+    st.trashSuites.set(trash_id, [s]);
+    st.jobs.push({
+      job_id, job_type: "uninstall", summary: `软卸载「${s.display_name}」至回收站`, affected_count: s.components.length,
+      status: "completed", can_rollback: false, duration_ms: 180, created_at: now(ago), details_json: null,
+    });
+  }
+
+  refreshAll(st);
+  seedJobs(st);
+  seedStaging(st);
+  return st;
+}
+
+function seedJobs(st: State) {
+  const push = (j: Omit<JobRecord, "job_id">, undo?: () => void) => {
+    const job_id = newId("job");
+    st.jobs.push({ job_id, ...j });
+    if (undo) st.undo.set(job_id, { undo });
+  };
+  const sve = st.suites.find((s) => s.display_name === "Stardew Valley Expanded")!;
+  push({ job_type: "install", summary: "事务安装 3 项：SVE 1.15.11 + 汉化补丁 + Grandpa's Farm", affected_count: 3, status: "completed", can_rollback: true, duration_ms: 8420, created_at: iso(60 * 24 * 4 + 310), details_json: JSON.stringify({ backup: `${DATA_DIR}\\backups\\job_sve_1_15_11.zip` }) }, () => {
+    sve.installed_version = "1.15.10";
+  });
+  push({ job_type: "switch_profile", summary: "切换预设「全量扩展 · 主存档」：+86 启用 / -3 禁用", affected_count: 89, status: "completed", can_rollback: true, duration_ms: 412, created_at: iso(60 * 26 + 5), details_json: null }, () => undefined);
+  push({ job_type: "toggle", summary: "禁用 2 个组件：CJB Cheats Menu、CJB Item Spawner", affected_count: 2, status: "completed", can_rollback: true, duration_ms: 34, created_at: iso(60 * 25), details_json: null }, () => {
+    for (const s of st.suites) if (s.display_name.startsWith("CJB")) s.components.forEach((c) => setCompEnabled(c, true));
+  });
+  push({ job_type: "translate", summary: "机翻补全 Lookup Anything 42 条缺失词条（DeepSeek）", affected_count: 42, status: "completed", can_rollback: true, duration_ms: 12800, created_at: iso(60 * 8), details_json: null }, () => undefined);
+  push({ job_type: "move_category", summary: "移动「Better Junimos」→ [1]功能性", affected_count: 1, status: "completed", can_rollback: true, duration_ms: 22, created_at: iso(60 * 3), details_json: null }, () => undefined);
+  push({ job_type: "rollback", summary: "回滚：安装 Unlockable Bundles 2.4.5（加载报错）", affected_count: 1, status: "completed", can_rollback: false, duration_ms: 640, created_at: iso(60 * 24 * 7), details_json: null });
+  push({ job_type: "install", summary: "事务安装 1 项：Unlockable Bundles 2.4.5", affected_count: 1, status: "rolled_back", can_rollback: false, duration_ms: 2100, created_at: iso(60 * 24 * 7 + 20), details_json: null });
+  st.jobs.sort((a, b) => b.created_at.localeCompare(a.created_at));
+}
+
+function seedStaging(st: State) {
+  const sve = st.suites.find((s) => s.display_name === "Stardew Valley Expanded")!;
+  const rsv = st.suites.find((s) => s.display_name === "Ridgeside Village")!;
+  const svo = st.suites.find((s) => s.display_name === "Seasonal Villager Outfits")!;
+  const dl = st.settings.downloads_dir;
+  st.staging = [
+    mkStage({ filename: "Stardew Valley Expanded-3753-1-15-12-1734100000.zip", source_path: `${dl}\\Stardew Valley Expanded-3753-1-15-12-1734100000.zip`, size_bytes: 196_220_400, role: "base_update", matched_suite_key: sve.suite_key, matched_suite_name: sve.display_name, target_category: sve.category, detected_version: "1.15.12", manifests_found: ["FlashShifter.SVECode", "FlashShifter.StardewValleyExpandedCP", "FlashShifter.SVE-FTM"], zh_files_found: ["[CP] Stardew Valley Expanded/i18n/zh.json"], nested_flattened: false, direct_cn_warning: false, target_dirs: sve.components.map((c) => c.rel_path), status: "ready", conflict_note: "保留 config.json；i18n/zh.json 将三路合并" }),
+    mkStage({ filename: "SVE_zh_1.15.12.zip", source_path: `${dl}\\SVE_zh_1.15.12.zip`, size_bytes: 1_840_220, role: "overlay_translation", matched_suite_key: sve.suite_key, matched_suite_name: sve.display_name, target_category: sve.category, detected_version: "1.15.12-zh.1", manifests_found: [], zh_files_found: ["[CP] Stardew Valley Expanded/i18n/zh.json", "Stardew Valley Expanded Code/i18n/zh.json"], nested_flattened: false, direct_cn_warning: false, target_dirs: [sve.components[1].rel_path, sve.components[0].rel_path], status: "ready", conflict_note: null }),
+    mkStage({ filename: "RSV_Chinese_2.5.17.zip", source_path: `${dl}\\RSV_Chinese_2.5.17.zip`, size_bytes: 3_120_880, role: "standalone_translation", matched_suite_key: rsv.suite_key, matched_suite_name: rsv.display_name, target_category: "[1]里村", detected_version: "2.5.17", manifests_found: ["Yuki.RSVChinese"], zh_files_found: [], nested_flattened: true, direct_cn_warning: false, target_dirs: ["[1]里村/[CP] RSV Chinese"], status: "ready", conflict_note: "已自动拆平嵌套目录 RSV_Chinese/RSV_Chinese/" }),
+    mkStage({ filename: "Cornucopia - More Crops-19508-2-1-3.zip", source_path: `${dl}\\Cornucopia - More Crops-19508-2-1-3.zip`, size_bytes: 24_660_100, role: "new_mod", matched_suite_key: null, matched_suite_name: null, target_category: null, detected_version: "2.1.3", manifests_found: ["Cornucopia.MoreCrops", "Cornucopia.MoreCrops.CP"], zh_files_found: ["[CP] Cornucopia More Crops/i18n/zh.json"], nested_flattened: true, direct_cn_warning: false, target_dirs: [], status: "needs_review", conflict_note: "新 Mod：请选择目标中文分类目录" }),
+    mkStage({ filename: "Seasonal Villager Outfits-5450-5-3-0.zip", source_path: `${dl}\\Seasonal Villager Outfits-5450-5-3-0.zip`, size_bytes: 131_008_020, role: "base_update", matched_suite_key: svo.suite_key, matched_suite_name: svo.display_name, target_category: svo.category, detected_version: "5.3.0", manifests_found: ["Poltergeister.SeasonalVillagerOutfits"], zh_files_found: [], nested_flattened: false, direct_cn_warning: true, target_dirs: [svo.components[0].rel_path], status: "needs_review", conflict_note: "当前安装为直改 content.json 汉化，覆盖后中文将丢失" }),
+  ];
+  reorderStaging(st);
+}
+
+function mkStage(p: Omit<StagingItem, "stage_id" | "order_index">): StagingItem {
+  return { stage_id: newId("stage"), order_index: 0, ...p };
+}
+
+function reorderStaging(st: State) {
+  const order: Record<StagingRole, number> = { base_update: 1, standalone_translation: 2, overlay_translation: 3, mixed_bundle: 4, new_mod: 5, unknown: 6 };
+  st.staging.sort((a, b) => order[a.role] - order[b.role] || a.filename.localeCompare(b.filename));
+  st.staging.forEach((s, i) => (s.order_index = i + 1));
+}
+
+// ─────────────────────────── derived refresh ───────────────────────────
+
+function setCompEnabled(c: ModComponent, enabled: boolean) {
+  if (c.enabled === enabled) return false;
+  c.enabled = enabled;
+  const base = c.folder_name.replace(/^\./, "");
+  c.folder_name = enabled ? base : `.${base}`;
+  const parts = c.rel_path.split("/");
+  parts[parts.length - 1] = c.folder_name;
+  c.rel_path = parts.join("/");
+  return true;
+}
+
+function compIndex(st: State): Map<string, { comp: ModComponent; suite: ModSuite }> {
+  const m = new Map<string, { comp: ModComponent; suite: ModSuite }>();
+  for (const s of st.suites) for (const c of s.components) if (!m.has(c.unique_id) || c.enabled) m.set(c.unique_id, { comp: c, suite: s });
+  return m;
+}
+
+function logCounts(st: State): Map<string, { e: number; w: number }> {
+  const m = new Map<string, { e: number; w: number }>();
+  const rep = buildLogReport(st, true);
+  for (const e of rep.errors) if (e.matched_suite_key) m.set(e.matched_suite_key, { e: (m.get(e.matched_suite_key)?.e ?? 0) + 1, w: m.get(e.matched_suite_key)?.w ?? 0 });
+  for (const w of rep.warnings) if (w.matched_suite_key) m.set(w.matched_suite_key, { e: m.get(w.matched_suite_key)?.e ?? 0, w: (m.get(w.matched_suite_key)?.w ?? 0) + 1 });
+  return m;
+}
+
+function refreshAll(st: State) {
+  const idx = compIndex(st);
+  for (const s of st.suites) {
+    s.component_count = s.components.length;
+    s.enabled_count = s.components.filter((c) => c.enabled).length;
+    s.enabled_state = s.enabled_count === s.component_count ? "enabled" : s.enabled_count === 0 ? "disabled" : "partial";
+    s.disk_bytes = s.components.reduce((n, c) => n + c.disk_bytes, 0);
+    let missing = 0;
+    for (const c of s.components) {
+      for (const d of c.dependencies) {
+        const hit = idx.get(d.unique_id);
+        d.resolved_suite_key = hit?.suite.suite_key ?? null;
+        if (!hit) d.status = "missing";
+        else if (!hit.comp.enabled) d.status = "disabled";
+        else if (d.minimum_version && cmpVer(hit.comp.installed_version, d.minimum_version) < 0) d.status = "outdated";
+        else d.status = "ok";
+        if (d.is_required && d.status !== "ok" && c.enabled) missing++;
+      }
+    }
+    s.missing_dep_count = missing;
+    s.translation_pairings = st.pairings.filter((p) => p.suite_key === s.suite_key);
+    s.has_base_update = !!s.latest_version && cmpVer(s.latest_version, s.installed_version) > 0;
+    s.dual_track_status = computeDual(s);
+    s.smapi_status = s.has_base_update ? "update_available" : s.latest_version ? "ok" : "no_update_key";
+    s.smapi_message = s.has_base_update ? `SMAPI 更新检查：${s.latest_version} 可用` : s.latest_version ? null : "无有效 UpdateKey";
+    let miss = 0;
+    let chg = 0;
+    for (const c of s.components) {
+      const store = st.i18n.get(c.unique_id + "@" + i18nKeyPath(c));
+      if (!store) continue;
+      for (const e of store.entries) {
+        if (e.status === "missing") miss++;
+        else if (e.status === "changed_en") chg++;
+      }
+    }
+    s.missing_zh_keys = miss;
+    s.changed_en_keys = chg;
+  }
+  for (const s of st.suites) s.has_local_avatar = st.customAvatars.has(s.suite_key) || st.cachedThumbs.has(s.suite_key);
+  const logs = logCounts(st);
+  for (const s of st.suites) {
+    s.smapi_log_error_count = logs.get(s.suite_key)?.e ?? 0;
+    s.smapi_log_warning_count = logs.get(s.suite_key)?.w ?? 0;
+  }
+  for (const p of st.profiles) p.is_active = p.id === st.activeProfileId;
+  for (const sv of st.saves) {
+    sv.backup_count = st.backups.filter((b) => b.save_folder === sv.folder_name).length;
+    sv.bound_profile_ids = st.profiles.filter((p) => p.bound_save_folder === sv.folder_name).map((p) => p.id);
+  }
+}
+
+/** i18n map 的 key 以组件初始 rel_path（启用态）为准，便于启停后仍可定位。 */
+function i18nKeyPath(c: ModComponent): string {
+  const parts = c.rel_path.split("/");
+  parts[parts.length - 1] = parts[parts.length - 1].replace(/^\./, "");
+  return parts.join("/");
+}
+
+function computeDual(s: ModSuite): DualTrackStatus {
+  const p = s.translation_pairings;
+  const trUpdate = p.some((x) => x.latest_version && x.installed_version && cmpVer(x.latest_version, x.installed_version) > 0);
+  if (s.direct_cn_risk && s.has_base_update) return "direct_cn_warning";
+  if (p.length > 0) {
+    if (s.has_base_update && trUpdate) return "both_updatable_synced";
+    if (s.has_base_update) return "translation_lagging";
+    if (trUpdate) return "translation_only_update";
+    return "up_to_date";
+  }
+  if (s.has_base_update) return "base_only_update";
+  if (!s.latest_version) return "untracked";
+  return "up_to_date";
+}
+
+// ─────────────────────────── SMAPI log model ───────────────────────────
+
+function buildLogReport(st: State, quiet = false, historical = false): SmapiLogReport {
+  const find = (name: string) => st.suites.find((s) => s.display_name === name);
+  const entry = (line: number, level: SmapiLogEntry["level"], source: string, message: string, suiteName: string | null, zh: string | null, minute: number): SmapiLogEntry => {
+    const s = suiteName ? find(suiteName) : null;
+    return {
+      line_number: line,
+      timestamp: iso(60 * 26 - minute),
+      level,
+      source,
+      message,
+      matched_suite_key: s?.suite_key ?? null,
+      matched_suite_name: s?.display_name ?? null,
+      zh_hint: zh,
+    };
+  };
+  const errors: SmapiLogEntry[] = [
+    entry(412, "error", "SMAPI", "Skipped mods: Dynamic Game Assets 物品包 because it requires mods which aren't installed (spacechase0.DynamicGameAssets).", "Dynamic Game Assets 物品包", "缺少前置 Dynamic Game Assets（已在 1.6 停更），建议卸载该物品包或寻找 CP 版替代。", 1),
+    entry(418, "error", "SMAPI", "Skipped mods: Mister Ginger (Cat NPC) 汉化 because it requires mods which aren't installed (Hime.MisterGinger).", "Mister Ginger (Cat NPC) 汉化", "孤儿汉化：本体 Mister Ginger 未安装，汉化包无法加载。", 1),
+    entry(431, "error", "SMAPI", "Failed loading mod 'Shop Tile Framework': its unique ID 'Cherry.ShopTileFramework' is used by multiple mods.", "Shop Tile Framework", "重复 UniqueID：同一 Mod 存在两个副本（含「- 副本」目录），请删除其一。", 2),
+    entry(1877, "error", "Content Patcher", "Patch error: [CP] Stardew Valley Expanded > EditData Characters/Dialogue/Olivia failed: key 'dialogue.olivia.02' not found in i18n.", "Stardew Valley Expanded", "i18n 缺键：zh.json 缺少 dialogue.olivia.02，SVE 汉化补丁版本落后于本体。", 6),
+    entry(2210, "error", "Alternative Textures", "Gwen's Medieval Buildings requires Alternative Textures 7.2.0 or later (installed 7.1.0).", "Gwen's Medieval Buildings", "前置版本过低：请先将 Alternative Textures 更新到 7.2.0+。", 7),
+    entry(3105, "error", "Calcifer", "This mod requires SMAPI 4.6.0 or later. Please update SMAPI.", "Calcifer", "SMAPI 版本不足：当前 4.5.2，需要 4.6.0。", 8),
+  ];
+  const warnings: SmapiLogEntry[] = [
+    entry(220, "warn", "SMAPI", "Seasonal Villager Outfits has no update keys in its manifest... edited content.json contains non-ASCII text.", "Seasonal Villager Outfits", "检测到直改 content.json 汉化，更新本体将覆盖中文。", 0),
+    entry(640, "warn", "SMAPI", "Lookup Anything: some translations are missing for 'zh' (37 keys).", "Lookup Anything", "汉化缺失 37 条，可在汉化工坊一键补翻。", 3),
+    entry(712, "warn", "SMAPI", "Changed save serializer. It's no longer safe to remove SpaceCore.", "SpaceCore", "SpaceCore 修改了存档序列化，请勿在存档中途卸载。", 3),
+    entry(801, "warn", "SMAPI", "Patched game code: Better Junimos patches Junimo.update which may conflict.", "Better Junimos", "Harmony 补丁可能与其他 Mod 冲突（正常提示）。", 3),
+    entry(1290, "warn", "Content Patcher", "East Scarp: token 'LemurKat.EastScarpe.CP/ConfigToken' is deprecated.", "East Scarp", "已弃用 Token，等待作者更新，可忽略。", 5),
+    entry(1302, "warn", "Content Patcher", "Sunberry Village: i18n 'zh' is missing 64 keys used by this version.", "Sunberry Village", "汉化缺 64 键，本体与汉化版本不同步。", 5),
+    entry(1550, "warn", "SMAPI", "Juliet and Jessie the Joja Joke uses deprecated API (will break in SMAPI 5.0).", "Juliet and Jessie the Joja Joke", "使用了将被移除的旧 API，暂不影响游戏。", 6),
+    entry(2650, "warn", "Farm Type Manager (FTM)", "Ridgeside Village (FTM): spawn area 'RSV_Forest' has invalid tile list.", "Ridgeside Village", "FTM 刷怪区域配置异常，通常无害。", 7),
+  ];
+  const skipped = [
+    { name: "Dynamic Game Assets 物品包", reason: "requires mods which aren't installed (spacechase0.DynamicGameAssets)", zh: "缺少前置 DGA" },
+    { name: "Mister Ginger (Cat NPC) 汉化", reason: "requires mods which aren't installed (Hime.MisterGinger)", zh: "本体缺失（孤儿汉化）" },
+    { name: "Shop Tile Framework", reason: "its unique ID is used by multiple mods", zh: "重复 UniqueID" },
+    { name: "Calcifer", reason: "requires SMAPI 4.6.0 or later", zh: "SMAPI 版本不足" },
+  ].map((x) => {
+    const s = find(x.name);
+    return { name: x.name, reason: x.reason, matched_suite_key: s?.suite_key ?? null, zh_hint: x.zh };
+  });
+  const enabledSuites = st.suites.filter((s) => s.enabled_count > 0 && (s.last_load_ms ?? 0) > 0);
+  const load_times_top = [...enabledSuites]
+    .sort((a, b) => (b.last_load_ms ?? 0) - (a.last_load_ms ?? 0))
+    .slice(0, 20)
+    .map((s) => ({ mod_name: s.display_name, load_ms: s.last_load_ms ?? 0, matched_suite_key: s.suite_key, category: s.category }));
+  const loaded = st.suites.reduce((n, s) => n + s.components.filter((c) => c.enabled).length, 0);
+  const cpCount = st.suites.reduce((n, s) => n + s.components.filter((c) => c.enabled && c.dependencies.some((d) => d.is_content_pack_for)).length, 0);
+  const total = st.suites.reduce((n, s) => n + (s.enabled_count > 0 ? s.last_load_ms ?? 0 : 0), 0);
+  if (quiet) return { log_path: "", modified_at: null, game_version: null, smapi_version: null, loaded_mod_count: 0, content_pack_count: 0, total_load_ms: null, errors, warnings, skipped_mods: [], load_times_top: [] };
+  return {
+    log_path: historical ? `${LOG_DIR}\\SMAPI-latest.previous.txt` : `${LOG_DIR}\\SMAPI-latest.txt`,
+    modified_at: historical ? iso(60 * 24 * 6) : iso(60 * 26 - 9),
+    game_version: "1.6.15",
+    smapi_version: SMAPI_VERSION,
+    loaded_mod_count: historical ? loaded - 14 : loaded - cpCount,
+    content_pack_count: historical ? cpCount - 8 : cpCount,
+    total_load_ms: historical ? Math.round(total * 0.92) : total,
+    errors: historical ? errors.slice(0, 3) : errors,
+    warnings: historical ? warnings.slice(0, 5) : warnings,
+    skipped_mods: historical ? skipped.slice(0, 2) : skipped,
+    load_times_top,
+  };
+}
+
+// ─────────────────────────── guards & jobs ───────────────────────────
+
+let S: State | null = null;
+function st(): State {
+  if (!S) S = createState();
+  return S;
+}
+
+function guardGame() {
+  if (st().gameRunning)
+    fail("GAME_RUNNING", "检测到星露谷物语或 SMAPI 正在运行，已阻止修改 Mods 目录。", { processes: ["StardewModdingAPI.exe"] });
+}
+
+function recordJob(j: Omit<JobRecord, "job_id" | "created_at" | "status" | "details_json"> & { details_json?: string | null; status?: JobRecord["status"] }, undo?: () => void): string {
+  const job_id = newId("job");
+  st().jobs.unshift({ job_id, created_at: iso(), status: j.status ?? "completed", details_json: j.details_json ?? null, ...j });
+  if (undo) st().undo.set(job_id, { undo });
+  return job_id;
+}
+
+function findSuite(key: string): ModSuite {
+  const s = st().suites.find((x) => x.suite_key === key);
+  if (!s) fail("NOT_FOUND", `未找到 Suite：${key}`);
+  return s;
+}
+
+function allCategories(state: State): string[] {
+  const set = new Set<string>(state.extraCategories);
+  for (const s of state.suites) set.add(s.category);
+  return [...set].sort((a, b) => a.localeCompare(b, "zh-CN"));
+}
+
+function categoriesNodes(state: State): CategoryNode[] {
+  return allCategories(state).map((name) => {
+    const xs = state.suites.filter((s) => s.category === name);
+    return {
+      name,
+      total: xs.length,
+      enabled: xs.filter((s) => s.enabled_state === "enabled").length,
+      disabled: xs.filter((s) => s.enabled_state === "disabled").length,
+      updatable: xs.filter((s) => s.has_base_update).length,
+      issues: xs.filter((s) => s.missing_dep_count > 0 || s.smapi_log_error_count > 0).length,
+      disk_bytes: xs.reduce((n, s) => n + s.disk_bytes, 0),
+    };
+  });
+}
+
+function overview(): OverviewResponse {
+  const state = st();
+  const xs = state.suites;
+  const graph = buildGraph(state);
+  const logs = buildLogReport(state, true);
+  const ap = state.profiles.find((p) => p.id === state.activeProfileId) ?? null;
+  return {
+    game_dir: state.settings.game_dir,
+    mods_dir: state.settings.mods_dir,
+    saves_dir: state.settings.saves_dir,
+    smapi_log_path: `${LOG_DIR}\\SMAPI-latest.txt`,
+    portable_data_dir: DATA_DIR,
+    game_version: "1.6.15",
+    smapi_installed_version: SMAPI_VERSION,
+    smapi_latest_version: "4.5.3",
+    smapi_update_url: "https://www.nexusmods.com/stardewvalley/mods/2400",
+    smapi_update_available: true,
+    last_scan_at: state.lastScanAt,
+    last_scan_ms: state.lastScanMs,
+    last_check_at: state.lastCheckAt,
+    game_running: state.gameRunning,
+    nxm_registered: state.nxmRegistered,
+    nexus_account_mode: state.settings.nexus_account_mode,
+    active_profile_id: ap?.id ?? null,
+    active_profile_name: ap?.name ?? null,
+    stardrop_path_mismatch: {
+      detected: true,
+      stardrop_path: "D:\\steam\\steamapps\\common\\Stardew Valley\\Mods_Stardrop",
+      active_path: MODS_DIR,
+    },
+    counts: {
+      total_manifests: xs.reduce((n, s) => n + s.component_count, 0),
+      total_suites: xs.length,
+      enabled_suites: xs.filter((s) => s.enabled_state === "enabled").length,
+      disabled_suites: xs.filter((s) => s.enabled_state === "disabled").length,
+      partial_suites: xs.filter((s) => s.enabled_state === "partial").length,
+      base_updatable: xs.filter((s) => s.has_base_update).length,
+      both_updatable_synced: xs.filter((s) => s.dual_track_status === "both_updatable_synced").length,
+      translation_lagging: xs.filter((s) => s.dual_track_status === "translation_lagging").length,
+      translation_only_update: xs.filter((s) => s.dual_track_status === "translation_only_update").length,
+      direct_cn_warning: xs.filter((s) => s.direct_cn_risk).length,
+      github_auto_updatable: xs.filter((s) => s.has_base_update && s.auto_downloadable).length,
+      paired_translations: state.pairings.length,
+      overlay_unpaired: xs.filter((s) => s.localization_mode === "overlay_translation" && s.translation_pairings.length === 0).length,
+      deferred_count: xs.filter((s) => s.deferred_until_translation).length,
+      staged_archives: state.staging.filter((s) => s.status !== "installed").length,
+      missing_deps_count: graph.issues.filter((i) => i.issue_type === "missing_required" || i.issue_type === "disabled_required").length,
+      duplicate_ids_count: graph.issues.filter((i) => i.issue_type === "duplicate_unique_id").length,
+      smapi_error_count: logs.errors.length,
+      smapi_warning_count: logs.warnings.length,
+      trash_count: state.trash.length,
+    },
+    categories: categoriesNodes(state),
+  };
+}
+
+// ─────────────────────────── dependency graph ───────────────────────────
+
+function buildGraph(state: State): DependencyGraphResponse {
+  const idx = compIndex(state);
+  const nodes = new Map<string, DepGraphNode>();
+  const edges: DepGraphEdge[] = [];
+  const issues: DependencyIssue[] = [];
+  const nexusUrl = (s: ModSuite) => (s.nexus_mod_id ? `https://www.nexusmods.com/stardewvalley/mods/${s.nexus_mod_id}` : null);
+  for (const s of state.suites)
+    for (const c of s.components) {
+      if (nodes.has(c.unique_id)) continue;
+      nodes.set(c.unique_id, {
+        id: c.unique_id, suite_key: s.suite_key, display_name: c.name, category: s.category, enabled: c.enabled, installed: true,
+        version: c.installed_version, priority_tier: s.priority_tier, nexus_url: nexusUrl(s), in_degree: 0, out_degree: 0,
+      });
+    }
+  const KNOWN_MISSING: Record<string, string> = {
+    "spacechase0.DynamicGameAssets": "https://www.nexusmods.com/stardewvalley/mods/9365",
+    "Hime.MisterGinger": "https://www.nexusmods.com/stardewvalley/mods/18320",
+    "Shockah.Kokoro": "https://www.nexusmods.com/stardewvalley/mods/18070",
+  };
+  for (const s of state.suites)
+    for (const c of s.components)
+      for (const d of c.dependencies) {
+        if (!nodes.has(d.unique_id)) {
+          nodes.set(d.unique_id, {
+            id: d.unique_id, suite_key: null, display_name: d.unique_id, category: null, enabled: false, installed: false,
+            version: null, priority_tier: null, nexus_url: KNOWN_MISSING[d.unique_id] ?? null, in_degree: 0, out_degree: 0,
+          });
+        }
+        edges.push({ from_id: c.unique_id, to_id: d.unique_id, is_required: d.is_required, is_content_pack_for: d.is_content_pack_for, minimum_version: d.minimum_version, status: d.status });
+        nodes.get(c.unique_id)!.out_degree++;
+        nodes.get(d.unique_id)!.in_degree++;
+        if (!c.enabled || !d.is_required) continue;
+        const target = idx.get(d.unique_id);
+        if (d.status === "missing") {
+          const orphan = s.localization_mode === "standalone_translation_mod";
+          issues.push({
+            issue_type: orphan ? "orphan_translation" : "missing_required", severity: "error", suite_key: s.suite_key, unique_id: c.unique_id,
+            mod_name: c.name, target_id: d.unique_id,
+            message: orphan ? `汉化包「${c.name}」的本体 ${d.unique_id} 未安装` : `缺少必需前置 ${d.unique_id}`,
+            suggested_url: KNOWN_MISSING[d.unique_id] ?? `https://www.nexusmods.com/stardewvalley/search/?gsearch=${encodeURIComponent(d.unique_id)}`,
+          });
+        } else if (d.status === "disabled") {
+          issues.push({
+            issue_type: "disabled_required", severity: "error", suite_key: s.suite_key, unique_id: c.unique_id, mod_name: c.name, target_id: d.unique_id,
+            message: `必需前置「${target?.comp.name ?? d.unique_id}」已被禁用`, suggested_url: null,
+          });
+        } else if (d.status === "outdated") {
+          issues.push({
+            issue_type: "outdated_dep", severity: "warning", suite_key: s.suite_key, unique_id: c.unique_id, mod_name: c.name, target_id: d.unique_id,
+            message: `需要 ${d.unique_id} ≥ ${d.minimum_version}，当前 ${target?.comp.installed_version}`,
+            suggested_url: target ? nexusUrl(target.suite) : null,
+          });
+        }
+      }
+  const seen = new Map<string, { comp: ModComponent; suite: ModSuite }[]>();
+  for (const s of state.suites) for (const c of s.components) seen.set(c.unique_id, [...(seen.get(c.unique_id) ?? []), { comp: c, suite: s }]);
+  for (const [id, list] of seen)
+    if (list.length > 1)
+      issues.push({
+        issue_type: "duplicate_unique_id", severity: "error", suite_key: list[1].suite.suite_key, unique_id: id, mod_name: list[0].comp.name, target_id: null,
+        message: `UniqueID ${id} 出现 ${list.length} 次：${list.map((x) => x.comp.rel_path).join("、")}`, suggested_url: null,
+      });
+  for (const b of state.brokenManifests)
+    issues.push({ issue_type: "broken_manifest", severity: "error", suite_key: null, unique_id: b.rel_path, mod_name: b.rel_path.split("/").pop() ?? b.rel_path, target_id: null, message: b.message, suggested_url: null });
+  for (const s of state.suites)
+    for (const c of s.components)
+      if (c.minimum_api_version && cmpVer(c.minimum_api_version, SMAPI_VERSION) > 0)
+        issues.push({
+          issue_type: "unmet_minimum_api", severity: "warning", suite_key: s.suite_key, unique_id: c.unique_id, mod_name: c.name, target_id: null,
+          message: `需要 SMAPI ${c.minimum_api_version}，当前 ${SMAPI_VERSION}`, suggested_url: "https://www.nexusmods.com/stardewvalley/mods/2400",
+        });
+  return { nodes: [...nodes.values()], edges, issues };
+}
+
+// ─────────────────────────── impact ───────────────────────────
+
+function resolveTargets(state: State, target_type: "suite" | "component" | "category", targets: string[]): ModComponent[] {
+  const out: ModComponent[] = [];
+  for (const s of state.suites)
+    for (const c of s.components) {
+      if (target_type === "suite" && targets.includes(s.suite_key)) out.push(c);
+      else if (target_type === "category" && targets.includes(s.category)) out.push(c);
+      else if (target_type === "component" && (targets.includes(c.unique_id) || targets.includes(c.rel_path))) out.push(c);
+    }
+  return out;
+}
+
+function computeImpact(state: State, disabling: ModComponent[]): DependentSummary[] {
+  const off = new Set(disabling.map((c) => c.unique_id));
+  const enabledProviders = new Map<string, number>();
+  for (const s of state.suites) for (const c of s.components) if (c.enabled) enabledProviders.set(c.unique_id, (enabledProviders.get(c.unique_id) ?? 0) + 1);
+  const result: DependentSummary[] = [];
+  const added = new Set<string>();
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const s of state.suites)
+      for (const c of s.components) {
+        if (!c.enabled || off.has(c.unique_id) || added.has(c.unique_id)) continue;
+        const via = c.dependencies.find((d) => d.is_required && off.has(d.unique_id));
+        if (via) {
+          added.add(c.unique_id);
+          off.add(c.unique_id);
+          changed = true;
+          result.push({ suite_key: s.suite_key, display_name: c.name === s.display_name ? s.display_name : `${s.display_name} · ${c.name}`, unique_id: c.unique_id, category: s.category, enabled: true, via_dependency_id: via.unique_id });
+        }
+      }
+  }
+  return result;
+}
+
+
+// ─────────────────────────── M0.1：互斥组 / 封面 / config.json ───────────────────────────
+
+function groupView(state: State, g: State["groups"][number]): ExclusiveGroup {
+  const members = g.member_suite_keys.map((k) => state.suites.find((s) => s.suite_key === k)).filter((s): s is ModSuite => !!s);
+  const on = members.filter((s) => s.enabled_state !== "disabled").map((s) => s.suite_key);
+  return {
+    ...g,
+    member_suite_keys: members.map((m) => m.suite_key),
+    active_suite_key: on.length === 1 ? on[0] : null,
+    conflict_suite_keys: on.length > 1 ? on : [],
+  };
+}
+
+function configStore(state: State, c: ModComponent) {
+  let x = state.configs.get(c.unique_id);
+  if (!x) {
+    const base = configFor(c.unique_id);
+    x = { ...base, backup: null };
+    state.configs.set(c.unique_id, x);
+  }
+  return x;
+}
+
+function configFile(state: State, c: ModComponent): ModConfigFile {
+  const config_path = `${MODS_DIR}\\${c.rel_path.replace(/\//g, "\\")}\\config.json`;
+  if (!c.has_config)
+    return { unique_id: c.unique_id, component_name: c.name, rel_path: c.rel_path, config_path, exists: false, has_backup: false, raw_json: "", fields: [] };
+  const x = configStore(state, c);
+  return {
+    unique_id: c.unique_id, component_name: c.name, rel_path: c.rel_path, config_path, exists: true, has_backup: !!x.backup,
+    raw_json: JSON.stringify(x.data, null, 2), fields: toFields(x.data, x.labels),
+  };
+}
+
+function findComponent(state: State, uniqueId: string): ModComponent {
+  for (const s of state.suites) for (const c of s.components) if (c.unique_id === uniqueId) return c;
+  fail("NOT_FOUND", `未找到组件 ${uniqueId}`);
+}
+
+function applySelection(state: State, groupId: string, selected: string | null, dryRun: boolean): ExclusiveSelectResult {
+  const g = state.groups.find((x) => x.id === groupId);
+  if (!g) fail("NOT_FOUND", "互斥组不存在");
+  if (selected && !g.member_suite_keys.includes(selected)) fail("INVALID_INPUT", "所选 Mod 不在该互斥组内");
+  if (!selected && !g.allow_none) fail("INVALID_INPUT", "该互斥组必须选择一个选项");
+  const enabled: string[] = [];
+  const disabled: string[] = [];
+  const changed: { c: ModComponent; to: boolean }[] = [];
+  for (const key of g.member_suite_keys) {
+    const s = state.suites.find((x) => x.suite_key === key);
+    if (!s) continue;
+    const want = key === selected;
+    const diff = s.components.filter((c) => c.enabled !== want);
+    if (diff.length === 0) continue;
+    (want ? enabled : disabled).push(key);
+    for (const c of diff) changed.push({ c, to: want });
+  }
+  let job_id: string | null = null;
+  if (!dryRun && changed.length) {
+    changed.forEach(({ c, to }) => setCompEnabled(c, to));
+    const selName = selected ? state.suites.find((x) => x.suite_key === selected)?.display_name : "原版默认（全部禁用）";
+    job_id = recordJob(
+      { job_type: "toggle", summary: `互斥组「${g.name}」单选：${selName}`, affected_count: changed.length, can_rollback: true, duration_ms: 20 + changed.length * 4 },
+      () => changed.forEach(({ c, to }) => setCompEnabled(c, !to)),
+    );
+    refreshAll(state);
+  }
+  return { group_id: g.id, selected_suite_key: selected, job_id, enabled_suite_keys: enabled, disabled_suite_keys: disabled };
+}
+
+// ─────────────────────────── command handlers ───────────────────────────
+
+type Handler = (payload: never) => unknown | Promise<unknown>;
+
+const handlers: Record<string, Handler> = {
+  // A
+  get_health: (): HealthStatus => {
+    const state = st();
+    const ap = state.profiles.find((p) => p.id === state.activeProfileId) ?? null;
+    return {
+      status: "ok", version: "1.0.0", platform: "windows (browser-mock)", portable_data_dir: DATA_DIR, game_running: state.gameRunning,
+      active_profile_id: ap?.id ?? null, active_profile_name: ap?.name ?? null,
+    };
+  },
+  get_overview: () => overview(),
+  scan_mods: async (p: ScanRequest): Promise<ScanResponse> => {
+    const job = newId("scan");
+    const total = st().suites.reduce((n, s) => n + s.component_count, 0);
+    const t0 = performance.now();
+    for (let i = 1; i <= 5; i++) {
+      await sleep(70);
+      emit("scan_progress", Math.round((total * i) / 5), total, i < 5 ? ["jwalk 并发遍历 Mods/ …", "零拷贝解析 manifest.json …", "构建 Suite 分组与依赖图 …", "识别五类汉化与双轨状态 …"][i - 1] : "扫描完成", job);
+    }
+    if (p.check_remote || p.check_smapi) {
+      emit("scan_progress", total, total, "并发查询 SMAPI v3.0 / Nexus / GitHub 更新 …", job);
+      await sleep(260);
+      st().lastCheckAt = iso();
+    }
+    const ms = Math.round(280 + (performance.now() - t0) / 8 + Math.random() * 90);
+    st().lastScanMs = ms;
+    st().lastScanAt = iso();
+    refreshAll(st());
+    return { job_id: job, scan_ms: ms, overview: overview() };
+  },
+  detect_game_paths: async (): Promise<DetectedPaths> => {
+    await sleep(240);
+    return {
+      game_dir: GAME_DIR, mods_dir: MODS_DIR, saves_dir: SAVES_DIR, smapi_log_dir: LOG_DIR, seven_zip_path: "C:\\Program Files\\7-Zip\\7z.exe",
+      game_version: "1.6.15", smapi_version: SMAPI_VERSION,
+      stardrop_path_mismatch: { detected: true, stardrop_path: `${GAME_DIR}\\Mods_Stardrop`, active_path: MODS_DIR },
+    };
+  },
+
+  // B
+  list_suites: (q: SuiteQuery): SuiteListResponse => {
+    let xs = st().suites;
+    const s = q.search?.trim().toLowerCase();
+    if (s)
+      xs = xs.filter(
+        (x) =>
+          x.display_name.toLowerCase().includes(s) ||
+          x.author.toLowerCase().includes(s) ||
+          x.category.toLowerCase().includes(s) ||
+          x.tags.some((t) => t.toLowerCase().includes(s)) ||
+          x.components.some((c) => c.unique_id.toLowerCase().includes(s) || c.rel_path.toLowerCase().includes(s) || c.name.toLowerCase().includes(s)),
+      );
+    if (q.category) xs = xs.filter((x) => x.category === q.category);
+    if (q.enabled_filter && q.enabled_filter !== "all") xs = xs.filter((x) => x.enabled_state === q.enabled_filter);
+    if (q.dual_track_status) xs = xs.filter((x) => x.dual_track_status === q.dual_track_status);
+    if (q.localization_mode) xs = xs.filter((x) => x.localization_mode === q.localization_mode);
+    if (q.priority_tier) xs = xs.filter((x) => x.priority_tier === q.priority_tier);
+    if (q.tag) xs = xs.filter((x) => x.tags.includes(q.tag!));
+    if (q.has_issues_only) xs = xs.filter((x) => x.missing_dep_count > 0 || x.smapi_log_error_count > 0);
+    if (q.updatable_only) xs = xs.filter((x) => x.has_base_update || x.dual_track_status === "translation_only_update");
+    if (q.has_pairing !== null && q.has_pairing !== undefined) xs = xs.filter((x) => (x.translation_pairings.length > 0) === q.has_pairing);
+    const tierOrder = { framework: 0, expansion: 1, normal: 2, cosmetic: 3 };
+    const stateOrder = { partial: 0, enabled: 1, disabled: 2 };
+    const sorted = [...xs];
+    switch (q.sort ?? "name") {
+      case "priority":
+        sorted.sort((a, b) => tierOrder[a.priority_tier] - tierOrder[b.priority_tier] || a.display_name.localeCompare(b.display_name));
+        break;
+      case "status":
+        sorted.sort((a, b) => stateOrder[a.enabled_state] - stateOrder[b.enabled_state] || a.display_name.localeCompare(b.display_name));
+        break;
+      case "category":
+        sorted.sort((a, b) => a.category.localeCompare(b.category, "zh-CN") || a.display_name.localeCompare(b.display_name));
+        break;
+      case "size":
+        sorted.sort((a, b) => b.disk_bytes - a.disk_bytes);
+        break;
+      case "load_time":
+        sorted.sort((a, b) => (b.last_load_ms ?? 0) - (a.last_load_ms ?? 0));
+        break;
+      default:
+        sorted.sort((a, b) => a.display_name.localeCompare(b.display_name, "zh-CN"));
+    }
+    return { items: clone(sorted), total: sorted.length };
+  },
+  get_suite_detail: (p: SuiteKeyPayload): ModSuiteDetail => {
+    const state = st();
+    const s = findSuite(p.suite_key);
+    const ids = new Set(s.components.map((c) => c.unique_id));
+    const dependents: DependentSummary[] = [];
+    for (const o of state.suites) {
+      if (o.suite_key === s.suite_key) continue;
+      for (const c of o.components) {
+        const via = c.dependencies.find((d) => ids.has(d.unique_id));
+        if (via) dependents.push({ suite_key: o.suite_key, display_name: c.name, unique_id: c.unique_id, category: o.category, enabled: c.enabled, via_dependency_id: via.unique_id });
+      }
+    }
+    const rep = buildLogReport(state, true);
+    const smapi_log_entries = [...rep.errors, ...rep.warnings].filter((e) => e.matched_suite_key === s.suite_key);
+    return { suite: clone(s), dependents, smapi_log_entries };
+  },
+  preview_disable_impact: (p: DisableImpactRequest): DisableImpactResponse => {
+    const comps = resolveTargets(st(), p.target_type, p.targets);
+    return { target_component_count: comps.length, affected_dependents: computeImpact(st(), comps) };
+  },
+  toggle_mods: async (p: ToggleModsRequest): Promise<ToggleModsResult> => {
+    const state = st();
+    if (!p.dry_run) guardGame();
+    const comps = resolveTargets(state, p.target_type, p.targets);
+    if (comps.length === 0) fail("NOT_FOUND", "未找到要切换的目标 Mod");
+    const affected = p.enable ? [] : computeImpact(state, comps);
+    const all = [...comps];
+    if (!p.enable && p.cascade_dependents) {
+      const ids = new Set(affected.map((a) => a.unique_id));
+      for (const s of state.suites) for (const c of s.components) if (ids.has(c.unique_id)) all.push(c);
+    }
+    const renamed: { from: string; to: string }[] = [];
+    let skipped = 0;
+    const changedComps: ModComponent[] = [];
+    for (const c of all) {
+      if (c.enabled === p.enable) {
+        skipped++;
+        continue;
+      }
+      const from = c.rel_path;
+      if (!p.dry_run) {
+        setCompEnabled(c, p.enable);
+        changedComps.push(c);
+      }
+      const parts = from.split("/");
+      const base = parts[parts.length - 1].replace(/^\./, "");
+      parts[parts.length - 1] = p.enable ? base : `.${base}`;
+      renamed.push({ from, to: parts.join("/") });
+    }
+    let job_id: string | null = null;
+    if (!p.dry_run && changedComps.length > 0) {
+      await sleep(60);
+      const names = [...new Set(changedComps.map((c) => c.name))];
+      job_id = recordJob(
+        {
+          job_type: "toggle",
+          summary: `${p.enable ? "启用" : "禁用"} ${changedComps.length} 个组件：${names.slice(0, 3).join("、")}${names.length > 3 ? ` 等` : ""}${p.cascade_dependents && affected.length ? `（含下游 ${affected.length} 个）` : ""}`,
+          affected_count: changedComps.length,
+          can_rollback: true,
+          duration_ms: 18 + changedComps.length * 3,
+          details_json: JSON.stringify({ renamed_paths: renamed.slice(0, 50) }),
+        },
+        () => changedComps.forEach((c) => setCompEnabled(c, !p.enable)),
+      );
+      refreshAll(state);
+    }
+    return { job_id, changed_count: p.dry_run ? renamed.length : changedComps.length, skipped_count: skipped, affected_dependents: affected, renamed_paths: renamed };
+  },
+  list_all_tags: (): TagCount[] => {
+    const m = new Map<string, number>();
+    for (const s of st().suites) for (const t of s.tags) m.set(t, (m.get(t) ?? 0) + 1);
+    return [...m.entries()].map(([tag, count]) => ({ tag, count })).sort((a, b) => b.count - a.count);
+  },
+  set_suite_tags: (p: SetTagsRequest): string[] => {
+    const s = findSuite(p.suite_key);
+    s.tags = [...new Set(p.tags.map((t) => t.trim()).filter(Boolean))];
+    return [...s.tags];
+  },
+  create_category_folder: (p: CreateCategoryRequest): CategoryNode => {
+    guardGame();
+    const name = p.name.trim();
+    if (!name || /[\\/:*?"<>|]/.test(name) || name.startsWith(".")) fail("INVALID_INPUT", "分类名不能为空，且不能包含 \\ / : * ? \" < > | 或以 . 开头");
+    if (allCategories(st()).includes(name)) fail("INVALID_INPUT", `分类「${name}」已存在`);
+    st().extraCategories.add(name);
+    return { name, total: 0, enabled: 0, disabled: 0, updatable: 0, issues: 0, disk_bytes: 0 };
+  },
+  move_suite_category: async (p: MoveCategoryRequest): Promise<ModSuite> => {
+    guardGame();
+    const s = findSuite(p.suite_key);
+    if (!allCategories(st()).includes(p.target_category)) fail("NOT_FOUND", `目标分类不存在：${p.target_category}`);
+    const prev = s.category;
+    if (prev === p.target_category) return clone(s);
+    const apply = (from: string, to: string) => {
+      s.category = to;
+      for (const c of s.components) {
+        c.category = to;
+        c.rel_path = to + c.rel_path.slice(from.length);
+        const old = c.unique_id + "@" + i18nKeyPath({ ...c, rel_path: from + c.rel_path.slice(to.length) });
+        const store = st().i18n.get(old);
+        if (store) {
+          st().i18n.delete(old);
+          st().i18n.set(c.unique_id + "@" + i18nKeyPath(c), store);
+        }
+      }
+    };
+    apply(prev, p.target_category);
+    await sleep(80);
+    recordJob({ job_type: "move_category", summary: `移动「${s.display_name}」：${prev} → ${p.target_category}`, affected_count: s.component_count, can_rollback: true, duration_ms: 24 }, () => apply(p.target_category, prev));
+    refreshAll(st());
+    return clone(s);
+  },
+  uninstall_suites: async (p: UninstallRequest): Promise<JobReport> => {
+    guardGame();
+    const state = st();
+    const targets = p.suite_keys.map(findSuite);
+    const ids = new Set(targets.flatMap((s) => s.components.map((c) => c.unique_id)));
+    const orphans = state.suites.filter(
+      (s) => !p.suite_keys.includes(s.suite_key) && s.localization_mode === "standalone_translation_mod" && s.components.some((c) => c.dependencies.some((d) => ids.has(d.unique_id))),
+    );
+    const removeList = p.include_orphan_translations ? [...targets, ...orphans] : targets;
+    const job_id = newId("job");
+    const trashIds: string[] = [];
+    for (const s of removeList) {
+      const trash_id = newId("trash");
+      trashIds.push(trash_id);
+      state.trash.unshift({
+        trash_id, job_id, suite_key: s.suite_key, display_name: s.display_name, original_category: s.category,
+        original_paths: s.components.map((c) => `${MODS_DIR}\\${c.rel_path.replace(/\//g, "\\")}`), size_bytes: s.disk_bytes, deleted_at: iso(),
+      });
+      state.trashSuites.set(trash_id, [s]);
+    }
+    state.suites = state.suites.filter((s) => !removeList.includes(s));
+    await sleep(120);
+    state.jobs.unshift({
+      job_id, job_type: "uninstall", summary: `软卸载 ${removeList.length} 个 Suite：${removeList.slice(0, 3).map((s) => s.display_name).join("、")}${removeList.length > 3 ? " 等" : ""}`,
+      affected_count: removeList.reduce((n, s) => n + s.component_count, 0), status: "completed", can_rollback: true, duration_ms: 160, created_at: iso(), details_json: null,
+    });
+    state.undo.set(job_id, {
+      undo: () => {
+        for (const tid of trashIds) {
+          const xs = state.trashSuites.get(tid);
+          if (xs) state.suites.push(...xs);
+          state.trashSuites.delete(tid);
+        }
+        state.trash = state.trash.filter((t) => !trashIds.includes(t.trash_id));
+      },
+    });
+    refreshAll(state);
+    return {
+      job_id, status: "completed", affected_count: removeList.length,
+      message: `已移入回收站 ./data/trash/${job_id}/，可随时原样还原`,
+      orphan_translations: p.include_orphan_translations ? [] : clone(orphans),
+    };
+  },
+  list_trash: (): TrashEntry[] => clone(st().trash),
+  restore_trash: async (p: TrashIdPayload): Promise<JobReport> => {
+    guardGame();
+    const state = st();
+    const t = state.trash.find((x) => x.trash_id === p.trash_id);
+    if (!t) fail("NOT_FOUND", "回收站记录不存在");
+    const xs = state.trashSuites.get(t.trash_id) ?? [];
+    for (const s of xs) if (state.suites.some((o) => o.suite_key === s.suite_key)) fail("INVALID_INPUT", `「${s.display_name}」已存在于 Mods 中，无法还原（请先卸载新版本）`);
+    state.suites.push(...xs);
+    state.trashSuites.delete(t.trash_id);
+    state.trash = state.trash.filter((x) => x.trash_id !== t.trash_id);
+    await sleep(90);
+    const job_id = recordJob({ job_type: "restore_trash", summary: `从回收站还原「${t.display_name}」→ ${t.original_category}`, affected_count: xs.length, can_rollback: false, duration_ms: 90 });
+    refreshAll(state);
+    return { job_id, status: "completed", affected_count: xs.length, message: `已原样还原至 ${t.original_category}` };
+  },
+  purge_trash: (p: TrashIdPayload): SimpleOk => {
+    const state = st();
+    const t = state.trash.find((x) => x.trash_id === p.trash_id);
+    if (!t) fail("NOT_FOUND", "回收站记录不存在");
+    state.trash = state.trash.filter((x) => x.trash_id !== p.trash_id);
+    state.trashSuites.delete(p.trash_id);
+    return { ok: true, message: `已永久清除，释放 ${(t.size_bytes / 1048576).toFixed(1)} MB` };
+  },
+  open_path_in_explorer: (p: PathPayload): SimpleOk => {
+    if (!p.path) fail("INVALID_INPUT", "路径为空");
+    return { ok: true, message: `浏览器预览模式：已模拟在资源管理器中打开 ${p.path}` };
+  },
+
+  // C
+  get_dependency_graph: (): DependencyGraphResponse => buildGraph(st()),
+  list_smapi_logs: (): SmapiLogFileSummary[] => [
+    { filename: "SMAPI-latest.txt", path: `${LOG_DIR}\\SMAPI-latest.txt`, modified_at: iso(60 * 26 - 9), size_bytes: 1_284_330, is_latest: true },
+    { filename: "SMAPI-crash.txt", path: `${LOG_DIR}\\SMAPI-crash.txt`, modified_at: iso(60 * 24 * 3), size_bytes: 1_402_118, is_latest: false },
+    { filename: "SMAPI-latest.previous.txt", path: `${LOG_DIR}\\SMAPI-latest.previous.txt`, modified_at: iso(60 * 24 * 6), size_bytes: 1_198_007, is_latest: false },
+  ],
+  parse_smapi_log: async (p: SmapiLogRequest): Promise<SmapiLogReport> => {
+    await sleep(120);
+    const historical = !!p.log_path && !p.log_path.endsWith("SMAPI-latest.txt");
+    const rep = buildLogReport(st(), false, historical);
+    if (p.log_path) rep.log_path = p.log_path;
+    return rep;
+  },
+
+  // D
+  list_profiles: (): ModProfile[] => clone(st().profiles),
+  create_profile: (p: CreateProfileRequest): ModProfile => {
+    const state = st();
+    if (!p.name.trim()) fail("INVALID_INPUT", "预设名称不能为空");
+    const id = newId("profile");
+    let snapshot: Record<string, boolean>;
+    if (p.clone_from_profile_id) {
+      const src = state.profileStates.get(p.clone_from_profile_id);
+      if (!src) fail("NOT_FOUND", "要克隆的预设不存在");
+      snapshot = { ...src };
+    } else {
+      snapshot = {};
+      for (const s of state.suites) for (const c of s.components) snapshot[c.unique_id] = c.enabled;
+    }
+    state.profileStates.set(id, snapshot);
+    const v = Object.values(snapshot);
+    const prof: ModProfile = {
+      id, name: p.name.trim(), description: p.description, color: p.color || "#7a4f8c", bound_save_folder: p.bound_save_folder ?? null,
+      enabled_count: v.filter(Boolean).length, disabled_count: v.filter((x) => !x).length, is_active: false, created_at: iso(), updated_at: iso(),
+    };
+    state.profiles.push(prof);
+    refreshAll(state);
+    return clone(prof);
+  },
+  update_profile: (p: UpdateProfileRequest): ModProfile => {
+    const state = st();
+    const prof = state.profiles.find((x) => x.id === p.profile_id);
+    if (!prof) fail("NOT_FOUND", "预设不存在");
+    if (p.name !== undefined && p.name !== null) {
+      if (!p.name.trim()) fail("INVALID_INPUT", "预设名称不能为空");
+      prof.name = p.name.trim();
+    }
+    if (p.description !== undefined && p.description !== null) prof.description = p.description;
+    if (p.color) prof.color = p.color;
+    if (p.bound_save_folder !== undefined) prof.bound_save_folder = p.bound_save_folder || null;
+    if (p.recapture_current_state) {
+      const snap: Record<string, boolean> = {};
+      for (const s of state.suites) for (const c of s.components) snap[c.unique_id] = c.enabled;
+      state.profileStates.set(prof.id, snap);
+      const v = Object.values(snap);
+      prof.enabled_count = v.filter(Boolean).length;
+      prof.disabled_count = v.filter((x) => !x).length;
+    }
+    prof.updated_at = iso();
+    refreshAll(state);
+    return clone(prof);
+  },
+  delete_profile: (p: ProfileIdPayload): SimpleOk => {
+    const state = st();
+    const prof = state.profiles.find((x) => x.id === p.profile_id);
+    if (!prof) fail("NOT_FOUND", "预设不存在");
+    if (prof.is_active) fail("INVALID_INPUT", "不能删除当前激活的预设，请先切换到其他预设");
+    state.profiles = state.profiles.filter((x) => x.id !== p.profile_id);
+    state.profileStates.delete(p.profile_id);
+    refreshAll(state);
+    return { ok: true, message: `已删除预设「${prof.name}」（未删除任何 Mod 文件）` };
+  },
+  switch_profile: async (p: SwitchProfileRequest): Promise<ProfileSwitchReport> => {
+    const state = st();
+    const prof = state.profiles.find((x) => x.id === p.profile_id);
+    if (!prof) fail("NOT_FOUND", "预设不存在");
+    if (!p.dry_run) guardGame();
+    const snap = state.profileStates.get(prof.id) ?? {};
+    const toEnable: ModComponent[] = [];
+    const toDisable: ModComponent[] = [];
+    let unchanged = 0;
+    const known = new Set<string>();
+    for (const s of state.suites)
+      for (const c of s.components) {
+        const key = c.unique_id;
+        known.add(key);
+        const want = snap[key];
+        if (want === undefined || want === c.enabled) unchanged++;
+        else if (want) toEnable.push(c);
+        else toDisable.push(c);
+      }
+    const missing = Object.keys(snap).filter((k) => !known.has(k) && snap[k]);
+    let job_id: string | null = null;
+    if (!p.dry_run) {
+      const total = toEnable.length + toDisable.length;
+      job_id = newId("job");
+      emit("profile_switched", 0, total, `正在切换至「${prof.name}」…`, job_id);
+      await sleep(180);
+      toEnable.forEach((c) => setCompEnabled(c, true));
+      toDisable.forEach((c) => setCompEnabled(c, false));
+      emit("profile_switched", Math.round(total * 0.6), total, "原地重命名 . 前缀 …", job_id);
+      await sleep(160);
+      const prevActive = state.activeProfileId;
+      state.activeProfileId = prof.id;
+      state.jobs.unshift({
+        job_id, job_type: "switch_profile", summary: `切换预设「${prof.name}」：+${toEnable.length} 启用 / -${toDisable.length} 禁用`, affected_count: total,
+        status: "completed", can_rollback: true, duration_ms: 340, created_at: iso(), details_json: null,
+      });
+      state.undo.set(job_id, {
+        undo: () => {
+          toEnable.forEach((c) => setCompEnabled(c, false));
+          toDisable.forEach((c) => setCompEnabled(c, true));
+          state.activeProfileId = prevActive;
+        },
+      });
+      refreshAll(state);
+      emit("profile_switched", total, total, `已切换至「${prof.name}」`, job_id, { profile_id: prof.id });
+    }
+    return {
+      profile_id: prof.id, profile_name: prof.name, job_id, enabled_count: toEnable.length, disabled_count: toDisable.length,
+      unchanged_count: unchanged, missing_components: missing,
+    };
+  },
+  list_saves: (): SaveGameInfo[] => clone(st().saves),
+  backup_save: async (p: BackupSaveRequest): Promise<SaveBackupRecord> => {
+    const state = st();
+    const sv = state.saves.find((s) => s.folder_name === p.save_folder);
+    if (!sv) fail("NOT_FOUND", "存档不存在");
+    await sleep(260);
+    const rec: SaveBackupRecord = {
+      backup_id: newId("bk"), save_folder: sv.folder_name, farm_name: sv.farm_name, label: p.label?.trim() || "手动备份",
+      archive_path: `${DATA_DIR}\\save_backups\\${sv.folder_name}\\${Date.now()}.zip`, size_bytes: Math.round(sv.size_bytes * 0.23), created_at: iso(),
+    };
+    state.backups.unshift(rec);
+    refreshAll(state);
+    return rec;
+  },
+  list_save_backups: (p: OptionalSaveFolderPayload): SaveBackupRecord[] =>
+    clone(st().backups.filter((b) => !p.save_folder || b.save_folder === p.save_folder).sort((a, b) => b.created_at.localeCompare(a.created_at))),
+  restore_save_backup: async (p: SaveBackupIdPayload): Promise<SimpleOk> => {
+    const state = st();
+    if (state.gameRunning) fail("GAME_RUNNING", "检测到星露谷物语正在运行，已阻止还原存档。");
+    const b = state.backups.find((x) => x.backup_id === p.backup_id);
+    if (!b) fail("NOT_FOUND", "备份不存在");
+    await sleep(300);
+    const sv = state.saves.find((s) => s.folder_name === b.save_folder);
+    state.backups.unshift({ ...b, backup_id: newId("bk"), label: "还原前自动备份", created_at: iso() });
+    if (sv) sv.last_played_at = b.created_at;
+    refreshAll(state);
+    return { ok: true, message: `已还原「${b.farm_name}」至 ${b.label}，还原前已自动备份当前存档` };
+  },
+  launch_game: async (p: LaunchGameRequest): Promise<LaunchGameResult> => {
+    const state = st();
+    if (state.gameRunning) fail("GAME_RUNNING", "游戏已在运行中");
+    let backup: SaveBackupRecord | null = null;
+    const active = state.profiles.find((x) => x.id === state.activeProfileId);
+    const saveFolder = p.save_folder_override ?? active?.bound_save_folder ?? null;
+    if (p.backup_bound_save && saveFolder) {
+      backup = (await handlers.backup_save({ save_folder: saveFolder, label: "启动前自动备份" } as never)) as SaveBackupRecord;
+    }
+    state.gameRunning = true;
+    const pid = 10000 + Math.floor(Math.random() * 50000);
+    emit("game_status_changed", 1, 1, "StardewModdingAPI.exe 已启动", null, { running: true, pid });
+    const total = state.suites.reduce((n, s) => n + s.enabled_count, 0);
+    void (async () => {
+      const steps = 6;
+      for (let i = 1; i <= steps; i++) {
+        await sleep(650);
+        emit("smapi_launch_update", Math.round((total * i) / steps), total, i < steps ? `SMAPI 正在加载 Mod（${Math.round((total * i) / steps)}/${total}）…` : "SMAPI 加载完成：6 个红字报错，8 个黄字警告", null, { phase: i < steps ? "loading" : "ready", errors: 6, warnings: 8 });
+      }
+      await sleep(22000);
+      state.gameRunning = false;
+      emit("game_status_changed", 0, 0, "游戏已退出", null, { running: false });
+      emit("smapi_launch_update", total, total, "游戏已退出，SMAPI-latest.txt 已更新", null, { phase: "exited" });
+    })();
+    return {
+      launched: true, pid, backup_created: backup,
+      warning: saveFolder ? null : "当前预设未绑定存档，已跳过启动前自动备份",
+    };
+  },
+
+  // E
+  set_suite_defer: (p: DeferSuiteRequest): ModSuite => {
+    const s = findSuite(p.suite_key);
+    s.deferred_until_translation = p.deferred;
+    return clone(s);
+  },
+  get_update_queue: (): UpdateQueueResponse => {
+    const state = st();
+    const items: QueueItem[] = state.suites
+      .filter((s) => s.has_base_update || s.dual_track_status === "translation_only_update")
+      .map((s) => ({
+        suite_key: s.suite_key, display_name: s.display_name, category: s.category, priority_tier: s.priority_tier,
+        installed_version: s.installed_version, latest_version: s.latest_version, dual_track_status: s.dual_track_status,
+        direct_cn_risk: s.direct_cn_risk, deferred_until_translation: s.deferred_until_translation,
+        auto_download_via: !s.has_base_update ? null : s.auto_downloadable ? "github" : s.nexus_mod_id ? (state.settings.nexus_account_mode === "premium" ? "nexus_premium" : "nxm_manual") : null,
+        nexus_mod_id: s.nexus_mod_id,
+        base_file_id: s.base_direct_file_url ? Number(/file_id=(\d+)/.exec(s.base_direct_file_url)?.[1] ?? 0) || null : null,
+        base_url: s.base_url, base_direct_file_url: s.base_direct_file_url,
+        translation_links: s.translation_pairings.map((tp) => ({
+          pairing_id: tp.id, name: tp.translation_name, source_type: tp.source_type, source_id: tp.source_id, installed_version: tp.installed_version,
+          latest_version: tp.latest_version, file_id: tp.latest_file_id, url: tp.translation_url,
+          direct_file_url: tp.latest_file_id && tp.source_type === "nexus" ? `${tp.translation_url}?tab=files&file_id=${tp.latest_file_id}` : null,
+        })),
+      }));
+    const tiers = ["framework", "expansion", "normal", "cosmetic"] as const;
+    const groups: QueueGroup[] = tiers.map((t) => ({ priority_tier: t, items: items.filter((i) => i.priority_tier === t) })).filter((g) => g.items.length > 0);
+    return { items: groups.flatMap((g) => g.items), total: items.length, groups };
+  },
+  list_pairings: (): TranslationPairing[] => clone(st().pairings),
+  discover_pairings: async (p: SuiteKeyPayload): Promise<DiscoverPairingsResponse> => {
+    const s = findSuite(p.suite_key);
+    emit("discover_progress", 0, 3, `为「${s.display_name}」检索 Nexus 中文汉化候选…`);
+    await sleep(380);
+    emit("discover_progress", 3, 3, "检索完成");
+    return { suite_key: s.suite_key, candidates: candidatesFor(s) };
+  },
+  discover_pairings_batch: async (p: BatchDiscoverRequest): Promise<BatchDiscoverResponse> => {
+    const state = st();
+    let xs = p.suite_keys?.length ? p.suite_keys.map(findSuite) : state.suites;
+    if (p.only_unpaired_overlay) xs = xs.filter((s) => s.localization_mode === "overlay_translation" && s.translation_pairings.length === 0);
+    xs = xs.slice(0, Math.max(1, p.limit));
+    const job = newId("discover");
+    const items = [];
+    for (let i = 0; i < xs.length; i++) {
+      if (i % 4 === 0) {
+        emit("discover_progress", i, xs.length, `检索「${xs[i].display_name}」中文汉化…`, job);
+        await sleep(90);
+      }
+      const c = candidatesFor(xs[i]);
+      items.push({ suite_key: xs[i].suite_key, display_name: xs[i].display_name, top_candidate: c[0] ?? null, candidates_count: c.length });
+    }
+    emit("discover_progress", xs.length, xs.length, `批量发现完成：${items.filter((i) => i.top_candidate).length} 个命中`, job);
+    return { job_id: job, processed: xs.length, discovered: items.filter((i) => i.top_candidate).length, items };
+  },
+  save_pairing: async (p: SavePairingRequest): Promise<TranslationPairing> => {
+    const state = st();
+    findSuite(p.suite_key);
+    if (!p.translation_name.trim() || !p.source_id.trim()) fail("INVALID_INPUT", "汉化名称与来源 ID 不能为空");
+    await sleep(180);
+    const existing = state.pairings.find((x) => x.suite_key === p.suite_key && x.source_type === p.source_type && x.source_id === p.source_id);
+    const h = hash(p.source_id);
+    const base: Omit<TranslationPairing, "id"> = {
+      suite_key: p.suite_key, translation_kind: p.translation_kind, source_type: p.source_type, source_id: p.source_id,
+      translation_unique_id: p.translation_unique_id ?? null, translation_name: p.translation_name, translation_url: p.translation_url,
+      installed_version: p.installed_version ?? null, latest_version: p.installed_version ?? `1.${h % 9}.${h % 5}`, latest_file_id: 100000 + (h % 30000),
+      latest_file_name: null, updated_at: iso(60 * 24 * (h % 60)), endorsements: h % 900, verified_by_user: true, notes: p.notes ?? "",
+    };
+    let result: TranslationPairing;
+    if (existing) {
+      Object.assign(existing, base);
+      result = existing;
+    } else {
+      result = { id: state.nextPairingId++, ...base };
+      state.pairings.push(result);
+    }
+    refreshAll(state);
+    return clone(result);
+  },
+  delete_pairing: (p: PairingIdPayload): SimpleOk => {
+    const state = st();
+    if (!state.pairings.some((x) => x.id === p.pairing_id)) fail("NOT_FOUND", "配对不存在");
+    state.pairings = state.pairings.filter((x) => x.id !== p.pairing_id);
+    refreshAll(state);
+    return { ok: true };
+  },
+  export_pairings: (): string =>
+    JSON.stringify({ format: "sdv-mod-manager/pairings@1", exported_at: iso(), pairings: st().pairings.map(({ id: _id, ...rest }) => rest) }, null, 2),
+  import_pairings: (p: ImportPairingsRequest): ImportPairingsResponse => {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(p.json_content);
+    } catch {
+      fail("INVALID_INPUT", "JSON 解析失败，请检查文件格式");
+    }
+    const list = Array.isArray(parsed) ? parsed : (parsed as { pairings?: unknown[] })?.pairings;
+    if (!Array.isArray(list)) fail("INVALID_INPUT", "未找到 pairings 数组");
+    const state = st();
+    let imported = 0;
+    let updated = 0;
+    for (const raw of list as Partial<TranslationPairing>[]) {
+      if (!raw.suite_key || !raw.source_id || !state.suites.some((s) => s.suite_key === raw.suite_key)) continue;
+      const ex = state.pairings.find((x) => x.suite_key === raw.suite_key && x.source_id === raw.source_id);
+      if (ex) {
+        Object.assign(ex, { ...raw, id: ex.id });
+        updated++;
+      } else {
+        state.pairings.push({
+          id: state.nextPairingId++, suite_key: raw.suite_key, translation_kind: raw.translation_kind ?? "nexus_overlay", source_type: raw.source_type ?? "nexus",
+          source_id: raw.source_id, translation_unique_id: raw.translation_unique_id ?? null, translation_name: raw.translation_name ?? raw.source_id,
+          translation_url: raw.translation_url ?? "", installed_version: raw.installed_version ?? null, latest_version: raw.latest_version ?? null,
+          latest_file_id: raw.latest_file_id ?? null, latest_file_name: raw.latest_file_name ?? null, updated_at: raw.updated_at ?? null,
+          endorsements: raw.endorsements ?? 0, verified_by_user: raw.verified_by_user ?? false, notes: raw.notes ?? "",
+        });
+        imported++;
+      }
+    }
+    refreshAll(state);
+    return { imported, updated };
+  },
+  download_auto_github: async (p: AutoGithubDownloadRequest): Promise<DownloadBatchResult> => {
+    const state = st();
+    let xs = state.suites.filter((s) => s.has_base_update && s.auto_downloadable);
+    if (p.suite_keys?.length) xs = xs.filter((s) => p.suite_keys!.includes(s.suite_key));
+    const job = newId("dl");
+    const staged: StagingItem[] = [];
+    for (let i = 0; i < xs.length; i++) {
+      emit("download_progress", i, xs.length, `GitHub Release 下载：${xs[i].display_name} ${xs[i].latest_version}`, job);
+      await sleep(320);
+      if (p.auto_stage) {
+        const item = mkStage({
+          filename: `${xs[i].display_name.replace(/\s+/g, "")}-${xs[i].latest_version}.zip`, source_path: `${DATA_DIR}\\staging\\downloads\\${xs[i].github_repo?.replace("/", "_")}.zip`,
+          size_bytes: Math.round(xs[i].disk_bytes * 0.4), role: "base_update", matched_suite_key: xs[i].suite_key, matched_suite_name: xs[i].display_name,
+          target_category: xs[i].category, detected_version: xs[i].latest_version, manifests_found: xs[i].components.map((c) => c.unique_id), zh_files_found: [],
+          nested_flattened: false, direct_cn_warning: xs[i].direct_cn_risk, target_dirs: xs[i].components.map((c) => c.rel_path), status: "ready", conflict_note: null,
+        });
+        state.staging.push(item);
+        staged.push(item);
+      }
+    }
+    emit("download_progress", xs.length, xs.length, `GitHub 下载完成 ${xs.length} 个`, job);
+    reorderStaging(state);
+    if (staged.length) emit("staging_updated", staged.length, staged.length, `暂存台新增 ${staged.length} 个归档`);
+    return { job_id: job, succeeded: xs.length, failed: 0, staged_items: clone(staged), errors: [] };
+  },
+  download_nexus_premium: async (p: NexusPremiumDownloadRequest): Promise<DownloadBatchResult> => {
+    const state = st();
+    if (!state.settings.has_nexus_api_key) fail("NEXUS_KEY_REQUIRED", "尚未配置 Nexus API Key");
+    if (state.settings.nexus_account_mode !== "premium")
+      fail("PREMIUM_REQUIRED", "Nexus 免费账户无法通过 API 直链批量下载，请使用「Mod Manager Download」按钮触发 nxm:// 流程。", { items: p.items.length });
+    const job = newId("dl");
+    const staged: StagingItem[] = [];
+    for (let i = 0; i < p.items.length; i++) {
+      const it = p.items[i];
+      const s = state.suites.find((x) => x.suite_key === it.suite_key);
+      emit("download_progress", i, p.items.length, `Nexus Premium 下载：${s?.display_name ?? it.nexus_mod_id}`, job);
+      await sleep(280);
+      if (!s) continue;
+      const item = mkStage({
+        filename: `${s.display_name}-${it.nexus_mod_id}-${it.file_id}.zip`, source_path: `${DATA_DIR}\\staging\\downloads\\${it.file_id}.zip`, size_bytes: Math.round(s.disk_bytes * 0.38),
+        role: it.role === "base" ? "base_update" : "overlay_translation", matched_suite_key: s.suite_key, matched_suite_name: s.display_name, target_category: s.category,
+        detected_version: it.role === "base" ? s.latest_version : s.translation_pairings[0]?.latest_version ?? null, manifests_found: it.role === "base" ? s.components.map((c) => c.unique_id) : [],
+        zh_files_found: it.role === "base" ? [] : ["i18n/zh.json"], nested_flattened: false, direct_cn_warning: s.direct_cn_risk && it.role === "base",
+        target_dirs: s.components.map((c) => c.rel_path), status: "ready", conflict_note: null,
+      });
+      state.staging.push(item);
+      staged.push(item);
+    }
+    reorderStaging(state);
+    emit("download_progress", p.items.length, p.items.length, "Nexus Premium 下载完成", job);
+    emit("staging_updated", staged.length, staged.length, `暂存台新增 ${staged.length} 个归档`);
+    return { job_id: job, succeeded: staged.length, failed: p.items.length - staged.length, staged_items: clone(staged), errors: [] };
+  },
+  ingest_nxm_url: async (p: NxmIngestRequest): Promise<StagingItem> => {
+    const m = /^nxm:\/\/stardewvalley\/mods\/(\d+)\/files\/(\d+)\?(.*)$/i.exec(p.nxm_url.trim());
+    if (!m) fail("INVALID_INPUT", "无效的 nxm:// 链接，应形如 nxm://stardewvalley/mods/3753/files/132010?key=…&expires=…&user_id=…");
+    const params = new URLSearchParams(m[3]);
+    if (!params.get("key") || !params.get("expires")) fail("NEXUS_DENIED", "nxm:// 链接缺少 key / expires 参数，或已过期");
+    const state = st();
+    emit("nxm_received", 0, 1, `收到 nxm:// 下载请求（Mod ${m[1]} / 文件 ${m[2]}）`);
+    await sleep(240);
+    emit("download_progress", 1, 2, "通过 Nexus CDN 下载中…");
+    await sleep(380);
+    const s = state.suites.find((x) => x.nexus_mod_id === m[1]);
+    const pairing = state.pairings.find((x) => x.source_type === "nexus" && x.source_id === m[1]);
+    const ps = pairing ? state.suites.find((x) => x.suite_key === pairing.suite_key) : undefined;
+    const item = mkStage({
+      filename: `${s?.display_name ?? pairing?.translation_name ?? `Nexus-${m[1]}`}-${m[1]}-${m[2]}.zip`, source_path: `${DATA_DIR}\\staging\\nxm\\${m[2]}.zip`,
+      size_bytes: 1_000_000 + (hash(m[2]) % 40_000_000),
+      role: s ? "base_update" : pairing ? (pairing.translation_kind === "standalone_mod" ? "standalone_translation" : "overlay_translation") : "new_mod",
+      matched_suite_key: s?.suite_key ?? ps?.suite_key ?? null, matched_suite_name: s?.display_name ?? ps?.display_name ?? null,
+      target_category: s?.category ?? ps?.category ?? null, detected_version: s?.latest_version ?? pairing?.latest_version ?? null,
+      manifests_found: s ? s.components.map((c) => c.unique_id) : [], zh_files_found: pairing ? ["i18n/zh.json"] : [], nested_flattened: hash(m[2]) % 3 === 0,
+      direct_cn_warning: !!s?.direct_cn_risk, target_dirs: s ? s.components.map((c) => c.rel_path) : [], status: s || pairing ? "ready" : "needs_review",
+      conflict_note: s || pairing ? null : "未匹配到已安装 Mod，将作为新 Mod 安装，请选择分类",
+    });
+    state.staging.push(item);
+    reorderStaging(state);
+    emit("staging_updated", 1, 1, `nxm:// 下载完成：${item.filename}`);
+    return clone(item);
+  },
+  register_nxm_protocol: (): NxmStatus => {
+    st().nxmRegistered = true;
+    return { registered: true, command: `"E:\\Tools\\SDV-Mod-Manager\\SDV-Mod-Manager.exe" "%1"`, message: "已在 HKCU\\Software\\Classes\\nxm 注册便携 nxm:// 协议" };
+  },
+  unregister_nxm_protocol: (): NxmStatus => {
+    st().nxmRegistered = false;
+    return { registered: false, command: null, message: "已完整移除 nxm:// 协议注册" };
+  },
+  list_staging: (): StagingListResponse => ({
+    watch_dir: st().settings.downloads_dir,
+    watch_enabled: st().settings.watch_downloads,
+    items: clone(st().staging),
+  }),
+  stage_archive_paths: async (p: StagePathsRequest): Promise<StagingItem[]> => {
+    const state = st();
+    const valid = p.paths.filter((x) => /\.(zip|7z|rar)$/i.test(x));
+    if (valid.length === 0) fail("INVALID_INPUT", "仅支持 .zip / .7z / .rar 压缩包");
+    const out: StagingItem[] = [];
+    for (const path of valid) {
+      await sleep(90);
+      const filename = path.split(/[\\/]/).pop()!;
+      const lower = filename.toLowerCase();
+      const s = state.suites.find((x) => lower.includes(x.display_name.toLowerCase().split(" ")[0]) && x.display_name.length > 4);
+      const isZh = /汉化|中文|chinese|zh|cn/i.test(filename);
+      const role: StagingRole = s ? (isZh ? "overlay_translation" : "base_update") : "new_mod";
+      const item = mkStage({
+        filename, source_path: path, size_bytes: 400_000 + (hash(path) % 60_000_000), role,
+        matched_suite_key: s?.suite_key ?? null, matched_suite_name: s?.display_name ?? null,
+        target_category: s?.category ?? p.default_category ?? null, detected_version: /(\d+[.-]\d+[.-]\d+)/.exec(filename)?.[1]?.replace(/-/g, ".") ?? null,
+        manifests_found: s && !isZh ? s.components.map((c) => c.unique_id) : role === "new_mod" ? [`Unknown.${filename.replace(/\W/g, "").slice(0, 12)}`] : [],
+        zh_files_found: isZh ? ["i18n/zh.json"] : [], nested_flattened: hash(path) % 2 === 0, direct_cn_warning: !!s?.direct_cn_risk && !isZh,
+        target_dirs: s ? s.components.map((c) => c.rel_path) : [], status: role === "new_mod" && !p.default_category ? "needs_review" : "ready",
+        conflict_note: role === "new_mod" ? "新 Mod：请确认目标中文分类目录" : null,
+      });
+      state.staging.push(item);
+      out.push(item);
+    }
+    reorderStaging(state);
+    emit("staging_updated", out.length, out.length, `已导入 ${out.length} 个压缩包到暂存台`);
+    return clone(out);
+  },
+  scan_downloads_folder: async (p: ScanFolderRequest): Promise<StagingItem[]> => {
+    const folder = p.folder || st().settings.downloads_dir;
+    await sleep(200);
+    const already = new Set(st().staging.map((s) => s.filename));
+    const candidates = [`${folder}\\Lookup Anything 1.47.0-541-1-47-0.zip`, `${folder}\\Generic Mod Config Menu-5098-1-15-1.zip`].filter((x) => !already.has(x.split("\\").pop()!));
+    if (candidates.length === 0) return [];
+    return (await handlers.stage_archive_paths({ paths: candidates, default_category: null } as never)) as StagingItem[];
+  },
+  update_staging_item: (p: UpdateStagingRequest): StagingItem => {
+    const state = st();
+    const it = state.staging.find((x) => x.stage_id === p.stage_id);
+    if (!it) fail("NOT_FOUND", "暂存项不存在");
+    if (p.role) it.role = p.role;
+    if (p.matched_suite_key !== undefined) {
+      const s = p.matched_suite_key ? state.suites.find((x) => x.suite_key === p.matched_suite_key) : null;
+      it.matched_suite_key = s?.suite_key ?? null;
+      it.matched_suite_name = s?.display_name ?? null;
+      if (s) {
+        it.target_dirs = s.components.map((c) => c.rel_path);
+        it.target_category = s.category;
+      }
+    }
+    if (p.target_category !== undefined) it.target_category = p.target_category || null;
+    const needs = (it.role === "new_mod" && !it.target_category) || it.role === "unknown" || (it.role !== "new_mod" && !it.matched_suite_key);
+    if (it.status !== "installed") it.status = needs ? "needs_review" : it.direct_cn_warning ? "needs_review" : "ready";
+    if (it.role === "new_mod" && it.target_category) it.target_dirs = [`${it.target_category}/${it.filename.replace(/[-\d.]+\.(zip|7z|rar)$/i, "").trim()}`];
+    reorderStaging(state);
+    return clone(it);
+  },
+  remove_staging_item: (p: StageIdPayload): SimpleOk => {
+    const state = st();
+    if (!state.staging.some((x) => x.stage_id === p.stage_id)) fail("NOT_FOUND", "暂存项不存在");
+    state.staging = state.staging.filter((x) => x.stage_id !== p.stage_id);
+    reorderStaging(state);
+    return { ok: true };
+  },
+  apply_staging: async (p: ApplyStagingRequest): Promise<InstallJobReport> => {
+    const state = st();
+    if (!p.dry_run) guardGame();
+    const items = state.staging.filter((x) => p.stage_ids.includes(x.stage_id)).sort((a, b) => a.order_index - b.order_index);
+    if (items.length === 0) fail("INVALID_INPUT", "未选择任何暂存项");
+    const job_id = newId("job");
+    const results: InstallActionResult[] = [];
+    const undos: (() => void)[] = [];
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i];
+      emit("install_progress", i, items.length, `${p.dry_run ? "预演" : "安装"} ${it.filename}`, job_id);
+      await sleep(p.dry_run ? 80 : 240);
+      const base = { stage_id: it.stage_id, filename: it.filename, role: it.role, target_dirs: it.target_dirs, preserved_configs: 0, merged_i18n_keys: 0 };
+      if (it.status === "installed") {
+        results.push({ ...base, status: "blocked", message: "该暂存项已安装过" });
+        continue;
+      }
+      if (it.direct_cn_warning && !p.allow_direct_cn_overwrite) {
+        results.push({ ...base, status: "blocked", message: "DIRECT_CN_GUARD：当前为直改 content.json 汉化，未勾选允许覆盖，已拦截" });
+        continue;
+      }
+      if (it.role === "new_mod" && !it.target_category) {
+        results.push({ ...base, status: "error", message: "新 Mod 未选择目标中文分类目录" });
+        continue;
+      }
+      if (it.role === "unknown") {
+        results.push({ ...base, status: "error", message: "无法识别归档角色，请手动指定" });
+        continue;
+      }
+      const s = it.matched_suite_key ? state.suites.find((x) => x.suite_key === it.matched_suite_key) : undefined;
+      const preserved = s ? s.components.filter((c) => c.has_config).length : 0;
+      const merged = it.zh_files_found.length ? 40 + (hash(it.filename) % 400) : 0;
+      if (!p.dry_run) {
+        if (it.role === "base_update" && s && it.detected_version) {
+          const prev = s.installed_version;
+          s.installed_version = it.detected_version;
+          s.components.forEach((c) => (c.installed_version = it.detected_version!));
+          undos.push(() => {
+            s.installed_version = prev;
+            s.components.forEach((c) => (c.installed_version = prev));
+          });
+        } else if ((it.role === "overlay_translation" || it.role === "standalone_translation") && s) {
+          for (const tp of s.translation_pairings) {
+            const real = state.pairings.find((x) => x.id === tp.id)!;
+            const prev = real.installed_version;
+            real.installed_version = real.latest_version;
+            undos.push(() => (real.installed_version = prev));
+          }
+          for (const c of s.components) {
+            const store = state.i18n.get(c.unique_id + "@" + i18nKeyPath(c));
+            if (!store) continue;
+            const snapshot = clone(store.entries);
+            store.entries.forEach((e) => {
+              if (e.status !== "translated") {
+                e.zh_value = poolTranslate(e.en_value);
+                e.status = "translated";
+              }
+            });
+            undos.push(() => (store.entries = snapshot));
+          }
+        } else if (it.role === "new_mod" && it.target_category) {
+          const name = it.filename.replace(/[-\d.]+\.(zip|7z|rar)$/i, "").replace(/-\d+$/, "").trim() || it.filename;
+          const ids = it.manifests_found.length ? it.manifests_found : [`New.${name.replace(/\W/g, "")}`];
+          const seed: SuiteSeed = {
+            name, cat: it.target_category, author: "Unknown", ver: it.detected_version ?? "1.0.0", tier: "normal",
+            loc: it.zh_files_found.length ? "builtin_i18n" : "untranslated",
+            comps: ids.map((id, idx) => ({ id, folder: idx === 0 ? name : `${name}/${id}`, kb: Math.round(it.size_bytes / 1024 / ids.length), i18n: it.zh_files_found.length ? 20 : 0, zh: "full", sub: idx > 0 })),
+            load: 80,
+          };
+          const ns = suiteFromSeed(seed, `local:${ids[0].toLowerCase()}#${Date.now().toString(36)}`);
+          state.suites.push(ns);
+          undos.push(() => (state.suites = state.suites.filter((x) => x !== ns)));
+        }
+        const prevStatus = it.status;
+        it.status = "installed";
+        undos.push(() => (it.status = prevStatus));
+      }
+      results.push({
+        ...base, status: p.dry_run ? "dry_run" : "installed", preserved_configs: preserved, merged_i18n_keys: merged,
+        message: p.dry_run
+          ? `将写入 ${it.target_dirs.length || 1} 个目录${preserved ? `，保留 ${preserved} 个 config.json` : ""}${merged ? `，三路合并 ${merged} 条 i18n 键（${p.i18n_strategy}）` : ""}`
+          : `已安装${it.nested_flattened ? "（已自动拆平嵌套目录）" : ""}${preserved ? `，保留 ${preserved} 个 config.json` : ""}${merged ? `，合并 ${merged} 条 i18n 键` : ""}`,
+      });
+    }
+    emit("install_progress", items.length, items.length, p.dry_run ? "预演完成" : "事务安装完成", job_id);
+    const installed = results.filter((r) => r.status === "installed").length;
+    const report: InstallJobReport = {
+      job_id, dry_run: p.dry_run, installed_count: p.dry_run ? results.filter((r) => r.status === "dry_run").length : installed,
+      blocked_count: results.filter((r) => r.status === "blocked").length, error_count: results.filter((r) => r.status === "error").length,
+      backup_path: p.dry_run ? null : `${DATA_DIR}\\backups\\${job_id}.zip`, results,
+    };
+    if (!p.dry_run && installed > 0) {
+      state.jobs.unshift({
+        job_id, job_type: "install", summary: `事务安装 ${installed} 项：${results.filter((r) => r.status === "installed").map((r) => r.filename).slice(0, 2).join("、")}${installed > 2 ? " 等" : ""}`,
+        affected_count: installed, status: report.blocked_count + report.error_count > 0 ? "partial" : "completed", can_rollback: true,
+        duration_ms: 240 * items.length, created_at: iso(), details_json: JSON.stringify({ backup_path: report.backup_path, i18n_strategy: p.i18n_strategy }),
+      });
+      state.undo.set(job_id, { undo: () => undos.reverse().forEach((u) => u()) });
+      refreshAll(state);
+    }
+    return report;
+  },
+  create_vault_snapshot: async (p: VaultSnapshotRequest): Promise<VaultSnapshotSummary> => {
+    const state = st();
+    if (!p.label.trim()) fail("INVALID_INPUT", "快照名称不能为空");
+    await sleep(420);
+    const mod_count = state.suites.reduce((n, s) => n + s.component_count, 0);
+    const snap: VaultSnapshotSummary = {
+      snapshot_id: newId("vault"), label: p.label.trim(), source: "manager_vault", mod_count, file_count: mod_count * 3 + 52,
+      size_bytes: 40_000_000 + mod_count * 2100, created_at: iso(), path: `${DATA_DIR}\\vault\\${Date.now()}`,
+    };
+    state.vault.unshift(snap);
+    return clone(snap);
+  },
+  list_vault_snapshots: (): VaultSnapshotSummary[] => clone(st().vault),
+  get_i18n_diff: (p: SuiteKeyPayload): I18nDiffResponse => {
+    const s = findSuite(p.suite_key);
+    const components: I18nComponentDiff[] = [];
+    for (const c of s.components) {
+      const store = st().i18n.get(c.unique_id + "@" + i18nKeyPath(c));
+      if (!store) continue;
+      const missing = store.entries.filter((e) => e.status === "missing").length;
+      const changed = store.entries.filter((e) => e.status === "changed_en").length;
+      const total = store.entries.length;
+      components.push({
+        unique_id: c.unique_id, component_name: c.name, rel_path: c.rel_path, file: store.file, zh_file: store.zh_file,
+        missing_keys: missing, changed_en_keys: changed, preserved_keys: total - missing - changed, total_keys: total,
+        coverage_pct: total ? Math.round(((total - missing) / total) * 1000) / 10 : 100, entries: clone(store.entries),
+      });
+    }
+    return { suite_key: s.suite_key, display_name: s.display_name, components };
+  },
+  update_i18n_entry: (p: UpdateI18nEntryRequest): SimpleOk => {
+    guardGame();
+    const state = st();
+    for (const s of state.suites)
+      for (const c of s.components) {
+        if (c.unique_id !== p.unique_id) continue;
+        const store = state.i18n.get(c.unique_id + "@" + i18nKeyPath(c));
+        const e = store?.entries.find((x) => x.key === p.key);
+        if (!e) continue;
+        e.zh_value = p.value;
+        e.status = p.value.trim() ? "translated" : "missing";
+        refreshAll(state);
+        return { ok: true, message: `已写回 ${c.rel_path}/i18n/zh.json` };
+      }
+    fail("NOT_FOUND", `未找到词条 ${p.key}`);
+  },
+  translate_i18n: async (p: TranslateI18nRequest): Promise<TranslateI18nResponse> => {
+    const state = st();
+    if (!p.dry_run) guardGame();
+    const engine_used = p.engine === "auto" ? (state.settings.has_llm_api_key ? `openai_compatible (${state.settings.llm_model})` : "mymemory") : p.engine === "ollama" ? `ollama (${state.settings.ollama_model})` : p.engine === "openai_compatible" ? `openai_compatible (${state.settings.llm_model})` : "mymemory";
+    if (p.engine === "openai_compatible" && !state.settings.has_llm_api_key) fail("INVALID_INPUT", "未配置 LLM API Key，请先在便携设置中填写");
+    const items: TranslatedPreviewItem[] = [];
+    const targets: { e: I18nEntryDiff; zh: string }[] = [];
+    const job_id = newId("tr");
+    for (const key of p.suite_keys) {
+      const s = findSuite(key);
+      for (const c of s.components) {
+        const store = state.i18n.get(c.unique_id + "@" + i18nKeyPath(c));
+        if (!store) continue;
+        for (const e of store.entries) {
+          if (items.length >= p.max_keys) break;
+          if (e.status === "missing" || (p.mode === "refresh_changed" && e.status === "changed_en")) {
+            const zh = poolTranslate(e.en_value);
+            items.push({ unique_id: c.unique_id, file: store.zh_file, key: e.key, en_value: e.en_value, old_zh: e.zh_value, new_zh: zh });
+            targets.push({ e, zh });
+          }
+        }
+      }
+    }
+    for (let i = 0; i <= 4; i++) {
+      emit("translate_progress", Math.round((items.length * i) / 4), items.length, `${engine_used} 控制符保护翻译中…`, job_id);
+      await sleep(110);
+    }
+    if (!p.dry_run && targets.length) {
+      const snapshot = targets.map((t) => ({ e: t.e, zh: t.e.zh_value, st: t.e.status }));
+      for (const t of targets) {
+        t.e.zh_value = t.zh;
+        t.e.status = "translated";
+      }
+      recordJob({ job_type: "translate", summary: `机翻补全 ${targets.length} 条词条（${engine_used}）`, affected_count: targets.length, can_rollback: true, duration_ms: 110 * 5 }, () => {
+        for (const x of snapshot) {
+          x.e.zh_value = x.zh;
+          x.e.status = x.st;
+        }
+      });
+      refreshAll(state);
+    }
+    return { job_id, dry_run: p.dry_run, engine_used, translated_count: items.length, items };
+  },
+  list_jobs: (): JobRecord[] => clone(st().jobs),
+  rollback_job: async (p: JobIdPayload): Promise<JobReport> => {
+    guardGame();
+    const state = st();
+    const job = state.jobs.find((j) => j.job_id === p.job_id);
+    if (!job) fail("NOT_FOUND", "事务不存在");
+    if (!job.can_rollback || job.status === "rolled_back") fail("INVALID_INPUT", "该事务不可回滚或已回滚");
+    await sleep(260);
+    state.undo.get(job.job_id)?.undo();
+    state.undo.delete(job.job_id);
+    job.status = "rolled_back";
+    job.can_rollback = false;
+    const rid = recordJob({ job_type: "rollback", summary: `回滚：${job.summary}`, affected_count: job.affected_count, can_rollback: false, duration_ms: 260 });
+    refreshAll(state);
+    return { job_id: rid, status: "completed", affected_count: job.affected_count, message: `已完整回滚「${job.summary}」` };
+  },
+
+
+  // G. 互斥单选组 & 建档向导
+  list_exclusive_groups: (): ExclusiveGroup[] => st().groups.map((g) => groupView(st(), g)),
+  save_exclusive_group: (p: SaveExclusiveGroupRequest): ExclusiveGroup => {
+    const state = st();
+    if (!p.name.trim()) fail("INVALID_INPUT", "互斥组名称不能为空");
+    const members = [...new Set(p.member_suite_keys)].filter((k) => state.suites.some((s) => s.suite_key === k));
+    if (p.id) {
+      const g = state.groups.find((x) => x.id === p.id);
+      if (!g) fail("NOT_FOUND", "互斥组不存在");
+      Object.assign(g, { name: p.name.trim(), description: p.description, icon: p.icon || g.icon, allow_none: p.allow_none, member_suite_keys: members });
+      return groupView(state, g);
+    }
+    const g = { id: newId("group"), name: p.name.trim(), description: p.description, icon: p.icon || "layers", allow_none: p.allow_none, is_builtin: false, member_suite_keys: members };
+    state.groups.push(g);
+    return groupView(state, g);
+  },
+  delete_exclusive_group: (p: ExclusiveGroupIdPayload): SimpleOk => {
+    const state = st();
+    const g = state.groups.find((x) => x.id === p.group_id);
+    if (!g) fail("NOT_FOUND", "互斥组不存在");
+    if (g.is_builtin) fail("INVALID_INPUT", "内置互斥组不可删除，可清空成员");
+    state.groups = state.groups.filter((x) => x.id !== p.group_id);
+    return { ok: true, message: `已删除互斥组「${g.name}」（不影响任何 Mod 文件）` };
+  },
+  select_exclusive_option: async (p: SelectExclusiveOptionRequest): Promise<ExclusiveSelectResult> => {
+    if (!p.dry_run) guardGame();
+    await sleep(80);
+    return applySelection(st(), p.group_id, p.selected_suite_key, !!p.dry_run);
+  },
+  suggest_exclusive_candidates: async (p: SuggestExclusiveRequest): Promise<ExclusiveCandidate[]> => {
+    await sleep(160);
+    const rules: Record<SuggestExclusiveRequest["preset_kind"], { re: RegExp; reason: string }> = {
+      farm_map: { re: /farm(?!er)|农场/i, reason: "名称含 Farm 且依赖 FTM / 替换 Maps/Farm" },
+      recolor: { re: /recolou?r|重色|pastoral|earthy/i, reason: "全局重色调贴图包（Maps/*、TileSheets/*）" },
+      portrait: { re: /portrait|立绘|DSV|diverse/i, reason: "替换 Portraits/* 立绘资源" },
+      building: { re: /building|建筑|medieval/i, reason: "替换 Buildings/* 外观贴图" },
+    };
+    const r = rules[p.preset_kind];
+    return st()
+      .suites.filter((s) => r.re.test(s.display_name) || s.tags.includes("农场地图") && p.preset_kind === "farm_map")
+      .slice(0, 12)
+      .map((s) => ({
+        suite_key: s.suite_key, display_name: s.display_name, category: s.category, reason: r.reason,
+        confidence: Math.round((0.62 + (hash(s.suite_key) % 36) / 100) * 100) / 100,
+      }))
+      .sort((a, b) => b.confidence - a.confidence);
+  },
+  create_playthrough_profile: async (p: CreatePlaythroughRequest): Promise<PlaythroughCreateResult> => {
+    const state = st();
+    const prof = (await handlers.create_profile({
+      name: p.name, description: p.description, color: p.color, bound_save_folder: p.bound_save_folder, clone_from_profile_id: p.clone_from_profile_id,
+    } as never)) as ModProfile;
+    const snap = state.profileStates.get(prof.id)!;
+    for (const [gid, sel] of Object.entries(p.exclusive_selections)) {
+      const g = state.groups.find((x) => x.id === gid);
+      if (!g) continue;
+      for (const key of g.member_suite_keys) {
+        const s = state.suites.find((x) => x.suite_key === key);
+        s?.components.forEach((c) => (snap[c.unique_id] = key === sel));
+      }
+    }
+    const real = state.profiles.find((x) => x.id === prof.id)!;
+    const v = Object.values(snap);
+    real.enabled_count = v.filter(Boolean).length;
+    real.disabled_count = v.filter((x) => !x).length;
+    let switch_report: ProfileSwitchReport | null = null;
+    if (p.activate_now) switch_report = (await handlers.switch_profile({ profile_id: prof.id, dry_run: false } as never)) as ProfileSwitchReport;
+    return { profile: clone(state.profiles.find((x) => x.id === prof.id)!), switch_report };
+  },
+
+  // H. 封面头像
+  get_avatar_batch: (p: SuiteKeysPayload): Record<string, string> => {
+    const state = st();
+    const out: Record<string, string> = {};
+    for (const k of p.suite_keys) {
+      const custom = state.customAvatars.get(k);
+      if (custom) out[k] = custom;
+      else if (state.cachedThumbs.has(k)) out[k] = sceneSvg(k);
+    }
+    return out;
+  },
+  set_suite_avatar: (p: SetSuiteAvatarRequest): AvatarResult => {
+    const state = st();
+    const s = findSuite(p.suite_key);
+    if (p.source_path) {
+      if (!/\.(png|jpe?g|webp)$/i.test(p.source_path)) fail("INVALID_INPUT", "仅支持 .png / .jpg / .jpeg / .webp 图片");
+      const url = sceneSvg(p.source_path + s.suite_key, s.display_name.slice(0, 2).toUpperCase());
+      state.customAvatars.set(s.suite_key, url);
+      refreshAll(state);
+      return { suite_key: s.suite_key, data_url: url, source: "custom" };
+    }
+    state.customAvatars.delete(s.suite_key);
+    refreshAll(state);
+    const cached = state.cachedThumbs.has(s.suite_key) ? sceneSvg(s.suite_key) : null;
+    return { suite_key: s.suite_key, data_url: cached, source: cached ? "cached_nexus" : "none" };
+  },
+  sync_nexus_thumbnails: async (p: SyncThumbnailsRequest): Promise<SyncThumbnailsResult> => {
+    const state = st();
+    const targets = state.suites.filter((s) => s.nexus_mod_id && (!p.suite_keys?.length || p.suite_keys.includes(s.suite_key)));
+    const job_id = newId("thumb");
+    let fetched = 0;
+    let downloaded = 0;
+    let failed = 0;
+    for (let i = 0; i < targets.length; i++) {
+      const s = targets[i];
+      if (hash(s.suite_key) % 23 === 0) {
+        failed++;
+      } else {
+        if (!s.thumbnail_url) fetched++;
+        s.thumbnail_url = sceneSvg(s.suite_key);
+        if (p.download_local_cache && !state.cachedThumbs.has(s.suite_key)) {
+          state.cachedThumbs.add(s.suite_key);
+          downloaded++;
+        }
+      }
+      if (i % 40 === 0) {
+        emit("download_progress", i, targets.length, `同步 Nexus 封面图（GraphQL v2 批量查询）…`, job_id);
+        await sleep(70);
+      }
+    }
+    emit("download_progress", targets.length, targets.length, `封面同步完成：新增 ${fetched} 个 URL，缓存 ${downloaded} 张`, job_id);
+    refreshAll(state);
+    return { job_id, fetched_urls: fetched, downloaded_files: downloaded, failed };
+  },
+
+  // I. config.json 可视化配置
+  get_mod_configs: (p: SuiteKeyPayload): SuiteConfigsResponse => {
+    const state = st();
+    const s = findSuite(p.suite_key);
+    return { suite_key: s.suite_key, display_name: s.display_name, configs: s.components.map((c) => configFile(state, c)) };
+  },
+  save_mod_config: async (p: SaveModConfigRequest): Promise<ModConfigFile> => {
+    guardGame();
+    const state = st();
+    const c = findComponent(state, p.unique_id);
+    if (!c.has_config) fail("NOT_FOUND", "该组件尚未生成 config.json");
+    const x = configStore(state, c);
+    let next: Record<string, unknown>;
+    if (p.raw_json !== null && p.raw_json !== undefined) {
+      try {
+        const parsed: unknown = JSON.parse(p.raw_json);
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) fail("INVALID_INPUT", "config.json 顶层必须是对象 {}");
+        next = parsed as Record<string, unknown>;
+      } catch (e) {
+        if (e && typeof e === "object" && "error" in e) throw e;
+        fail("INVALID_INPUT", `JSON 语法错误：${e instanceof Error ? e.message : String(e)}`);
+      }
+    } else {
+      next = { ...x.data, ...(p.entries ?? {}) };
+    }
+    await sleep(90);
+    x.backup = clone(x.data);
+    x.data = next;
+    return configFile(state, c);
+  },
+  restore_mod_config_backup: (p: UniqueIdPayload): ModConfigFile => {
+    guardGame();
+    const state = st();
+    const c = findComponent(state, p.unique_id);
+    const x = configStore(state, c);
+    if (!x.backup) fail("NOT_FOUND", "没有可恢复的 config.json 备份");
+    const cur = x.data;
+    x.data = x.backup;
+    x.backup = cur;
+    return configFile(state, c);
+  },
+
+  // F
+  get_settings: (): SettingsPublic => clone(st().settings),
+  update_settings: async (p: UpdateSettingsRequest): Promise<SettingsPublic> => {
+    const s = st().settings;
+    const str = <K extends keyof SettingsPublic>(k: K, v: SettingsPublic[K] | null | undefined) => {
+      if (v !== null && v !== undefined) s[k] = v;
+    };
+    str("game_dir", p.game_dir);
+    str("mods_dir", p.mods_dir);
+    str("saves_dir", p.saves_dir);
+    str("downloads_dir", p.downloads_dir);
+    str("watch_downloads", p.watch_downloads);
+    str("seven_zip_path", p.seven_zip_path);
+    str("llm_base_url", p.llm_base_url);
+    str("llm_model", p.llm_model);
+    str("ollama_base_url", p.ollama_base_url);
+    str("ollama_model", p.ollama_model);
+    str("default_i18n_strategy", p.default_i18n_strategy);
+    str("preserve_config_json", p.preserve_config_json);
+    str("auto_backup_save_on_launch", p.auto_backup_save_on_launch);
+    str("launch_args", p.launch_args);
+    str("default_new_mod_category", p.default_new_mod_category);
+    if (p.nexus_api_key !== null && p.nexus_api_key !== undefined) {
+      if (p.nexus_api_key === "") {
+        s.has_nexus_api_key = false;
+        s.nexus_account_mode = "free";
+      } else {
+        await sleep(300);
+        if (p.nexus_api_key.length < 8) fail("NEXUS_DENIED", "Nexus API Key 校验失败（401），请确认复制完整");
+        s.has_nexus_api_key = true;
+        s.nexus_account_mode = /prem/i.test(p.nexus_api_key) ? "premium" : "free";
+      }
+    }
+    if (p.github_token !== null && p.github_token !== undefined) s.has_github_token = p.github_token !== "";
+    if (p.llm_api_key !== null && p.llm_api_key !== undefined) s.has_llm_api_key = p.llm_api_key !== "";
+    return clone(s);
+  },
+};
+
+function candidatesFor(s: ModSuite): PairingCandidate[] {
+  const h = hash(s.suite_key);
+  if (h % 5 === 0) return [];
+  const base = Number(s.nexus_mod_id ?? 20000) + 11000 + (h % 900);
+  const list: PairingCandidate[] = [
+    {
+      source_type: "nexus", source_id: String(base), translation_kind: "nexus_overlay", name: `${s.display_name} 简体中文汉化`,
+      version: s.installed_version, author: ["星露谷汉化组", "Yuki", "鹈鹕镇翻译社", "SDV-CN"][h % 4], summary: "完整汉化 i18n/zh.json，含对话与物品描述",
+      endorsements: 80 + (h % 2400), updated_at: iso(60 * 24 * (h % 50)), url: `https://www.nexusmods.com/stardewvalley/mods/${base}`,
+      match_reason: "nexus_search_cn", confidence: 0.92 - (h % 10) / 100,
+    },
+    {
+      source_type: "nexus", source_id: String(base + 7), translation_kind: "standalone_mod", name: `[CP] ${s.display_name} Chinese`,
+      version: null, author: "Translator", summary: "Chinese translation (反向依赖命中)", endorsements: h % 300, updated_at: iso(60 * 24 * (40 + (h % 200))),
+      url: `https://www.nexusmods.com/stardewvalley/mods/${base + 7}`, match_reason: "reverse_dependency_cn", confidence: 0.71,
+    },
+  ];
+  return h % 3 === 0 ? list.slice(0, 1) : list;
+}
+
+// ─────────────────────────── entry ───────────────────────────
+
+export async function mockInvoke<R>(command: string, payload?: unknown): Promise<R> {
+  const h = handlers[command];
+  await sleep(40 + Math.random() * 120);
+  if (!h) fail("INTERNAL_ERROR", `Mock 后端未实现命令：${command}`);
+  const result = await (h as (p: unknown) => unknown)(payload ?? {});
+  return clone(result) as R;
+}
+
+export const MOCK_COMMANDS = Object.keys(handlers);
