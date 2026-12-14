@@ -424,8 +424,9 @@ impl Engine {
             self.describe(&mut item)?;
         }
         self.validate_dictionaries(&mut item, &dir);
-        fs::rename(tmp.path(), self.root.join("staging").join(&stage_id))?;
-        self.db.transaction(|| {
+        let published = checked(&self.root, &format!("staging/{stage_id}"))?;
+        fs::rename(tmp.path(), &published)?;
+        if let Err(error) = self.db.transaction(|| {
             self.db.put("staging_items", &stage_id, &item)?;
             self.db.put("staging_sources", source, &stage_id)?;
             if let Some(intent) = intent {
@@ -433,7 +434,10 @@ impl Engine {
                 intent.consume_pending(&self.db)?;
             }
             Ok(())
-        })?;
+        }) {
+            fs::remove_dir_all(published)?;
+            return Err(error);
+        }
         self.emit(
             "staging_updated",
             &stage_id,

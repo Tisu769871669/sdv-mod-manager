@@ -345,6 +345,17 @@ fn remove_staging_deletes_downloaded_source() -> Result {
     Ok(())
 }
 #[test]
+fn staging_db_failure_leaves_no_extracted_directory() -> Result {
+    let (t, mut e) = setup()?;
+    let zip = package(&t, &[("A/i18n/zh.json", "{}")])?;
+    e.db.0.execute_batch("CREATE TRIGGER fail_stage BEFORE INSERT ON staging_sources BEGIN SELECT RAISE(ABORT,'test'); END")?;
+    assert!(e.stage(&zip, None, None).is_err());
+    assert!(e.list_staging()?.items.is_empty());
+    assert_eq!(fs::read_dir(e.root.join("staging"))?.count(), 0);
+    assert!(zip.is_file());
+    Ok(())
+}
+#[test]
 fn download_survives_slow_body_over_total_timeout() -> Result {
     use std::time::Duration;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
