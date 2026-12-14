@@ -45,7 +45,7 @@ const LOCAL_EXAMPLES = ["3753", "Automate", "人物立绘", "Pathoschild", "F1"]
 const ONLINE_EXAMPLES = ["Automate", "3753", "自动化", "https://www.nexusmods.com/stardewvalley/mods/541"];
 
 export default function SearchHubPage() {
-  const [mode, setMode] = useState<Mode>("local");
+  const [mode, setMode] = useState<Mode>("online");
   const [localQuery, setLocalQuery] = useState("");
   const [onlineSeed, setOnlineSeed] = useState<{ q: string; nonce: number } | null>(null);
 
@@ -65,16 +65,16 @@ export default function SearchHubPage() {
   return (
     <>
       <ViewHeader
-        title="搜索与发现"
+        title="发现新模组"
         icon={<Search className="size-[18px]" />}
-        description="本地 Mod 库秒搜 · N 网在线检索 · 本体 + 适配中文汉化一键联动下载解压"
+        description="在 N 网上找模组，选好文件后会自动带上中文汉化，一键装进对应分类"
       >
         <SubTabs
           value={mode}
           onChange={setMode}
           items={[
-            { value: "local", label: "本地 Mod 库检索", icon: <HardDrive className="size-3.5" /> },
-            { value: "online", label: "N 网在线检索与一键装", icon: <Globe className="size-3.5" /> },
+            { value: "online", label: "去 N 网找", icon: <Globe className="size-3.5" /> },
+            { value: "local", label: "在已装的模组里找", icon: <HardDrive className="size-3.5" /> },
           ]}
         />
       </ViewHeader>
@@ -120,7 +120,7 @@ function LocalSearch({ query, setQuery, onGoOnline }: { query: string; setQuery:
   const nexusHit = /^\d{1,7}$/.test(q);
 
   return (
-    <div className="mx-auto max-w-[1180px] space-y-4 p-5">
+    <div className="mx-auto max-w-[1180px] space-y-4 px-6 pt-1 pb-8">
       <div className="card p-4">
         <div className="relative">
           <Search className="pointer-events-none absolute top-1/2 left-3.5 size-5 -translate-y-1/2 text-ink-faint" />
@@ -149,16 +149,16 @@ function LocalSearch({ query, setQuery, onGoOnline }: { query: string; setQuery:
       </div>
 
       {!q ? (
-        <EmptyState icon={<Search className="size-5" />} title="输入关键词，秒搜本地 Mod 库" description="结果按名称排序；N 网尾号会精确命中同一 Nexus 页面下的全部 Suite" />
+        <EmptyState icon={<Search className="size-5" />} title="输入关键词，马上找到已装的模组" description="可以搜中文名、英文名、作者、N 网编号，也能用拼音首字母" />
       ) : error && !data ? (
-        <ErrorState error={error} title="本地检索失败" />
+        <ErrorState error={error} title="没搜出来" />
       ) : !data ? (
         <LoadingBlock rows={4} />
       ) : items.length === 0 ? (
         <EmptyState
           icon={<Search className="size-5" />}
           title={`本地没有找到「${q}」`}
-          description="可能还没安装，可以直接去 N 网在线检索并一键下载（含适配中文汉化）"
+          description="可能还没装。去 N 网搜一下，连汉化一起装"
           action={
             <Button variant="primary" iconRight={<ArrowRight className="size-4" />} onClick={() => onGoOnline(q)}>
               本地未找到，直接去 N 网搜「{q}」
@@ -298,7 +298,7 @@ function OnlineSearch({ seed }: { seed: { q: string; nonce: number } | null }) {
   const pages = data ? Math.max(1, Math.ceil(data.total_count / data.page_size)) : 1;
 
   return (
-    <div className="mx-auto max-w-[1180px] space-y-4 p-5">
+    <div className="mx-auto max-w-[1180px] space-y-4 px-6 pt-1 pb-8">
       <form
         className="card space-y-2.5 p-4"
         onSubmit={(e) => {
@@ -356,13 +356,13 @@ function OnlineSearch({ seed }: { seed: { q: string; nonce: number } | null }) {
       </form>
 
       {!req ? (
-        <EmptyState icon={<Globe className="size-5" />} title="在 N 网上找 Mod" description="搜到后可同时挑选本体文件与适配的中文汉化，一键下载解压到指定中文分类" />
+        <EmptyState icon={<Globe className="size-5" />} title="想找什么模组？" description="输入英文名、中文关键词、N 网编号或链接都行。选好后会自动带上中文汉化" />
       ) : error && !data ? (
-        <ErrorState error={error} title="N 网检索失败" onRetry={() => run(req.query, req.page, req.sort)} />
+        <ErrorState error={error} title="N 网没搜出来" onRetry={() => run(req.query, req.page, req.sort)} />
       ) : !data ? (
         <LoadingBlock rows={4} label="正在检索 N 网…" />
       ) : data.items.length === 0 ? (
-        <EmptyState icon={<Search className="size-5" />} title={`N 网上没有找到「${data.query}」`} description={data.is_id_lookup ? "该尾号不存在或已被隐藏" : "换个英文关键词试试（N 网以英文名为主）"} />
+        <EmptyState icon={<Search className="size-5" />} title={`N 网上没有找到「${data.query}」`} description={data.is_id_lookup ? "这个编号不存在，或者模组被作者隐藏了" : "换个英文关键词试试（N 网上大多是英文名）"} />
       ) : (
         <>
           <div className="flex items-center gap-2 text-[12px] text-ink-mute">

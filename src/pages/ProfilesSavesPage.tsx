@@ -21,7 +21,6 @@ import {
   Save,
   Sparkles,
   Trash2,
-  UsersRound,
   Wand2,
   Wheat,
 } from "lucide-react";
@@ -73,9 +72,8 @@ export default function ProfilesSavesPage() {
   return (
     <>
       <ViewHeader
-        title="预设与存档"
-        icon={<UsersRound className="size-[18px]" />}
-        description="Mod 组合预设 · 互斥单选组（农场地图 / 美化多选一） · 存档绑定与启动前自动备份"
+        title="玩法方案"
+        description="不同存档可以用不同的模组组合；农场地图这类只能选一个的，也在这里挑。存档备份也在这儿"
         actions={
           <Button size="sm" variant="primary" icon={<Wand2 className="size-3.5" />} onClick={() => setWizard(true)}>
             新建存档方案向导
@@ -145,7 +143,7 @@ function ProfilesTab({ saves, onWizard }: { saves: SaveGameInfo[]; onWizard: () 
   };
 
   return (
-    <div className="scroll-thin min-h-0 flex-1 overflow-y-auto p-5">
+    <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-6 pt-1 pb-8">
       <div className="grid grid-cols-1 gap-3 lg:grid-cols-2 2xl:grid-cols-3">
         {profiles.map((p) => (
           <article key={p.id} className={cx("card relative overflow-hidden", p.is_active && "ring-2 ring-pine/60")}>
@@ -429,7 +427,7 @@ function ExclusiveTab({
   if (error && !groups) return <ErrorState error={error} onRetry={reload} />;
   if (!groups) return <LoadingBlock rows={6} />;
   return (
-    <div className="scroll-thin min-h-0 flex-1 overflow-y-auto p-5">
+    <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-6 pt-1 pb-8">
       <div className="mb-4 flex flex-wrap items-center gap-2">
         <p className="min-w-0 flex-1 text-[12.5px] text-ink-mute">同一存档只能使用一个的 Mod（如农场地图、全局重色调）放进互斥组，点选即原子化「启用一个 + 禁用其余」。</p>
         <Button size="sm" variant="secondary" icon={<Sparkles className="size-3.5" />} onClick={() => setSuggestOpen(true)}>
@@ -1087,7 +1085,7 @@ function SavesTab({ saves, error, reload }: { saves: SaveGameInfo[] | undefined;
   if (!saves) return <LoadingBlock rows={4} />;
   if (saves.length === 0) return <EmptyState icon={<Archive className="size-5" />} title="没有检测到星露谷存档" description="请在便携设置中确认 Saves 目录" />;
   return (
-    <div className="scroll-thin min-h-0 flex-1 space-y-3 overflow-y-auto p-5">
+    <div className="scroll-thin min-h-0 flex-1 space-y-3 overflow-y-auto px-6 pt-1 pb-8">
       {saves.map((s) => (
         <SaveCard key={s.folder_name} save={s} profiles={profiles} />
       ))}

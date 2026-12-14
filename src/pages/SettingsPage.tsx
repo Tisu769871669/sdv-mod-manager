@@ -14,7 +14,6 @@ import {
   Link2,
   Radar,
   Save,
-  Settings,
   SlidersHorizontal,
   TriangleAlert,
   Undo2,
@@ -156,9 +155,8 @@ export default function SettingsPage() {
   return (
     <>
       <ViewHeader
-        title="便携设置"
-        icon={<Settings className="size-[18px]" />}
-        description="所有配置保存在 exe 同级 ./data/settings.json，零 %AppData% 写入；密钥仅存本地且绝不回显"
+        title="设置"
+        description="所有设置都存在软件旁边的 data 文件夹里，拷走软件文件夹就能带走全部设置"
         actions={
           <>
             {dirty && (
@@ -175,7 +173,7 @@ export default function SettingsPage() {
           </>
         }
       />
-      <div className="scroll-thin min-h-0 flex-1 overflow-y-auto p-5">
+      <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-6 pt-1 pb-8">
         <div className="mx-auto max-w-[1100px] space-y-4">
           {/* 便携横幅 */}
           <div className="flex items-center gap-4 rounded-2xl border border-pine-line bg-gradient-to-r from-pine-soft to-surface px-5 py-4">

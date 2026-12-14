@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Archive, Clock, History, PackageCheck, Plus, RotateCcw, Trash2, Undo2, Vault } from "lucide-react";
+import { Archive, Clock, PackageCheck, Plus, RotateCcw, Trash2, Undo2, Vault } from "lucide-react";
 import type { JobRecord } from "../lib/ipc-types";
 import { api } from "../lib/tauri-bridge";
 import { useApp, useIntent } from "../lib/app-context";
@@ -21,7 +21,7 @@ export default function HistoryTrashPage() {
   const jobs = useAsync(() => api.listJobs(), [version]);
   return (
     <>
-      <ViewHeader title="时光机与回收站" icon={<History className="size-[18px]" />} description="所有写操作均为可回滚事务 · Vault 里程碑快照 · 软卸载回收站（./data/）">
+      <ViewHeader title="后悔药" description="做过的每一步都能撤销；卸载的模组在回收站里；大更新前可以存个里程碑">
         <SubTabs
           value={tab}
           onChange={setTab}
@@ -83,7 +83,7 @@ function JobsTab({ jobs, error, reload }: { jobs: JobRecord[] | undefined; error
   if (!jobs) return <LoadingBlock rows={8} />;
   const types = [...new Set(jobs.map((j) => j.job_type))];
   return (
-    <div className="scroll-thin min-h-0 flex-1 overflow-y-auto p-5">
+    <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-6 pt-1 pb-8">
       <div className="mb-3 flex items-center gap-2">
         <Segmented
           size="sm"
@@ -170,7 +170,7 @@ function VaultTab() {
   const manager = list.filter((s) => s.source === "manager_vault");
   const legacy = list.filter((s) => s.source === "sdvmodtool_legacy");
   return (
-    <div className="scroll-thin min-h-0 flex-1 overflow-y-auto p-5">
+    <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-6 pt-1 pb-8">
       <form
         className="card mb-4 flex items-center gap-2 px-4 py-3"
         onSubmit={(e) => {
@@ -272,7 +272,7 @@ function TrashTab() {
   if (!trash.data) return <LoadingBlock rows={4} />;
   const total = trash.data.reduce((n, t) => n + t.size_bytes, 0);
   return (
-    <div className="scroll-thin min-h-0 flex-1 overflow-y-auto p-5">
+    <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-6 pt-1 pb-8">
       <p className="mb-3 text-[12px] text-ink-mute">
         共 <span className="num">{trash.data.length}</span> 条 · 占用 <span className="num">{formatBytes(total)}</span> · 软卸载的 Mod 保存在便携 ./data/trash/，可原样还原到原分类目录
       </p>

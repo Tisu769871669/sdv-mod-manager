@@ -5,7 +5,6 @@ import {
   Download,
   ExternalLink,
   FileJson,
-  Languages,
   Link2,
   Plus,
   Sparkles,
@@ -61,7 +60,7 @@ export default function WorkshopPage() {
   });
   return (
     <>
-      <ViewHeader title="汉化工坊" icon={<Languages className="size-[18px]" />} description="双轨汉化配对库 · i18n 词条对比 · 控制符保护增量机翻">
+      <ViewHeader title="汉化中心" description="告诉软件每个汉化是从哪下载的，以后模组更新时就能自动带上对应汉化；缺的中文也能在这里补翻">
         <SubTabs
           value={tab}
           onChange={setTab}
@@ -143,7 +142,7 @@ function PairingsTab() {
   };
 
   return (
-    <div className="scroll-thin min-h-0 flex-1 overflow-y-auto p-5">
+    <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-6 pt-1 pb-8">
       <div className="mb-4 flex flex-wrap items-center gap-2">
         <Button variant="primary" icon={<Sparkles className="size-4" />} loading={discovering} onClick={discover}>
           批量发现未配对覆盖汉化 <span className="num opacity-80">{overview?.counts.overlay_unpaired}</span>
