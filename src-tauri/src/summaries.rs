@@ -199,7 +199,7 @@ impl Engine {
                                     p.ollama_base_url.trim_end_matches('/')
                                 ))
                                 .timeout(Duration::from_secs(2))
-                                .send(),
+                                .send_checked(),
                         )
                         .is_ok_and(|r| r.status().is_success());
                 Ok(if online { "ollama" } else { "mymemory" }.into())

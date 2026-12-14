@@ -24,6 +24,8 @@ mod db;
 mod deps;
 pub mod error;
 mod github_client;
+mod http;
+use http::{Redirects, RequestExt};
 mod i18n_engine;
 mod installer;
 mod jsonc;
@@ -130,6 +132,7 @@ struct Engine {
     logs: PathBuf,
     http: nexus_client::Client,
     downloads: reqwest::Client,
+    images: reqwest::Client,
     app: Option<tauri::AppHandle>,
     library: Option<scanner::Library>,
     local_glossary: Option<Vec<(String, String)>>,
@@ -150,16 +153,11 @@ impl Engine {
         }
         let db = db::Db::open(&root)?;
         options::seed_exclusive_groups(&db)?;
-        let http = reqwest::Client::builder()
-            .user_agent("SDV-Mod-Manager/1.0")
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(std::time::Duration::from_secs(15))
-            .timeout(std::time::Duration::from_secs(90))
-            .build()?;
         let engine = Self {
             session: None,
             downloads: github_client::download_client(std::time::Duration::from_secs(60))?,
-            http: nexus_client::Client::new(http, &root),
+            http: nexus_client::Client::new(Redirects::Api.client()?, &root),
+            images: Redirects::Public.client()?,
             root,
             db,
             cfg,

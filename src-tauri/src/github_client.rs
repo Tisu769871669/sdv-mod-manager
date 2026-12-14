@@ -36,7 +36,7 @@ pub(super) async fn releases(
     if !token.is_empty() {
         q = q.bearer_auth(token)
     }
-    Ok(q.send().await?.error_for_status()?.json().await?)
+    Ok(q.send_checked().await?.error_for_status()?.json().await?)
 }
 pub(super) fn download_client(idle: std::time::Duration) -> AppResult<reqwest::Client> {
     let client = reqwest::Client::builder()
@@ -51,7 +51,7 @@ pub async fn download(h: &reqwest::Client, url: &str, root: &Path) -> AppResult<
     if !(url.starts_with("https://") || cfg!(test) && url.starts_with("http://127.0.0.1:")) {
         return Err(invalid());
     }
-    let mut r = h.get(url).send().await?.error_for_status()?;
+    let mut r = h.get(url).send_checked().await?.error_for_status()?;
     let header = r
         .headers()
         .get(reqwest::header::CONTENT_DISPOSITION)

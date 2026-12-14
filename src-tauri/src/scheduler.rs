@@ -39,6 +39,7 @@ impl Engine {
             logs: guard.logs.clone(),
             http: guard.http.clone(),
             downloads: guard.downloads.clone(),
+            images: guard.images.clone(),
             app: guard.app.clone(),
             library: guard.library.clone(),
             local_glossary: guard.local_glossary.clone(),

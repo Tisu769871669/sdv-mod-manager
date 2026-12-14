@@ -3,6 +3,8 @@ use super::*;
 mod audit;
 #[path = "localization_tests.rs"]
 mod localization;
+#[path = "redirect_tests.rs"]
+mod redirects;
 use std::io::Write;
 type Result = AppResult<()>;
 fn sandbox() -> AppResult<(tempfile::TempDir, Engine)> {

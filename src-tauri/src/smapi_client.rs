@@ -103,7 +103,7 @@ impl Engine {
                     Ok::<_, AppError>(
                         h.post("https://smapi.io/api/v3.0/mods")
                             .json(&payload(batch, v))
-                            .send()
+                            .send_checked()
                             .await?
                             .error_for_status()?
                             .json::<Vec<Value>>()

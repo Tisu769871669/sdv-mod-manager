@@ -1,7 +1,7 @@
 use super::*;
 use futures_util::{stream, StreamExt};
 
-// 批量更新与缩略图同步共用同一个客户端。按 Nexus ID 单独缓存，
+// 批量更新与缩略图同步共用元数据客户端。按 Nexus ID 单独缓存，
 // 避免 SMAPI 刷新按 UniqueID 保存的版本记录时覆盖简介。
 #[derive(Clone)]
 pub struct Client {
@@ -119,7 +119,7 @@ pub(super) async fn rest(
         .get(format!("https://api.nexusmods.com/v1/{path}.json"))
         .header("apikey", key)
         .query(query)
-        .send()
+        .send_checked()
         .await?;
     if matches!(r.status().as_u16(), 401 | 403) {
         return Err(AppError::new(
@@ -164,7 +164,7 @@ pub(super) async fn graphql(http: &reqwest::Client, q: String) -> AppResult<Valu
     let mut v: Value = http
         .post("https://api.nexusmods.com/v2/graphql")
         .json(&json!({"query":format!("query {{ {q} }}")}))
-        .send()
+        .send_checked()
         .await?
         .error_for_status()?
         .json()

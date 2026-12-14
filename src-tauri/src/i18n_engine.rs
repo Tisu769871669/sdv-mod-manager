@@ -115,7 +115,7 @@ pub(super) async fn send_chat(
                 http.post(&url)
                     .bearer_auth(&c.llm_api_key)
                     .json(body)
-                    .send()
+                    .send_checked()
             };
             let response = loop {
                 let response = post(&body).await?;
@@ -156,14 +156,14 @@ pub(super) async fn send_chat(
                     p.ollama_base_url.trim_end_matches('/')
                 ))
                 .json(&body)
-                .send()
+                .send_checked()
                 .await?;
             (response, "/response")
         }
         "mymemory" => (
             http.get("https://api.mymemory.translated.net/get")
                 .query(&[("q", masked), ("langpair", "en|zh-CN")])
-                .send()
+                .send_checked()
                 .await?,
             "/responseData/translatedText",
         ),

@@ -205,10 +205,11 @@ impl Engine {
         job: Option<&str>,
     ) -> AppResult<(u64, u64)> {
         let (mut downloaded, mut failed) = (0, 0);
-        let h = &self.http;
+        // 公共图片不携带凭据，允许跳转至 HTTPS CDN，保留原有的总超时。
+        let h = &self.images;
         let total = urls.len();
         let mut results = stream::iter(urls.into_iter().map(|(n, url)| async move {
-            let mut resp = h.get(url).send().await?.error_for_status()?;
+            let mut resp = h.get(url).send_checked().await?.error_for_status()?;
             let mut b = vec![];
             while let Some(chunk) = resp.chunk().await? {
                 if b.len() + chunk.len() > MAX as usize {
