@@ -48,7 +48,7 @@ pub(super) fn download_client(idle: std::time::Duration) -> AppResult<reqwest::C
     Ok(client.build()?)
 }
 pub async fn download(h: &reqwest::Client, url: &str, root: &Path) -> AppResult<PathBuf> {
-    if !url.starts_with("https://") && !(cfg!(test) && url.starts_with("http://127.0.0.1:")) {
+    if !(url.starts_with("https://") || cfg!(test) && url.starts_with("http://127.0.0.1:")) {
         return Err(invalid());
     }
     let mut r = h.get(url).send().await?.error_for_status()?;

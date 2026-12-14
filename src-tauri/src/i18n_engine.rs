@@ -199,19 +199,21 @@ impl Engine {
         p: VaultSnapshotRequest,
     ) -> AppResult<VaultSnapshotSummary> {
         let snapshot_id = id();
-        let root = checked(&self.root, &format!("vault/{snapshot_id}"))?;
+        let destination = checked(&self.root, &format!("vault/{snapshot_id}"))?;
+        let temp = tempfile::tempdir_in(checked(&self.root, "vault")?)?;
+        let root = temp.path();
         let mut r = VaultSnapshotSummary {
             snapshot_id,
             label: p.label,
             source: "manager_vault".into(),
             created_at: now(),
-            path: txt(&root),
+            path: txt(&destination),
             ..Default::default()
         };
         let mods = self.mods().to_path_buf();
         for c in self.lib()?.suites.iter().flat_map(|s| &s.components) {
             let src = checked(&mods, &c.rel_path)?;
-            let dst = checked(&root, &c.rel_path)?;
+            let dst = checked(root, &c.rel_path)?;
             for name in ["manifest.json", "config.json", "i18n"] {
                 let p = checked(&src, name)?;
                 if p.is_dir() {
@@ -223,12 +225,15 @@ impl Engine {
             }
             r.mod_count += 1;
         }
-        fs::create_dir_all(&root)?;
-        for f in staging::files(&root)? {
+        for f in staging::files(root)? {
             r.file_count += 1;
             r.size_bytes += f.metadata()?.len()
         }
-        self.db.put("vault_snapshots", &r.snapshot_id, &r)?;
+        fs::rename(root, &destination)?;
+        if let Err(error) = self.db.put("vault_snapshots", &r.snapshot_id, &r) {
+            fs::remove_dir_all(&destination)?;
+            return Err(error);
+        }
         self.invalidate_library();
         Ok(r)
     }
@@ -381,13 +386,8 @@ impl Engine {
             })
             .and_then(|()| self.record(&job, "translate", changes.len(), start, None));
         if let Err(error) = result {
-            for (path, backup, existed) in old.into_iter().take(written).rev() {
-                if existed {
-                    fs::rename(backup, path)?;
-                } else {
-                    fs::remove_file(path)?;
-                }
-            }
+            let error = rollback_entries(old, written, error, tmp);
+            self.invalidate_library();
             return Err(error);
         }
         self.invalidate_library();
@@ -610,4 +610,29 @@ impl Engine {
         }
         Ok(r)
     }
+}
+
+pub(super) fn rollback_entries(
+    old: Vec<(&PathBuf, PathBuf, bool)>,
+    written: usize,
+    mut error: AppError,
+    tmp: tempfile::TempDir,
+) -> AppError {
+    let mut failures = vec![];
+    for (path, backup, existed) in old.into_iter().take(written).rev() {
+        let result = if existed {
+            fs::rename(&backup, path)
+        } else {
+            fs::remove_file(path)
+        };
+        if let Err(e) = result {
+            failures.push(json!({"path":path,"backup":backup,"error":e.to_string()}));
+        }
+    }
+    if !failures.is_empty() {
+        error.details = Some(
+            json!({"original":error.details,"rollback_errors":failures,"backup_dir":tmp.keep()}),
+        );
+    }
+    error
 }

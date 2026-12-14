@@ -3,6 +3,7 @@ use super::*;
 use winreg::{enums::HKEY_CURRENT_USER, RegKey};
 #[cfg(windows)]
 const KEY: &str = r"Software\Classes\nxm";
+#[cfg(windows)]
 fn command() -> AppResult<String> {
     Ok(format!("\"{}\" \"%1\"", txt(std::env::current_exe()?)))
 }

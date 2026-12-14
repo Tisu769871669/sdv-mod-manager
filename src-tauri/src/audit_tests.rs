@@ -708,3 +708,96 @@ fn offline_nexus_validation_keeps_other_settings() -> Result {
         .is_some_and(|v| v["warning"] == "NEXUS_VALIDATION_FAILED")));
     Ok(())
 }
+
+#[test]
+fn edit_entries_rolls_back_all_even_if_one_restore_fails() -> Result {
+    let (t, _e) = sandbox()?;
+    let temp = tempfile::tempdir_in(t.path())?;
+    let first = t.path().join("first");
+    let last = t.path().join("last");
+    file(&first, "new")?;
+    file(&last, "new")?;
+    let good = temp.path().join("good");
+    file(&good, "old")?;
+    let old = vec![
+        (&first, good, true),
+        (&last, temp.path().join("missing"), true),
+    ];
+    let err = i18n_engine::rollback_entries(old, 2, AppError::new("WRITE", "写入失败"), temp);
+    assert_eq!(err.error, "WRITE");
+    assert_eq!(
+        err.details.unwrap()["rollback_errors"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(fs::read(first)?, b"old");
+    Ok(())
+}
+#[test]
+fn vault_snapshot_failure_leaves_no_dir() -> Result {
+    let (_t, mut e) = setup()?;
+    e.lib()?;
+    e.library
+        .as_mut()
+        .unwrap()
+        .suites
+        .last_mut()
+        .unwrap()
+        .components[0]
+        .rel_path = "../invalid".into();
+    assert!(e.create_vault_snapshot(Default::default()).is_err());
+    assert_eq!(fs::read_dir(e.root.join("vault"))?.count(), 0);
+    e.invalidate_library();
+    e.db.0.execute_batch("CREATE TRIGGER fail BEFORE INSERT ON vault_snapshots BEGIN SELECT RAISE(ABORT,'test'); END")?;
+    assert!(e.create_vault_snapshot(Default::default()).is_err());
+    assert_eq!(fs::read_dir(e.root.join("vault"))?.count(), 0);
+    Ok(())
+}
+#[test]
+fn trash_restore_after_moving_portable_root() -> Result {
+    for legacy in [false, true] {
+        let (t, mut e) = setup()?;
+        let trash_id = trash_a(&mut e)?;
+        let entry = e.list_trash()?[0].clone();
+        if legacy {
+            let undo: ops::Undo = e.db.need("undo", &entry.job_id)?;
+            e.db.0.execute(
+                "UPDATE undo SET body=? WHERE id=?",
+                [serde_json::to_string(&undo)?, entry.job_id],
+            )?;
+        }
+        let zip = package(&t, &[("B/i18n/zh.json", "{}")])?;
+        let item = e.stage(&zip, None, None)?;
+        let report = apply(&mut e, &item)?;
+        let snapshot = e.create_vault_snapshot(Default::default())?;
+        file(t.path().join("Saves/X/SaveGameInfo"), "old")?;
+        let b = e.backup_save(BackupSaveRequest {
+            save_folder: "X".into(),
+            label: None,
+        })?;
+        let (root, cfg, logs) = (e.root.clone(), e.cfg.clone(), e.logs.clone());
+        drop(e);
+        let moved = t.path().join("moved");
+        fs::rename(root, &moved)?;
+        let mut e = Engine::open(moved.clone(), cfg, logs)?;
+        e.game_running = || false;
+        e.restore_trash(TrashIdPayload { trash_id })?;
+        assert!(e.mods().join("分类/A/manifest.json").is_file());
+        undo(&mut e, Some(report.job_id))?;
+        assert!(!e.mods().join("分类/B/i18n/zh.json").exists());
+        let v = e
+            .list_vault_snapshots()?
+            .into_iter()
+            .find(|v| v.snapshot_id == snapshot.snapshot_id)
+            .unwrap();
+        assert!(Path::new(&v.path).starts_with(&moved) && Path::new(&v.path).is_dir());
+        file(t.path().join("Saves/X/SaveGameInfo"), "new")?;
+        e.restore_save_backup(SaveBackupIdPayload {
+            backup_id: b.backup_id,
+        })?;
+        assert_eq!(fs::read(t.path().join("Saves/X/SaveGameInfo"))?, b"old");
+    }
+    Ok(())
+}

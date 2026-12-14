@@ -3,6 +3,72 @@ use rusqlite::{Connection, OptionalExtension};
 use serde::{de::DeserializeOwned, Serialize};
 
 pub struct Db(pub Connection);
+
+// 只重定位管理器自己持有的文件。外部游戏、存档和用户拖入的压缩包仍使用原路径。
+fn portable_path(root: &Path, value: &mut Value, area: &str, store: bool) -> AppResult<()> {
+    let Some(path) = value.as_str().map(Path::new) else {
+        return Ok(());
+    };
+    let relative = if !path.is_absolute() {
+        path.to_owned()
+    } else if let Ok(p) = path.strip_prefix(root) {
+        p.to_owned()
+    } else if area == "staging" || store {
+        return Ok(());
+    } else {
+        // 旧库没有保存旧根目录，按受管目录边界还原，绝不直接访问旧盘符。
+        let anchor = path
+            .ancestors()
+            .find(|p| p.file_name().is_some_and(|n| n == area))
+            .and_then(Path::parent)
+            .ok_or_else(unsafe_path)?;
+        path.strip_prefix(anchor)
+            .map_err(|_| unsafe_path())?
+            .to_owned()
+    };
+    if !relative.starts_with(area) {
+        if area == "staging" {
+            return Ok(());
+        }
+        return Err(unsafe_path());
+    }
+    let full = checked(root, &txt(&relative))?;
+    *value = json!(if store { relative } else { full });
+    Ok(())
+}
+fn portable_fields(root: &Path, table: &str, v: &mut Value, store: bool) -> AppResult<()> {
+    match table {
+        "save_backups" => portable_path(root, &mut v["archive_path"], "save_backups", store)?,
+        "vault_snapshots" => portable_path(root, &mut v["path"], "vault", store)?,
+        "staging_items" => portable_path(root, &mut v["source_path"], "staging", store)?,
+        "undo" => {
+            if v["trash"].as_array().is_some_and(|a| !a.is_empty()) {
+                for pair in v["moves"].as_array_mut().into_iter().flatten() {
+                    portable_path(root, &mut pair[1], "trash", store)?
+                }
+            }
+            for pair in v["install"].as_array_mut().into_iter().flatten() {
+                portable_path(root, &mut pair[1], "backups", store)?
+            }
+            for item in v["stages"].as_array_mut().into_iter().flatten() {
+                portable_fields(root, "staging_items", item, store)?
+            }
+        }
+        "jobs" if v["status"] != "pending" => {
+            if let Some(raw) = v["details_json"].as_str() {
+                if let Ok(mut details) = serde_json::from_str::<Value>(raw) {
+                    if details.get("install").is_some() {
+                        portable_fields(root, "undo", &mut details, store)?;
+                        v["details_json"] = json!(serde_json::to_string(&details)?);
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 impl Db {
     pub fn open(root: &Path) -> AppResult<Self> {
         let db = Connection::open(root.join("manager.db"))?;
@@ -36,10 +102,26 @@ impl Db {
         }
         Ok(Self(db))
     }
+    fn portable(&self, table: &str, body: String, store: bool) -> AppResult<String> {
+        if !matches!(
+            table,
+            "save_backups" | "vault_snapshots" | "staging_items" | "undo" | "jobs"
+        ) {
+            return Ok(body);
+        }
+        let root = self
+            .0
+            .path()
+            .and_then(|p| Path::new(p).parent())
+            .ok_or_else(invalid)?;
+        let mut v: Value = serde_json::from_str(&body)?;
+        portable_fields(root, table, &mut v, store)?;
+        Ok(serde_json::to_string(&v)?)
+    }
     pub fn put(&self, t: &'static str, k: &str, v: &impl Serialize) -> AppResult<()> {
         self.0.execute(
             &format!("INSERT OR REPLACE INTO {t} VALUES (?1,?2)"),
-            [k, &serde_json::to_string(v)?],
+            [k, &self.portable(t, serde_json::to_string(v)?, true)?],
         )?;
         Ok(())
     }
@@ -50,7 +132,8 @@ impl Db {
                 r.get(0)
             })
             .optional()?;
-        Ok(s.map(|v| serde_json::from_str(&v)).transpose()?)
+        s.map(|v| Ok(serde_json::from_str(&self.portable(t, v, false)?)?))
+            .transpose()
     }
     pub fn need<T: DeserializeOwned>(&self, t: &'static str, k: &str) -> AppResult<T> {
         self.get(t, k)?
@@ -70,7 +153,8 @@ impl Db {
             .0
             .prepare(&format!("SELECT body FROM {t} ORDER BY rowid DESC"))?;
         let rows = q.query_map([], |r| r.get::<_, String>(0))?;
-        rows.map(|r| Ok(serde_json::from_str(&r?)?)).collect()
+        rows.map(|r| Ok(serde_json::from_str(&self.portable(t, r?, false)?)?))
+            .collect()
     }
     pub fn del(&self, t: &'static str, k: &str) -> AppResult<SimpleOk> {
         if self
