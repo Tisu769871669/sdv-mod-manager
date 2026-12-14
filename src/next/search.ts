@@ -70,3 +70,17 @@ export function matchSuite(s: ModSuite, query: string): boolean {
   const e = indexOf(s);
   return q.split(/\s+/).every((t) => e.hay.includes(t) || (/^[a-z]+$/.test(t) && t.length >= 2 && e.ini.includes(t)));
 }
+
+/** 搜索结果排序分：名称开头命中 > 首字母开头命中 > 名称包含 > 其它字段命中 */
+export function scoreSuite(s: ModSuite, query: string): number {
+  const q = query.trim().toLowerCase();
+  if (!q) return 0;
+  const name = s.display_name.toLowerCase();
+  const ini = indexOf(s).ini;
+  if (name.startsWith(q)) return 0;
+  if (ini === q) return 1;
+  if (ini.startsWith(q)) return 2;
+  if (name.includes(q)) return 3;
+  if (ini.includes(q)) return 4;
+  return 5;
+}

@@ -14,7 +14,7 @@ export class ErrorBoundary extends Component<{ children: ReactNode }, { error: u
 
   render() {
     if (this.state.error) {
-      return <ErrorState error={this.state.error} title="该视图渲染出错" onRetry={() => this.setState({ error: null })} />;
+      return <ErrorState error={this.state.error} title="这个页面出了点问题" onRetry={() => this.setState({ error: null })} />;
     }
     return this.props.children;
   }

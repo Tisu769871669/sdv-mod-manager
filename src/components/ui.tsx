@@ -355,12 +355,14 @@ export function EmptyState({
 export function ErrorState({
   error,
   onRetry,
-  title = "数据加载失败",
+  title = "这里的内容没读出来",
   compact,
   className,
+  fix,
 }: {
   error: unknown;
   onRetry?: () => void;
+  fix?: { label: string; onClick: () => void };
   title?: string;
   compact?: boolean;
   className?: string;
@@ -384,26 +386,36 @@ export function ErrorState({
         </div>
         {onRetry && (
           <Button size="xs" variant="secondary" icon={<RefreshCw className="size-3.5" />} onClick={onRetry}>
-            重试
+            再试一次
           </Button>
         )}
       </div>
     );
   }
   return (
-    <div className={cx("flex flex-col items-center justify-center px-6 py-14 text-center", className)}>
+    <div role="alert" className={cx("flex flex-col items-center justify-center px-6 py-14 text-center", className)}>
       <div className="mb-3 flex size-12 items-center justify-center rounded-2xl border border-clay-line bg-clay-soft text-clay">
         <CircleAlert className="size-5" />
       </div>
-      <p className="text-[15px] font-semibold text-ink">{title}</p>
-      <p className="mt-1.5 max-w-lg text-[13px] text-ink-mute">{errorMessage(error)}</p>
-      {hint && <p className="mt-1 max-w-lg text-[12px] text-ink-faint">{hint}</p>}
-      {code && <code className="num mt-2 rounded bg-linen px-1.5 py-0.5 text-[11px] text-ink-mute">{code}</code>}
-      {onRetry && (
-        <Button className="mt-5" variant="primary" icon={<RefreshCw className="size-4" />} onClick={onRetry}>
-          重试
-        </Button>
-      )}
+      <p className="text-[16px] font-semibold text-ink">{title}</p>
+      <p className="mt-1.5 max-w-lg text-[13.5px] text-ink-soft">{hint ?? errorMessage(error)}</p>
+      <div className="mt-5 flex flex-wrap justify-center gap-2">
+        {onRetry && (
+          <Button variant="primary" icon={<RefreshCw className="size-4" />} onClick={onRetry}>
+            再试一次
+          </Button>
+        )}
+        {fix && (
+          <Button variant="secondary" onClick={fix.onClick}>
+            {fix.label}
+          </Button>
+        )}
+      </div>
+      <details className="mt-4 max-w-lg text-[12px] text-ink-mute">
+        <summary className="cursor-pointer select-none">查看详情</summary>
+        <p className="mt-1 break-words">{errorMessage(error)}</p>
+        {code && <code className="num mt-1 inline-block rounded bg-linen px-1.5 py-0.5 text-[11px]">{code}</code>}
+      </details>
     </div>
   );
 }

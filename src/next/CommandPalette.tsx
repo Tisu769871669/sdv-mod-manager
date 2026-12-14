@@ -8,7 +8,7 @@ import { useApp, type ViewId } from "../lib/app-context";
 import { cx } from "../lib/format";
 import { useToast } from "../components/overlays";
 import { ModAvatar } from "../components/ModAvatar";
-import { initials, matchSuite } from "./search";
+import { initials, matchSuite, scoreSuite } from "./search";
 import { setAppearance, resolvedMode } from "./theme";
 import { useAllSuites, useLaunch, prettyCategory } from "./model";
 import { setUi, useUi } from "./ui-store";
@@ -129,7 +129,10 @@ function Palette({ onClose }: { onClose: () => void }) {
     const mods: Cmd[] = t
       ? (list.data?.items ?? [])
           .filter((s) => matchSuite(s, t))
+          .map((s) => [scoreSuite(s, t), s] as const)
+          .sort((a, b) => a[0] - b[0])
           .slice(0, 8)
+          .map(([, s]) => s)
           .map((s) => ({
             id: `mod:${s.suite_key}`,
             group: "模组" as const,
@@ -186,7 +189,7 @@ function Palette({ onClose }: { onClose: () => void }) {
             aria-expanded="true"
             aria-controls="palette-list"
             aria-activedescendant={results[idx] ? `pal-${idx}` : undefined}
-            className="h-14 flex-1 bg-transparent text-[16px] text-n-text placeholder:text-n-text-4 focus:outline-none"
+            className="h-14 flex-1 bg-transparent text-[16px] text-n-text placeholder:text-n-text-4 focus:outline-none focus-visible:outline-none"
           />
           <Kbd>Esc</Kbd>
         </div>

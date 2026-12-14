@@ -255,7 +255,9 @@
 :root[data-dir] .paper {
   background-image: none;
 }
-:root[data-dir] :focus-visible {
-  outline: 2px solid var(--n-season);
-  outline-offset: 2px;
+@layer base {
+  :root[data-dir] :focus-visible {
+    outline: 2px solid var(--n-season);
+    outline-offset: 2px;
+  }
 }
