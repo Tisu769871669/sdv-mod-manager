@@ -1,28 +1,435 @@
+use error::{AppError, AppResult};
+use models::*;
+use serde_json::{json, Value};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    fs,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::Instant,
+};
+use tauri::{Emitter, Manager, State};
+
+macro_rules! re {
+    ($s:literal) => {{
+        static R: std::sync::LazyLock<regex::Regex> =
+            std::sync::LazyLock::new(|| regex::Regex::new($s).expect("常量正则"));
+        &*R
+    }};
+}
+mod catalog;
+mod config;
+mod db;
+mod deps;
 pub mod error;
+mod github_client;
+mod i18n_engine;
+mod installer;
+mod jsonc;
 pub mod models;
+mod nexus_client;
+mod nxm;
+mod ops;
+mod options;
+mod profiles;
+mod scanner;
+mod smapi_client;
+mod smapi_log;
+mod staging;
+#[cfg(test)]
+mod tests;
+mod visual;
 
-use crate::error::AppResult;
-use crate::models::HealthStatus;
-
-#[tauri::command]
-fn get_health() -> AppResult<HealthStatus> {
-    Ok(HealthStatus {
-        status: "ok".to_string(),
-        version: env!("CARGO_PKG_VERSION").to_string(),
-        platform: std::env::consts::OS.to_string(),
-        portable_data_dir: "./data".to_string(),
-        game_running: false,
-        active_profile_id: None,
-        active_profile_name: None,
+fn txt(p: impl AsRef<Path>) -> String {
+    p.as_ref().to_string_lossy().into_owned()
+}
+fn now() -> String {
+    chrono::Utc::now().to_rfc3339()
+}
+fn stamp(p: &Path) -> AppResult<String> {
+    Ok(chrono::DateTime::<chrono::Utc>::from(p.metadata()?.modified()?).to_rfc3339())
+}
+fn id() -> String {
+    uuid::Uuid::new_v4().simple().to_string()
+}
+fn ok() -> AppResult<SimpleOk> {
+    Ok(SimpleOk {
+        ok: true,
+        message: None,
     })
 }
+fn invalid() -> AppError {
+    AppError::invalid("无效的参数或目录")
+}
+fn unsafe_path() -> AppError {
+    AppError::new("PATH_TRAVERSAL", "禁止越界路径、设备名或链接")
+}
+fn leaf(s: &str) -> AppResult<&str> {
+    if s.is_empty()
+        || s.ends_with(['.', ' '])
+        || s.contains(['/', '\\', ':', '?', '*', '"', '|', '<', '>'])
+        || s.chars().any(char::is_control)
+        || re!(r"(?i)^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³]) *(?:\.|$)").is_match(s)
+    {
+        return Err(unsafe_path());
+    }
+    Ok(s)
+}
+fn link(m: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        m.file_attributes() & 0x400 != 0
+    }
+    #[cfg(not(windows))]
+    {
+        m.is_symlink()
+    }
+}
+fn checked(root: &Path, rel: &str) -> AppResult<PathBuf> {
+    if !root.is_absolute() {
+        return Err(invalid());
+    }
+    let mut p = root.to_owned();
+    for part in rel.split(['/', '\\']) {
+        p.push(leaf(part)?);
+        match p.symlink_metadata() {
+            Ok(m) if link(&m) => return Err(unsafe_path()),
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+            _ => {}
+        }
+    }
+    Ok(p)
+}
+fn write_json(p: &Path, v: &impl serde::Serialize) -> AppResult<()> {
+    let mut tmp = tempfile::NamedTempFile::new_in(p.parent().ok_or_else(invalid)?)?;
+    serde_json::to_writer_pretty(&mut tmp, v)?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(p).map_err(|e| e.error)?;
+    Ok(())
+}
+fn block<T>(f: impl std::future::Future<Output = T>) -> T {
+    tauri::async_runtime::block_on(f)
+}
+struct Engine {
+    game_running: fn() -> bool,
+    root: PathBuf,
+    db: db::Db,
+    cfg: config::Config,
+    logs: PathBuf,
+    http: reqwest::Client,
+    app: Option<tauri::AppHandle>,
+    library: Option<scanner::Library>,
+}
+impl Engine {
+    fn open(root: PathBuf, cfg: config::Config, logs: PathBuf) -> AppResult<Self> {
+        fs::create_dir_all(&root)?;
+        for sub in [
+            "staging",
+            "backups",
+            "vault",
+            "trash",
+            "save_backups",
+            "thumbnails",
+            "backups/configs",
+        ] {
+            fs::create_dir_all(checked(&root, sub)?)?
+        }
+        let db = db::Db::open(&root)?;
+        if db
+            .get::<ExclusiveGroup>("exclusive_groups", "farm_maps")?
+            .is_none()
+        {
+            db.put(
+                "exclusive_groups",
+                "farm_maps",
+                &ExclusiveGroup {
+                    id: "farm_maps".into(),
+                    name: "农场地图".into(),
+                    icon: "map".into(),
+                    allow_none: true,
+                    is_builtin: true,
+                    ..Default::default()
+                },
+            )?;
+        }
+        let http = reqwest::Client::builder()
+            .user_agent("SDV-Mod-Manager/1.0")
+            .timeout(std::time::Duration::from_secs(90))
+            .build()?;
+        Ok(Self {
+            root,
+            db,
+            cfg,
+            logs,
+            http,
+            app: None,
+            library: None,
+            game_running: ops::running,
+        })
+    }
+    fn mods(&self) -> &Path {
+        Path::new(&self.cfg.public.mods_dir)
+    }
+    fn get_settings(&self) -> AppResult<SettingsPublic> {
+        Ok(self.cfg.public.clone())
+    }
+    fn detect_game_paths(&self) -> AppResult<DetectedPaths> {
+        Ok(config::detect())
+    }
+    fn emit(
+        &self,
+        kind: &str,
+        job: &str,
+        current: usize,
+        total: usize,
+        msg: &str,
+        data: Option<Value>,
+    ) {
+        event(&self.app, kind, job, current, total, msg, data)
+    }
+}
+fn event(
+    app: &Option<tauri::AppHandle>,
+    kind: &str,
+    job: &str,
+    current: usize,
+    total: usize,
+    msg: &str,
+    data: Option<Value>,
+) {
+    if let Some(h) = app {
+        let _ = h.emit(
+            "app_event",
+            AppEvent {
+                event_type: kind.into(),
+                job_id: (!job.is_empty()).then(|| job.into()),
+                current: current as u64,
+                total: total as u64,
+                message: msg.into(),
+                timestamp: now(),
+                data,
+            },
+        );
+    }
+}
 
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
+// 单写者串行化文件操作和数据库提交，阻塞 I/O 不占用 WebView 线程。
+type AppState = Arc<Mutex<Engine>>;
+async fn dispatch<T: Send + 'static>(
+    state: AppState,
+    f: impl FnOnce(&mut Engine) -> AppResult<T> + Send + 'static,
+) -> AppResult<T> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut e = state
+            .lock()
+            .map_err(|_| AppError::new("INTERNAL_ERROR", "任务中断，请重启管理器"))?;
+        f(&mut e)
+    })
+    .await
+    .map_err(|e| AppError::new("INTERNAL_ERROR", e.to_string()))?
+}
+
+macro_rules! commands {
+($($name:ident($($p:ident:$ty:ty)?) -> $out:ty;)*)=>{
+$(#[tauri::command]
+async fn $name(state:State<'_,AppState>,$($p:$ty)?)->AppResult<$out>{
+dispatch(state.inner().clone(),move|e|e.$name($($p)?)).await
+})*
+};
+}
+commands! {
+list_exclusive_groups()->Vec<ExclusiveGroup>;
+save_exclusive_group(payload:SaveExclusiveGroupRequest)->ExclusiveGroup;
+delete_exclusive_group(payload:ExclusiveGroupIdPayload)->SimpleOk;
+select_exclusive_option(payload:SelectExclusiveOptionRequest)->ExclusiveSelectResult;
+suggest_exclusive_candidates(payload:SuggestExclusiveRequest)->Vec<ExclusiveCandidate>;
+create_playthrough_profile(payload:CreatePlaythroughRequest)->PlaythroughCreateResult;
+get_avatar_batch(payload:SuiteKeysPayload)->HashMap<String,String>;
+set_suite_avatar(payload:SetSuiteAvatarRequest)->AvatarResult;
+sync_nexus_thumbnails(payload:SyncThumbnailsRequest)->SyncThumbnailsResult;
+get_mod_configs(payload:SuiteKeyPayload)->SuiteConfigsResponse;
+save_mod_config(payload:SaveModConfigRequest)->ModConfigFile;
+restore_mod_config_backup(payload:UniqueIdPayload)->ModConfigFile;
+get_health()->HealthStatus;
+get_overview()->OverviewResponse;
+scan_mods(payload:ScanRequest)->ScanResponse;
+detect_game_paths()->DetectedPaths;
+list_suites(payload:SuiteQuery)->SuiteListResponse;
+get_suite_detail(payload:SuiteKeyPayload)->ModSuiteDetail;
+preview_disable_impact(payload:DisableImpactRequest)->DisableImpactResponse;
+toggle_mods(payload:ToggleModsRequest)->ToggleModsResult;
+list_all_tags()->Vec<TagCount>;
+set_suite_tags(payload:SetTagsRequest)->Vec<String>;
+create_category_folder(payload:CreateCategoryRequest)->CategoryNode;
+move_suite_category(payload:MoveCategoryRequest)->ModSuite;
+uninstall_suites(payload:UninstallRequest)->JobReport;
+list_trash()->Vec<TrashEntry>;
+restore_trash(payload:TrashIdPayload)->JobReport;
+purge_trash(payload:TrashIdPayload)->SimpleOk;
+open_path_in_explorer(payload:PathPayload)->SimpleOk;
+get_dependency_graph()->DependencyGraphResponse;
+list_smapi_logs()->Vec<SmapiLogFileSummary>;
+parse_smapi_log(payload:SmapiLogRequest)->SmapiLogReport;
+list_profiles()->Vec<ModProfile>;
+create_profile(payload:CreateProfileRequest)->ModProfile;
+update_profile(payload:UpdateProfileRequest)->ModProfile;
+delete_profile(payload:ProfileIdPayload)->SimpleOk;
+switch_profile(payload:SwitchProfileRequest)->ProfileSwitchReport;
+list_saves()->Vec<SaveGameInfo>;
+backup_save(payload:BackupSaveRequest)->SaveBackupRecord;
+list_save_backups(payload:OptionalSaveFolderPayload)->Vec<SaveBackupRecord>;
+restore_save_backup(payload:SaveBackupIdPayload)->SimpleOk;
+launch_game(payload:LaunchGameRequest)->LaunchGameResult;
+set_suite_defer(payload:DeferSuiteRequest)->ModSuite;
+get_update_queue()->UpdateQueueResponse;
+list_pairings()->Vec<TranslationPairing>;
+discover_pairings(payload:SuiteKeyPayload)->DiscoverPairingsResponse;
+discover_pairings_batch(payload:BatchDiscoverRequest)->BatchDiscoverResponse;
+save_pairing(payload:SavePairingRequest)->TranslationPairing;
+delete_pairing(payload:PairingIdPayload)->SimpleOk;
+export_pairings()->String;
+import_pairings(payload:ImportPairingsRequest)->ImportPairingsResponse;
+download_auto_github(payload:AutoGithubDownloadRequest)->DownloadBatchResult;
+download_nexus_premium(payload:NexusPremiumDownloadRequest)->DownloadBatchResult;
+ingest_nxm_url(payload:NxmIngestRequest)->StagingItem;
+register_nxm_protocol()->NxmStatus;
+unregister_nxm_protocol()->NxmStatus;
+list_staging()->StagingListResponse;
+stage_archive_paths(payload:StagePathsRequest)->Vec<StagingItem>;
+scan_downloads_folder(payload:ScanFolderRequest)->Vec<StagingItem>;
+update_staging_item(payload:UpdateStagingRequest)->StagingItem;
+remove_staging_item(payload:StageIdPayload)->SimpleOk;
+apply_staging(payload:ApplyStagingRequest)->InstallJobReport;
+create_vault_snapshot(payload:VaultSnapshotRequest)->VaultSnapshotSummary;
+list_vault_snapshots()->Vec<VaultSnapshotSummary>;
+get_i18n_diff(payload:SuiteKeyPayload)->I18nDiffResponse;
+update_i18n_entry(payload:UpdateI18nEntryRequest)->SimpleOk;
+translate_i18n(payload:TranslateI18nRequest)->TranslateI18nResponse;
+list_jobs()->Vec<JobRecord>;
+rollback_job(payload:JobIdPayload)->JobReport;
+get_settings()->SettingsPublic;
+update_settings(payload:UpdateSettingsRequest)->SettingsPublic;
+}
+fn receive(app: &tauri::AppHandle, args: Vec<String>) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+    }
+    for nxm_url in args
+        .into_iter()
+        .skip(1)
+        .filter(|v| v.to_ascii_lowercase().starts_with("nxm://"))
+    {
+        let handle = app.clone();
+        tauri::async_runtime::spawn(async move {
+            if let Err(e) = ingest_nxm_url(handle.state(), NxmIngestRequest { nxm_url }).await {
+                event(&Some(handle), "nxm_received", "", 0, 1, &e.message, None)
+            }
+        });
+    }
+}
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, args, _| {
+            receive(app, args)
+        }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
-        .invoke_handler(tauri::generate_handler![get_health])
+        .setup(|app| {
+            let root = config::data_dir(
+                &std::env::current_exe()?,
+                std::env::var_os("SDV_MM_DATA_DIR").map(Into::into),
+            );
+            let path = checked(&root, "settings.json")?;
+            let mut cfg: config::Config = if path.try_exists()? {
+                serde_json::from_slice(&fs::read(&path)?)?
+            } else {
+                config::Config::new(config::detect())
+            };
+            cfg.flags();
+            let mut engine = Engine::open(root, cfg, config::logs())?;
+            if !path.try_exists()? {
+                write_json(&path, &engine.cfg)?;
+            }
+            engine.app = Some(app.handle().clone());
+            app.manage(Arc::new(Mutex::new(engine)));
+            receive(app.handle(), std::env::args().collect());
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            list_exclusive_groups,
+            save_exclusive_group,
+            delete_exclusive_group,
+            select_exclusive_option,
+            suggest_exclusive_candidates,
+            create_playthrough_profile,
+            get_avatar_batch,
+            set_suite_avatar,
+            sync_nexus_thumbnails,
+            get_mod_configs,
+            save_mod_config,
+            restore_mod_config_backup,
+            get_health,
+            get_overview,
+            scan_mods,
+            detect_game_paths,
+            list_suites,
+            get_suite_detail,
+            preview_disable_impact,
+            toggle_mods,
+            list_all_tags,
+            set_suite_tags,
+            create_category_folder,
+            move_suite_category,
+            uninstall_suites,
+            list_trash,
+            restore_trash,
+            purge_trash,
+            open_path_in_explorer,
+            get_dependency_graph,
+            list_smapi_logs,
+            parse_smapi_log,
+            list_profiles,
+            create_profile,
+            update_profile,
+            delete_profile,
+            switch_profile,
+            list_saves,
+            backup_save,
+            list_save_backups,
+            restore_save_backup,
+            launch_game,
+            set_suite_defer,
+            get_update_queue,
+            list_pairings,
+            discover_pairings,
+            discover_pairings_batch,
+            save_pairing,
+            delete_pairing,
+            export_pairings,
+            import_pairings,
+            download_auto_github,
+            download_nexus_premium,
+            ingest_nxm_url,
+            register_nxm_protocol,
+            unregister_nxm_protocol,
+            list_staging,
+            stage_archive_paths,
+            scan_downloads_folder,
+            update_staging_item,
+            remove_staging_item,
+            apply_staging,
+            create_vault_snapshot,
+            list_vault_snapshots,
+            get_i18n_diff,
+            update_i18n_entry,
+            translate_i18n,
+            list_jobs,
+            rollback_job,
+            get_settings,
+            update_settings
+        ])
         .run(tauri::generate_context!())
-        .expect("error while running SDV Mod Manager");
+        .expect("无法启动 SDV Mod Manager")
 }

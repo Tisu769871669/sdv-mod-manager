@@ -1,0 +1,345 @@
+use super::*;
+pub const TIERS: [&str; 4] = ["framework", "expansion", "normal", "cosmetic"];
+fn paired_update(s: &ModSuite) -> bool {
+    s.translation_pairings.iter().any(has_translation_update)
+}
+fn has_translation_update(p: &TranslationPairing) -> bool {
+    p.latest_version.as_deref().is_some_and(|v| {
+        p.installed_version
+            .as_deref()
+            .is_none_or(|installed| deps::newer(v, installed))
+    })
+}
+fn issue(s: &ModSuite) -> bool {
+    s.missing_dep_count + s.smapi_log_error_count + s.smapi_log_warning_count > 0
+        || s.direct_cn_risk
+}
+fn priority(s: &ModSuite) -> usize {
+    TIERS
+        .iter()
+        .position(|k| *k == s.priority_tier)
+        .unwrap_or(2)
+}
+pub fn status(s: &ModSuite) -> &'static str {
+    if s.has_base_update {
+        if s.direct_cn_risk {
+            return "direct_cn_warning";
+        }
+        let synced = s.translation_pairings.iter().any(|t| {
+            has_translation_update(t)
+                && s.latest_version
+                    .as_deref()
+                    .zip(t.latest_version.as_deref())
+                    .is_some_and(|(base, zh)| !deps::newer(base, zh))
+        });
+        if synced {
+            "both_updatable_synced"
+        } else if !s.translation_pairings.is_empty() || s.localization_mode == "overlay_translation"
+        {
+            "translation_lagging"
+        } else {
+            "base_only_update"
+        }
+    } else if paired_update(s) {
+        "translation_only_update"
+    } else if s.latest_version.is_none()
+        && s.update_source.is_none()
+        && s.translation_pairings.is_empty()
+    {
+        "untracked"
+    } else {
+        "up_to_date"
+    }
+}
+impl Engine {
+    pub fn decorate(&self, ss: &mut [ModSuite]) -> AppResult<()> {
+        let ps = self.list_pairings()?;
+        let snapshots = self.db.all::<VaultSnapshotSummary>("vault_snapshots")?;
+        for s in ss {
+            let k = &s.suite_key;
+            s.tags = self.db.get("suite_tags", k)?.unwrap_or_default();
+            s.deferred_until_translation = self.db.get("deferred_suites", k)?.unwrap_or(false);
+            s.translation_pairings = ps.iter().filter(|p| &p.suite_key == k).cloned().collect();
+            let r = self.remote(&s.primary_unique_id)?;
+            s.smapi_status = r.status.unwrap_or_else(|| "unknown".into());
+            s.smapi_message = r.message;
+            s.github_repo = s.github_repo.take().or(r.github);
+            s.latest_version = r.version;
+            s.has_base_update = s
+                .latest_version
+                .as_deref()
+                .is_some_and(|v| deps::newer(v, &s.installed_version));
+            s.auto_downloadable = s.has_base_update && r.asset.is_some();
+            if s.auto_downloadable {
+                s.update_source = Some("github".into())
+            }
+            if let Some(n) = &s.nexus_mod_id {
+                s.base_direct_file_url = r.file.map(|f| nexus_client::direct(n, f));
+                s.thumbnail_url = self.db.get("thumbnails", n)?
+            }
+            s.has_local_avatar = self.avatar_path(s)?.is_some();
+            if let Some(base) = snapshots.first() {
+                if let Ok(d) = self.diff(s, Some(Path::new(&base.path))) {
+                    s.changed_en_keys = d.components.iter().map(|c| c.changed_en_keys).sum();
+                }
+            }
+            s.dual_track_status = status(s).into();
+        }
+        Ok(())
+    }
+    pub fn get_health(&self) -> AppResult<HealthStatus> {
+        let p = self.list_profiles()?.into_iter().find(|x| x.is_active);
+        Ok(HealthStatus {
+            status: "ok".into(),
+            version: env!("CARGO_PKG_VERSION").into(),
+            platform: std::env::consts::OS.into(),
+            portable_data_dir: txt(&self.root),
+            game_running: (self.game_running)(),
+            active_profile_id: p.as_ref().map(|x| x.id.clone()),
+            active_profile_name: p.map(|x| x.name),
+        })
+    }
+    pub fn get_overview(&mut self) -> AppResult<OverviewResponse> {
+        if self.mods().is_dir() {
+            self.lib()?;
+        }
+        let blank = scanner::Library::default();
+        let l = self.library.as_ref().unwrap_or(&blank);
+        let cfg = &self.cfg.public;
+        let h = self.get_health()?;
+        let mut c = OverviewCounts {
+            total_suites: l.suites.len() as _,
+            paired_translations: self.list_pairings()?.len() as _,
+            trash_count: self.list_trash()?.len() as _,
+            staged_archives: self
+                .list_staging()?
+                .items
+                .iter()
+                .filter(|i| i.status != "installed")
+                .count() as _,
+            ..Default::default()
+        };
+        if let Some(r) = &l.log {
+            c.smapi_error_count = r.errors.len() as _;
+            c.smapi_warning_count = r.warnings.len() as _
+        }
+        for i in &l.graph.issues {
+            match i.issue_type.as_str() {
+                "missing_required" => c.missing_deps_count += 1,
+                "duplicate_unique_id" => c.duplicate_ids_count += 1,
+                "broken_manifest" => c.total_manifests += 1,
+                _ => {}
+            }
+        }
+        let mut cats = BTreeMap::<String, CategoryNode>::new();
+        for name in &l.categories {
+            cats.insert(
+                name.clone(),
+                CategoryNode {
+                    name: name.clone(),
+                    ..Default::default()
+                },
+            );
+        }
+        for s in &l.suites {
+            let cat = cats
+                .entry(s.category.clone())
+                .or_insert_with(|| CategoryNode {
+                    name: s.category.clone(),
+                    ..Default::default()
+                });
+            cat.total += 1;
+            cat.disk_bytes += s.disk_bytes;
+            cat.updatable += s.has_base_update as u64;
+            cat.issues += issue(s) as u64;
+            match s.enabled_state.as_str() {
+                "enabled" => {
+                    c.enabled_suites += 1;
+                    cat.enabled += 1
+                }
+                "disabled" => {
+                    c.disabled_suites += 1;
+                    cat.disabled += 1
+                }
+                _ => c.partial_suites += 1,
+            }
+            c.total_manifests += s.component_count;
+            c.base_updatable += s.has_base_update as u64;
+            c.github_auto_updatable += s.auto_downloadable as u64;
+            c.deferred_count += s.deferred_until_translation as u64;
+            c.overlay_unpaired += (s.localization_mode == "overlay_translation"
+                && s.translation_pairings.is_empty()) as u64;
+            match s.dual_track_status.as_str() {
+                "both_updatable_synced" => c.both_updatable_synced += 1,
+                "translation_lagging" => c.translation_lagging += 1,
+                "translation_only_update" => c.translation_only_update += 1,
+                "direct_cn_warning" => c.direct_cn_warning += 1,
+                _ => {}
+            }
+        }
+        let latest: Option<String> = self.db.get("meta", "smapi")?;
+        Ok(OverviewResponse {
+            counts: c,
+            categories: cats.into_values().collect(),
+            game_dir: cfg.game_dir.clone(),
+            mods_dir: cfg.mods_dir.clone(),
+            saves_dir: cfg.saves_dir.clone(),
+            smapi_log_path: l.log.as_ref().map(|x| x.log_path.clone()),
+            portable_data_dir: h.portable_data_dir,
+            game_version: l.versions.0.clone(),
+            smapi_installed_version: l.versions.1.clone(),
+            smapi_update_available: latest
+                .as_deref()
+                .zip(l.versions.1.as_deref())
+                .is_some_and(|(a, b)| deps::newer(a, b)),
+            smapi_latest_version: latest,
+            smapi_update_url: Some("https://smapi.io".into()),
+            last_scan_at: self.library.as_ref().map(|x| x.time.clone()),
+            last_scan_ms: self.library.as_ref().map(|x| x.ms),
+            last_check_at: self.db.get("meta", "checked")?,
+            game_running: h.game_running,
+            nxm_registered: nxm::registered(),
+            nexus_account_mode: cfg.nexus_account_mode.clone(),
+            active_profile_id: h.active_profile_id,
+            active_profile_name: h.active_profile_name,
+            stardrop_path_mismatch: config::drift(&cfg.game_dir, &cfg.mods_dir),
+        })
+    }
+    pub fn list_suites(&mut self, p: SuiteQuery) -> AppResult<SuiteListResponse> {
+        let matches = |opt: &Option<String>, v: &str| {
+            opt.as_ref()
+                .is_none_or(|x| x.is_empty() || x == "all" || x == v)
+        };
+        let mut items: Vec<_> = self
+            .lib()?
+            .suites
+            .iter()
+            .filter(|s| {
+                matches(&p.category, &s.category)
+                    && matches(&p.enabled_filter, &s.enabled_state)
+                    && matches(&p.dual_track_status, &s.dual_track_status)
+                    && matches(&p.priority_tier, &s.priority_tier)
+                    && matches(&p.localization_mode, &s.localization_mode)
+                    && p.tag.as_ref().is_none_or(|t| s.tags.contains(t))
+                    && p.has_pairing
+                        .is_none_or(|b| b != s.translation_pairings.is_empty())
+                    && (!p.has_issues_only.unwrap_or(false) || issue(s))
+                    && (!p.updatable_only.unwrap_or(false) || s.has_base_update || paired_update(s))
+                    && p.search.as_ref().is_none_or(|q| {
+                        let q = q.to_lowercase();
+                        s.components.iter().any(|c| {
+                            [&c.name, &c.author, &c.rel_path, &c.unique_id, &s.suite_key]
+                                .iter()
+                                .any(|x| x.to_lowercase().contains(&q))
+                        }) || s.tags.iter().any(|t| t.to_lowercase().contains(&q))
+                    })
+            })
+            .cloned()
+            .collect();
+        items.sort_by(|a, b| {
+            match p.sort.as_deref() {
+                Some("priority") => priority(a).cmp(&priority(b)),
+                Some("status") => a.dual_track_status.cmp(&b.dual_track_status),
+                Some("category") => a.category.cmp(&b.category),
+                Some("size") => b.disk_bytes.cmp(&a.disk_bytes),
+                Some("load_time") => b.last_load_ms.cmp(&a.last_load_ms),
+                _ => std::cmp::Ordering::Equal,
+            }
+            .then(a.display_name.cmp(&b.display_name))
+        });
+        Ok(SuiteListResponse {
+            total: items.len() as _,
+            items,
+        })
+    }
+    pub fn get_suite_detail(&mut self, p: SuiteKeyPayload) -> AppResult<ModSuiteDetail> {
+        let suite = self.suite(&p.suite_key)?;
+        let l = self.lib()?;
+        let dependents = deps::impact(&l.suites, &suite.components, false);
+        let smapi_log_entries = l
+            .log
+            .iter()
+            .flat_map(|r| r.errors.iter().chain(&r.warnings))
+            .filter(|x| x.matched_suite_key.as_ref() == Some(&p.suite_key))
+            .cloned()
+            .collect();
+        Ok(ModSuiteDetail {
+            suite,
+            dependents,
+            smapi_log_entries,
+        })
+    }
+    pub fn set_suite_defer(&mut self, p: DeferSuiteRequest) -> AppResult<ModSuite> {
+        self.suite(&p.suite_key)?;
+        self.db.put("deferred_suites", &p.suite_key, &p.deferred)?;
+        self.library = None;
+        self.suite(&p.suite_key)
+    }
+    pub fn get_update_queue(&mut self) -> AppResult<UpdateQueueResponse> {
+        let mut groups = vec![];
+        let suites = self.lib()?.suites.clone();
+        for tier in TIERS {
+            let mut group = QueueGroup {
+                priority_tier: tier.into(),
+                items: vec![],
+            };
+            for s in suites
+                .iter()
+                .filter(|s| s.priority_tier == tier && (s.has_base_update || paired_update(s)))
+            {
+                let via = if s.auto_downloadable {
+                    Some("github")
+                } else if s.nexus_mod_id.is_some() {
+                    Some(if self.cfg.public.nexus_account_mode == "premium" {
+                        "nexus_premium"
+                    } else {
+                        "nxm_manual"
+                    })
+                } else {
+                    None
+                };
+                group.items.push(QueueItem {
+                    suite_key: s.suite_key.clone(),
+                    display_name: s.display_name.clone(),
+                    category: s.category.clone(),
+                    priority_tier: tier.into(),
+                    installed_version: s.installed_version.clone(),
+                    latest_version: s.latest_version.clone(),
+                    dual_track_status: s.dual_track_status.clone(),
+                    direct_cn_risk: s.direct_cn_risk,
+                    deferred_until_translation: s.deferred_until_translation,
+                    auto_download_via: via.map(String::from),
+                    nexus_mod_id: s.nexus_mod_id.clone(),
+                    base_file_id: self.remote(&s.primary_unique_id)?.file,
+                    base_url: s.base_url.clone(),
+                    base_direct_file_url: s.base_direct_file_url.clone(),
+                    translation_links: s
+                        .translation_pairings
+                        .iter()
+                        .map(|t| QueueTranslationLink {
+                            pairing_id: t.id,
+                            name: t.translation_name.clone(),
+                            source_type: t.source_type.clone(),
+                            source_id: t.source_id.clone(),
+                            installed_version: t.installed_version.clone(),
+                            latest_version: t.latest_version.clone(),
+                            file_id: t.latest_file_id,
+                            url: t.translation_url.clone(),
+                            direct_file_url: t
+                                .latest_file_id
+                                .filter(|_| t.source_type == "nexus")
+                                .map(|f| nexus_client::direct(&t.source_id, f)),
+                        })
+                        .collect(),
+                })
+            }
+            groups.push(group)
+        }
+        let items: Vec<_> = groups.iter().flat_map(|g| g.items.clone()).collect();
+        Ok(UpdateQueueResponse {
+            total: items.len() as _,
+            items,
+            groups,
+        })
+    }
+}

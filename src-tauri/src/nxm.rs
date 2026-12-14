@@ -1,0 +1,108 @@
+use super::*;
+#[cfg(windows)]
+use winreg::{enums::HKEY_CURRENT_USER, RegKey};
+#[cfg(windows)]
+const KEY: &str = r"Software\Classes\nxm";
+fn command() -> AppResult<String> {
+    Ok(format!("\"{}\" \"%1\"", txt(std::env::current_exe()?)))
+}
+pub fn registered() -> bool {
+    #[cfg(windows)]
+    {
+        RegKey::predef(HKEY_CURRENT_USER)
+            .open_subkey(format!(r"{KEY}\shell\open\command"))
+            .and_then(|k| k.get_value::<String, _>(""))
+            .is_ok_and(|c| command().is_ok_and(|v| v == c))
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+type ParsedLink = (String, i64, Vec<(String, String)>);
+pub fn parse(s: &str) -> AppResult<ParsedLink> {
+    let u = reqwest::Url::parse(s).map_err(|_| invalid())?;
+    if u.scheme() != "nxm" || u.host_str() != Some("stardewvalley") {
+        return Err(invalid());
+    }
+    let re = re!(r"^/mods/(\d+)/files/(\d+)/?$");
+    let v = re.captures(u.path()).ok_or_else(invalid)?;
+    let args = u
+        .query_pairs()
+        .filter(|(k, _)| matches!(&**k, "key" | "expires"))
+        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+        .collect();
+    Ok((v[1].into(), v[2].parse().map_err(|_| invalid())?, args))
+}
+impl Engine {
+    pub fn register_nxm_protocol(&self) -> AppResult<NxmStatus> {
+        #[cfg(windows)]
+        {
+            let cmd = command()?;
+            let (key, _) = RegKey::predef(HKEY_CURRENT_USER).create_subkey(KEY)?;
+            key.set_value("", &"URL:Nexus Mod Manager")?;
+            key.set_value("URL Protocol", &"")?;
+            key.create_subkey(r"shell\open\command")?
+                .0
+                .set_value("", &cmd)?;
+            Ok(NxmStatus {
+                registered: registered(),
+                command: Some(cmd),
+                message: "已注册 nxm 协议".into(),
+            })
+        }
+        #[cfg(not(windows))]
+        Err(AppError::new("UNSUPPORTED_PLATFORM", "需要 Windows"))
+    }
+    pub fn unregister_nxm_protocol(&self) -> AppResult<NxmStatus> {
+        #[cfg(windows)]
+        {
+            if !registered() {
+                return Err(AppError::invalid("当前协议不属于此程序"));
+            }
+            RegKey::predef(HKEY_CURRENT_USER).delete_subkey_all(KEY)?;
+            Ok(NxmStatus {
+                message: "已注销 nxm 协议".into(),
+                ..Default::default()
+            })
+        }
+        #[cfg(not(windows))]
+        Err(AppError::new("UNSUPPORTED_PLATFORM", "需要 Windows"))
+    }
+    pub fn ingest_nxm_url(&mut self, p: NxmIngestRequest) -> AppResult<StagingItem> {
+        let (n, f, q) = parse(&p.nxm_url)?;
+        if q.is_empty() && self.cfg.public.nexus_account_mode != "premium" {
+            return Err(AppError::new(
+                "PREMIUM_REQUIRED",
+                "免费账户需要带授权的官方链接",
+            ));
+        }
+        let url = block(nexus_client::link(
+            &self.http,
+            &self.cfg.nexus_api_key,
+            &n,
+            f,
+            &q,
+        ))?;
+        let file = block(github_client::download(
+            &self.http,
+            &url,
+            &self.root.join("staging"),
+        ))?;
+        let key = self
+            .list_pairings()?
+            .into_iter()
+            .find(|p| p.source_type == "nexus" && p.source_id == n)
+            .map(|t| t.suite_key);
+        let item = self.stage(&file, None, key)?;
+        self.emit(
+            "nxm_received",
+            &item.stage_id,
+            1,
+            1,
+            "已接收 Nexus 下载",
+            Some(json!(item)),
+        );
+        Ok(item)
+    }
+}

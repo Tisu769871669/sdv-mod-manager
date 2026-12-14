@@ -75,13 +75,13 @@ impl From<rusqlite::Error> for AppError {
 
 impl From<serde_json::Error> for AppError {
     fn from(value: serde_json::Error) -> Self {
-        Self::new("JSON_ERROR", value.to_string())
+        Self::new("INVALID_INPUT", value.to_string())
     }
 }
 
 impl From<reqwest::Error> for AppError {
     fn from(value: reqwest::Error) -> Self {
-        Self::new("NETWORK_ERROR", value.to_string())
+        Self::new("NETWORK_ERROR", value.without_url().to_string())
     }
 }
 

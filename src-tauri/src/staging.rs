@@ -1,0 +1,402 @@
+use super::*;
+use std::io::{Read, Write};
+pub fn archive(e: impl std::fmt::Display) -> AppError {
+    AppError::new("ARCHIVE_ERROR", e.to_string())
+}
+pub fn files(root: &Path) -> AppResult<Vec<PathBuf>> {
+    let mut paths = vec![];
+    for e in walkdir::WalkDir::new(root).follow_links(false) {
+        let e = e.map_err(archive)?;
+        if link(&e.path().symlink_metadata()?) {
+            return Err(unsafe_path());
+        }
+        if e.file_type().is_file() {
+            paths.push(e.into_path())
+        }
+    }
+    paths.sort();
+    Ok(paths)
+}
+pub fn copy_tree(src: &Path, dst: &Path) -> AppResult<()> {
+    fs::create_dir_all(dst)?;
+    for entry in walkdir::WalkDir::new(src).min_depth(1) {
+        let e = entry.map_err(archive)?;
+        let p = e.path();
+        if link(&p.symlink_metadata()?) {
+            return Err(unsafe_path());
+        }
+        let rel = p.strip_prefix(src).map_err(|_| unsafe_path())?;
+        let target = checked(dst, &txt(rel))?;
+        fs::create_dir_all(target.parent().ok_or_else(invalid)?)?;
+        if e.file_type().is_dir() {
+            fs::create_dir_all(target)?;
+        } else {
+            fs::copy(p, target)?;
+        }
+    }
+    Ok(())
+}
+pub fn zip_tree(src: &Path, dst: &Path) -> AppResult<()> {
+    if !src.is_dir() {
+        return Err(AppError::not_found(txt(src)));
+    }
+    fs::create_dir_all(dst.parent().ok_or_else(invalid)?)?;
+    let mut z = zip::ZipWriter::new(fs::File::create_new(dst)?);
+    for entry in walkdir::WalkDir::new(src).min_depth(1) {
+        let e = entry.map_err(archive)?;
+        let path = e.path();
+        if link(&path.symlink_metadata()?) {
+            return Err(unsafe_path());
+        }
+        let name = txt(path.strip_prefix(src).map_err(|_| invalid())?).replace('\\', "/");
+        let options = zip::write::SimpleFileOptions::default();
+        if e.file_type().is_dir() {
+            z.add_directory(name, options).map_err(archive)?;
+            continue;
+        }
+        z.start_file(name, options).map_err(archive)?;
+        std::io::copy(&mut fs::File::open(path)?, &mut z)?;
+    }
+    z.finish().map_err(archive)?.sync_all()?;
+    Ok(())
+}
+fn entry(dst: &Path, name: &str, dir: bool, r: &mut dyn Read, budget: &mut u64) -> AppResult<()> {
+    let path = checked(dst, name.trim_end_matches(['/', '\\']))?;
+    if dir {
+        fs::create_dir_all(path)?
+    } else {
+        fs::create_dir_all(path.parent().ok_or_else(invalid)?)?;
+        let mut f = fs::File::create_new(path)?;
+        let n = std::io::copy(&mut r.take(*budget + 1), &mut f)?;
+        *budget = budget
+            .checked_sub(n)
+            .ok_or_else(|| archive("归档解压后超过 16 GiB"))?;
+        f.flush()?;
+    }
+    Ok(())
+}
+pub fn ext(p: &Path) -> String {
+    p.extension()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_ascii_lowercase()
+}
+pub fn extract(path: &Path, dst: &Path, seven: &str) -> AppResult<()> {
+    fs::create_dir_all(dst)?;
+    let mut budget = 16u64 << 30;
+    match ext(path).as_str() {
+        "zip" => {
+            let mut z = zip::ZipArchive::new(fs::File::open(path)?).map_err(archive)?;
+            for i in 0..z.len() {
+                let mut f = z.by_index(i).map_err(archive)?;
+                if f.is_symlink() || f.enclosed_name().is_none() {
+                    return Err(unsafe_path());
+                }
+                let name = f.name().map_err(archive)?.into_owned();
+                entry(dst, &name, f.is_dir(), &mut f, &mut budget)?
+            }
+        }
+        "7z" => {
+            let mut z = sevenz_rust2::ArchiveReader::open(path, sevenz_rust2::Password::empty())
+                .map_err(archive)?;
+            for f in &z.archive().files {
+                let a = f.windows_attributes();
+                if a & 0x400 != 0 || (a >> 16) & 0xf000 == 0xa000 {
+                    return Err(unsafe_path());
+                }
+                checked(dst, f.name().trim_end_matches(['/', '\\']))?;
+            }
+            let mut error = None;
+            z.for_each_entries(|f, r| {
+                match entry(dst, f.name(), f.is_directory(), r, &mut budget) {
+                    Ok(()) => Ok(true),
+                    Err(e) => {
+                        error = Some(e);
+                        Ok(false)
+                    }
+                }
+            })
+            .map_err(archive)?;
+            if let Some(e) = error {
+                return Err(e);
+            }
+        }
+        "rar" => {
+            // 只通过 stdout 读取单个条目，绝不允许外部解压程序决定落盘路径。
+            if !Path::new(seven).is_file() {
+                return Err(archive("RAR 需要 7z.exe"));
+            }
+            let cmd = || {
+                let mut c = std::process::Command::new(seven);
+                #[cfg(windows)]
+                {
+                    use std::os::windows::process::CommandExt;
+                    c.creation_flags(0x08000000);
+                }
+                c.stdin(std::process::Stdio::null());
+                c
+            };
+            let output = cmd()
+                .args(["l", "-slt", "-ba", "-sccUTF-8", "--"])
+                .arg(path)
+                .output()?;
+            if !output.status.success() {
+                return Err(archive("无法读取 RAR"));
+            }
+            for part in String::from_utf8(output.stdout)
+                .map_err(archive)?
+                .replace("\r\n", "\n")
+                .split("\n\n")
+            {
+                let get = |k: &str| part.lines().find_map(|l| l.strip_prefix(k));
+                let Some(name) = get("Path = ") else { continue };
+                if ["Symbolic Link = ", "Hard Link = ", "Reparse Point = "]
+                    .iter()
+                    .any(|k| get(k).is_some_and(|v| !v.is_empty()))
+                    || get("Attributes = ").is_some_and(|s| s.contains("lrwx"))
+                {
+                    return Err(unsafe_path());
+                }
+                checked(dst, name.trim_end_matches(['/', '\\']))?;
+                if get("Folder = ") == Some("+")
+                    || get("Attributes = ").is_some_and(|s| s.starts_with('D'))
+                {
+                    continue;
+                }
+                let mut child = cmd()
+                    .args(["x", "-so", "-spd", "-y", "--"])
+                    .arg(path)
+                    .arg(name)
+                    .stdout(std::process::Stdio::piped())
+                    .spawn()?;
+                let r = entry(
+                    dst,
+                    name,
+                    false,
+                    &mut child.stdout.take().ok_or_else(invalid)?,
+                    &mut budget,
+                );
+                if r.is_err() {
+                    let _ = child.kill();
+                }
+                let status = child.wait()?;
+                r?;
+                if !status.success() {
+                    return Err(archive("RAR 解压失败"));
+                }
+            }
+        }
+        _ => return Err(archive("仅支持 zip、7z、rar")),
+    }
+    Ok(())
+}
+pub fn order(role: &str) -> i64 {
+    match role {
+        "base_update" | "mixed_bundle" => 0,
+        "standalone_translation" => 1,
+        "overlay_translation" => 2,
+        "new_mod" => 3,
+        _ => 4,
+    }
+}
+impl Engine {
+    pub fn stage_dir(&self, k: &str) -> AppResult<PathBuf> {
+        checked(&self.root, &format!("staging/{}/files", leaf(k)?))
+    }
+    pub fn stage(
+        &mut self,
+        path: &Path,
+        cat: Option<String>,
+        target: Option<String>,
+    ) -> AppResult<StagingItem> {
+        if !path.is_absolute() || !path.is_file() {
+            return Err(invalid());
+        }
+        let stage_id = id();
+        let tmp = tempfile::tempdir_in(self.root.join("staging"))?;
+        let dir = tmp.path().join("files");
+        extract(path, &dir, &self.cfg.public.seven_zip_path)?;
+        let mut item = StagingItem {
+            stage_id: stage_id.clone(),
+            filename: txt(path.file_name().ok_or_else(invalid)?),
+            source_path: txt(path),
+            size_bytes: path.metadata()?.len(),
+            matched_suite_key: target,
+            ..Default::default()
+        };
+        let mut ids = HashSet::new();
+        let mut standalone = false;
+        let mut fresh = 0;
+        let suites = &self.lib()?.suites;
+        for file in files(&dir)? {
+            let rel = txt(file.strip_prefix(&dir).map_err(|_| invalid())?).replace('\\', "/");
+            if file
+                .file_name()
+                .is_some_and(|s| s.eq_ignore_ascii_case("manifest.json"))
+            {
+                let c = scanner::manifest(&file)?;
+                standalone |= scanner::standalone(&c);
+                item.detected_version.get_or_insert(c.installed_version);
+                if let Some(s) = suites.iter().find(|s| {
+                    s.components
+                        .iter()
+                        .any(|v| v.unique_id.eq_ignore_ascii_case(&c.unique_id))
+                }) {
+                    ids.insert(s.suite_key.clone());
+                    item.direct_cn_warning |= s.direct_cn_risk;
+                    item.target_dirs.extend(
+                        s.components
+                            .iter()
+                            .filter(|v| v.unique_id.eq_ignore_ascii_case(&c.unique_id))
+                            .map(|c| c.rel_path.clone()),
+                    );
+                } else {
+                    fresh += 1
+                }
+                item.manifests_found.push(rel)
+            } else if re!(r"(?i)(^|/)zh[^/]*\.json$").is_match(&rel) {
+                item.zh_files_found.push(rel)
+            }
+        }
+        if item.manifests_found.is_empty() && item.zh_files_found.is_empty() {
+            item.conflict_note = Some("未发现 manifest 或中文词典".into())
+        }
+        if item.manifests_found.len() == 1 {
+            item.nested_flattened = item.manifests_found[0].matches('/').count() > 1
+        }
+        if ids.len() == 1 {
+            item.matched_suite_key = ids.iter().next().cloned()
+        }
+        if item.matched_suite_key.is_none() && !item.zh_files_found.is_empty() {
+            let names = item.zh_files_found.join("/").to_lowercase();
+            let mut hits = suites.iter().filter(|s| {
+                s.components.iter().any(|c| {
+                    names.contains(&format!(
+                        "{}/",
+                        c.folder_name.trim_start_matches('.').to_lowercase()
+                    ))
+                })
+            });
+            if let (Some(s), None) = (hits.next(), hits.next()) {
+                item.matched_suite_key = Some(s.suite_key.clone())
+            }
+        }
+        item.role = if item.manifests_found.is_empty() {
+            if item.zh_files_found.is_empty() {
+                "unknown"
+            } else {
+                "overlay_translation"
+            }
+        } else if ids.len() > 1 || !ids.is_empty() && fresh > 0 {
+            "mixed_bundle"
+        } else if standalone {
+            "standalone_translation"
+        } else if ids.is_empty() {
+            "new_mod"
+        } else {
+            "base_update"
+        }
+        .into();
+        let suggested = if item.filename.to_lowercase().contains("farm") {
+            "[1]农场地图".into()
+        } else {
+            self.cfg.public.default_new_mod_category.clone()
+        };
+        item.target_category = Some(cat.unwrap_or(suggested));
+        self.describe(&mut item)?;
+        fs::rename(tmp.path(), self.root.join("staging").join(&stage_id))?;
+        self.db.put("staging_items", &stage_id, &item)?;
+        self.emit(
+            "staging_updated",
+            &stage_id,
+            1,
+            1,
+            "已加入暂存区",
+            Some(json!(item)),
+        );
+        Ok(item)
+    }
+    fn describe(&mut self, i: &mut StagingItem) -> AppResult<()> {
+        i.order_index = order(&i.role);
+        if let Some(c) = &i.target_category {
+            ops::category(self.mods(), c)?;
+        }
+        if let Some(k) = &i.matched_suite_key {
+            let s = self.suite(k)?;
+            i.matched_suite_name = Some(s.display_name);
+            i.direct_cn_warning |= s.direct_cn_risk;
+            if i.role == "overlay_translation" {
+                i.target_dirs = s.components.into_iter().map(|c| c.rel_path).collect()
+            }
+        }
+        i.status = if i.order_index == 4
+            || matches!(i.role.as_str(), "overlay_translation" | "base_update")
+                && i.matched_suite_key.is_none()
+        {
+            "needs_review"
+        } else {
+            "ready"
+        }
+        .into();
+        Ok(())
+    }
+    pub fn stage_archive_paths(&mut self, p: StagePathsRequest) -> AppResult<Vec<StagingItem>> {
+        p.paths
+            .iter()
+            .map(|s| self.stage(Path::new(s), p.default_category.clone(), None))
+            .collect()
+    }
+    pub fn scan_downloads_folder(&mut self, p: ScanFolderRequest) -> AppResult<Vec<StagingItem>> {
+        let dir = p
+            .folder
+            .unwrap_or_else(|| self.cfg.public.downloads_dir.clone());
+        let existing = self.db.all::<StagingItem>("staging_items")?;
+        let mut items = vec![];
+        for e in fs::read_dir(dir)? {
+            let e = e?;
+            let path = e.path();
+            if matches!(ext(&path).as_str(), "zip" | "7z" | "rar")
+                && e.file_type()?.is_file()
+                && e.metadata()?
+                    .modified()?
+                    .elapsed()
+                    .unwrap_or_default()
+                    .as_secs()
+                    <= p.days.saturating_mul(86400)
+                && !existing.iter().any(|s| s.source_path == txt(&path))
+            {
+                items.push(self.stage(&path, None, None)?)
+            }
+        }
+        Ok(items)
+    }
+    pub fn list_staging(&self) -> AppResult<StagingListResponse> {
+        Ok(StagingListResponse {
+            watch_dir: self.cfg.public.downloads_dir.clone(),
+            watch_enabled: self.cfg.public.watch_downloads,
+            items: self.db.all("staging_items")?,
+        })
+    }
+    pub fn update_staging_item(&mut self, p: UpdateStagingRequest) -> AppResult<StagingItem> {
+        let mut i: StagingItem = self.db.need("staging_items", &p.stage_id)?;
+        if let Some(v) = p.role {
+            i.role = v
+        }
+        if let Some(v) = p.matched_suite_key {
+            i.matched_suite_key = (!v.is_empty()).then_some(v);
+            i.matched_suite_name = None
+        }
+        if p.target_category.is_some() {
+            i.target_category = p.target_category
+        }
+        self.describe(&mut i)?;
+        self.db.put("staging_items", &p.stage_id, &i)?;
+        Ok(i)
+    }
+    pub fn remove_staging_item(&self, p: StageIdPayload) -> AppResult<SimpleOk> {
+        let _: StagingItem = self.db.need("staging_items", &p.stage_id)?;
+        let dir = self.stage_dir(&p.stage_id)?;
+        fs::remove_dir_all(dir.parent().ok_or_else(invalid)?)?;
+        self.db.del("staging_items", &p.stage_id)
+    }
+}

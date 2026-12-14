@@ -1,0 +1,487 @@
+use super::*;
+use serde::{Deserialize, Serialize};
+use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
+
+pub fn running() -> bool {
+    let mut sys = System::new();
+    sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
+    sys.processes().values().any(|p| {
+        matches!(
+            p.name().to_string_lossy().to_ascii_lowercase().as_str(),
+            "stardew valley.exe" | "stardewmoddingapi.exe" | "stardew valley" | "stardewmoddingapi"
+        )
+    })
+}
+impl Engine {
+    pub fn guard(&self) -> AppResult<()> {
+        if (self.game_running)() {
+            Err(AppError::game_running())
+        } else {
+            Ok(())
+        }
+    }
+}
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct Undo {
+    pub moves: Vec<(PathBuf, PathBuf)>,
+    pub trash: Vec<TrashEntry>,
+    pub previous_profile: Option<String>,
+    pub install: Vec<(String, Option<PathBuf>)>,
+    pub stages: Vec<StagingItem>,
+    pub install_root: Option<PathBuf>,
+    pub installed_ids: HashMap<String, (String, String)>,
+}
+pub fn toggle_path(c: &ModComponent, on: bool) -> AppResult<RenamedPathPair> {
+    let name = if on {
+        c.folder_name.trim_start_matches('.').to_string()
+    } else {
+        format!(".{}", c.folder_name)
+    };
+    leaf(&name)?;
+    Ok(RenamedPathPair {
+        from: c.rel_path.clone(),
+        to: txt(Path::new(&c.rel_path).with_file_name(name)).replace('\\', "/"),
+    })
+}
+fn relocate(a: &Path, b: &Path) -> AppResult<()> {
+    if !a.is_dir() || b.try_exists()? {
+        return Err(AppError::invalid(format!(
+            "源目录缺失或目标已存在：{}",
+            txt(b)
+        )));
+    }
+    let parent = b.parent().ok_or_else(invalid)?;
+    fs::create_dir_all(parent)?;
+    match fs::rename(a, b) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => {
+            // 跨盘先完整复制到目标盘临时目录，再切换可见目录。
+            let tmp = tempfile::tempdir_in(parent)?;
+            staging::copy_tree(a, tmp.path())?;
+            let old = tempfile::tempdir_in(a.parent().ok_or_else(invalid)?)?;
+            let hidden = old.path().join("old");
+            fs::rename(a, &hidden)?;
+            if let Err(e) = fs::rename(tmp.path(), b) {
+                let keep = old.keep();
+                fs::rename(keep.join("old"), a)?;
+                fs::remove_dir(keep)?;
+                return Err(e.into());
+            }
+            Ok(())
+        }
+        Err(e) => Err(e.into()),
+    }
+}
+impl Engine {
+    pub fn execute<T>(
+        &self,
+        moves: &[(PathBuf, PathBuf)],
+        commit: impl FnOnce() -> AppResult<T>,
+    ) -> AppResult<T> {
+        self.guard()?;
+        let mut done = 0;
+        let result = (|| {
+            for (a, b) in moves {
+                relocate(a, b)?;
+                done += 1
+            }
+            commit()
+        })();
+        if result.is_err() {
+            let mut errors = vec![];
+            for (a, b) in moves[..done].iter().rev() {
+                if let Err(e) = relocate(b, a) {
+                    errors.push(e.to_string())
+                }
+            }
+            if !errors.is_empty() {
+                return Err(AppError::with_details(
+                    "IO_ERROR",
+                    "回退未完成，请保留备份",
+                    json!(errors),
+                ));
+            }
+        }
+        result
+    }
+    pub fn record(
+        &self,
+        job: &str,
+        kind: &str,
+        count: usize,
+        start: Instant,
+        undo: Option<&Undo>,
+    ) -> AppResult<JobReport> {
+        let summary = if kind == "save_config" {
+            "保存模组配置".into()
+        } else {
+            format!("{kind} · {count} 项")
+        };
+        let r = JobRecord {
+            job_id: job.into(),
+            // 配置写入归入契约已有的安装事务，独立使用配置备份恢复。
+            job_type: if kind == "save_config" {
+                "install"
+            } else {
+                kind
+            }
+            .into(),
+            summary: summary.clone(),
+            affected_count: count as _,
+            status: "completed".into(),
+            can_rollback: undo.is_some(),
+            duration_ms: start.elapsed().as_millis() as _,
+            created_at: now(),
+            details_json: undo.map(serde_json::to_string).transpose()?,
+        };
+        if let Some(u) = undo {
+            self.db.put("undo", job, u)?
+        }
+        self.db.put("jobs", job, &r)?;
+        Ok(JobReport {
+            job_id: job.into(),
+            status: r.status,
+            affected_count: r.affected_count,
+            message: summary,
+            orphan_translations: None,
+        })
+    }
+    pub fn list_jobs(&self) -> AppResult<Vec<JobRecord>> {
+        self.db.all("jobs")
+    }
+    pub fn perform(
+        &mut self,
+        pairs: &[RenamedPathPair],
+        dry: bool,
+        kind: &str,
+        profile: Option<&str>,
+    ) -> AppResult<Option<String>> {
+        let start = Instant::now();
+        let mut moves = vec![];
+        let mut targets = HashSet::new();
+        for p in pairs {
+            let a = checked(self.mods(), &p.from)?;
+            let b = checked(self.mods(), &p.to)?;
+            if !a.is_dir() || b.try_exists()? || !targets.insert(txt(&b).to_lowercase()) {
+                return Err(AppError::invalid(format!("目录冲突：{}", p.to)));
+            }
+            moves.push((a, b))
+        }
+        if dry || moves.is_empty() && profile.is_none() {
+            return Ok(None);
+        }
+        let job = id();
+        let undo = Undo {
+            moves,
+            previous_profile: self.active()?,
+            ..Default::default()
+        };
+        self.execute(&undo.moves, || {
+            self.db.transaction(|| {
+                if let Some(k) = profile {
+                    self.db.put("meta", "active", &k)?
+                }
+                self.record(&job, kind, pairs.len(), start, Some(&undo))
+            })
+        })?;
+        self.library = None;
+        Ok(Some(job))
+    }
+    pub fn toggle_mods(&mut self, p: ToggleModsRequest) -> AppResult<ToggleModsResult> {
+        if !p.dry_run {
+            self.guard()?;
+        }
+        let ss = &self.lib()?.suites;
+        let mut cs = deps::select(ss, &p.target_type, &p.targets)?;
+        let affected = if p.enable {
+            vec![]
+        } else {
+            deps::impact(ss, &cs, true)
+        };
+        if p.cascade_dependents && !affected.is_empty() {
+            cs.extend(
+                deps::select(
+                    ss,
+                    "component",
+                    &affected
+                        .iter()
+                        .map(|x| x.unique_id.clone())
+                        .collect::<Vec<_>>(),
+                )?
+                .into_iter()
+                .filter(|c| c.enabled),
+            )
+        }
+        let pairs: Vec<_> = cs
+            .iter()
+            .filter(|c| c.enabled != p.enable)
+            .map(|c| toggle_path(c, p.enable))
+            .collect::<AppResult<_>>()?;
+        let job_id = self.perform(&pairs, p.dry_run, "toggle", None)?;
+        Ok(ToggleModsResult {
+            job_id,
+            changed_count: pairs.len() as _,
+            skipped_count: (cs.len() - pairs.len()) as _,
+            affected_dependents: affected,
+            renamed_paths: pairs,
+        })
+    }
+    pub fn list_all_tags(&self) -> AppResult<Vec<TagCount>> {
+        let mut tags = BTreeMap::new();
+        for tag in self
+            .db
+            .all::<Vec<String>>("suite_tags")?
+            .into_iter()
+            .flatten()
+        {
+            *tags.entry(tag).or_default() += 1
+        }
+        Ok(tags
+            .into_iter()
+            .map(|(tag, count)| TagCount { tag, count })
+            .collect())
+    }
+    pub fn set_suite_tags(&mut self, p: SetTagsRequest) -> AppResult<Vec<String>> {
+        self.suite(&p.suite_key)?;
+        let mut tags: Vec<_> = p
+            .tags
+            .iter()
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty())
+            .collect();
+        tags.sort();
+        tags.dedup();
+        self.db.put("suite_tags", &p.suite_key, &tags)?;
+        self.library = None;
+        Ok(tags)
+    }
+    pub fn create_category_folder(&mut self, p: CreateCategoryRequest) -> AppResult<CategoryNode> {
+        self.guard()?;
+        let dir = category(self.mods(), &p.name)?;
+        fs::create_dir(dir)?;
+        self.library = None;
+        Ok(CategoryNode {
+            name: p.name,
+            ..Default::default()
+        })
+    }
+    pub fn move_suite_category(&mut self, p: MoveCategoryRequest) -> AppResult<ModSuite> {
+        self.guard()?;
+        let s = self.suite(&p.suite_key)?;
+        category(self.mods(), &p.target_category)?;
+        let pairs: Vec<_> = s
+            .components
+            .iter()
+            .filter(|c| c.category != p.target_category)
+            .map(|c| {
+                let suffix = c
+                    .rel_path
+                    .split_once('/')
+                    .map(|x| x.1)
+                    .unwrap_or(&c.rel_path);
+                RenamedPathPair {
+                    from: c.rel_path.clone(),
+                    to: format!("{}/{suffix}", p.target_category),
+                }
+            })
+            .collect();
+        self.perform(&pairs, false, "move_category", None)?;
+        self.suite(&p.suite_key)
+    }
+    pub fn uninstall_suites(&mut self, p: UninstallRequest) -> AppResult<JobReport> {
+        self.guard()?;
+        let start = Instant::now();
+        let job = id();
+        let suites = &self.lib()?.suites;
+        let cs = deps::select(suites, "suite", &p.suite_keys)?;
+        let deps = deps::impact(suites, &cs, false);
+        let paired: HashSet<_> = suites
+            .iter()
+            .filter(|s| p.suite_keys.contains(&s.suite_key))
+            .flat_map(|s| &s.translation_pairings)
+            .filter_map(|x| x.translation_unique_id.as_ref())
+            .collect();
+        let orphans: Vec<_> = suites
+            .iter()
+            .filter(|s| {
+                !p.suite_keys.contains(&s.suite_key)
+                    && (s.components.iter().any(|c| paired.contains(&c.unique_id))
+                        || s.localization_mode == "standalone_translation_mod"
+                            && deps.iter().any(|d| d.suite_key == s.suite_key))
+            })
+            .cloned()
+            .collect();
+        let targets: Vec<_> = suites
+            .iter()
+            .filter(|s| {
+                p.suite_keys.contains(&s.suite_key)
+                    || p.include_orphan_translations
+                        && orphans.iter().any(|o| o.suite_key == s.suite_key)
+            })
+            .cloned()
+            .collect();
+        let mut u = Undo::default();
+        for s in targets {
+            let tid = id();
+            for c in &s.components {
+                u.moves.push((
+                    checked(self.mods(), &c.rel_path)?,
+                    checked(&self.root, &format!("trash/{tid}/{}", c.rel_path))?,
+                ))
+            }
+            u.trash.push(TrashEntry {
+                trash_id: tid,
+                job_id: job.clone(),
+                suite_key: s.suite_key,
+                display_name: s.display_name,
+                original_category: s.category,
+                original_paths: s.components.into_iter().map(|c| c.rel_path).collect(),
+                size_bytes: s.disk_bytes,
+                deleted_at: now(),
+            })
+        }
+        let mut report = self.execute(&u.moves, || {
+            self.db.transaction(|| {
+                for t in &u.trash {
+                    self.db.put("trash_entries", &t.trash_id, t)?
+                }
+                self.record(&job, "uninstall", u.moves.len(), start, Some(&u))
+            })
+        })?;
+        report.orphan_translations = Some(orphans);
+        self.library = None;
+        Ok(report)
+    }
+    pub fn list_trash(&self) -> AppResult<Vec<TrashEntry>> {
+        self.db.all("trash_entries")
+    }
+    pub fn restore_trash(&mut self, p: TrashIdPayload) -> AppResult<JobReport> {
+        let t: TrashEntry = self.db.need("trash_entries", &p.trash_id)?;
+        self.reverse(&t.job_id, Some(&p.trash_id))
+    }
+    pub fn purge_trash(&self, p: TrashIdPayload) -> AppResult<SimpleOk> {
+        let t: TrashEntry = self.db.need("trash_entries", &p.trash_id)?;
+        let dir = checked(&self.root, &format!("trash/{}", leaf(&t.trash_id)?))?;
+        let pending = tempfile::tempdir_in(self.root.join("trash"))?;
+        let old = pending.path().join("purge");
+        fs::rename(&dir, &old)?;
+        if let Err(e) = self
+            .db
+            .transaction(|| self.consume(&t.job_id, Some(&t.trash_id)))
+        {
+            let keep = pending.keep();
+            fs::rename(keep.join("purge"), dir)?;
+            fs::remove_dir(keep)?;
+            return Err(e);
+        }
+        pending.close()?;
+        ok()
+    }
+    fn consume(&self, job: &str, tid: Option<&str>) -> AppResult<()> {
+        let mut rec: JobRecord = self.db.need("jobs", job)?;
+        let mut u: Undo = self.db.need("undo", job)?;
+        for t in &u.trash {
+            if tid.is_none_or(|k| k == t.trash_id) {
+                self.db.del("trash_entries", &t.trash_id)?;
+            }
+        }
+        if let Some(t) = tid {
+            u.trash.retain(|x| x.trash_id != t);
+            u.moves
+                .retain(|(_, b)| !b.starts_with(self.root.join("trash").join(t)))
+        }
+        rec.can_rollback = tid.is_some() && !u.trash.is_empty();
+        if rec.can_rollback {
+            rec.status = "partial".into();
+            self.db.put("undo", job, &u)?
+        } else {
+            rec.status = "rolled_back".into();
+            self.db.del("undo", job)?;
+        }
+        self.db.put("jobs", job, &rec)
+    }
+    pub fn rollback_job(&mut self, p: JobIdPayload) -> AppResult<JobReport> {
+        self.reverse(&p.job_id, None)
+    }
+    fn reverse(&mut self, job: &str, tid: Option<&str>) -> AppResult<JobReport> {
+        self.guard()?;
+        let start = Instant::now();
+        let rec: JobRecord = self.db.need("jobs", job)?;
+        if !rec.can_rollback {
+            return Err(invalid());
+        }
+        let u: Undo = self.db.need("undo", job)?;
+        let mut moves = vec![];
+        let temp = if rec.job_type == "install" {
+            Some(self.prepare_restore(&u, &mut moves)?)
+        } else {
+            None
+        };
+        for (a, b) in u.moves.iter().rev() {
+            if tid.is_some_and(|t| !b.starts_with(self.root.join("trash").join(t))) {
+                continue;
+            }
+            for path in [a, b] {
+                let root = if path.starts_with(self.mods()) {
+                    self.mods()
+                } else {
+                    &self.root
+                };
+                checked(
+                    root,
+                    &txt(path.strip_prefix(root).map_err(|_| unsafe_path())?),
+                )?;
+            }
+            moves.push((b.clone(), a.clone()))
+        }
+        let report = self.execute(&moves, || {
+            self.db.transaction(|| {
+                if rec.job_type == "switch_profile" {
+                    self.db.put("meta", "active", &u.previous_profile)?
+                }
+                for s in &u.stages {
+                    if self.stage_dir(&s.stage_id)?.is_dir() {
+                        self.db.put("staging_items", &s.stage_id, s)?;
+                    }
+                }
+                self.consume(job, tid)?;
+                self.record(
+                    &id(),
+                    if tid.is_some() {
+                        "restore_trash"
+                    } else {
+                        "rollback"
+                    },
+                    moves.len(),
+                    start,
+                    None,
+                )
+            })
+        })?;
+        drop(temp);
+        self.library = None;
+        Ok(report)
+    }
+    pub fn open_path_in_explorer(&self, p: PathPayload) -> AppResult<SimpleOk> {
+        let path = Path::new(&p.path);
+        if !path.is_absolute() || !path.exists() {
+            return Err(invalid());
+        }
+        if !cfg!(windows) {
+            return Err(AppError::new("UNSUPPORTED_PLATFORM", "需要 Windows"));
+        }
+        let mut cmd = std::process::Command::new("explorer.exe");
+        if path.is_file() {
+            cmd.arg("/select,");
+        }
+        cmd.arg(path).spawn()?;
+        ok()
+    }
+}
+pub fn category(root: &Path, name: &str) -> AppResult<PathBuf> {
+    let p = checked(root, leaf(name)?)?;
+    if name.starts_with('.') || p.join("manifest.json").exists() {
+        return Err(invalid());
+    }
+    Ok(p)
+}
