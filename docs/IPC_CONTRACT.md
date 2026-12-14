@@ -145,11 +145,11 @@
 ### G. M0.1 扩展：互斥单选组与建档向导、Mod 封面头像、模组 `config.json` 配置中心（12 个）
 | Command | Request (`payload`) | Response | 说明 |
 | :--- | :--- | :--- | :--- |
-| `list_exclusive_groups` | *(无)* | `ExclusiveGroup[]` | 列出全部互斥单选组（内置默认「农场地图」组，并实时计算当前启用项与多选冲突） |
+| `list_exclusive_groups` | *(无)* | `ExclusiveGroup[]` | 列出全部互斥单选组（首次初始化默认预置「农场地图 `farm_maps`」「温室地图 `greenhouses`」「UI 美化 `ui_themes`」，实时计算当前启用项与多选冲突） |
 | `save_exclusive_group` | `SaveExclusiveGroupRequest` | `ExclusiveGroup` | 新建或更新互斥单选组名称、图标、允许原版默认及成员列表 |
 | `delete_exclusive_group` | `ExclusiveGroupIdPayload` | `SimpleOk` | 删除互斥单选组（不删除任何 Mod 文件） |
 | `select_exclusive_option` | `SelectExclusiveOptionRequest` | `ExclusiveSelectResult` | 组内严格 N 选 1（或全禁回原版），原子切换 `.` 前缀并记录可回滚事务 |
-| `suggest_exclusive_candidates` | `SuggestExclusiveRequest` | `ExclusiveCandidate[]` | 智能启发式识别适合加入农场地图/美化/立绘/建筑互斥组的候选 Mod |
+| `suggest_exclusive_candidates` | `SuggestExclusiveRequest` | `ExclusiveCandidate[]` | 基于 Content Patcher 真实 `Action / Target`（含 1 级 `Include`）精准识别 7 类互斥候选（`farm_map`/`greenhouse`/`interior`/`ui_theme`/`recolor`/`portrait`/`building`），自动排除前置框架、纯汉化包与 AT 不冲突包 |
 | `create_playthrough_profile` | `CreatePlaythroughRequest` | `PlaythroughCreateResult` | 新建存档/游玩方案向导：将全部互斥组单选结果写入新 Profile 并可选立即切换 |
 | `get_avatar_batch` | `SuiteKeysPayload` | `Record<string, string>` | 批量返回本地自定义头像/Mod 目录预览图/本地缓存 Nexus 缩略图 Data URL |
 | `set_suite_avatar` | `SetSuiteAvatarRequest` | `AvatarResult` | 导入自定义本地图片至便携 `./data/thumbnails/` 或清除自定义恢复自动 |
