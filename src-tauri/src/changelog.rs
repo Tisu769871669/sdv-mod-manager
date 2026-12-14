@@ -220,7 +220,7 @@ impl Engine {
         let mut error = None;
         let installed = &s.installed_version;
         if let Some(n) = &s.nexus_mod_id {
-            match block(nexus_client::graphql(
+            match self.network(nexus_client::graphql(
                 &self.http,
                 nexus_client::files_query(n)?,
             )) {
@@ -236,7 +236,7 @@ impl Engine {
             }
         }
         if let Some(repo) = &s.github_repo {
-            match block(github_client::releases(
+            match self.network(github_client::releases(
                 &self.http,
                 &self.cfg.github_token,
                 repo,
@@ -260,7 +260,7 @@ impl Engine {
                 "games/stardewvalley/mods/{}/changelogs",
                 nexus_client::numeric(n)?
             );
-            let data = block(nexus_client::rest(
+            let data = self.network(nexus_client::rest(
                 &self.http,
                 &self.cfg.nexus_api_key,
                 &path,
@@ -303,7 +303,7 @@ impl Engine {
                 &response.display_name,
                 &self.matched_terms(&query, &[])?,
             );
-            block(i18n_engine::send_chat(
+            self.network(i18n_engine::send_chat(
                 &self.http,
                 &self.cfg,
                 &engine,

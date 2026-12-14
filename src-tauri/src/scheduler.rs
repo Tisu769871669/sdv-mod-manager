@@ -1,0 +1,220 @@
+use super::*;
+use std::cell::RefCell;
+use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
+
+pub(super) type AppState = Arc<Runtime>;
+pub(super) struct Runtime {
+    engine: Arc<AsyncMutex<Engine>>,
+    active: Mutex<HashSet<String>>,
+}
+
+impl Runtime {
+    pub(super) fn shared(engine: Engine) -> AppState {
+        Arc::new(Self {
+            engine: Arc::new(AsyncMutex::new(engine)),
+            active: Mutex::default(),
+        })
+    }
+}
+
+// 连接、配置和只读扫描快照归本次任务所有。共享引擎只在准备和提交阶段上锁。
+pub(super) struct Session {
+    state: AppState,
+    guard: RefCell<Option<OwnedMutexGuard<Engine>>>,
+}
+impl Engine {
+    fn session(state: AppState, guard: OwnedMutexGuard<Engine>) -> AppResult<Self> {
+        let db = db::Db(rusqlite::Connection::open_with_flags(
+            guard.root.join("manager.db"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
+        )?);
+        db.0.execute_batch("PRAGMA synchronous=FULL;")?;
+        Ok(Self {
+            #[cfg(test)]
+            events: Mutex::default(),
+            game_running: guard.game_running,
+            root: guard.root.clone(),
+            db,
+            cfg: guard.cfg.clone(),
+            logs: guard.logs.clone(),
+            http: guard.http.clone(),
+            downloads: guard.downloads.clone(),
+            app: guard.app.clone(),
+            library: guard.library.clone(),
+            local_glossary: guard.local_glossary.clone(),
+            session: Some(Session {
+                state,
+                guard: RefCell::new(Some(guard)),
+            }),
+        })
+    }
+    // 批量、组合与 nxm 三个入口在释放锁之前按文件占位，失败退出时自动释放。
+    pub(super) fn reserve_nexus(&self, n: &str, f: i64) -> AppResult<Option<Running>> {
+        let Some(session) = &self.session else {
+            return Ok(None);
+        };
+        Running::start(&session.state, format!("nexus:{n}:{f}"))
+    }
+    pub(super) fn network<T>(&self, future: impl std::future::Future<Output = T>) -> T {
+        let Some(session) = &self.session else {
+            return block(future);
+        };
+        drop(session.guard.take());
+        let value = block(future);
+        session
+            .guard
+            .replace(Some(session.state.engine.clone().blocking_lock_owned()));
+        value
+    }
+}
+
+fn network_job(name: &str) -> bool {
+    matches!(
+        name,
+        "download_auto_github"
+            | "download_nexus_premium"
+            | "ingest_nxm_url"
+            | "install_nexus_bundle"
+            | "scan_mods"
+            | "discover_pairings"
+            | "discover_pairings_batch"
+            | "save_pairing"
+            | "update_settings"
+            | "sync_suite_summaries"
+            | "translate_suite_summaries"
+            | "fetch_suite_changelog"
+            | "translate_suite_changelog"
+            | "search_nexus_mods"
+            | "get_nexus_mod_bundle"
+            | "get_suite_guide"
+            | "sync_nexus_thumbnails"
+            | "translate_i18n"
+    )
+}
+fn changes_mods(name: &str) -> bool {
+    matches!(
+        name,
+        "apply_staging"
+            | "rollback_job"
+            | "install_nexus_bundle"
+            | "toggle_mods"
+            | "uninstall_suites"
+            | "restore_trash"
+            | "move_suite_category"
+            | "switch_profile"
+            | "select_exclusive_option"
+            | "translate_i18n"
+            | "update_i18n_entry"
+            | "save_mod_config"
+            | "restore_mod_config_backup"
+    )
+}
+fn conflicts(a: &str, b: &str) -> bool {
+    // 已获取的套件、配对和词典快照不能跨越目标目录变更或另一笔冲突写入。
+    matches!(a, "update_settings") && (network_job(b) || changes_mods(b))
+        || matches!(a, "scan_mods" | "translate_i18n" | "install_nexus_bundle") && changes_mods(b)
+        || matches!(a, "scan_mods" | "install_nexus_bundle")
+            && matches!(b, "save_pairing" | "delete_pairing" | "import_pairings")
+        || a == "install_nexus_bundle"
+            && matches!(
+                b,
+                "scan_mods" | "remove_staging_item" | "update_staging_item"
+            )
+        || a == "save_pairing" && matches!(b, "import_pairings" | "delete_pairing")
+        || a == "translate_suite_summaries" && b == "save_suite_summary_zh"
+        || a == "download_auto_github" && b == "set_suite_defer"
+}
+pub(super) struct Running {
+    state: AppState,
+    key: String,
+}
+impl Running {
+    fn start(state: &AppState, key: String) -> AppResult<Option<Self>> {
+        let name = key.split(':').next().unwrap_or_default();
+        let track = name == "nexus"
+            || network_job(name)
+            || changes_mods(name)
+            || matches!(
+                name,
+                "remove_staging_item"
+                    | "update_staging_item"
+                    | "stage_archive_paths"
+                    | "scan_downloads_folder"
+                    | "create_vault_snapshot"
+                    | "delete_pairing"
+                    | "import_pairings"
+                    | "save_suite_summary_zh"
+                    | "set_suite_defer"
+            );
+        if !track {
+            return Ok(None);
+        }
+        let mut active = state.active.lock().unwrap_or_else(|e| e.into_inner());
+        if active.iter().any(|k| {
+            let other = k.split(':').next().unwrap_or_default();
+            k == &key || conflicts(name, other) || conflicts(other, name)
+        }) {
+            return Err(AppError::new(
+                "JOB_RUNNING",
+                "同类任务或相关写入正在进行，请稍后重试",
+            ));
+        }
+        active.insert(key.clone());
+        Ok(Some(Self {
+            state: state.clone(),
+            key,
+        }))
+    }
+}
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.state
+            .active
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.key);
+    }
+}
+pub(super) async fn dispatch<T: Send + 'static>(
+    state: AppState,
+    key: String,
+    f: impl FnOnce(&mut Engine) -> AppResult<T> + Send + 'static,
+) -> AppResult<T> {
+    let job = Running::start(&state, key.clone())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _job = job;
+        let name = key.split(':').next().unwrap_or_default();
+        let mut shared = state.engine.clone().blocking_lock_owned();
+        if !network_job(name) {
+            return f(&mut shared);
+        }
+        let mut task = Engine::session(state, shared)?;
+        let result = f(&mut task);
+        let mut shared = task
+            .session
+            .take()
+            .and_then(|s| s.guard.into_inner())
+            .ok_or_else(invalid)?;
+        if name == "update_settings" && result.is_ok() {
+            shared.cfg = task.cfg;
+        }
+        // 只合并本次命令负责的状态，不用过期的工作快照替换其他命令刚写入的缓存。
+        match name {
+            "scan_mods" if result.is_ok() => {
+                shared.library = task.library;
+                shared.local_glossary = None;
+            }
+            "save_pairing"
+            | "translate_i18n"
+            | "install_nexus_bundle"
+            | "update_settings"
+            | "translate_suite_summaries"
+            | "sync_suite_summaries"
+            | "sync_nexus_thumbnails" => shared.invalidate_library(),
+            _ => {}
+        }
+        result
+    })
+    .await
+    .map_err(|e| AppError::new("INTERNAL_ERROR", e.to_string()))?
+}

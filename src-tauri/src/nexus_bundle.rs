@@ -177,7 +177,7 @@ impl Engine {
             page_size,
             offset,
         )?;
-        let data = block(graphql(&self.http, q))?;
+        let data = self.network(graphql(&self.http, q))?;
         let nodes = data["mods"]["nodes"]
             .as_array()
             .ok_or_else(|| nexus_client::network("Nexus 搜索未返回列表"))?;
@@ -205,11 +205,11 @@ impl Engine {
     ) -> AppResult<NexusModBundleResponse> {
         let n = numeric(&p.mod_id)?;
         let q = format!("{} {}", by_id(n, FIELDS)?, file_query(n)?);
-        let data = block(graphql(&self.http, q))?;
+        let data = self.network(graphql(&self.http, q))?;
         let mod_info = result(&data["mods"]["nodes"][0], &self.lib()?.suites)?;
         let files = files(n, &data["modFiles"]);
         let recommended_file_id = files.first().map(|f| f.file_id);
-        let chinese_translations = block(translations(&self.http, &mod_info))?;
+        let chinese_translations = self.network(translations(&self.http, &mod_info))?;
         Ok(NexusModBundleResponse {
             mod_info,
             files,
@@ -343,14 +343,15 @@ impl Engine {
                 staged.push(self.stage_bundle_file(Path::new(&i.source_path), intent)?);
                 continue;
             }
-            let url = block(nexus_client::link(
+            let _reservation = self.reserve_nexus(n, f)?;
+            let url = self.network(nexus_client::link(
                 &self.http,
                 &self.cfg.nexus_api_key,
                 n,
                 f,
                 &[],
             ))?;
-            let path = block(github_client::download(
+            let path = self.network(github_client::download(
                 &self.downloads,
                 &url,
                 &self.root.join("staging"),

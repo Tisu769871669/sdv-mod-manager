@@ -3,6 +3,7 @@ use futures_util::{stream, StreamExt};
 
 // 批量更新与缩略图同步共用同一个客户端。按 Nexus ID 单独缓存，
 // 避免 SMAPI 刷新按 UniqueID 保存的版本记录时覆盖简介。
+#[derive(Clone)]
 pub struct Client {
     http: reqwest::Client,
     cache: PathBuf,
@@ -189,12 +190,28 @@ pub fn thumb(v: &Value) -> Option<String> {
         .filter(|s| s.starts_with("https://"))
         .map(String::from)
 }
+impl Engine {
+    pub(super) fn fetch_metadata(
+        &self,
+        ids: Vec<String>,
+        files: bool,
+    ) -> AppResult<HashMap<String, Value>> {
+        let (rows, errors) = self.network(metadata_partial(&self.http, ids, files))?;
+        self.http.cache_metadata(&rows)?;
+        if let Some(error) = errors.into_iter().next() {
+            return Err(error);
+        }
+        Ok(rows)
+    }
+}
+#[cfg(test)]
 pub async fn metadata(
     http: &Client,
     ids: Vec<String>,
     files: bool,
 ) -> AppResult<HashMap<String, Value>> {
     let (rows, errors) = metadata_partial(http, ids, files).await?;
+    http.cache_metadata(&rows)?;
     if let Some(error) = errors.into_iter().next() {
         return Err(error);
     }
@@ -222,7 +239,6 @@ pub(super) async fn metadata_partial(
             Err(e) => errors.push(e),
         }
     }
-    http.cache_metadata(&rows)?;
     Ok((rows, errors))
 }
 pub(super) fn newest_file<'a>(rows: &'a [Value], installed: Option<&str>) -> Option<&'a Value> {
@@ -675,7 +691,7 @@ impl Engine {
                 })
             }
         }
-        match block(discover(&self.http, &s)) {
+        match self.network(discover(&self.http, &s)) {
             Ok(v) => candidates.extend(v),
             Err(e) if candidates.is_empty() => return Err(e),
             _ => {}
@@ -770,13 +786,13 @@ impl Engine {
             ..Default::default()
         };
         if t.source_type == "nexus" {
-            let m = block(metadata(&self.http, vec![t.source_id.clone()], true))?;
+            let m = self.fetch_metadata(vec![t.source_id.clone()], true)?;
             if let Some(v) = m.get(&t.source_id) {
                 fill(&mut t, v)
             }
         }
         if t.source_type == "github" {
-            let r = block(github_client::release(
+            let r = self.network(github_client::release(
                 &self.http,
                 &self.cfg.github_token,
                 &t.source_id,

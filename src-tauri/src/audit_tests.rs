@@ -917,3 +917,134 @@ fn trash_restore_after_moving_portable_root() -> Result {
     }
     Ok(())
 }
+
+#[test]
+fn second_identical_batch_rejected_while_running() -> Result {
+    use std::{sync::mpsc, time::Duration};
+    let (_t, mut e) = setup()?;
+    e.lib()?;
+    let state = scheduler::Runtime::shared(e);
+    let (entered, wait) = mpsc::channel();
+    let (finish, resume) = tokio::sync::oneshot::channel();
+    let other = state.clone();
+    let first = std::thread::spawn(move || {
+        block(dispatch(
+            other,
+            "download_nexus_premium".into(),
+            move |engine| {
+                let _reservation = engine.reserve_nexus("28436", 111)?;
+                engine.network(async move {
+                    entered.send(()).unwrap();
+                    tokio::time::timeout(Duration::from_secs(5), resume)
+                        .await
+                        .unwrap()
+                        .unwrap();
+                });
+                engine.db.put("meta", "finished", &true)
+            },
+        ))
+    });
+    wait.recv_timeout(Duration::from_secs(5)).unwrap();
+    let start = Instant::now();
+    let duplicate = block(dispatch(
+        state.clone(),
+        "download_nexus_premium".into(),
+        |_| ok(),
+    ))
+    .unwrap_err();
+    assert_eq!(duplicate.error, "JOB_RUNNING");
+    assert!(start.elapsed() < Duration::from_millis(100));
+    let start = Instant::now();
+    let health = block(dispatch(state.clone(), "get_health".into(), |e| {
+        e.get_health()
+    }))?;
+    assert_eq!(health.status, "ok");
+    assert!(start.elapsed() < Duration::from_millis(100));
+    block(dispatch(state.clone(), "get_overview".into(), |e| {
+        e.get_overview()
+    }))?;
+    let race = block(dispatch(
+        state.clone(),
+        "ingest_nxm_url:28436:111".into(),
+        |e| {
+            let _reservation = e.reserve_nexus("28436", 111)?;
+            ok()
+        },
+    ))
+    .unwrap_err();
+    assert_eq!(race.error, "JOB_RUNNING");
+    block(dispatch(
+        state.clone(),
+        "ingest_nxm_url:28436:112".into(),
+        |e| {
+            let _reservation = e.reserve_nexus("28436", 112)?;
+            ok()
+        },
+    ))?;
+    finish.send(()).unwrap();
+    first.join().unwrap()?;
+    assert!(block(dispatch(
+        state,
+        "download_nexus_premium".into(),
+        |e| e.db.need::<bool>("meta", "finished")
+    ))?);
+    Ok(())
+}
+
+#[test]
+fn github_download_releases_engine_and_publishes_stage() -> Result {
+    use std::{io::BufRead, sync::mpsc, time::Duration};
+    let (t, mut e) = setup()?;
+    let bytes = fs::read(package(&t, &[("A/i18n/zh.json", "{}")])?)?;
+    let server = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let url = format!("http://{}/farm.zip", server.local_addr()?);
+    e.db.put("remote", "A", &json!({"asset":url,"version":"9"}))?;
+    e.lib()?;
+    let state = scheduler::Runtime::shared(e);
+    let (ready, wait) = mpsc::channel();
+    let (send, release) = mpsc::channel();
+    let server = std::thread::spawn(move || -> Result {
+        let (mut stream, _) = server.accept()?;
+        let mut reader = std::io::BufReader::new(&stream);
+        loop {
+            let mut line = String::new();
+            if reader.read_line(&mut line)? == 0 || line == "\r\n" {
+                break;
+            }
+        }
+        ready.send(()).unwrap();
+        release.recv_timeout(Duration::from_secs(5)).unwrap();
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
+            bytes.len()
+        )?;
+        stream.write_all(&bytes)?;
+        Ok(())
+    });
+    let download = |state| {
+        block(dispatch(state, "download_auto_github".into(), |e| {
+            e.download_auto_github(AutoGithubDownloadRequest {
+                suite_keys: None,
+                auto_stage: true,
+            })
+        }))
+    };
+    let shared = state.clone();
+    let batch = std::thread::spawn(move || download(shared));
+    wait.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(download(state.clone()).unwrap_err().error, "JOB_RUNNING");
+    assert_eq!(
+        block(dispatch(state.clone(), "get_health".into(), |e| e.get_health()))?.status,
+        "ok"
+    );
+    send.send(()).unwrap();
+    let report = batch.join().unwrap()?;
+    server.join().unwrap()?;
+    assert_eq!(report.succeeded, 1);
+    let again = download(state.clone())?;
+    let stage = block(dispatch(state, "list_staging".into(), |e| e.list_staging()))?;
+    assert_eq!(stage.items.len(), 1);
+    assert_eq!(again.staged_items[0].stage_id, stage.items[0].stage_id);
+    Ok(())
+}

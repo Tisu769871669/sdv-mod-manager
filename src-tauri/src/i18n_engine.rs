@@ -403,7 +403,7 @@ impl Engine {
         rows: &[Value],
     ) -> AppResult<HashMap<String, String>> {
         let input = serde_json::to_string(rows)?;
-        let output = block(send_chat(
+        let output = self.network(send_chat(
             &self.http,
             &self.cfg,
             engine,
@@ -549,7 +549,7 @@ impl Engine {
                     let translations = if memory {
                         let (masked, tokens) = protect(&batch[0].en_value);
                         vec![Some(restore(
-                            block(send(&self.http, &self.cfg, &engine, "", &masked))?,
+                            self.network(send(&self.http, &self.cfg, &engine, "", &masked))?,
                             &tokens,
                         )?)]
                     } else {

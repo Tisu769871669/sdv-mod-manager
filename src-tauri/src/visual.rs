@@ -174,7 +174,7 @@ impl Engine {
         };
         let mut urls = vec![];
         for chunk in ids.chunks(20) {
-            let m = match block(nexus_client::metadata(&self.http, chunk.to_vec(), false)) {
+            let m = match self.fetch_metadata(chunk.to_vec(), false) {
                 Ok(m) => m,
                 Err(_) => {
                     r.failed += chunk.len() as u64;
@@ -221,7 +221,7 @@ impl Engine {
         }))
         .buffer_unordered(6);
         let mut i = 0;
-        while let Some(result) = block(results.next()) {
+        while let Some(result) = self.network(results.next()) {
             i += 1;
             match result {
                 Ok((name, b)) => match self.thumb_file(&name).and_then(|path| atomic(&path, &b)) {

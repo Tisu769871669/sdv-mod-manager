@@ -116,6 +116,7 @@ impl Engine {
             ..Default::default()
         };
         let mut seen = HashSet::new();
+        let mut reservations = vec![];
         let mut tasks = vec![];
         for (suite, source) in targets {
             let key = source.as_ref().map(Source::key).unwrap_or_default();
@@ -131,6 +132,9 @@ impl Engine {
                     }
                 }
             }
+            if let Ok(Source::Nexus(n, f)) = &source {
+                reservations.push(self.reserve_nexus(n, *f)?);
+            }
             tasks.push((suite, key, source));
         }
         let root = if auto {
@@ -144,7 +148,7 @@ impl Engine {
         let total = tasks.len() + r.succeeded as usize;
         let (api, client, token, dir) =
             (&self.http, &self.downloads, &self.cfg.nexus_api_key, &root);
-        let paths = block(
+        let paths = self.network(
             stream::iter(tasks.into_iter().map(|(suite, key, source)| async move {
                 let file = async {
                     let url = match source? {
@@ -159,6 +163,7 @@ impl Engine {
             .buffer_unordered(4)
             .collect::<Vec<_>>(),
         );
+        self.invalidate_library();
         for (suite, key, file) in paths {
             match file.and_then(|p| {
                 if auto {
@@ -209,7 +214,7 @@ impl Engine {
             } else if let Some(url) = self.remote(&s.primary_unique_id)?.asset {
                 Ok(url)
             } else if let Some(repo) = s.github_repo {
-                block(release(&self.http, &self.cfg.github_token, &repo))
+                self.network(release(&self.http, &self.cfg.github_token, &repo))
                     .and_then(|(_, u)| u.ok_or_else(|| AppError::invalid("没有唯一的 ZIP 发布包")))
             } else {
                 continue;

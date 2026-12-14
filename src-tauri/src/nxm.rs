@@ -81,18 +81,20 @@ impl Engine {
         if let Some(i) = self.existing_nexus(&n, f)? {
             return Ok(i);
         }
-        let url = block(nexus_client::link(
+        let _reservation = self.reserve_nexus(&n, f)?;
+        let url = self.network(nexus_client::link(
             &self.http,
             &self.cfg.nexus_api_key,
             &n,
             f,
             &q,
         ))?;
-        let file = block(github_client::download(
+        let file = self.network(github_client::download(
             &self.downloads,
             &url,
             &self.root.join("staging"),
         ))?;
+        self.invalidate_library();
         let item = self.stage_nxm_download(&n, f, &file).inspect_err(|_| {
             let _ = fs::remove_file(&file);
         })?;

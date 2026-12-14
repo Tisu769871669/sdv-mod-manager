@@ -89,7 +89,7 @@ impl Engine {
         let token = &self.cfg.github_token;
         let mut errors = vec![];
         if p.check_smapi {
-            match block(github_client::release(h, token, "Pathoschild/SMAPI")) {
+            match self.network(github_client::release(h, token, "Pathoschild/SMAPI")) {
                 Ok((ver, _)) => self.db.put("meta", "smapi", &ver)?,
                 Err(e) => errors.push(e),
             }
@@ -98,7 +98,7 @@ impl Engine {
         let mut repos = HashSet::new();
         let mut ids = vec![];
         if p.check_remote {
-            let rows = block(
+            let rows = self.network(
                 stream::iter(cs.chunks(100).map(|batch| async move {
                     Ok::<_, AppError>(
                         h.post("https://smapi.io/api/v3.0/mods")
@@ -160,7 +160,7 @@ impl Engine {
                 repos.insert(t.source_id.clone());
             }
         }
-        let (meta, gh) = block(async {
+        let (meta, gh) = self.network(async {
             tokio::join!(
                 nexus_client::metadata_partial(h, ids, true),
                 stream::iter(repos.into_iter().map(|repo| async move {
@@ -172,6 +172,7 @@ impl Engine {
             )
         });
         let (meta, mut failures) = meta?;
+        self.http.cache_metadata(&meta)?;
         errors.append(&mut failures);
         errors.extend(gh.values().filter_map(|r| r.as_ref().err().cloned()));
         for error in &errors {

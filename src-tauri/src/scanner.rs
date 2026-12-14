@@ -2,7 +2,7 @@ use super::*;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Library {
     pub suites: Vec<ModSuite>,
     pub graph: DependencyGraphResponse,

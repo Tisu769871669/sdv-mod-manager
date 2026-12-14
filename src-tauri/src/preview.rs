@@ -736,7 +736,7 @@ impl Engine {
         if p.fetch_remote_summary && meta["summary"].as_str().is_none_or(|v| v.trim().is_empty()) {
             if let Some(n) = &s.nexus_mod_id {
                 // 联网失败时仍展示本地指南。
-                if let Ok(node) = block(nexus_client::summary(&self.http, n)) {
+                if let Ok(node) = self.network(nexus_client::summary(&self.http, n)) {
                     nexus_client::merge_metadata(&mut meta, &node);
                     self.db.put("remote", &format!("nexus:{n}"), &meta)?;
                 }

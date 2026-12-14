@@ -37,6 +37,8 @@ mod preview;
 mod profiles;
 mod recovery;
 mod scanner;
+mod scheduler;
+use scheduler::{dispatch, AppState};
 mod sdv_glossary;
 mod smapi_client;
 mod smapi_log;
@@ -118,6 +120,7 @@ fn block<T>(f: impl std::future::Future<Output = T>) -> T {
     tauri::async_runtime::block_on(f)
 }
 struct Engine {
+    session: Option<scheduler::Session>,
     #[cfg(test)]
     events: Mutex<Vec<(String, Option<Value>)>>,
     game_running: fn() -> bool,
@@ -154,6 +157,7 @@ impl Engine {
             .timeout(std::time::Duration::from_secs(90))
             .build()?;
         let engine = Self {
+            session: None,
             downloads: github_client::download_client(std::time::Duration::from_secs(60))?,
             http: nexus_client::Client::new(http, &root),
             root,
@@ -225,27 +229,20 @@ fn event(
     }
 }
 
-// 单写者串行化文件操作和数据库提交，阻塞 I/O 不占用 WebView 线程。
-type AppState = Arc<Mutex<Engine>>;
-async fn dispatch<T: Send + 'static>(
-    state: AppState,
-    f: impl FnOnce(&mut Engine) -> AppResult<T> + Send + 'static,
-) -> AppResult<T> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let mut e = state
-            .lock()
-            .map_err(|_| AppError::new("INTERNAL_ERROR", "任务中断，请重启管理器"))?;
-        f(&mut e)
-    })
-    .await
-    .map_err(|e| AppError::new("INTERNAL_ERROR", e.to_string()))?
+macro_rules! job_key {
+    (ingest_nxm_url,$p:ident) => {{
+        let (n, f, _) = nxm::parse(&$p.nxm_url)?;
+        format!("ingest_nxm_url:{n}:{f}")
+    }};
+    ($name:ident $(,$p:ident)?) => {
+        stringify!($name).to_owned()
+    };
 }
-
 macro_rules! commands {
 ($($name:ident($($p:ident:$ty:ty)?) -> $out:ty;)*)=>{
 $(#[tauri::command]
 async fn $name(state:State<'_,AppState>,$($p:$ty)?)->AppResult<$out>{
-dispatch(state.inner().clone(),move|e|e.$name($($p)?)).await
+dispatch(state.inner().clone(),job_key!($name $(,$p)?),move|e|e.$name($($p)?)).await
 })*
 };
 }
@@ -373,7 +370,7 @@ pub fn run() {
                 write_json(&path, &engine.cfg)?;
             }
             engine.app = Some(app.handle().clone());
-            app.manage(Arc::new(Mutex::new(engine)));
+            app.manage(scheduler::Runtime::shared(engine));
             receive(app.handle(), std::env::args().collect());
             Ok(())
         })

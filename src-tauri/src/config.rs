@@ -266,17 +266,18 @@ impl Engine {
             c.public.nexus_account_mode = if c.nexus_api_key.is_empty() {
                 "free".into()
             } else {
-                block(nexus_client::validate(&self.http, &c.nexus_api_key)).unwrap_or_else(|_| {
-                    self.emit(
-                        "scan_progress",
-                        "",
-                        0,
-                        1,
-                        "Nexus 验证失败，暂按免费账户保存设置",
-                        Some(json!({"warning":"NEXUS_VALIDATION_FAILED"})),
-                    );
-                    "free".into()
-                })
+                self.network(nexus_client::validate(&self.http, &c.nexus_api_key))
+                    .unwrap_or_else(|_| {
+                        self.emit(
+                            "scan_progress",
+                            "",
+                            0,
+                            1,
+                            "Nexus 验证失败，暂按免费账户保存设置",
+                            Some(json!({"warning":"NEXUS_VALIDATION_FAILED"})),
+                        );
+                        "free".into()
+                    })
             }
         }
         if let Some(k) = p.github_token {
