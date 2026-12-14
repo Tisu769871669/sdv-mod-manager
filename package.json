@@ -9,7 +9,8 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "tauri": "tauri",
-    "e2e": "node tests/e2e/flows.mjs"
+    "e2e": "node tests/e2e/flows.mjs",
+    "e2e:smoke": "node tests/e2e/smoke.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.13.0",

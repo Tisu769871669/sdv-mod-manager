@@ -371,21 +371,21 @@ function DrawerBody({ suiteKey }: { suiteKey: string }) {
           <div className="space-y-5 p-4">
             <section>
               <h4 className="mb-2 flex items-center gap-1.5 text-[12.5px] font-semibold text-ink-soft">
-                <ArrowUpRight className="size-3.5" /> 前置依赖（上游）
+                <ArrowUpRight className="size-3.5" /> 它需要的模组
               </h4>
               {s.components.every((c) => c.dependencies.length === 0) ? (
                 <p className="rounded-lg bg-canvas px-3 py-3 text-[12px] text-ink-mute">无声明的前置依赖</p>
               ) : (
                 <div className="space-y-1.5">
                   {s.components.flatMap((c) =>
-                    c.dependencies.map((d) => <DepRow key={c.unique_id + d.unique_id} dep={d} from={s.component_count > 1 ? c.name : null} onOpen={openSuite} />),
+                    c.dependencies.map((d, di) => <DepRow key={`${c.unique_id}|${d.unique_id}|${di}`} dep={d} from={s.component_count > 1 ? c.name : null} onOpen={openSuite} />),
                   )}
                 </div>
               )}
             </section>
             <section>
               <h4 className="mb-2 flex items-center gap-1.5 text-[12.5px] font-semibold text-ink-soft">
-                <ArrowDownLeft className="size-3.5" /> 被依赖（下游 {detail.dependents.length}）
+                <ArrowDownLeft className="size-3.5" /> 需要它的模组（{detail.dependents.length}）
               </h4>
               {detail.dependents.length === 0 ? (
                 <p className="rounded-lg bg-canvas px-3 py-3 text-[12px] text-ink-mute">没有其他模组依赖此模组，可放心停用</p>
@@ -411,7 +411,7 @@ function DrawerBody({ suiteKey }: { suiteKey: string }) {
               )}
             </section>
             <Button size="sm" variant="secondary" icon={<GitBranch className="size-3.5" />} onClick={() => navigate("diagnostics", { tab: "deps", suiteKey: s.suite_key })}>
-              在依赖关系图中查看
+              在关系图里看
             </Button>
           </div>
         )}
@@ -485,7 +485,7 @@ function DepRow({ dep, from, onOpen }: { dep: DependencyRef; from: string | null
         {dep.unique_id}
       </button>
       {dep.minimum_version && <Chip mono>≥ {dep.minimum_version}</Chip>}
-      {dep.is_content_pack_for ? <Chip className="bg-mist-soft text-mist">ContentPackFor</Chip> : <Chip>{dep.is_required ? "必需" : "可选"}</Chip>}
+      {dep.is_content_pack_for ? <Chip className="bg-mist-soft text-mist" title="它是这个模组的内容包">内容包</Chip> : <Chip>{dep.is_required ? "必需" : "可选"}</Chip>}
       {from && <span className="max-w-[120px] truncate text-[10.5px] text-ink-faint">← {from}</span>}
       {dep.status === "missing" && (
         <IconButton

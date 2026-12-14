@@ -84,9 +84,9 @@ export default function ProfilesSavesPage() {
           value={tab}
           onChange={setTab}
           items={[
-            { value: "profiles", label: "Mod 组合方案", icon: <Layers className="size-3.5" />, count: profiles.length },
-            { value: "exclusive", label: "互斥单选组（农场地图 / 多选一）", icon: <MapIcon className="size-3.5" />, count: conflicts || groups.data?.length, alert: conflicts > 0 },
-            { value: "saves", label: "星露谷存档与备份", icon: <Archive className="size-3.5" />, count: saves.data?.length },
+            { value: "profiles", label: "模组组合", icon: <Layers className="size-3.5" />, count: profiles.length },
+            { value: "exclusive", label: "多选一（农场地图等）", icon: <MapIcon className="size-3.5" />, count: conflicts || groups.data?.length, alert: conflicts > 0 },
+            { value: "saves", label: "存档与备份", icon: <Archive className="size-3.5" />, count: saves.data?.length },
           ]}
         />
       </ViewHeader>
@@ -194,10 +194,10 @@ function ProfilesTab({ saves, onWizard }: { saves: SaveGameInfo[]; onWizard: () 
                   {p.is_active ? "使用中" : "切换方案"}
                 </Button>
                 <Button size="xs" variant="ghost" icon={<Camera className="size-3.5" />} onClick={() => recapture(p)}>
-                  重新快照当前状态
+                  用现在的状态覆盖
                 </Button>
                 <Button size="xs" variant="ghost" icon={<Copy className="size-3.5" />} onClick={() => cloneP(p)}>
-                  克隆
+                  复制一份
                 </Button>
                 <span className="flex-1" />
                 <IconButton size="sm" label="删除方案" disabled={p.is_active} onClick={() => del(p)}>
@@ -413,11 +413,11 @@ function ExclusiveTab({
   };
 
   const del = async (g: ExclusiveGroup) => {
-    const ok = await confirm({ title: `删除互斥组「${g.name}」？`, message: "只删除分组规则，不会启用 / 停用任何模组。", tone: "danger", confirmText: "删除" });
+    const ok = await confirm({ title: `删除多选一分组「${g.name}」？`, message: "只删除分组规则，不会启用 / 停用任何模组。", tone: "danger", confirmText: "删除" });
     if (!ok) return;
     try {
       await api.deleteExclusiveGroup({ group_id: g.id });
-      toast.success("已删除互斥组");
+      toast.success("已删除多选一分组");
       reload();
     } catch (e) {
       toast.error("删除失败", e);
@@ -429,16 +429,16 @@ function ExclusiveTab({
   return (
     <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-6 pt-1 pb-8">
       <div className="mb-4 flex flex-wrap items-center gap-2">
-        <p className="min-w-0 flex-1 text-[12.5px] text-ink-mute">同一存档只能使用一个的 Mod（如农场地图、全局重色调）放进互斥组，点选即原子化「启用一个 + 停用其余」。</p>
+        <p className="min-w-0 flex-1 text-[12.5px] text-ink-mute">同一存档只能使用一个的 Mod（如农场地图、全局重色调）放进多选一分组，点选即原子化「启用一个 + 停用其余」。</p>
         <Button size="sm" variant="secondary" icon={<Sparkles className="size-3.5" />} onClick={() => setSuggestOpen(true)}>
-          智能识别互斥候选（7 类）
+          自动找出只能选一个的模组
         </Button>
         <Button size="sm" variant="primary" icon={<Plus className="size-3.5" />} onClick={() => setEditing("new")}>
-          新建互斥组
+          新建多选一分组
         </Button>
       </div>
       <div className="space-y-4">
-        {groups.length === 0 && <EmptyState icon={<MapIcon className="size-5" />} title="还没有互斥组" />}
+        {groups.length === 0 && <EmptyState icon={<MapIcon className="size-5" />} title="还没有多选一分组" />}
         {groups.map((g) => (
           <section key={g.id} className="card overflow-hidden">
             <div className="flex items-center gap-2.5 border-b border-line px-4 py-3">
@@ -460,7 +460,7 @@ function ExclusiveTab({
                 管理组成员
               </Button>
               {!g.is_builtin && (
-                <IconButton size="sm" label="删除互斥组" onClick={() => del(g)}>
+                <IconButton size="sm" label="删除多选一分组" onClick={() => del(g)}>
                   <Trash2 className="size-3.5" />
                 </IconButton>
               )}
@@ -585,11 +585,11 @@ function GroupEditModal({ group, allSuites, onClose, onSaved }: { group: Exclusi
     setSaving(true);
     try {
       await api.saveExclusiveGroup({ id: group?.id ?? null, name, description: desc, icon, allow_none: allowNone, member_suite_keys: [...members] });
-      toast.success(group ? "已更新互斥组" : "已新建互斥组", name);
+      toast.success(group ? "已更新多选一分组" : "已新建多选一分组", name);
       onSaved();
       onClose();
     } catch (e) {
-      toast.error("保存互斥组失败", e);
+      toast.error("保存多选一分组失败", e);
     } finally {
       setSaving(false);
     }
@@ -604,7 +604,7 @@ function GroupEditModal({ group, allSuites, onClose, onSaved }: { group: Exclusi
           <Layers className="size-4" />
         </ModalIcon>
       }
-      title={group ? `管理互斥组「${group.name}」` : "新建互斥组"}
+      title={group ? `管理多选一分组「${group.name}」` : "新建多选一分组"}
       footer={
         <>
           <span className="mr-auto text-[12px] text-ink-mute">已选 {members.size} 个成员</span>
@@ -674,7 +674,7 @@ function GroupEditModal({ group, allSuites, onClose, onSaved }: { group: Exclusi
 
 type PresetKind = SuggestExclusiveRequest["preset_kind"];
 
-/** 7 类 Content Patcher 精准方案：标签 / 新建组时的默认图标 / 匹配已有互斥组的规则。 */
+/** 7 类 Content Patcher 精准方案：标签 / 新建组时的默认图标 / 匹配已有多选一分组的规则。 */
 const PRESETS: { value: PresetKind; label: string; icon: GroupIconKey; ids: string[]; names: RegExp; desc: string }[] = [
   { value: "farm_map", label: "农场地图", icon: "map", ids: ["farm_maps", "builtin_farm_map"], names: /农场地图/, desc: "整张替换 Maps/Farm 的农场地图只能启用一张" },
   { value: "greenhouse", label: "温室地图", icon: "sparkles", ids: ["greenhouses"], names: /温室/, desc: "整张替换 Maps/Greenhouse 的温室地图只能启用一个" },
@@ -746,7 +746,7 @@ function SuggestModal({ groups, onClose, onSaved }: { groups: ExclusiveGroup[]; 
     };
   }, [kind, toast]);
 
-  // 切换分类时自动预选对应的已有互斥组；没有则默认「一键新建」
+  // 切换分类时自动预选对应的已有多选一分组；没有则默认「一键新建」
   useEffect(() => {
     setTarget(matched?.id ?? CREATE_NEW);
   }, [kind, matched?.id]);
@@ -767,7 +767,7 @@ function SuggestModal({ groups, onClose, onSaved }: { groups: ExclusiveGroup[]; 
         allow_none: g?.allow_none ?? true,
         member_suite_keys: [...new Set([...(g?.member_suite_keys ?? []), ...picked])],
       });
-      toast.success(g ? `已加入 ${added} 个候选到「${g.name}」` : `已新建「${preset.label}」互斥组`, g ? undefined : `包含 ${picked.size} 个成员`);
+      toast.success(g ? `已加入 ${added} 个候选到「${g.name}」` : `已新建「${preset.label}」多选一分组`, g ? undefined : `包含 ${picked.size} 个成员`);
       onSaved();
       onClose();
     } catch (e) {
@@ -787,17 +787,17 @@ function SuggestModal({ groups, onClose, onSaved }: { groups: ExclusiveGroup[]; 
           <Sparkles className="size-4" />
         </ModalIcon>
       }
-      title="智能识别互斥候选"
+      title="智能识别只能选一个的模组"
       subtitle="基于 Content Patcher 真实 Action / Target 精准解析，已自动排除 FTM 等前置框架、纯汉化包与 AT 不冲突贴图包"
       footer={
         <>
           <select
-            aria-label="目标互斥组"
+            aria-label="目标多选一分组"
             className="field mr-auto h-8 w-[300px] max-w-[45%] text-[12px]"
             value={target}
             onChange={(e) => setTarget(e.target.value)}
           >
-            <option value={CREATE_NEW}>+ 新建「{preset.label}」互斥组并加入</option>
+            <option value={CREATE_NEW}>+ 新建「{preset.label}」多选一分组并加入</option>
             {groups.map((g) => (
               <option key={g.id} value={g.id}>
                 加入「{g.name}」{g.id === matched?.id ? "（推荐）" : ""}
@@ -832,11 +832,11 @@ function SuggestModal({ groups, onClose, onSaved }: { groups: ExclusiveGroup[]; 
         <span>
           {matched ? (
             <>
-              已自动匹配互斥组 <b className="text-ink">「{matched.name}」</b>
+              已自动匹配多选一分组 <b className="text-ink">「{matched.name}」</b>
             </>
           ) : (
             <>
-              尚无「{preset.label}」互斥组，确认后将<b className="text-ink">一键新建</b>
+              尚无「{preset.label}」多选一分组，确认后将<b className="text-ink">一键新建</b>
             </>
           )}
         </span>
@@ -954,7 +954,7 @@ function PlaythroughWizard({ onClose, groups, saves, suiteMap }: { onClose: () =
         </ModalIcon>
       }
       title="新建存档方案向导"
-      subtitle={step === 1 ? "第 1 步 / 共 2 步 · 方案信息" : "第 2 步 / 共 2 步 · 为本存档选择互斥选项"}
+      subtitle={step === 1 ? "第 1 步 / 共 2 步 · 方案信息" : "第 2 步 / 共 2 步 · 为本存档选择多选一选项"}
       footer={
         step === 1 ? (
           <>
@@ -982,7 +982,7 @@ function PlaythroughWizard({ onClose, groups, saves, suiteMap }: { onClose: () =
         {[1, 2].map((n) => (
           <div key={n} className="flex flex-1 items-center gap-2">
             <span className={cx("num flex size-6 items-center justify-center rounded-full text-[12px] font-semibold", step >= n ? "bg-pine text-n-on-accent" : "bg-linen text-ink-mute")}>{n}</span>
-            <span className={cx("text-[12.5px]", step === n ? "font-semibold text-ink" : "text-ink-mute")}>{n === 1 ? "方案信息" : "互斥选项"}</span>
+            <span className={cx("text-[12.5px]", step === n ? "font-semibold text-ink" : "text-ink-mute")}>{n === 1 ? "方案信息" : "多选一选项"}</span>
             {n === 1 && <span className={cx("h-0.5 flex-1 rounded", step > 1 ? "bg-pine" : "bg-linen-deep")} />}
           </div>
         ))}
@@ -1020,7 +1020,7 @@ function PlaythroughWizard({ onClose, groups, saves, suiteMap }: { onClose: () =
           </Field>
         </div>
       ) : usable.length === 0 ? (
-        <EmptyState title="还没有配置互斥组" description="可直接完成创建，或稍后在「互斥单选组」中添加农场地图等分组" />
+        <EmptyState title="还没有配置多选一分组" description="可直接完成创建，或稍后在「互斥单选组」中添加农场地图等分组" />
       ) : (
         <div className="space-y-5">
           {usable.map((g) => (

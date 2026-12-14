@@ -352,7 +352,7 @@ function BatchDiscoverModal({
             关闭
           </Button>
           <Button variant="primary" loading={bulk} disabled={high.length === 0} onClick={bindAllHigh}>
-            一键绑定高置信度（≥85%）{high.length}
+            一键绑定把握大的（≥85%）{high.length}
           </Button>
         </>
       }
@@ -506,7 +506,7 @@ function I18nEditor({ suiteKey }: { suiteKey: string }) {
           </button>
           <span className="flex-1" />
           <Button size="sm" variant="primary" icon={<Bot className="size-3.5" />} onClick={() => setMtOpen(true)}>
-            增量机翻补全
+            机器翻译缺的中文
           </Button>
         </div>
         <div className="mt-2.5 grid gap-2" style={{ gridTemplateColumns: `repeat(${Math.min(d.components.length, 3)}, minmax(0, 1fr))` }}>
@@ -677,10 +677,10 @@ function TranslatePanel({ open, onClose, suiteKey, name, onApplied }: { open: bo
             取消
           </Button>
           <Button variant="secondary" loading={busy === "dry"} onClick={() => run(true)}>
-            预览 预览差异
+            先预览
           </Button>
           <Button variant="primary" loading={busy === "apply"} disabled={!preview || preview.translated_count === 0} onClick={() => run(false)}>
-            应用写回 {preview ? preview.translated_count : ""}
+            写入 {preview ? preview.translated_count : ""}
           </Button>
         </>
       }

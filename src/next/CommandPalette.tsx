@@ -1,5 +1,5 @@
 // Ctrl+K 命令面板：搜模组（中文名 / 英文名 / 作者 / 拼音首字母）、跳页面、执行常用操作；完整键盘操作。
-import { useDeferredValue, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { ArrowRight, CornerDownLeft, FileArchive, FolderOpen, Keyboard, Moon, Play, RefreshCw, Search, Sparkles, Wand2 } from "lucide-react";
 import type { ModSuite } from "../lib/ipc-types";
@@ -39,7 +39,8 @@ function Palette({ onClose }: { onClose: () => void }) {
   const L = useLaunch();
   const list = useAllSuites();
   const [q, setQ] = useState("");
-  const dq = useDeferredValue(q);
+  // 直接用输入值计算结果（过滤很便宜），避免快速输入后立刻回车命中旧结果
+  const dq = q;
   const [idx, setIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);

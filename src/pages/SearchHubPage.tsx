@@ -127,8 +127,8 @@ function LocalSearch({ query, setQuery, onGoOnline }: { query: string; setQuery:
             autoFocus
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="搜本地已安装 Mod：名称 / 中文简介 / N 网尾号 / UniqueID / 作者 / 分类 / 标签 / 我的笔记"
-            aria-label="本地模组检索"
+            placeholder="搜已装的模组：名称、中文简介、N 网编号、作者、分类、标签、我的笔记"
+            aria-label="在已装的模组里搜"
             spellCheck={false}
             className="field h-12 pr-24 pl-11 text-[15px]"
           />
@@ -138,7 +138,7 @@ function LocalSearch({ query, setQuery, onGoOnline }: { query: string; setQuery:
         </div>
         <div className="mt-2.5 flex flex-wrap items-center gap-1.5 text-[11.5px] text-ink-mute">
           <Info className="size-3.5 text-ink-faint" />
-          支持中英文名、N 网尾号（如 3753）、UniqueID、作者、分类、标签或我的笔记 · 试试：
+          中文名、英文名、N 网编号（如 3753）、作者、分类、标签、笔记都能搜 · 试试：
           {LOCAL_EXAMPLES.map((x) => (
             <button key={x} type="button" onClick={() => setQuery(x)} className="rounded-full border border-line bg-canvas px-2 py-0.5 font-medium text-ink-soft hover:border-pine-line hover:bg-pine-soft hover:text-pine">
               {x}

@@ -26,9 +26,9 @@ export default function HistoryTrashPage() {
           value={tab}
           onChange={setTab}
           items={[
-            { value: "jobs", label: "操作操作与撤销", icon: <Undo2 className="size-3.5" />, count: jobs.data?.length },
+            { value: "jobs", label: "做过的操作", icon: <Undo2 className="size-3.5" />, count: jobs.data?.length },
             { value: "vault", label: "里程碑存档", icon: <Vault className="size-3.5" /> },
-            { value: "trash", label: "卸载回收站", icon: <Trash2 className="size-3.5" />, count: overview?.counts.trash_count },
+            { value: "trash", label: "回收站", icon: <Trash2 className="size-3.5" />, count: overview?.counts.trash_count },
           ]}
         />
       </ViewHeader>
