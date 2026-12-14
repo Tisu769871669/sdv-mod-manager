@@ -97,6 +97,14 @@ fn string(v: &Value, k: &str) -> Option<String> {
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty())
 }
+fn json_bool(v: &Value, default: bool) -> bool {
+    match v {
+        Value::Bool(b) => *b,
+        Value::String(s) if s.trim().eq_ignore_ascii_case("true") => true,
+        Value::String(s) if s.trim().eq_ignore_ascii_case("false") => false,
+        _ => default,
+    }
+}
 pub fn manifest(path: &Path) -> AppResult<ModComponent> {
     let v = jsonc::read(path)?;
     let uid = string(&v, "UniqueID").ok_or_else(|| AppError::invalid("缺少 UniqueID"))?;
@@ -118,7 +126,7 @@ pub fn manifest(path: &Path) -> AppResult<ModComponent> {
                 dependencies.push(DependencyRef {
                     unique_id,
                     minimum_version: string(x, "MinimumVersion"),
-                    is_required: pack || field(x, "IsRequired").as_bool().unwrap_or(true),
+                    is_required: pack || json_bool(field(x, "IsRequired"), true),
                     is_content_pack_for: pack,
                     ..Default::default()
                 })
@@ -412,6 +420,8 @@ impl Engine {
                 .map(|f| format!("{}:{}:{}", txt(&f.path), f.mtime, f.size))
                 .collect::<Vec<_>>()
                 .join("|");
+            // 旧缓存会把字符串 "false" 记为必需依赖，升级后需重新解析一次。
+            let fingerprint = format!("v2|{fingerprint}");
             let cached: Option<String> = q
                 .query_row(
                     rusqlite::params![txt(dir), fingerprint, bytes as i64],

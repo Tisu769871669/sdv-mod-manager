@@ -202,6 +202,49 @@ fn toggle_cascade_and_atomic_failure() -> Result {
     Ok(())
 }
 #[test]
+fn manifest_dependency_flags() -> Result {
+    let t = tempfile::tempdir()?;
+    let path = t.path().join("manifest.json");
+    file(
+        &path,
+        r#"{
+            "UniqueID": "Example",
+            "Dependencies": [
+                {"UniqueID": "Bool", "IsRequired": false},
+                {"UniqueID": "String", "IsRequired": "false"},
+                {"UniqueID": "Upper", "IsRequired": "FALSE"},
+                {"UniqueID": "Trim", "IsRequired": " FaLsE "},
+                {"UniqueID": "Required", "IsRequired": " true "},
+                {"UniqueID": "Default"},
+                {"UniqueID": "Invalid", "IsRequired": "no"}
+            ],
+            "ContentPackFor": {"UniqueID": "Host", "IsRequired": "false"}
+        }"#,
+    )?;
+    let deps = scanner::manifest(&path)?.dependencies;
+    assert_eq!(
+        deps.iter().map(|d| d.is_required).collect::<Vec<_>>(),
+        [false, false, false, false, true, true, true, true]
+    );
+    assert!(deps[7].is_content_pack_for);
+    Ok(())
+}
+#[test]
+fn missing_optional_string_dependency() -> Result {
+    let (_t, mut e) = sandbox()?;
+    file(
+        e.mods().join("Example/manifest.json"),
+        r#"{"UniqueID":"Example","Dependencies":[{"UniqueID":"Optional","IsRequired":"false"}]}"#,
+    )?;
+    let g = e.get_dependency_graph()?;
+    assert!(!g.issues.iter().any(|i| i.issue_type == "missing_required"));
+    assert!(g
+        .edges
+        .iter()
+        .any(|d| d.to_id == "Optional" && !d.is_required && d.status == "missing"));
+    Ok(())
+}
+#[test]
 fn diagnostics() -> Result {
     let (_t, mut e) = setup()?;
     add(&e, "D", "missing")?;
@@ -579,6 +622,14 @@ fn real_read_only() -> Result {
         let r = e.scan_mods(Default::default())?;
         let l = e.lib()?;
         let log = l.log.as_ref().ok_or_else(invalid)?;
+        let missing: Vec<_> = l
+            .graph
+            .issues
+            .iter()
+            .filter(|i| i.issue_type == "missing_required")
+            .map(|i| i.target_id.as_deref().unwrap_or_default())
+            .collect();
+        println!("{phase} missing_required={} {missing:?}", missing.len());
         for x in l
             .graph
             .issues
