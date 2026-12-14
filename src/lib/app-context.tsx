@@ -53,6 +53,8 @@ interface AppCtx {
   /** 数据版本号：任何写操作成功后 +1，页面据此刷新 */
   version: number;
   bump: () => void;
+  logVersion: number;
+  refreshLogStats: () => Promise<void>;
 
   drawerSuite: string | null;
   openSuite: (suiteKey: string) => void;
@@ -83,6 +85,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [settings, setSettings] = useState<SettingsPublic | null>(null);
   const [coreError, setCoreError] = useState<unknown>(null);
   const [version, setVersion] = useState(0);
+  const [logVersion, setLogVersion] = useState(0);
   const [drawerSuite, setDrawerSuite] = useState<string | null>(null);
   const [tasks, setTasks] = useState<ActiveTask[]>([]);
   const [lastEvent, setLastEvent] = useState<AppEvent | null>(null);
@@ -121,6 +124,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setVersion((v) => v + 1);
     void refreshCore();
   }, [refreshCore]);
+
+  // 日志解析本身依赖 version，单独通知套件列表和详情，避免循环解析。
+  const refreshLogStats = useCallback(async () => {
+    setOverview(await api.getOverview());
+    setLogVersion((v) => v + 1);
+  }, []);
 
   const bumpRef = useRef(bump);
   bumpRef.current = bump;
@@ -233,6 +242,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       refreshCore,
       version,
       bump,
+      logVersion,
+      refreshLogStats,
       drawerSuite,
       openSuite: setDrawerSuite,
       closeSuite: () => setDrawerSuite(null),
@@ -247,7 +258,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setRailCollapsed,
       isNative: isTauriRuntime(),
     }),
-    [view, intent, navigate, health, overview, profiles, settings, coreError, refreshCore, version, bump, drawerSuite, tasks, lastEvent, gameRunning, launch, setLaunch, lastScanMs, railCollapsed],
+    [view, intent, navigate, health, overview, profiles, settings, coreError, refreshCore, version, bump, logVersion, refreshLogStats, drawerSuite, tasks, lastEvent, gameRunning, launch, setLaunch, lastScanMs, railCollapsed],
   );
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;

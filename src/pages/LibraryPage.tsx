@@ -66,7 +66,7 @@ const BUCKETS: { id: LibraryBucket; label: string; icon: ReactNode }[] = [
 ];
 
 export default function LibraryPage() {
-  const { overview, version, bump, openSuite, gameRunning } = useApp();
+  const { overview, version, logVersion, bump, openSuite, gameRunning } = useApp();
   const { toggle, uninstall, pending } = useModActions();
   const toast = useToast();
   const [bucket, setBucket] = useState<LibraryBucket>("all");
@@ -102,7 +102,7 @@ export default function LibraryPage() {
     [q, category, tag, sort, bucket],
   );
 
-  const list = useAsync(() => api.listSuites(query), [query, version]);
+  const list = useAsync(() => api.listSuites(query), [query, version, logVersion]);
   const tags = useAsync<TagCount[]>(() => api.listAllTags(), [version]);
   const items = list.data?.items ?? [];
 

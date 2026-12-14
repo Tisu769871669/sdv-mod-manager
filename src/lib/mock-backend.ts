@@ -658,12 +658,14 @@ function compIndex(st: State): Map<string, { comp: ModComponent; suite: ModSuite
   return m;
 }
 
-function logCounts(st: State): Map<string, { e: number; w: number }> {
+function applyLogCounts(st: State, rep: SmapiLogReport) {
   const m = new Map<string, { e: number; w: number }>();
-  const rep = buildLogReport(st, true);
   for (const e of rep.errors) if (e.matched_suite_key) m.set(e.matched_suite_key, { e: (m.get(e.matched_suite_key)?.e ?? 0) + 1, w: m.get(e.matched_suite_key)?.w ?? 0 });
   for (const w of rep.warnings) if (w.matched_suite_key) m.set(w.matched_suite_key, { e: m.get(w.matched_suite_key)?.e ?? 0, w: (m.get(w.matched_suite_key)?.w ?? 0) + 1 });
-  return m;
+  for (const s of st.suites) {
+    s.smapi_log_error_count = m.get(s.suite_key)?.e ?? 0;
+    s.smapi_log_warning_count = m.get(s.suite_key)?.w ?? 0;
+  }
 }
 
 function refreshAll(st: State) {
@@ -705,11 +707,7 @@ function refreshAll(st: State) {
     s.changed_en_keys = chg;
   }
   for (const s of st.suites) s.has_local_avatar = st.customAvatars.has(s.suite_key) || st.cachedThumbs.has(s.suite_key);
-  const logs = logCounts(st);
-  for (const s of st.suites) {
-    s.smapi_log_error_count = logs.get(s.suite_key)?.e ?? 0;
-    s.smapi_log_warning_count = logs.get(s.suite_key)?.w ?? 0;
-  }
+  applyLogCounts(st, buildLogReport(st));
   for (const p of st.profiles) p.is_active = p.id === st.activeProfileId;
   for (const sv of st.saves) {
     sv.backup_count = st.backups.filter((b) => b.save_folder === sv.folder_name).length;
@@ -741,7 +739,7 @@ function computeDual(s: ModSuite): DualTrackStatus {
 
 // ─────────────────────────── SMAPI log model ───────────────────────────
 
-function buildLogReport(st: State, quiet = false, historical = false): SmapiLogReport {
+function buildLogReport(st: State, historical = false): SmapiLogReport {
   const find = (name: string) => st.suites.find((s) => s.display_name === name);
   const entry = (line: number, level: SmapiLogEntry["level"], source: string, message: string, suiteName: string | null, zh: string | null, minute: number): SmapiLogEntry => {
     const s = suiteName ? find(suiteName) : null;
@@ -763,6 +761,10 @@ function buildLogReport(st: State, quiet = false, historical = false): SmapiLogR
     entry(1877, "error", "Content Patcher", "Patch error: [CP] Stardew Valley Expanded > EditData Characters/Dialogue/Olivia failed: key 'dialogue.olivia.02' not found in i18n.", "Stardew Valley Expanded", "i18n 缺键：zh.json 缺少 dialogue.olivia.02，SVE 汉化补丁版本落后于本体。", 6),
     entry(2210, "error", "Alternative Textures", "Gwen's Medieval Buildings requires Alternative Textures 7.2.0 or later (installed 7.1.0).", "Gwen's Medieval Buildings", "前置版本过低：请先将 Alternative Textures 更新到 7.2.0+。", 7),
     entry(3105, "error", "Calcifer", "This mod requires SMAPI 4.6.0 or later. Please update SMAPI.", "Calcifer", "SMAPI 版本不足：当前 4.5.2，需要 4.6.0。", 8),
+  ];
+  const alerts: SmapiLogEntry[] = historical ? [] : [
+    entry(3120, "alert", "SMAPI", "You can update 1 mod:", null, null, 9),
+    entry(3121, "alert", "SMAPI", "Content Patcher: update available", "Content Patcher", null, 9),
   ];
   const warnings: SmapiLogEntry[] = [
     entry(220, "warn", "SMAPI", "Seasonal Villager Outfits has no update keys in its manifest... edited content.json contains non-ASCII text.", "Seasonal Villager Outfits", "检测到直改 content.json 汉化，更新本体将覆盖中文。", 0),
@@ -791,7 +793,11 @@ function buildLogReport(st: State, quiet = false, historical = false): SmapiLogR
   const loaded = st.suites.reduce((n, s) => n + s.components.filter((c) => c.enabled).length, 0);
   const cpCount = st.suites.reduce((n, s) => n + s.components.filter((c) => c.enabled && c.dependencies.some((d) => d.is_content_pack_for)).length, 0);
   const total = st.suites.reduce((n, s) => n + (s.enabled_count > 0 ? s.last_load_ms ?? 0 : 0), 0);
-  if (quiet) return { log_path: "", modified_at: null, game_version: null, smapi_version: null, loaded_mod_count: 0, content_pack_count: 0, total_load_ms: null, errors, warnings, skipped_mods: [], load_times_top: [] };
+  if (historical) {
+    errors.splice(3);
+    warnings.splice(5);
+    skipped.splice(2);
+  }
   return {
     log_path: historical ? `${LOG_DIR}\\SMAPI-latest.previous.txt` : `${LOG_DIR}\\SMAPI-latest.txt`,
     modified_at: historical ? iso(60 * 24 * 6) : iso(60 * 26 - 9),
@@ -800,9 +806,14 @@ function buildLogReport(st: State, quiet = false, historical = false): SmapiLogR
     loaded_mod_count: historical ? loaded - 14 : loaded - cpCount,
     content_pack_count: historical ? cpCount - 8 : cpCount,
     total_load_ms: historical ? Math.round(total * 0.92) : total,
-    errors: historical ? errors.slice(0, 3) : errors,
-    warnings: historical ? warnings.slice(0, 5) : warnings,
-    skipped_mods: historical ? skipped.slice(0, 2) : skipped,
+    error_count: errors.length,
+    warn_count: warnings.length,
+    alert_count: alerts.length,
+    skipped_count: skipped.length,
+    errors,
+    warnings,
+    alerts,
+    skipped_mods: skipped,
     load_times_top,
   };
 }
@@ -839,6 +850,10 @@ function allCategories(state: State): string[] {
   return [...set].sort((a, b) => a.localeCompare(b, "zh-CN"));
 }
 
+function hasIssues(s: ModSuite) {
+  return s.missing_dep_count > 0 || s.smapi_log_error_count > 0 || s.smapi_log_warning_count > 0 || s.direct_cn_risk;
+}
+
 function categoriesNodes(state: State): CategoryNode[] {
   return allCategories(state).map((name) => {
     const xs = state.suites.filter((s) => s.category === name);
@@ -848,7 +863,7 @@ function categoriesNodes(state: State): CategoryNode[] {
       enabled: xs.filter((s) => s.enabled_state === "enabled").length,
       disabled: xs.filter((s) => s.enabled_state === "disabled").length,
       updatable: xs.filter((s) => s.has_base_update).length,
-      issues: xs.filter((s) => s.missing_dep_count > 0 || s.smapi_log_error_count > 0).length,
+      issues: xs.filter(hasIssues).length,
       disk_bytes: xs.reduce((n, s) => n + s.disk_bytes, 0),
     };
   });
@@ -858,7 +873,7 @@ function overview(): OverviewResponse {
   const state = st();
   const xs = state.suites;
   const graph = buildGraph(state);
-  const logs = buildLogReport(state, true);
+  const logs = buildLogReport(state);
   const ap = state.profiles.find((p) => p.id === state.activeProfileId) ?? null;
   return {
     game_dir: state.settings.game_dir,
@@ -902,8 +917,8 @@ function overview(): OverviewResponse {
       staged_archives: state.staging.filter((s) => s.status !== "installed").length,
       missing_deps_count: graph.issues.filter((i) => i.issue_type === "missing_required" || i.issue_type === "disabled_required").length,
       duplicate_ids_count: graph.issues.filter((i) => i.issue_type === "duplicate_unique_id").length,
-      smapi_error_count: logs.errors.length,
-      smapi_warning_count: logs.warnings.length,
+      smapi_error_count: logs.error_count,
+      smapi_warning_count: logs.warn_count,
       trash_count: state.trash.length,
     },
     categories: categoriesNodes(state),
@@ -1155,7 +1170,7 @@ const handlers: Record<string, Handler> = {
     if (q.localization_mode) xs = xs.filter((x) => x.localization_mode === q.localization_mode);
     if (q.priority_tier) xs = xs.filter((x) => x.priority_tier === q.priority_tier);
     if (q.tag) xs = xs.filter((x) => x.tags.includes(q.tag!));
-    if (q.has_issues_only) xs = xs.filter((x) => x.missing_dep_count > 0 || x.smapi_log_error_count > 0);
+    if (q.has_issues_only) xs = xs.filter(hasIssues);
     if (q.updatable_only) xs = xs.filter((x) => x.has_base_update || x.dual_track_status === "translation_only_update");
     if (q.has_pairing !== null && q.has_pairing !== undefined) xs = xs.filter((x) => (x.translation_pairings.length > 0) === q.has_pairing);
     const tierOrder = { framework: 0, expansion: 1, normal: 2, cosmetic: 3 };
@@ -1194,8 +1209,8 @@ const handlers: Record<string, Handler> = {
         if (via) dependents.push({ suite_key: o.suite_key, display_name: c.name, unique_id: c.unique_id, category: o.category, enabled: c.enabled, via_dependency_id: via.unique_id });
       }
     }
-    const rep = buildLogReport(state, true);
-    const smapi_log_entries = [...rep.errors, ...rep.warnings].filter((e) => e.matched_suite_key === s.suite_key);
+    const rep = buildLogReport(state);
+    const smapi_log_entries = [...rep.errors, ...rep.warnings, ...rep.alerts].filter((e) => e.matched_suite_key === s.suite_key);
     return { suite: clone(s), dependents, smapi_log_entries };
   },
   preview_disable_impact: (p: DisableImpactRequest): DisableImpactResponse => {
@@ -1375,7 +1390,8 @@ const handlers: Record<string, Handler> = {
   parse_smapi_log: async (p: SmapiLogRequest): Promise<SmapiLogReport> => {
     await sleep(120);
     const historical = !!p.log_path && !p.log_path.endsWith("SMAPI-latest.txt");
-    const rep = buildLogReport(st(), false, historical);
+    const rep = buildLogReport(st(), historical);
+    if (!historical) applyLogCounts(st(), rep);
     if (p.log_path) rep.log_path = p.log_path;
     return rep;
   },

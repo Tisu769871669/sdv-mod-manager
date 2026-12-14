@@ -103,7 +103,10 @@ impl Engine {
         if self.mods().is_dir() {
             self.lib()?;
         }
-        let blank = scanner::Library::default();
+        let mut blank = scanner::Library::default();
+        if self.library.is_none() {
+            blank.log = smapi_log::parse(&self.logs.join("SMAPI-latest.txt"), &[]).ok();
+        }
         let l = self.library.as_ref().unwrap_or(&blank);
         let cfg = &self.cfg.public;
         let h = self.get_health()?;
@@ -120,8 +123,8 @@ impl Engine {
             ..Default::default()
         };
         if let Some(r) = &l.log {
-            c.smapi_error_count = r.errors.len() as _;
-            c.smapi_warning_count = r.warnings.len() as _
+            c.smapi_error_count = r.error_count;
+            c.smapi_warning_count = r.warn_count
         }
         for i in &l.graph.issues {
             match i.issue_type.as_str() {
@@ -259,7 +262,7 @@ impl Engine {
         let smapi_log_entries = l
             .log
             .iter()
-            .flat_map(|r| r.errors.iter().chain(&r.warnings))
+            .flat_map(|r| r.errors.iter().chain(&r.warnings).chain(&r.alerts))
             .filter(|x| x.matched_suite_key.as_ref() == Some(&p.suite_key))
             .cloned()
             .collect();

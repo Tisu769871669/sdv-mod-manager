@@ -38,9 +38,9 @@ export function NavRail() {
       id: "diagnostics",
       label: "依赖与日志医生",
       icon: <Stethoscope className="size-[18px]" />,
-      badge: c ? c.missing_deps_count + c.smapi_error_count + c.duplicate_ids_count : undefined,
+      badge: c?.smapi_error_count,
       tone: "clay",
-      hint: "缺前置 + SMAPI 报错 + 重复 ID",
+      hint: c ? `SMAPI 报错 ${c.smapi_error_count} · 缺前置 ${c.missing_deps_count} · 重复 ID ${c.duplicate_ids_count}` : "SMAPI 报错",
     },
     {
       id: "updates",

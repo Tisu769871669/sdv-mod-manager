@@ -115,13 +115,16 @@ pub fn parse(path: &Path, ss: &[ModSuite]) -> AppResult<SmapiLogReport> {
                 category: s.map(|s| s.category.clone()),
             })
         }
-        if !matches!(level, "ERROR" | "ALERT" | "WARN") {
-            skipping = false;
-            continue;
-        }
-        if msg.starts_with("Skipped mods") {
-            skipping = true
-        }
+        let (level, entries) = match level {
+            "ERROR" | "FATAL" | "CRASH" => ("error", &mut r.errors),
+            "WARN" => ("warn", &mut r.warnings),
+            "ALERT" => ("alert", &mut r.alerts),
+            _ => {
+                skipping = false;
+                continue;
+            }
+        };
+        skipping = level == "error" && (skipping || msg.starts_with("Skipped mods"));
         let s = find(src, msg);
         let matched_suite_key = s.map(|s| s.suite_key.clone());
         if skipping {
@@ -140,22 +143,21 @@ pub fn parse(path: &Path, ss: &[ModSuite]) -> AppResult<SmapiLogReport> {
         let timestamp = date.zip(start.zip(seconds(time))).map(|(d, (a, b))| {
             (d + chrono::Duration::seconds((b - a).rem_euclid(86400))).to_rfc3339()
         });
-        let row = SmapiLogEntry {
+        entries.push(SmapiLogEntry {
             line_number: i as u64 + 1,
             timestamp,
-            level: level.to_lowercase(),
+            level: level.into(),
             source: src.into(),
             message: msg.into(),
             matched_suite_key,
             matched_suite_name: s.map(|s| s.display_name.clone()),
             zh_hint: hint(msg),
-        };
-        if level == "WARN" {
-            r.warnings.push(row)
-        } else {
-            r.errors.push(row)
-        }
+        });
     }
+    r.error_count = r.errors.len() as _;
+    r.warn_count = r.warnings.len() as _;
+    r.alert_count = r.alerts.len() as _;
+    r.skipped_count = r.skipped_mods.len() as _;
     r.load_times_top
         .sort_by_key(|x| std::cmp::Reverse(x.load_ms));
     r.load_times_top.truncate(20);
@@ -194,6 +196,12 @@ impl Engine {
             .find(|x| x.path == name || x.filename == name)
             .ok_or_else(|| AppError::not_found(name))?;
         let suites = self.lib().map(|l| l.suites.as_slice()).unwrap_or_default();
-        parse(Path::new(&log.path), suites)
+        let report = parse(Path::new(&log.path), suites)?;
+        if log.is_latest {
+            if let Some(library) = &mut self.library {
+                library.set_log(report.clone());
+            }
+        }
+        Ok(report)
     }
 }

@@ -464,8 +464,13 @@ export interface SmapiLogReport {
   loaded_mod_count: number;
   content_pack_count: number;
   total_load_ms: number | null;
+  error_count: number;
+  warn_count: number;
+  alert_count: number;
+  skipped_count: number;
   errors: SmapiLogEntry[];
   warnings: SmapiLogEntry[];
+  alerts: SmapiLogEntry[];
   skipped_mods: SmapiSkippedMod[];
   load_times_top: SmapiLoadTiming[];
 }

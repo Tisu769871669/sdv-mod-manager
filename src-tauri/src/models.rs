@@ -457,8 +457,13 @@ pub struct SmapiLogReport {
     pub loaded_mod_count: u64,
     pub content_pack_count: u64,
     pub total_load_ms: Option<u64>,
+    pub error_count: u64,
+    pub warn_count: u64,
+    pub alert_count: u64,
+    pub skipped_count: u64,
     pub errors: Vec<SmapiLogEntry>,
     pub warnings: Vec<SmapiLogEntry>,
+    pub alerts: Vec<SmapiLogEntry>,
     pub skipped_mods: Vec<SmapiSkippedMod>,
     pub load_times_top: Vec<SmapiLoadTiming>,
 }

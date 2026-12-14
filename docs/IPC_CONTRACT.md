@@ -90,7 +90,9 @@
 | :--- | :--- | :--- | :--- |
 | `get_dependency_graph` | *(无)* | `DependencyGraphResponse` | 返回全量依赖节点、边，以及缺失前置、版本过低、重复 UniqueID、损坏 manifest、SMAPI 版本不足、孤儿汉化清单 |
 | `list_smapi_logs` | *(无)* | `SmapiLogFileSummary[]` | 列出 `%AppData%\StardewValley\ErrorLogs` 下可用日志（最新与历史） |
-| `parse_smapi_log` | `SmapiLogRequest` | `SmapiLogReport` | 解析指定或最新 `SMAPI-latest.txt`：红字报错、黄字警告、跳过 Mod、加载耗时 Top 20，并全部反查映射 `suite_key` |
+| `parse_smapi_log` | `SmapiLogRequest` | `SmapiLogReport` | 解析报错、警告、提醒、跳过的 Mod 和加载耗时 Top 20，并反查 `suite_key`。省略 `log_path` 或指定 `SMAPI-latest.txt` 时同步更新概览和套件统计，历史日志仅返回报告。 |
+
+报告中的 `error_count`、`warn_count`、`alert_count`、`skipped_count` 分别对应 `errors`、`warnings`、`alerts`、`skipped_mods` 的长度。红标只统计 `ERROR`、`FATAL` 和 `CRASH`。`ALERT` 包含更新提示及其明细，按日志行计数，不纳入套件问题筛选。
 
 ### D. 模块 3：预设方案（Profiles）、存档保护与一键启动（10 个）
 | Command | Request (`payload`) | Response | 说明 |

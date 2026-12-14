@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import {
+  Bell,
   CircleAlert,
   Copy,
   ExternalLink,
@@ -456,12 +457,16 @@ function truncate(s: string, n: number) {
 // ─────────────────────────── SMAPI 日志医生 ───────────────────────────
 
 function LogTab() {
-  const { version, openSuite } = useApp();
+  const { version, openSuite, refreshLogStats } = useApp();
   const toast = useToast();
   const files = useAsync(() => api.listSmapiLogs(), [version]);
   const [path, setPath] = useState<string | null>(null);
-  const report = useAsync<SmapiLogReport>(() => api.parseSmapiLog({ log_path: path }), [path, version]);
-  const [kind, setKind] = useState<"errors" | "warnings" | "skipped">("errors");
+  const report = useAsync(async () => {
+    const parsed = await api.parseSmapiLog({ log_path: path });
+    if (path === null) await refreshLogStats();
+    return parsed;
+  }, [path, version, refreshLogStats]);
+  const [kind, setKind] = useState<"errors" | "warnings" | "alerts" | "skipped">("errors");
   const r = report.data;
 
   return (
@@ -485,7 +490,7 @@ function LogTab() {
         </Button>
       </div>
 
-      {report.error && !r ? (
+      {report.error ? (
         <ErrorState error={report.error} onRetry={report.reload} title="日志解析失败" />
       ) : !r ? (
         <LoadingBlock rows={6} />
@@ -497,7 +502,7 @@ function LogTab() {
             <MiniStat label="已加载 Mod" value={formatNumber(r.loaded_mod_count)} />
             <MiniStat label="内容包" value={formatNumber(r.content_pack_count)} />
             <MiniStat label="总加载耗时" value={formatMs(r.total_load_ms)} tone="amber" />
-            <MiniStat label="红字 / 黄字 / 跳过" value={`${r.errors.length} / ${r.warnings.length} / ${r.skipped_mods.length}`} tone={r.errors.length ? "clay" : undefined} />
+            <MiniStat label="红字 / 黄字 / 跳过" value={`${r.error_count} / ${r.warn_count} / ${r.skipped_count}`} tone={r.error_count ? "clay" : undefined} />
           </div>
 
           <div className="mt-4 grid gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
@@ -506,12 +511,14 @@ function LogTab() {
               <div className="flex items-center gap-2 border-b border-line px-4 py-2.5">
                 <Segmented
                   size="sm"
+                  className="flex-wrap"
                   value={kind}
                   onChange={setKind}
                   items={[
-                    { value: "errors", label: "红字报错", count: r.errors.length },
-                    { value: "warnings", label: "黄字警告", count: r.warnings.length },
-                    { value: "skipped", label: "被跳过的 Mod", count: r.skipped_mods.length },
+                    { value: "errors", label: "红字报错", count: r.error_count },
+                    { value: "warnings", label: "黄字警告", count: r.warn_count },
+                    { value: "alerts", label: <span className="text-mist">提醒 / 更新</span>, count: r.alert_count },
+                    { value: "skipped", label: "被跳过的 Mod", count: r.skipped_count },
                   ]}
                 />
               </div>
@@ -531,10 +538,10 @@ function LogTab() {
                       />
                     ))
                   )
-                ) : (kind === "errors" ? r.errors : r.warnings).length === 0 ? (
-                  <EmptyState title={kind === "errors" ? "没有红字报错 🎉" : "没有黄字警告"} />
+                ) : r[kind].length === 0 ? (
+                  <EmptyState title={{ errors: "没有红字报错 🎉", warnings: "没有黄字警告", alerts: "没有提醒或更新" }[kind]} />
                 ) : (
-                  (kind === "errors" ? r.errors : r.warnings).map((e) => (
+                  r[kind].map((e) => (
                     <EntryCard
                       key={e.line_number}
                       e={e}
@@ -617,7 +624,7 @@ function LoadTimeChart({ report, onOpen }: { report: SmapiLogReport; onOpen: (k:
 function EntryCard({ e, onOpen, onCopy }: { e: SmapiLogEntry; onOpen: (k: string) => void; onCopy: () => void }) {
   return (
     <LogCard
-      tone={e.level === "error" ? "clay" : "amber"}
+      tone={e.level === "error" ? "clay" : e.level === "alert" ? "mist" : "amber"}
       title={e.matched_suite_name ?? e.source}
       meta={`[${e.source}] 第 ${e.line_number} 行 · ${formatBeijing(e.timestamp)}`}
       hint={e.zh_hint}
@@ -637,7 +644,7 @@ function LogCard({
   action,
   onCopy,
 }: {
-  tone: "clay" | "amber";
+  tone: "clay" | "amber" | "mist";
   title: string;
   meta?: string;
   hint: string | null;
@@ -646,9 +653,9 @@ function LogCard({
   onCopy?: () => void;
 }) {
   return (
-    <div className={cx("rounded-xl border px-3.5 py-2.5", tone === "clay" ? "border-clay-line bg-clay-soft/40" : "border-amber-line bg-amber-soft/40")}>
+    <div className={cx("rounded-xl border px-3.5 py-2.5", tone === "clay" ? "border-clay-line bg-clay-soft/40" : tone === "mist" ? "border-mist-line bg-mist-soft/40" : "border-amber-line bg-amber-soft/40")}>
       <div className="flex items-center gap-2">
-        {tone === "clay" ? <CircleAlert className="size-4 shrink-0 text-clay" /> : <TriangleAlert className="size-4 shrink-0 text-amber" />}
+        {tone === "clay" ? <CircleAlert className="size-4 shrink-0 text-clay" /> : tone === "mist" ? <Bell className="size-4 shrink-0 text-mist" /> : <TriangleAlert className="size-4 shrink-0 text-amber" />}
         <span className="min-w-0 truncate text-[13px] font-semibold text-ink">{title}</span>
         {meta && <span className="num ml-auto shrink-0 text-[10.5px] text-ink-faint">{meta}</span>}
       </div>

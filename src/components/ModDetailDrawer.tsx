@@ -44,7 +44,7 @@ export function ModDetailDrawer() {
 }
 
 function DrawerBody({ suiteKey }: { suiteKey: string }) {
-  const { closeSuite, version, bump, overview, navigate, openSuite, gameRunning } = useApp();
+  const { closeSuite, version, logVersion, bump, overview, navigate, openSuite, gameRunning } = useApp();
   const { toggle, uninstall, pending } = useModActions();
   const toast = useToast();
   const [detail, setDetail] = useState<ModSuiteDetail | null>(null);
@@ -66,7 +66,7 @@ function DrawerBody({ suiteKey }: { suiteKey: string }) {
     return () => {
       alive = false;
     };
-  }, [suiteKey, version]);
+  }, [suiteKey, version, logVersion]);
 
   if (error)
     return (
@@ -91,7 +91,7 @@ function DrawerBody({ suiteKey }: { suiteKey: string }) {
   const firstPath = s.components[0]?.rel_path;
   const modsDir = overview?.mods_dir ?? "";
   const absPath = (rel: string) => `${modsDir}\\${rel.replace(/\//g, "\\")}`;
-  const errCount = detail.smapi_log_entries.filter((e) => e.level === "error").length;
+  const errCount = detail.suite.smapi_log_error_count;
 
   const saveTags = async (tags: string[]) => {
     try {
@@ -296,7 +296,7 @@ function DrawerBody({ suiteKey }: { suiteKey: string }) {
             { value: "deps", label: "依赖关系", icon: <GitBranch className="size-3.5" />, count: s.missing_dep_count || undefined, alert: s.missing_dep_count > 0 },
             { value: "pairing", label: "双轨汉化", icon: <Languages className="size-3.5" />, count: s.translation_pairings.length || undefined },
             { value: "config", label: "模组配置", icon: <FileCog className="size-3.5" /> },
-            { value: "log", label: "SMAPI 日志", icon: <FileText className="size-3.5" />, count: detail.smapi_log_entries.length || undefined, alert: errCount > 0 },
+            { value: "log", label: "SMAPI 日志", icon: <FileText className="size-3.5" />, count: errCount || undefined, alert: errCount > 0 },
           ]}
         />
       </div>
@@ -409,13 +409,13 @@ function DrawerBody({ suiteKey }: { suiteKey: string }) {
         {tab === "log" && (
           <div className="space-y-2 p-4">
             {detail.smapi_log_entries.length === 0 ? (
-              <EmptyState icon={<FileText className="size-5" />} title="最近的 SMAPI 日志中没有此 Mod 的报错或警告" description="干净！" />
+              <EmptyState icon={<FileText className="size-5" />} title="最近的 SMAPI 日志中没有此 Mod 的报错、警告或提醒" description="干净！" />
             ) : (
               detail.smapi_log_entries.map((e) => (
-                <div key={e.line_number} className={cx("rounded-xl border px-3.5 py-2.5", e.level === "error" ? "border-clay-line bg-clay-soft/50" : "border-amber-line bg-amber-soft/50")}>
+                <div key={e.line_number} className={cx("rounded-xl border px-3.5 py-2.5", e.level === "error" ? "border-clay-line bg-clay-soft/50" : e.level === "alert" ? "border-mist-line bg-mist-soft/50" : "border-amber-line bg-amber-soft/50")}>
                   <div className="flex items-center gap-2 text-[11.5px]">
-                    <Badge size="xs" tone={e.level === "error" ? "clay" : "amber"}>
-                      {e.level === "error" ? "红字报错" : "黄字警告"}
+                    <Badge size="xs" tone={e.level === "error" ? "clay" : e.level === "alert" ? "mist" : "amber"}>
+                      {e.level === "error" ? "红字报错" : e.level === "alert" ? "提醒" : "黄字警告"}
                     </Badge>
                     <span className="font-medium text-ink-soft">[{e.source}]</span>
                     <span className="num ml-auto text-ink-faint">

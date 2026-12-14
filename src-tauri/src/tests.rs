@@ -293,11 +293,145 @@ fn logs() -> Result {
             r.skipped_mods.len(),
             r.total_load_ms
         ),
-        (3, 27, 3, 1, 1, Some(3000))
+        (3, 27, 2, 1, 1, Some(3000))
     );
+    assert_eq!(
+        (r.error_count, r.warn_count, r.alert_count, r.skipped_count),
+        (2, 1, 1, 1)
+    );
+    assert_eq!(r.alerts[0].level, "alert");
+    assert_eq!(r.alerts[0].matched_suite_key.as_deref(), Some("uid:B"));
+    assert_eq!(e.get_overview()?.counts.smapi_error_count, 2);
+    assert_eq!(e.suite("uid:B")?.smapi_log_error_count, 0);
     assert_eq!(r.load_times_top[0].load_ms, 6970);
     assert_eq!(r.warnings[0].matched_suite_key.as_deref(), Some("uid:A"));
     assert!(r.skipped_mods[0].zh_hint.is_some());
+    Ok(())
+}
+
+#[test]
+fn reparse_latest_refreshes_issues_without_rescan() -> Result {
+    let (_t, mut e) = sandbox()?;
+    add(&e, "A", "")?;
+    add(&e, "B", "")?;
+    let latest = e.logs.join("SMAPI-latest.txt");
+    file(
+        &latest,
+        "[10:00:00 ERROR A] old\n\
+         [10:00:01 WARN A] old warning\n\
+         [10:00:02 DEBUG Profiler] 'A' took 10ms",
+    )?;
+    let before = e.get_overview()?;
+    assert_eq!(before.counts.smapi_error_count, 1);
+    assert_eq!(e.suite("uid:A")?.last_load_ms, Some(10));
+    // 此时新放入的 C 只有完整扫描才能发现。
+    add(&e, "C", "")?;
+    file(
+        &latest,
+        "[11:00:00 ALERT SMAPI] You can update 1 mod:\n\
+         [11:00:01 ALERT A] update available\n\
+         [11:00:02 ERROR B] failure\n\
+         [11:00:03 FATAL B] crash\n\
+         [11:00:04 WARN B] warning",
+    )?;
+    let report = e.parse_smapi_log(Default::default())?;
+    assert_eq!(
+        (report.error_count, report.alert_count, report.warn_count),
+        (2, 2, 1)
+    );
+    let overview = e.get_overview()?;
+    assert_eq!(overview.last_scan_at, before.last_scan_at);
+    assert_eq!(overview.counts.total_suites, 2);
+    assert_eq!(
+        (
+            overview.counts.smapi_error_count,
+            overview.counts.smapi_warning_count
+        ),
+        (2, 1)
+    );
+    assert_eq!(overview.categories.iter().map(|c| c.issues).sum::<u64>(), 1);
+    let a = e.suite("uid:A")?;
+    assert_eq!(
+        (
+            a.smapi_log_error_count,
+            a.smapi_log_warning_count,
+            a.last_load_ms
+        ),
+        (0, 0, None)
+    );
+    let issues = SuiteQuery {
+        has_issues_only: Some(true),
+        ..Default::default()
+    };
+    let matches = e.list_suites(issues.clone())?;
+    assert_eq!(matches.total, 1);
+    let b = &matches.items[0];
+    assert_eq!(b.suite_key, "uid:B");
+    assert_eq!((b.smapi_log_error_count, b.smapi_log_warning_count), (2, 1));
+    file(&latest, "[12:00:00 ALERT B] update available")?;
+    e.parse_smapi_log(SmapiLogRequest {
+        log_path: Some(txt(&latest)),
+    })?;
+    assert_eq!(e.get_overview()?.counts.smapi_error_count, 0);
+    assert_eq!(e.list_suites(issues.clone())?.total, 0);
+    let detail = e.get_suite_detail(SuiteKeyPayload {
+        suite_key: "uid:B".into(),
+    })?;
+    assert_eq!(detail.smapi_log_entries.len(), 1);
+    assert_eq!(detail.smapi_log_entries[0].level, "alert");
+
+    let (root, cfg, logs) = (e.root.clone(), e.cfg.clone(), e.logs.clone());
+    drop(e);
+    let mut reopened = Engine::open(root, cfg, logs)?;
+    reopened.game_running = || false;
+    assert_eq!(reopened.get_overview()?.counts.smapi_error_count, 0);
+    assert_eq!(reopened.lib()?.log.as_ref().unwrap().alert_count, 1);
+    assert_eq!(reopened.list_suites(issues)?.total, 0);
+    Ok(())
+}
+
+#[test]
+fn historical_log_does_not_replace_latest() -> Result {
+    let (_t, mut e) = setup()?;
+    file(e.logs.join("SMAPI-latest.txt"), "[11:00:00 ERROR A] live")?;
+    file(
+        e.logs.join("SMAPI-latest.previous.txt"),
+        "[10:00:00 ERROR B] old\n[10:00:01 ERROR B] old again",
+    )?;
+    assert_eq!(e.get_overview()?.counts.smapi_error_count, 1);
+    let old = e.parse_smapi_log(SmapiLogRequest {
+        log_path: Some("SMAPI-latest.previous.txt".into()),
+    })?;
+    assert_eq!(old.error_count, 2);
+    assert_eq!(e.get_overview()?.counts.smapi_error_count, 1);
+    assert_eq!(e.suite("uid:A")?.smapi_log_error_count, 1);
+    assert_eq!(e.suite("uid:B")?.smapi_log_error_count, 0);
+    Ok(())
+}
+
+#[test]
+fn log_overview_without_mods_directory() -> Result {
+    let (_t, mut e) = sandbox()?;
+    e.cfg.public.mods_dir.clear();
+    file(
+        e.logs.join("SMAPI-latest.txt"),
+        "[11:00:00 CRASH SMAPI] crash\n[11:00:01 ALERT SMAPI] update",
+    )?;
+    let r = e.parse_smapi_log(Default::default())?;
+    assert_eq!((r.error_count, r.alert_count), (1, 1));
+    assert_eq!(e.get_overview()?.counts.smapi_error_count, 1);
+    assert!(e.library.is_none());
+    Ok(())
+}
+
+#[test]
+#[ignore = "仅显式调用，只读解析本机最新 SMAPI 日志"]
+fn real_latest_log_read_only() -> Result {
+    let r = smapi_log::parse(&config::logs().join("SMAPI-latest.txt"), &[])?;
+    println!(
+        "error_count={} alert_count={} warn_count={} skipped_count={}",
+        r.error_count, r.alert_count, r.warn_count, r.skipped_count
+    );
     Ok(())
 }
 #[test]

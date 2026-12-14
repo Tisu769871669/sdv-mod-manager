@@ -12,6 +12,33 @@ pub struct Library {
     pub time: String,
     pub versions: (Option<String>, Option<String>),
 }
+impl Library {
+    pub fn set_log(&mut self, report: SmapiLogReport) {
+        let mut counts = HashMap::<&str, (u64, u64)>::new();
+        for entry in &report.errors {
+            if let Some(key) = entry.matched_suite_key.as_deref() {
+                counts.entry(key).or_default().0 += 1;
+            }
+        }
+        for entry in &report.warnings {
+            if let Some(key) = entry.matched_suite_key.as_deref() {
+                counts.entry(key).or_default().1 += 1;
+            }
+        }
+        for suite in &mut self.suites {
+            (suite.smapi_log_error_count, suite.smapi_log_warning_count) = counts
+                .get(suite.suite_key.as_str())
+                .copied()
+                .unwrap_or_default();
+            suite.last_load_ms = report
+                .load_times_top
+                .iter()
+                .find(|x| x.matched_suite_key.as_ref() == Some(&suite.suite_key))
+                .map(|x| x.load_ms);
+        }
+        self.log = Some(report);
+    }
+}
 pub fn known(uid: &str) -> Option<&'static str> {
     Some(match uid.to_ascii_lowercase().as_str() {
         "flashshifter.stardewvalleyexpandedcp"
@@ -496,37 +523,21 @@ impl Engine {
         let mut suites = group(mods);
         self.decorate(&mut suites)?;
         let graph = deps::build(&mut suites, issues, versions.1.as_deref());
-        let log = smapi_log::parse(&self.logs.join("SMAPI-latest.txt"), &suites).ok();
-        if let Some(l) = &log {
-            for s in &mut suites {
-                let key = Some(&s.suite_key);
-                s.smapi_log_error_count = l
-                    .errors
-                    .iter()
-                    .filter(|x| x.matched_suite_key.as_ref() == key)
-                    .count() as _;
-                s.smapi_log_warning_count = l
-                    .warnings
-                    .iter()
-                    .filter(|x| x.matched_suite_key.as_ref() == key)
-                    .count() as _;
-                s.last_load_ms = l
-                    .load_times_top
-                    .iter()
-                    .find(|x| x.matched_suite_key.as_ref() == key)
-                    .map(|x| x.load_ms)
-            }
-        }
-        let ms = (start.elapsed() - remote_time).as_millis() as u64;
-        self.library = Some(Library {
+        let mut library = Library {
             suites,
             graph,
-            log,
             categories,
-            ms,
-            time: now(),
             versions,
-        });
+            ..Default::default()
+        };
+        // SQLite 仅缓存组件指纹，重建模组库时始终从最新日志派生诊断数据。
+        if let Ok(log) = smapi_log::parse(&self.logs.join("SMAPI-latest.txt"), &library.suites) {
+            library.set_log(log);
+        }
+        let ms = (start.elapsed() - remote_time).as_millis() as u64;
+        library.ms = ms;
+        library.time = now();
+        self.library = Some(library);
         self.emit(
             "scan_progress",
             job,
