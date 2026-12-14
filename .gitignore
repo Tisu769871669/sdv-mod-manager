@@ -20,3 +20,4 @@ Thumbs.db
 .vscode/
 .idea/
 *.log
+tests/e2e/last-run.json

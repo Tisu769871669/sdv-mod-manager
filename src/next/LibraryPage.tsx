@@ -1,5 +1,5 @@
 // 我的模组：列表 / 封面网格两种视图（均为虚拟滚动）、即时搜索（含拼音首字母）、分类与标签筛选、批量操作
-import { useDeferredValue, useMemo, useState, type ReactNode } from "react";
+import { memo, useDeferredValue, useMemo, useState, type ReactNode } from "react";
 import { ArrowDownUp, BookText, ChevronRight, FolderInput, FolderPlus, Images, Keyboard, LayoutGrid, Languages, List, Power, PowerOff, RefreshCw, Search, Tag as TagIcon, Tags, Trash2, Wrench, X } from "lucide-react";
 import type { ModSuite } from "../lib/ipc-types";
 import { api, isTauriRuntime } from "../lib/tauri-bridge";
@@ -29,16 +29,19 @@ const SORTS: { v: SortKey; label: string }[] = [
 const TIER_RANK = { framework: 0, expansion: 1, normal: 2, cosmetic: 3 } as const;
 const VIEW_KEY = "sdv.library.view";
 
+const collator = new Intl.Collator("zh-Hans-CN");
+const sortName = (n: string) => n.replace(/^\[[^\]]*\]\s*/, "");
+
+/** 排序只在列表或排序方式变化时做一次；输入搜索词时只过滤，不再重新排序 */
 function sortSuites(items: ModSuite[], key: SortKey) {
-  const arr = [...items];
-  const strip = (n: string) => n.replace(/^\[[^\]]*\]\s*/, "");
-  const name = (a: ModSuite, b: ModSuite) => strip(a.display_name).localeCompare(strip(b.display_name), "zh-Hans-CN");
-  arr.sort((a, b) => {
+  const names = new Map(items.map((s) => [s, sortName(s.display_name)]));
+  const name = (a: ModSuite, b: ModSuite) => collator.compare(names.get(a)!, names.get(b)!);
+  return [...items].sort((a, b) => {
     switch (key) {
       case "status":
         return (a.enabled_state === "disabled" ? 1 : 0) - (b.enabled_state === "disabled" ? 1 : 0) || name(a, b);
       case "category":
-        return a.category.localeCompare(b.category, "zh-Hans-CN") || name(a, b);
+        return collator.compare(a.category, b.category) || name(a, b);
       case "size":
         return b.disk_bytes - a.disk_bytes;
       case "load_time":
@@ -49,7 +52,6 @@ function sortSuites(items: ModSuite[], key: SortKey) {
         return name(a, b);
     }
   });
-  return arr;
 }
 
 export default function LibraryPage() {
@@ -83,12 +85,13 @@ export default function LibraryPage() {
   const all = useMemo(() => list.data?.items ?? [], [list.data]);
   const counts = useMemo(() => bucketCounts(all), [all]);
   const directCn = useMemo(() => all.filter((s) => s.localization_mode === "direct_content_cn").length, [all]);
+  const sorted = useMemo(() => sortSuites(all, sort), [all, sort]);
   const items = useMemo(() => {
-    let r = bucket === "direct_cn" ? all.filter((s) => s.localization_mode === "direct_content_cn") : all;
+    let r = bucket === "direct_cn" ? sorted.filter((s) => s.localization_mode === "direct_content_cn") : sorted;
     r = filterSuites(r, bucket === "direct_cn" ? "all" : bucket, category, q);
     if (tag) r = r.filter((s) => s.tags.includes(tag));
-    return sortSuites(r, sort);
-  }, [all, bucket, category, q, tag, sort]);
+    return r;
+  }, [sorted, bucket, category, q, tag]);
   const cats = overview?.categories ?? [];
   const catInfo = cats.find((c) => c.name === category);
   const selected = all.filter((s) => sel.has(s.suite_key));
@@ -475,6 +478,9 @@ function CatChip({ active, onClick, label, count, dot }: { active: boolean; onCl
   );
 }
 
+/** 回调只依赖 s 与稳定的上下文函数，比较数据即可，避免搜索时整表重渲染 */
+const sameItem = (a: ItemProps, b: ItemProps) => a.s === b.s && a.checked === b.checked && a.selecting === b.selecting && a.busy === b.busy && a.locked === b.locked;
+
 interface ItemProps {
   s: ModSuite;
   checked: boolean;
@@ -487,7 +493,7 @@ interface ItemProps {
   onExplorer?: () => void;
 }
 
-function Row({ s, checked, selecting, busy, locked, onCheck, onToggle, onOpen, onExplorer }: ItemProps) {
+const Row = memo(function Row({ s, checked, selecting, busy, locked, onCheck, onToggle, onOpen, onExplorer }: ItemProps) {
   const off = s.enabled_state === "disabled";
   const zh = zhLabel(s);
   const chips = statusChips(s);
@@ -551,9 +557,9 @@ function Row({ s, checked, selecting, busy, locked, onCheck, onToggle, onOpen, o
       </span>
     </div>
   );
-}
+}, sameItem);
 
-function Card({ s, checked, selecting, busy, locked, onCheck, onToggle, onOpen }: ItemProps) {
+const Card = memo(function Card({ s, checked, selecting, busy, locked, onCheck, onToggle, onOpen }: ItemProps) {
   const off = s.enabled_state === "disabled";
   const chips = statusChips(s);
   const zh = zhLabel(s);
@@ -605,7 +611,7 @@ function Card({ s, checked, selecting, busy, locked, onCheck, onToggle, onOpen }
       </div>
     </div>
   );
-}
+}, sameItem);
 
 function BatchBar({
   count,

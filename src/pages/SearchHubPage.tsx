@@ -465,7 +465,7 @@ function NexusCard({ it, onBundle, onOpenLocal }: { it: NexusSearchResultItem; o
             </>
           )}
           <Button size="xs" variant="primary" icon={<CloudDownload className="size-3" />} className="ml-auto" onClick={onBundle}>
-            查看文件与适配汉化 / 下载
+            选文件 · 连汉化一起装
           </Button>
         </div>
       </div>

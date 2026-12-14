@@ -7,7 +7,7 @@ import { api, isTauriRuntime, openExternalUrl, pickDirectory } from "../lib/taur
 import { useApp } from "../lib/app-context";
 import { cx, formatMs, formatNumber } from "../lib/format";
 import { errorMessage } from "../lib/errors";
-import { setAppearance, useAppearance, type ModePref } from "./theme";
+import { dayPhase, setAppearance, useAppearance, type ModePref } from "./theme";
 import { NBtn } from "./kit";
 import { Landscape } from "./Landscape";
 import { setUi, useUi } from "./ui-store";
@@ -128,8 +128,8 @@ function Wizard() {
     <div className="fixed inset-0 z-[85] flex items-center justify-center bg-[#1b140c]/45 p-6 backdrop-blur-sm">
       <div role="dialog" aria-modal="true" aria-label="首次设置" className="flex max-h-[92vh] w-full max-w-[760px] animate-pop-in flex-col overflow-hidden rounded-[var(--n-radius-lg)] border border-n-line bg-n-surface shadow-[var(--n-shadow-2)]">
         <div className="relative h-[150px] shrink-0 overflow-hidden">
-          <Landscape season={ap.resolvedSeason} phase="day" dark={ap.resolvedMode === "dark"} className="absolute inset-0 size-full" />
-          <div className="absolute inset-0 bg-gradient-to-r from-n-surface via-n-surface/70 to-transparent" />
+          <Landscape season={ap.resolvedSeason} phase={dayPhase()} dark={ap.resolvedMode === "dark"} className="absolute inset-y-0 right-0 h-full w-[62%]" />
+          <div className="absolute inset-0 bg-gradient-to-r from-n-surface from-40% via-n-surface/60 to-transparent" />
           <div className="relative flex h-full items-center gap-4 px-8">
             <span className="flex size-14 items-center justify-center rounded-[18px] bg-n-accent text-n-on-accent shadow-[var(--n-shadow-1)]">
               <IcSprout size={32} />

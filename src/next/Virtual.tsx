@@ -1,7 +1,10 @@
 // 零依赖虚拟滚动：固定行高列表 / 自适应列数网格。只渲染可视区 + overscan，450+ 项滚动与筛选无卡顿。
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from "react";
 
-function useViewport(ref: RefObject<HTMLElement | null>) {
+/** quantum：滚动距离按此粒度量化，只有跨过一个粒度才触发重渲染（配合 overscan，滚动时几乎不跑 React） */
+function useViewport(ref: RefObject<HTMLElement | null>, quantum = 1) {
+  const qRef = useRef(quantum);
+  qRef.current = Math.max(1, quantum);
   const [vp, setVp] = useState({ top: 0, height: 800, width: 1000 });
   useLayoutEffect(() => {
     const el = ref.current;
@@ -9,11 +12,8 @@ function useViewport(ref: RefObject<HTMLElement | null>) {
     let raf = 0;
     const read = () => {
       raf = 0;
-      setVp((p) =>
-        p.top === el.scrollTop && p.height === el.clientHeight && p.width === el.clientWidth
-          ? p
-          : { top: el.scrollTop, height: el.clientHeight, width: el.clientWidth },
-      );
+      const top = Math.floor(el.scrollTop / qRef.current) * qRef.current;
+      setVp((p) => (p.top === top && p.height === el.clientHeight && p.width === el.clientWidth ? p : { top, height: el.clientHeight, width: el.clientWidth }));
     };
     const onScroll = () => {
       if (!raf) raf = requestAnimationFrame(read);
@@ -93,7 +93,7 @@ export function VirtualList<T>({
   ariaLabel?: string;
 }) {
   const ref = useRef<HTMLDivElement>(null);
-  const vp = useViewport(ref);
+  const vp = useViewport(ref, rowHeight * 3);
   const headerRef = useRef<HTMLDivElement>(null);
   const [headerH, setHeaderH] = useState(0);
   useLayoutEffect(() => {
@@ -109,7 +109,7 @@ export function VirtualList<T>({
   }, [resetKey]);
   const top = Math.max(0, vp.top - headerH);
   const start = Math.max(0, Math.floor(top / rowHeight) - overscan);
-  const end = Math.min(items.length, Math.ceil((top + vp.height) / rowHeight) + overscan);
+  const end = Math.min(items.length, Math.ceil((top + vp.height) / rowHeight) + overscan + 3);
   const onKeyDown = (e: ReactKeyboardEvent) => {
     const t = e.target as HTMLElement;
     if (!t.hasAttribute("data-row-focus")) return;
@@ -171,7 +171,7 @@ export function VirtualGrid<T>({
   ariaLabel?: string;
 }) {
   const ref = useRef<HTMLDivElement>(null);
-  const vp = useViewport(ref);
+  const vp = useViewport(ref, 120);
   const headerRef = useRef<HTMLDivElement>(null);
   const [headerH, setHeaderH] = useState(0);
   useLayoutEffect(() => {
@@ -193,7 +193,7 @@ export function VirtualGrid<T>({
   const stride = rh + gap;
   const top = Math.max(0, vp.top - headerH - padding);
   const r0 = Math.max(0, Math.floor(top / stride) - overscan);
-  const r1 = Math.min(rows, Math.ceil((top + vp.height) / stride) + overscan);
+  const r1 = Math.min(rows, Math.ceil((top + vp.height + 120) / stride) + overscan);
   const onKeyDown = (e: ReactKeyboardEvent) => {
     const t = e.target as HTMLElement;
     if (!t.hasAttribute("data-row-focus")) return;
