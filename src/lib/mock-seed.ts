@@ -136,7 +136,7 @@ export const CORE_SUITES: SuiteSeed[] = [
   },
   {
     name: "SVE 立绘重绘 · Seasonal Portraits", cat: "[1]SVE", author: "Poltergeister", ver: "2.1.0", tier: "cosmetic",
-    loc: "untranslated", nexus: "10612", load: 260,
+    loc: "untranslated", nexus: "10612", load: 260, tags: ["人物立绘"],
     comps: [{ id: "Poltergeister.SVESeasonalPortraits", folder: "SVE Seasonal Portraits", kb: 58200, cp: CP, deps: ["FlashShifter.StardewValleyExpandedCP"] }],
   },
 
@@ -237,6 +237,27 @@ export const CORE_SUITES: SuiteSeed[] = [
     comps: [{ id: "Lumisteria.MountainFarm", folder: "[CP] Lumisteria Mountain Farm", kb: 12800, config: true, i18n: 9, zh: "partial", cp: CP, enabled: false }],
   },
 
+  {
+    name: "Crystal Greenhouse Remastered", cat: "[2]农场地图", author: "Aimon111", ver: "2.4.0", tier: "cosmetic", loc: "untranslated",
+    nexus: "9811", load: 120, tags: ["温室地图"],
+    comps: [{ id: "Aimon111.CrystalGreenhouse", folder: "[CP] Crystal Greenhouse Remastered", kb: 9600, config: true, cp: CP }],
+  },
+  {
+    name: "Bigger Greenhouse Expansion", cat: "[2]农场地图", author: "Kisaa", ver: "1.3.1", tier: "cosmetic", loc: "builtin_i18n",
+    nexus: "10236", load: 80, tags: ["温室地图"],
+    comps: [{ id: "Kisaa.BiggerGreenhouse", folder: "[CP] Bigger Greenhouse Expansion", kb: 5400, i18n: 6, zh: "full", cp: CP, enabled: false }],
+  },
+  {
+    name: "Cozy Farmhouse Interior Remodel", cat: "[2]农场地图", author: "Tofu", ver: "1.8.2", tier: "cosmetic", loc: "untranslated",
+    nexus: "12044", load: 90, tags: ["农舍室内"],
+    comps: [{ id: "Tofu.CozyFarmhouseInterior", folder: "[CP] Cozy Farmhouse Interior Remodel", kb: 7200, config: true, cp: CP }],
+  },
+  {
+    name: "Deluxe Cellar & Farm Cave", cat: "[2]农场地图", author: "Ilyeana", ver: "1.2.0", tier: "cosmetic", loc: "builtin_i18n",
+    nexus: "13377", load: 60, tags: ["农舍室内"],
+    comps: [{ id: "Ilyeana.DeluxeCellarCave", folder: "[CP] Deluxe Cellar & Farm Cave", kb: 4100, i18n: 4, zh: "partial", cp: CP, enabled: false }],
+  },
+
   // ── [1]功能性 ──
   {
     name: "Automate", cat: "[1]功能性", author: "Pathoschild", ver: "2.3.2", tier: "normal", loc: "builtin_i18n", nexus: "1063",
@@ -319,7 +340,7 @@ export const CORE_SUITES: SuiteSeed[] = [
   },
   {
     name: "DaisyNiko's Earthy Recolor", cat: "[1]美化", author: "DaisyNiko", ver: "1.5.0", tier: "cosmetic", loc: "untranslated",
-    nexus: "5255", load: 310, comps: [{ id: "DaisyNiko.EarthyRecolour", folder: "Earthy Recolor", kb: 42000, config: true, cp: CP }],
+    nexus: "5255", load: 310, tags: ["重色调"], comps: [{ id: "DaisyNiko.EarthyRecolour", folder: "Earthy Recolor", kb: 42000, config: true, cp: CP }],
   },
   {
     name: "Wildflower Grass Field", cat: "[1]美化", author: "Brightdusk", ver: "1.4.1", tier: "cosmetic", loc: "untranslated",
@@ -331,11 +352,26 @@ export const CORE_SUITES: SuiteSeed[] = [
   },
   {
     name: "Diverse Stardew Valley (DSV)", cat: "[1]美化", author: "Siviruu", ver: "3.1.4", tier: "cosmetic", loc: "builtin_i18n",
-    nexus: "8762", load: 880, comps: [{ id: "Siviruu.DSV", folder: "Diverse Stardew Valley", kb: 156000, config: true, i18n: 30, zh: "full", cp: CP }],
+    nexus: "8762", load: 880, tags: ["人物立绘"], comps: [{ id: "Siviruu.DSV", folder: "Diverse Stardew Valley", kb: 156000, config: true, i18n: 30, zh: "full", cp: CP }],
   },
   {
     name: "Vibrant Pastoral Recolor", cat: "[1]美化", author: "Lita", ver: "1.6.4", tier: "cosmetic", loc: "untranslated",
-    nexus: "6367", load: 220, comps: [{ id: "Lita.VibrantPastoral", folder: "Vibrant Pastoral", kb: 31000, config: true, cp: CP, enabled: false }],
+    nexus: "6367", load: 220, tags: ["重色调"], comps: [{ id: "Lita.VibrantPastoral", folder: "Vibrant Pastoral", kb: 31000, config: true, cp: CP, enabled: false }],
+  },
+  {
+    name: "Vintage Interface v2", cat: "[1]美化", author: "Lunastre", ver: "2.3.0", tier: "cosmetic", loc: "untranslated",
+    nexus: "4697", load: 70, tags: ["UI 美化"],
+    comps: [{ id: "Lunastre.VintageInterface2", folder: "[CP] Vintage Interface v2", kb: 6800, config: true, cp: CP }],
+  },
+  {
+    name: "Overgrown Flowery Interface", cat: "[1]美化", author: "Mizu", ver: "1.6.1", tier: "cosmetic", loc: "untranslated",
+    nexus: "2054", load: 55, tags: ["UI 美化"],
+    comps: [{ id: "Mizu.OvergrownFloweryInterface", folder: "[CP] Overgrown Flowery Interface", kb: 3900, cp: CP, enabled: false }],
+  },
+  {
+    name: "Earthy Interface", cat: "[1]美化", author: "DaisyNiko", ver: "1.1.4", tier: "cosmetic", loc: "untranslated",
+    nexus: "5598", load: 40, tags: ["UI 美化"],
+    comps: [{ id: "DaisyNiko.EarthyInterface", folder: "[CP] Earthy Interface", kb: 2700, cp: CP, enabled: false }],
   },
 ];
 

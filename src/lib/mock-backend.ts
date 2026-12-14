@@ -538,12 +538,24 @@ function createState(): State {
       if (i % 3 === 0) st.cachedThumbs.add(s.suite_key);
     }
   });
-  // 互斥单选组：内置「农场地图」（Grandpa's Farm 与 Frontier Farm 同时启用 → 冲突演示）
+  // 互斥单选组：与 Rust 后端一致自动播种 farm_maps / greenhouses / ui_themes
+  // （Grandpa's Farm 与 Frontier Farm 同时启用 → 冲突演示）
   const keyOf = (n: string) => suites.find((s) => s.display_name === n)?.suite_key;
-  const farmMembers = ["Grandpa's Farm", "Frontier Farm", "Immersive Farm 2 Remastered", "Lumisteria Mountain Farm"].map(keyOf).filter((k): k is string => !!k);
+  const keysOf = (ns: string[]) => ns.map(keyOf).filter((k): k is string => !!k);
   st.groups.push({
-    id: "builtin_farm_map", name: "农场地图", description: "同一存档只能使用一张自定义农场地图，多张同时启用会互相覆盖", icon: "map",
-    allow_none: true, is_builtin: true, member_suite_keys: farmMembers,
+    id: "farm_maps", name: "农场地图", description: "同一存档只能使用一张自定义农场地图，多张同时启用会互相覆盖", icon: "map",
+    allow_none: true, is_builtin: true,
+    member_suite_keys: keysOf(["Grandpa's Farm", "Frontier Farm", "Immersive Farm 2 Remastered", "Lumisteria Mountain Farm"]),
+  });
+  st.groups.push({
+    id: "greenhouses", name: "温室地图", description: "整张替换 Maps/Greenhouse 的温室地图只能启用一个", icon: "sparkles",
+    allow_none: true, is_builtin: true,
+    member_suite_keys: keysOf(["Crystal Greenhouse Remastered", "Bigger Greenhouse Expansion"]),
+  });
+  st.groups.push({
+    id: "ui_themes", name: "UI 美化", description: "替换 LooseSprites/Cursors、菜单贴图的界面主题只能启用一套", icon: "palette",
+    allow_none: true, is_builtin: true,
+    member_suite_keys: keysOf(["Vintage Interface v2", "Overgrown Flowery Interface"]),
   });
   const recolor = ["DaisyNiko's Earthy Recolor", "Vibrant Pastoral Recolor"].map(keyOf).filter((k): k is string => !!k);
   st.groups.push({
@@ -2052,21 +2064,60 @@ const handlers: Record<string, Handler> = {
   },
   suggest_exclusive_candidates: async (p: SuggestExclusiveRequest): Promise<ExclusiveCandidate[]> => {
     await sleep(160);
-    const rules: Record<SuggestExclusiveRequest["preset_kind"], { re: RegExp; reason: string }> = {
-      farm_map: { re: /farm(?!er)|农场/i, reason: "名称含 Farm 且依赖 FTM / 替换 Maps/Farm" },
-      recolor: { re: /recolou?r|重色|pastoral|earthy/i, reason: "全局重色调贴图包（Maps/*、TileSheets/*）" },
-      portrait: { re: /portrait|立绘|DSV|diverse/i, reason: "替换 Portraits/* 立绘资源" },
-      building: { re: /building|建筑|medieval/i, reason: "替换 Buildings/* 外观贴图" },
+    // 模拟 Rust 端 Content Patcher「Action + Target」解析：tag 命中 = 真实 AST 命中（高置信），
+    // 名称命中 = 启发式补充（中低置信）。已排除前置框架、纯汉化包、非 CP 包与 AT 不冲突贴图包。
+    const rules: Record<SuggestExclusiveRequest["preset_kind"], { tag: string; re: RegExp; not?: RegExp; reason: string; weak: string }> = {
+      farm_map: {
+        tag: "农场地图", re: /farm(?!er|house| cave)|农场/i, not: /greenhouse|cellar|cave|interior/i,
+        reason: "CP Load/EditMap → Maps/Farm*（整张农场地图替换）· FarmType 注册", weak: "名称含 Farm，未检出 Maps/Farm 整图替换",
+      },
+      greenhouse: {
+        tag: "温室地图", re: /greenhouse|温室/i,
+        reason: "CP Load → Maps/Greenhouse（整张温室地图替换）", weak: "名称含 Greenhouse，仅局部 EditMap",
+      },
+      interior: {
+        tag: "农舍室内", re: /farmhouse|cellar|cave|interior|农舍|酒窖|洞穴/i,
+        reason: "CP EditMap → Maps/FarmHouse*, Maps/Cellar, Maps/FarmCave（室内整图替换）", weak: "名称含 Interior，可能仅修改家具贴图",
+      },
+      ui_theme: {
+        tag: "UI 美化", re: /interface|\bUI\b|cursors|menu/i,
+        reason: "CP Load → LooseSprites/Cursors*, Maps/MenuTiles*（整套界面贴图）", weak: "名称含 UI / Cursors，仅部分覆盖 LooseSprites",
+      },
+      recolor: {
+        tag: "重色调", re: /recolou?r|重色|pastoral/i,
+        reason: "CP Load → Maps/*_tiles, TerrainFeatures/*（全局地图重色调）", weak: "名称含 Recolor，覆盖少量 TileSheets",
+      },
+      portrait: {
+        tag: "人物立绘", re: /portrait|立绘|DSV|diverse/i,
+        reason: "CP Load → Portraits/*（批量替换原版立绘）", weak: "名称含 Portraits，仅替换少量立绘",
+      },
+      building: {
+        tag: "建筑外观", re: /building|建筑|medieval/i,
+        reason: "CP Load → Buildings/*（建筑外观整图替换）", weak: "名称含 Buildings，仅局部 EditImage",
+      },
     };
     const r = rules[p.preset_kind];
+    const presetTags = new Set(Object.values(rules).map((x) => x.tag));
+    const isCp = (s: ModSuite) => s.components.some((c) => c.dependencies.some((d) => d.is_content_pack_for));
+    const usesAt = (s: ModSuite) => s.components.some((c) => c.dependencies.some((d) => d.unique_id === "PeacefulEnd.AlternativeTextures"));
     return st()
-      .suites.filter((s) => r.re.test(s.display_name) || s.tags.includes("农场地图") && p.preset_kind === "farm_map")
-      .slice(0, 12)
-      .map((s) => ({
-        suite_key: s.suite_key, display_name: s.display_name, category: s.category, reason: r.reason,
-        confidence: Math.round((0.62 + (hash(s.suite_key) % 36) / 100) * 100) / 100,
-      }))
-      .sort((a, b) => b.confidence - a.confidence);
+      .suites.filter((s) => s.priority_tier !== "framework" && !/汉化/.test(s.display_name) && isCp(s) && !usesAt(s))
+      .filter((s) => (r.not ? !r.not.test(s.display_name) : true))
+      .map((s) => {
+        const strong = s.tags.includes(r.tag);
+        // 名称启发式命中但已被其它分类的 AST 精准命中 → 不串台（如温室 / 酒窖不再混入农场地图）
+        if (!strong && (!r.re.test(s.display_name) || s.tags.some((t) => presetTags.has(t)))) return null;
+        const h = hash(`${p.preset_kind}:${s.suite_key}`);
+        const confidence = strong ? 0.9 + (h % 8) / 100 : 0.7 + (h % 18) / 100;
+        return {
+          suite_key: s.suite_key, display_name: s.display_name, category: s.category,
+          reason: strong ? r.reason : r.weak,
+          confidence: Math.round(confidence * 100) / 100,
+        };
+      })
+      .filter((c): c is ExclusiveCandidate => !!c)
+      .sort((a, b) => b.confidence - a.confidence)
+      .slice(0, 14);
   },
   create_playthrough_profile: async (p: CreatePlaythroughRequest): Promise<PlaythroughCreateResult> => {
     const state = st();

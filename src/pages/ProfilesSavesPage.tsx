@@ -327,13 +327,51 @@ function ProfileEditModal({ profile, saves, onClose }: { profile: ModProfile | n
 
 // ─────────────────────────── 互斥单选组 ───────────────────────────
 
-const GROUP_ICON: Record<string, ReactNode> = {
-  map: <MapIcon className="size-4" />,
-  sparkles: <Sparkles className="size-4" />,
-  home: <Home className="size-4" />,
-  palette: <Palette className="size-4" />,
-  layers: <Layers className="size-4" />,
+const GROUP_ICON_KEYS = ["map", "sparkles", "home", "palette", "layers"] as const;
+type GroupIconKey = (typeof GROUP_ICON_KEYS)[number];
+
+/** 兼容后端 / 旧数据里的图标别名（greenhouse、ui_theme 等），统一映射到 5 个内置图标。 */
+const ICON_ALIAS: Record<string, GroupIconKey> = {
+  farm: "map",
+  farm_map: "map",
+  farm_maps: "map",
+  greenhouse: "sparkles",
+  greenhouses: "sparkles",
+  sprout: "sparkles",
+  portrait: "sparkles",
+  interior: "home",
+  farmhouse: "home",
+  house: "home",
+  building: "home",
+  ui: "palette",
+  ui_theme: "palette",
+  ui_themes: "palette",
+  interface: "palette",
+  recolor: "palette",
 };
+
+function normalizeIcon(icon: string | null | undefined): GroupIconKey {
+  const k = (icon ?? "").trim().toLowerCase();
+  if ((GROUP_ICON_KEYS as readonly string[]).includes(k)) return k as GroupIconKey;
+  return ICON_ALIAS[k] ?? "layers";
+}
+
+function groupIcon(icon: string | null | undefined, className = "size-4"): ReactNode {
+  switch (normalizeIcon(icon)) {
+    case "map":
+      return <MapIcon className={className} />;
+    case "sparkles":
+      return <Sparkles className={className} />;
+    case "home":
+      return <Home className={className} />;
+    case "palette":
+      return <Palette className={className} />;
+    default:
+      return <Layers className={className} />;
+  }
+}
+
+const ICON_LABEL: Record<GroupIconKey, string> = { map: "地图", sparkles: "温室 / 立绘", home: "室内 / 建筑", palette: "UI / 色调", layers: "通用" };
 
 function ExclusiveTab({
   groups,
@@ -392,7 +430,7 @@ function ExclusiveTab({
       <div className="mb-4 flex flex-wrap items-center gap-2">
         <p className="min-w-0 flex-1 text-[12.5px] text-ink-mute">同一存档只能使用一个的 Mod（如农场地图、全局重色调）放进互斥组，点选即原子化「启用一个 + 禁用其余」。</p>
         <Button size="sm" variant="secondary" icon={<Sparkles className="size-3.5" />} onClick={() => setSuggestOpen(true)}>
-          智能识别农场地图 / 美化候选
+          智能识别互斥候选（7 类）
         </Button>
         <Button size="sm" variant="primary" icon={<Plus className="size-3.5" />} onClick={() => setEditing("new")}>
           新建互斥组
@@ -403,7 +441,7 @@ function ExclusiveTab({
         {groups.map((g) => (
           <section key={g.id} className="card overflow-hidden">
             <div className="flex items-center gap-2.5 border-b border-line px-4 py-3">
-              <span className="flex size-8 items-center justify-center rounded-lg border border-pine-line bg-pine-soft text-pine">{GROUP_ICON[g.icon] ?? <Layers className="size-4" />}</span>
+              <span className="flex size-8 items-center justify-center rounded-lg border border-pine-line bg-pine-soft text-pine">{groupIcon(g.icon)}</span>
               <div className="min-w-0 flex-1">
                 <h3 className="flex items-center gap-2 text-[14px] font-semibold text-ink">
                   {g.name}
@@ -424,7 +462,7 @@ function ExclusiveTab({
             {g.conflict_suite_keys.length > 1 && (
               <div className="flex items-center gap-2 border-b border-clay-line bg-clay-soft px-4 py-2 text-[12.5px] text-clay-ink">
                 <CircleAlert className="size-4 shrink-0" />
-                <b>检测到同时启用了多个{g.name.includes("地图") ? "农场地图" : "选项"}，请单选一个！</b>
+                <b>检测到同时启用了多个「{g.name}」选项，请单选一个！</b>
                 <span className="truncate">当前：{g.conflict_suite_keys.map((k) => suiteMap.get(k)?.display_name ?? k).join("、")}</span>
               </div>
             )}
@@ -530,7 +568,7 @@ function GroupEditModal({ group, allSuites, onClose, onSaved }: { group: Exclusi
   const toast = useToast();
   const [name, setName] = useState(group?.name ?? "");
   const [desc, setDesc] = useState(group?.description ?? "");
-  const [icon, setIcon] = useState(group?.icon ?? "layers");
+  const [icon, setIcon] = useState<GroupIconKey>(normalizeIcon(group?.icon));
   const [allowNone, setAllowNone] = useState(group?.allow_none ?? true);
   const [members, setMembers] = useState<Set<string>>(new Set(group?.member_suite_keys ?? []));
   const [q, setQ] = useState("");
@@ -581,7 +619,14 @@ function GroupEditModal({ group, allSuites, onClose, onSaved }: { group: Exclusi
             size="sm"
             value={icon}
             onChange={setIcon}
-            items={Object.keys(GROUP_ICON).map((k) => ({ value: k, label: GROUP_ICON[k] }))}
+            items={GROUP_ICON_KEYS.map((k) => ({
+              value: k,
+              label: (
+                <span title={ICON_LABEL[k]} aria-label={ICON_LABEL[k]}>
+                  {groupIcon(k)}
+                </span>
+              ),
+            }))}
           />
         </Field>
         <Field label="说明" className="col-span-2">
@@ -620,53 +665,102 @@ function GroupEditModal({ group, allSuites, onClose, onSaved }: { group: Exclusi
   );
 }
 
-const PRESETS: { value: SuggestExclusiveRequest["preset_kind"]; label: string }[] = [
-  { value: "farm_map", label: "农场地图" },
-  { value: "recolor", label: "重色调" },
-  { value: "portrait", label: "立绘" },
-  { value: "building", label: "建筑外观" },
+type PresetKind = SuggestExclusiveRequest["preset_kind"];
+
+/** 7 类 Content Patcher 精准预设：标签 / 新建组时的默认图标 / 匹配已有互斥组的规则。 */
+const PRESETS: { value: PresetKind; label: string; icon: GroupIconKey; ids: string[]; names: RegExp; desc: string }[] = [
+  { value: "farm_map", label: "农场地图", icon: "map", ids: ["farm_maps", "builtin_farm_map"], names: /农场地图/, desc: "整张替换 Maps/Farm 的农场地图只能启用一张" },
+  { value: "greenhouse", label: "温室地图", icon: "sparkles", ids: ["greenhouses"], names: /温室/, desc: "整张替换 Maps/Greenhouse 的温室地图只能启用一个" },
+  { value: "interior", label: "农舍/洞穴/酒窖", icon: "home", ids: ["interiors", "farmhouse_interiors"], names: /农舍|室内|酒窖|洞穴/, desc: "替换农舍、农场洞穴、酒窖室内地图的 Mod 只能启用一个" },
+  { value: "ui_theme", label: "UI 美化", icon: "palette", ids: ["ui_themes"], names: /UI\s*美化|界面/i, desc: "替换 LooseSprites/Cursors 等界面贴图的主题只能启用一套" },
+  { value: "recolor", label: "重色调", icon: "palette", ids: ["recolors", "group_recolor"], names: /重色调/, desc: "全局地图色调美化包只能启用一个" },
+  { value: "portrait", label: "人物立绘", icon: "sparkles", ids: ["portraits"], names: /立绘/, desc: "批量替换 Portraits/* 的立绘包只能启用一套" },
+  { value: "building", label: "建筑外观 (CP)", icon: "home", ids: ["buildings"], names: /建筑/, desc: "整图替换 Buildings/* 的 CP 建筑外观包只能启用一套" },
 ];
+
+const CREATE_NEW = "__create_new__";
+const AUTO_PICK = 0.85;
+
+function matchPresetGroup(groups: ExclusiveGroup[], kind: PresetKind): ExclusiveGroup | undefined {
+  const p = PRESETS.find((x) => x.value === kind)!;
+  return groups.find((g) => p.ids.includes(g.id)) ?? groups.find((g) => p.names.test(g.name));
+}
+
+function ConfidenceBadge({ value }: { value: number }) {
+  const pct = `${Math.round(value * 100)}%`;
+  if (value >= 0.9)
+    return (
+      <Badge size="xs" tone="pine" title="Content Patcher Action / Target 精准命中">
+        强互斥 · <span className="num">{pct}</span>
+      </Badge>
+    );
+  if (value >= 0.8)
+    return (
+      <Badge size="xs" tone="amber" title="高度疑似互相覆盖，建议加入">
+        推荐 · <span className="num">{pct}</span>
+      </Badge>
+    );
+  return (
+    <Badge size="xs" tone="stone" title="仅供参考，请确认后再加入">
+      参考 · <span className="num">{pct}</span>
+    </Badge>
+  );
+}
 
 function SuggestModal({ groups, onClose, onSaved }: { groups: ExclusiveGroup[]; onClose: () => void; onSaved: () => void }) {
   const toast = useToast();
-  const [kind, setKind] = useState<SuggestExclusiveRequest["preset_kind"]>("farm_map");
+  const [kind, setKind] = useState<PresetKind>("farm_map");
   const [cands, setCands] = useState<ExclusiveCandidate[] | null>(null);
   const [picked, setPicked] = useState<Set<string>>(new Set());
-  const [target, setTarget] = useState<string>("__new__");
+  const [target, setTarget] = useState<string>(CREATE_NEW);
   const [saving, setSaving] = useState(false);
+  const preset = PRESETS.find((p) => p.value === kind)!;
+  const matched = matchPresetGroup(groups, kind);
 
   useEffect(() => {
     let alive = true;
     setCands(null);
+    setPicked(new Set());
     api
       .suggestExclusiveCandidates({ preset_kind: kind })
       .then((r) => {
         if (!alive) return;
+        // 保持后端按置信度降序返回的顺序，不在前端重排
         setCands(r);
-        setPicked(new Set(r.filter((c) => c.confidence >= 0.7).map((c) => c.suite_key)));
+        setPicked(new Set(r.filter((c) => c.confidence >= AUTO_PICK).map((c) => c.suite_key)));
       })
-      .catch((e) => alive && toast.error("智能识别失败", e));
-    const builtin = groups.find((g) => (kind === "farm_map" ? g.icon === "map" : kind === "recolor" ? g.icon === "palette" : false));
-    setTarget(builtin?.id ?? "__new__");
+      .catch((e) => {
+        if (!alive) return;
+        setCands([]);
+        toast.error("智能识别失败", e);
+      });
     return () => {
       alive = false;
     };
-  }, [kind, groups, toast]);
+  }, [kind, toast]);
+
+  // 切换分类时自动预选对应的已有互斥组；没有则默认「一键新建」
+  useEffect(() => {
+    setTarget(matched?.id ?? CREATE_NEW);
+  }, [kind, matched?.id]);
+
+  const targetGroup = target === CREATE_NEW ? undefined : groups.find((g) => g.id === target);
+  const existing = new Set(targetGroup?.member_suite_keys ?? []);
+  const added = [...picked].filter((k) => !existing.has(k)).length;
 
   const save = async () => {
     setSaving(true);
     try {
-      const label = PRESETS.find((p) => p.value === kind)!.label;
-      const g = groups.find((x) => x.id === target);
+      const g = targetGroup;
       await api.saveExclusiveGroup({
         id: g?.id ?? null,
-        name: g?.name ?? label,
-        description: g?.description ?? `智能识别的${label}互斥组`,
-        icon: g?.icon ?? (kind === "farm_map" ? "map" : kind === "recolor" ? "palette" : kind === "building" ? "home" : "sparkles"),
+        name: g?.name ?? preset.label,
+        description: g?.description ?? preset.desc,
+        icon: g?.icon ?? preset.icon,
         allow_none: g?.allow_none ?? true,
         member_suite_keys: [...new Set([...(g?.member_suite_keys ?? []), ...picked])],
       });
-      toast.success(`已加入 ${picked.size} 个候选到互斥组`);
+      toast.success(g ? `已加入 ${added} 个候选到「${g.name}」` : `已新建「${preset.label}」互斥组`, g ? undefined : `包含 ${picked.size} 个成员`);
       onSaved();
       onClose();
     } catch (e) {
@@ -680,66 +774,120 @@ function SuggestModal({ groups, onClose, onSaved }: { groups: ExclusiveGroup[]; 
     <Modal
       open
       onClose={onClose}
-      width="max-w-2xl"
+      width="max-w-3xl"
       icon={
         <ModalIcon tone="amber">
           <Sparkles className="size-4" />
         </ModalIcon>
       }
       title="智能识别互斥候选"
-      subtitle="根据名称、FTM 依赖与替换的资源路径识别可能互相覆盖的 Mod"
+      subtitle="基于 Content Patcher 真实 Action / Target 精准解析，已自动排除 FTM 等前置框架、纯汉化包与 AT 不冲突贴图包"
       footer={
         <>
-          <select className="field mr-auto h-8 w-[220px] text-[12px]" value={target} onChange={(e) => setTarget(e.target.value)}>
-            <option value="__new__">新建互斥组</option>
+          <select
+            aria-label="目标互斥组"
+            className="field mr-auto h-8 w-[300px] max-w-[45%] text-[12px]"
+            value={target}
+            onChange={(e) => setTarget(e.target.value)}
+          >
+            <option value={CREATE_NEW}>+ 新建「{preset.label}」互斥组并加入</option>
             {groups.map((g) => (
               <option key={g.id} value={g.id}>
-                加入「{g.name}」
+                加入「{g.name}」{g.id === matched?.id ? "（推荐）" : ""}
               </option>
             ))}
           </select>
           <Button variant="ghost" onClick={onClose}>
             取消
           </Button>
-          <Button variant="primary" loading={saving} disabled={picked.size === 0} onClick={save}>
-            加入 {picked.size} 个
+          <Button variant="primary" loading={saving} disabled={picked.size === 0 || (!!targetGroup && added === 0)} onClick={save}>
+            {targetGroup ? `加入 ${added} 个` : `新建并加入 ${picked.size} 个`}
           </Button>
         </>
       }
     >
-      <Segmented value={kind} onChange={setKind} items={PRESETS} />
+      <Segmented
+        size="sm"
+        className="flex w-full flex-wrap"
+        value={kind}
+        onChange={setKind}
+        items={PRESETS.map((p) => ({
+          value: p.value,
+          label: (
+            <span className="inline-flex items-center gap-1.5">
+              {groupIcon(p.icon, "size-3.5")}
+              {p.label}
+            </span>
+          ),
+        }))}
+      />
+      <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px] text-ink-mute">
+        <span>
+          {matched ? (
+            <>
+              已自动匹配互斥组 <b className="text-ink">「{matched.name}」</b>
+            </>
+          ) : (
+            <>
+              尚无「{preset.label}」互斥组，确认后将<b className="text-ink">一键新建</b>
+            </>
+          )}
+        </span>
+        <span className="ml-auto inline-flex items-center gap-1.5">
+          置信度 ≥ {Math.round(AUTO_PICK * 100)}% 自动勾选 ·
+          <ConfidenceBadge value={0.95} />
+          <ConfidenceBadge value={0.85} />
+          <ConfidenceBadge value={0.7} />
+        </span>
+      </div>
       <div className="mt-3">
         {!cands ? (
-          <Spinner label="正在识别…" />
+          <div className="py-10">
+            <Spinner label="正在解析 Content Patcher 补丁…" />
+          </div>
         ) : cands.length === 0 ? (
-          <EmptyState title="没有识别到候选" />
+          <EmptyState
+            icon={groupIcon(preset.icon, "size-5")}
+            title="未检测到此类互相覆盖的 Mod（AT 贴图包与功能前置已自动排除）"
+            description={`当前 Mod 库中没有整图替换「${preset.label}」相关资源的 Content Patcher 包。`}
+          />
         ) : (
           <ul className="space-y-1.5">
-            {cands.map((c) => (
-              <li key={c.suite_key}>
-                <label className="flex cursor-pointer items-center gap-3 rounded-lg border border-line bg-canvas px-3 py-2 hover:border-line-strong">
-                  <Checkbox
-                    checked={picked.has(c.suite_key)}
-                    onChange={(v) =>
-                      setPicked((p) => {
-                        const n = new Set(p);
-                        if (v) n.add(c.suite_key);
-                        else n.delete(c.suite_key);
-                        return n;
-                      })
-                    }
-                  />
-                  <ModAvatar suite={c} size="sm" />
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-[12.5px] font-semibold text-ink">{c.display_name}</span>
-                    <span className="block truncate text-[11px] text-ink-mute">
-                      {c.category} · {c.reason}
+            {cands.map((c) => {
+              const inGroup = existing.has(c.suite_key);
+              return (
+                <li key={c.suite_key}>
+                  <label className="flex cursor-pointer items-center gap-3 rounded-lg border border-line bg-canvas px-3 py-2 hover:border-line-strong">
+                    <Checkbox
+                      checked={picked.has(c.suite_key)}
+                      onChange={(v) =>
+                        setPicked((p) => {
+                          const n = new Set(p);
+                          if (v) n.add(c.suite_key);
+                          else n.delete(c.suite_key);
+                          return n;
+                        })
+                      }
+                    />
+                    <ModAvatar suite={c} size="sm" />
+                    <span className="min-w-0 flex-1">
+                      <span className="flex items-center gap-1.5">
+                        <span className="truncate text-[12.5px] font-semibold text-ink">{c.display_name}</span>
+                        {inGroup && (
+                          <Badge size="xs" tone="mist">
+                            已在组内
+                          </Badge>
+                        )}
+                      </span>
+                      <span className="block truncate text-[11px] text-ink-mute" title={c.reason}>
+                        {c.category} · {c.reason}
+                      </span>
                     </span>
-                  </span>
-                  <span className={cx("num text-[12px] font-semibold", c.confidence >= 0.8 ? "text-pine" : "text-amber-ink")}>{Math.round(c.confidence * 100)}%</span>
-                </label>
-              </li>
-            ))}
+                    <ConfidenceBadge value={c.confidence} />
+                  </label>
+                </li>
+              );
+            })}
           </ul>
         )}
       </div>
@@ -871,7 +1019,7 @@ function PlaythroughWizard({ onClose, groups, saves, suiteMap }: { onClose: () =
           {usable.map((g) => (
             <section key={g.id}>
               <h4 className="mb-2 flex items-center gap-2 text-[13.5px] font-semibold text-ink">
-                <span className="text-pine">{GROUP_ICON[g.icon] ?? <Layers className="size-4" />}</span>
+                <span className="text-pine">{groupIcon(g.icon)}</span>
                 请选择本存档使用的{g.name}
                 {g.conflict_suite_keys.length > 1 && <Badge size="xs" tone="clay">当前存在冲突</Badge>}
               </h4>

@@ -985,7 +985,7 @@ export interface ExclusiveSelectResult {
 }
 
 export interface SuggestExclusiveRequest {
-  preset_kind: "farm_map" | "recolor" | "portrait" | "building";
+  preset_kind: "farm_map" | "greenhouse" | "interior" | "ui_theme" | "recolor" | "portrait" | "building";
 }
 
 export interface ExclusiveCandidate {
