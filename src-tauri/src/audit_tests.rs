@@ -202,3 +202,107 @@ fn zh_dictionary_name_matrix() {
         assert!(!staging::zh_dictionary(name))
     }
 }
+
+#[test]
+fn auto_github_skips_deferred_suites() -> Result {
+    let (_t, mut e) = setup()?;
+    for k in ["A", "B"] {
+        e.db.put(
+            "remote",
+            k,
+            &json!({"version":"9","asset":format!("https://github.com/test/releases/{k}.zip")}),
+        )?;
+    }
+    let s = e.set_suite_defer(DeferSuiteRequest {
+        suite_key: "uid:A".into(),
+        deferred: true,
+    })?;
+    assert!(!s.auto_downloadable);
+    let selected = e.github_targets(&AutoGithubDownloadRequest::default())?;
+    assert_eq!(selected.len(), 1);
+    assert_eq!(selected[0].0, "uid:B");
+    let r = e.download_auto_github(AutoGithubDownloadRequest {
+        suite_keys: Some(vec!["uid:A".into()]),
+        auto_stage: true,
+    })?;
+    assert_eq!(r.failed, 1);
+    assert!(r.errors[0].contains("暂缓"));
+    Ok(())
+}
+#[test]
+fn premium_batch_dedups_mod_file_pairs() -> Result {
+    let (t, mut e) = setup()?;
+    let items = [("A", 111), ("B", 111), ("C", 112)]
+        .into_iter()
+        .map(|(k, f)| NexusDownloadTarget {
+            suite_key: k.into(),
+            nexus_mod_id: "28436".into(),
+            file_id: f,
+            ..Default::default()
+        })
+        .collect();
+    let targets = github_client::premium_targets(items);
+    assert_eq!(targets.len(), 2);
+    assert_eq!(targets[0].suite_key, "A");
+    let zip = package(&t, &[("A/i18n/zh.json", "{}")])?;
+    let i = e.stage_nxm_download("28436", 111, &zip)?;
+    assert_eq!(
+        e.stage_nxm_download("28436", 111, &zip)?.stage_id,
+        i.stage_id
+    );
+    e.cfg.public.nexus_account_mode = "premium".into();
+    let r = e.download_nexus_premium(NexusPremiumDownloadRequest {
+        items: vec![targets[0].clone()],
+    })?;
+    assert_eq!(r.staged_items[0].stage_id, i.stage_id);
+    Ok(())
+}
+#[test]
+fn remove_staging_deletes_downloaded_source() -> Result {
+    let (t, mut e) = setup()?;
+    let zip = package(&t, &[("A/i18n/zh.json", "{}")])?;
+    let local = e.root.join("staging/x.zip");
+    fs::copy(&zip, &local)?;
+    for p in [&local, &zip] {
+        let i = e.stage(p, None, None)?;
+        assert_eq!(i.stage_id, e.stage(p, None, None)?.stage_id);
+        e.remove_staging_item(StageIdPayload {
+            stage_id: i.stage_id,
+        })?;
+    }
+    assert!(zip.exists() && !local.exists());
+    Ok(())
+}
+#[test]
+fn download_survives_slow_body_over_total_timeout() -> Result {
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (t, _e) = sandbox()?;
+    let bytes = fs::read(package(&t, &[("A/manifest.json", "{}")])?)?;
+    let expected = bytes.clone();
+    block(async {
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}/file", server.local_addr()?);
+        let send = tokio::spawn(async move {
+            let (mut socket, _) = server.accept().await.unwrap();
+            let mut header = Vec::new();
+            while !header.ends_with(b"\r\n\r\n") {
+                header.push(socket.read_u8().await.unwrap());
+            }
+            socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Disposition: attachment; filename=\"farm.zip\"\r\nContent-Length: {}\r\n\r\n",bytes.len()).as_bytes()).await.unwrap();
+            for chunk in bytes.chunks(bytes.len().div_ceil(6)) {
+                tokio::time::sleep(Duration::from_millis(90)).await;
+                socket.write_all(chunk).await.unwrap();
+            }
+        });
+        let idle = Duration::from_millis(350);
+        let start = Instant::now();
+        let path =
+            github_client::download(&github_client::download_client(idle)?, &url, t.path()).await?;
+        send.await.unwrap();
+        assert!(start.elapsed() > idle);
+        assert!(txt(&path).ends_with("-farm.zip"));
+        assert_eq!(fs::read(path)?, expected);
+        Ok(())
+    })
+}

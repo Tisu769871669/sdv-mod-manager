@@ -20,6 +20,7 @@ impl Db {
             "profiles",
             "profile_states",
             "staging_items",
+            "staging_sources",
             "trash_entries",
             "save_backups",
             "vault_snapshots",

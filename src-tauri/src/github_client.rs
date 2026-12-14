@@ -38,19 +38,43 @@ pub(super) async fn releases(
     }
     Ok(q.send().await?.error_for_status()?.json().await?)
 }
+pub(super) fn download_client(idle: std::time::Duration) -> AppResult<reqwest::Client> {
+    let client = reqwest::Client::builder()
+        .user_agent("SDV-Mod-Manager/1.0")
+        .connect_timeout(std::time::Duration::from_secs(15))
+        .read_timeout(idle);
+    #[cfg(test)]
+    let client = client.no_proxy();
+    Ok(client.build()?)
+}
 pub async fn download(h: &reqwest::Client, url: &str, root: &Path) -> AppResult<PathBuf> {
-    if !url.starts_with("https://") {
+    if !url.starts_with("https://") && !(cfg!(test) && url.starts_with("http://127.0.0.1:")) {
         return Err(invalid());
     }
     let mut r = h.get(url).send().await?.error_for_status()?;
-    let ext = [url, r.url().as_str()]
-        .iter()
-        .find_map(|s| {
-            let x = staging::ext(Path::new(s.split('?').next()?));
-            matches!(x.as_str(), "zip" | "rar" | "7z").then_some(x)
-        })
-        .unwrap_or_else(|| "zip".into());
-    let file = root.join(format!("{}.{}", id(), ext));
+    let header = r
+        .headers()
+        .get(reqwest::header::CONTENT_DISPOSITION)
+        .and_then(|h| h.to_str().ok())
+        .and_then(|v| re!(r#"(?i)filename\s*=\s*"?([^";]+)"#).captures(v))
+        .map(|c| c[1].trim().to_owned());
+    let original = reqwest::Url::parse(url).ok();
+    let filename = [
+        header.as_deref(),
+        r.url().path_segments().and_then(|mut s| s.next_back()),
+        original
+            .as_ref()
+            .and_then(|u| u.path_segments()?.next_back()),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|name| {
+        name.len() < 180
+            && leaf(name).is_ok()
+            && matches!(staging::ext(Path::new(name)).as_str(), "zip" | "rar" | "7z")
+    })
+    .unwrap_or("download.zip");
+    let file = root.join(format!("{}-{filename}", id()));
     let tmp = tempfile::NamedTempFile::new_in(root)?;
     let mut out = tokio::fs::File::from_std(tmp.reopen()?);
     while let Some(chunk) = r.chunk().await? {
@@ -61,34 +85,88 @@ pub async fn download(h: &reqwest::Client, url: &str, root: &Path) -> AppResult<
     tmp.persist(&file).map_err(|e| e.error)?;
     Ok(file)
 }
+
+pub(super) fn premium_targets(items: Vec<NexusDownloadTarget>) -> Vec<NexusDownloadTarget> {
+    let mut seen = HashSet::new();
+    items
+        .into_iter()
+        .filter(|t| seen.insert((t.nexus_mod_id.clone(), t.file_id)))
+        .collect()
+}
+pub(super) enum Source {
+    Github(String),
+    Nexus(String, i64),
+}
+impl Source {
+    fn key(&self) -> String {
+        match self {
+            Self::Github(url) => format!("github:{url}"),
+            Self::Nexus(n, f) => format!("nexus:{n}:{f}"),
+        }
+    }
+}
 impl Engine {
     fn batch(
         &mut self,
-        urls: Vec<(String, AppResult<String>)>,
+        targets: Vec<(String, AppResult<Source>)>,
         auto: bool,
     ) -> AppResult<DownloadBatchResult> {
         let mut r = DownloadBatchResult {
             job_id: id(),
             ..Default::default()
         };
-        let total = urls.len();
-        let h = &self.http;
-        let root = &self.root.join("staging");
+        let mut seen = HashSet::new();
+        let mut tasks = vec![];
+        for (suite, source) in targets {
+            let key = source.as_ref().map(Source::key).unwrap_or_default();
+            if source.is_ok() {
+                if !seen.insert(key.clone()) {
+                    continue;
+                }
+                if auto {
+                    if let Some(i) = self.staged_source(&key)? {
+                        r.staged_items.push(i);
+                        r.succeeded += 1;
+                        continue;
+                    }
+                }
+            }
+            tasks.push((suite, key, source));
+        }
+        let root = if auto {
+            self.root.join("staging")
+        } else {
+            PathBuf::from(&self.cfg.public.downloads_dir)
+        };
+        if !tasks.is_empty() && (!root.is_absolute() || !root.is_dir()) {
+            return Err(AppError::invalid("下载目录不可用"));
+        }
+        let total = tasks.len() + r.succeeded as usize;
+        let (api, client, token, dir) =
+            (&self.http, &self.downloads, &self.cfg.nexus_api_key, &root);
         let paths = block(
-            stream::iter(urls.into_iter().map(|(s, url)| async move {
-                let file = match url {
-                    Ok(url) => download(h, &url, root).await,
-                    Err(e) => Err(e),
-                };
-                (s, file)
+            stream::iter(tasks.into_iter().map(|(suite, key, source)| async move {
+                let file = async {
+                    let url = match source? {
+                        Source::Github(url) => url,
+                        Source::Nexus(n, f) => nexus_client::link(api, token, &n, f, &[]).await?,
+                    };
+                    download(client, &url, dir).await
+                }
+                .await;
+                (suite, key, file)
             }))
             .buffer_unordered(4)
             .collect::<Vec<_>>(),
         );
-        for (s, res) in paths {
-            match res.and_then(|p| {
+        for (suite, key, file) in paths {
+            match file.and_then(|p| {
                 if auto {
-                    self.stage(&p, None, Some(s)).map(Some)
+                    self.stage_source(&p, None, Some(suite), None, &key)
+                        .map(Some)
+                        .inspect_err(|_| {
+                            let _ = fs::remove_file(&p);
+                        })
                 } else {
                     Ok(None)
                 }
@@ -113,28 +191,39 @@ impl Engine {
         }
         Ok(r)
     }
+    pub(super) fn github_targets(
+        &mut self,
+        p: &AutoGithubDownloadRequest,
+    ) -> AppResult<Vec<(String, AppResult<Source>)>> {
+        let mut targets = vec![];
+        for s in self.lib()?.suites.clone() {
+            if !p
+                .suite_keys
+                .as_ref()
+                .map_or(s.auto_downloadable, |keys| keys.contains(&s.suite_key))
+            {
+                continue;
+            }
+            let source = if s.deferred_until_translation {
+                Err(AppError::invalid(format!("{} 已暂缓更新", s.display_name)))
+            } else if let Some(url) = self.remote(&s.primary_unique_id)?.asset {
+                Ok(url)
+            } else if let Some(repo) = s.github_repo {
+                block(release(&self.http, &self.cfg.github_token, &repo))
+                    .and_then(|(_, u)| u.ok_or_else(|| AppError::invalid("没有唯一的 ZIP 发布包")))
+            } else {
+                continue;
+            };
+            targets.push((s.suite_key, source.map(Source::Github)));
+        }
+        Ok(targets)
+    }
     pub fn download_auto_github(
         &mut self,
         p: AutoGithubDownloadRequest,
     ) -> AppResult<DownloadBatchResult> {
-        let mut urls = vec![];
-        for s in self.lib()?.suites.clone() {
-            if p.suite_keys
-                .as_ref()
-                .map_or(s.auto_downloadable, |v| v.contains(&s.suite_key))
-            {
-                let Some(repo) = s.github_repo else { continue };
-                let url = if let Some(url) = self.remote(&s.primary_unique_id)?.asset {
-                    Ok(url)
-                } else {
-                    block(release(&self.http, &self.cfg.github_token, &repo)).and_then(|(_, u)| {
-                        u.ok_or_else(|| AppError::invalid("没有唯一的 ZIP 发布包"))
-                    })
-                };
-                urls.push((s.suite_key, url))
-            }
-        }
-        self.batch(urls, p.auto_stage)
+        let targets = self.github_targets(&p)?;
+        self.batch(targets, p.auto_stage)
     }
     pub fn download_nexus_premium(
         &mut self,
@@ -146,18 +235,10 @@ impl Engine {
                 "免费账户请使用官方 nxm 链接",
             ));
         }
-        let h = &self.http;
-        let key = &self.cfg.nexus_api_key;
-        let urls = block(
-            stream::iter(p.items.into_iter().map(|t| async move {
-                (
-                    t.suite_key,
-                    nexus_client::link(h, key, &t.nexus_mod_id, t.file_id, &[]).await,
-                )
-            }))
-            .buffer_unordered(4)
-            .collect(),
-        );
-        self.batch(urls, true)
+        let targets = premium_targets(p.items)
+            .into_iter()
+            .map(|t| (t.suite_key, Ok(Source::Nexus(t.nexus_mod_id, t.file_id))))
+            .collect();
+        self.batch(targets, true)
     }
 }

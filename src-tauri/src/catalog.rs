@@ -72,7 +72,8 @@ impl Engine {
                 .latest_version
                 .as_deref()
                 .is_some_and(|v| deps::newer(v, &s.installed_version));
-            s.auto_downloadable = s.has_base_update && r.asset.is_some();
+            s.auto_downloadable =
+                !s.deferred_until_translation && s.has_base_update && r.asset.is_some();
             if s.auto_downloadable {
                 s.update_source = Some("github".into())
             }

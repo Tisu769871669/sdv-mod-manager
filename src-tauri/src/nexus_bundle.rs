@@ -339,6 +339,10 @@ impl Engine {
                 "正在下载 Nexus 文件",
                 None,
             );
+            if let Some(i) = self.staged_source(&format!("nexus:{n}:{f}"))? {
+                staged.push(self.stage_bundle_file(Path::new(&i.source_path), intent)?);
+                continue;
+            }
             let url = block(nexus_client::link(
                 &self.http,
                 &self.cfg.nexus_api_key,
@@ -347,11 +351,13 @@ impl Engine {
                 &[],
             ))?;
             let path = block(github_client::download(
-                &self.http,
+                &self.downloads,
                 &url,
                 &self.root.join("staging"),
             ))?;
-            staged.push(self.stage_bundle_file(&path, intent)?);
+            staged.push(self.stage_bundle_file(&path, intent).inspect_err(|_| {
+                let _ = fs::remove_file(&path);
+            })?);
             self.emit(
                 "download_progress",
                 &intent.bundle_id,
@@ -369,11 +375,23 @@ impl Engine {
         path: &Path,
         intent: &Intent,
     ) -> AppResult<StagingItem> {
-        self.stage_archive(
+        let source = format!("nexus:{}", intent.key()?);
+        if let Some(mut item) = self.staged_source(&source)? {
+            item.target_category = Some(intent.request.target_category.clone());
+            self.describe_bundle(&mut item, intent)?;
+            self.db.transaction(|| {
+                self.db.put("staging_items", &item.stage_id, &item)?;
+                self.db.put("nexus_bundle_stages", &item.stage_id, intent)?;
+                intent.consume_pending(&self.db)
+            })?;
+            return Ok(item);
+        }
+        self.stage_source(
             path,
             Some(intent.request.target_category.clone()),
             None,
             Some(intent),
+            &source,
         )
     }
 

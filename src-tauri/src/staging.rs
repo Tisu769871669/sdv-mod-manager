@@ -270,7 +270,37 @@ impl Engine {
         cat: Option<String>,
         target: Option<String>,
     ) -> AppResult<StagingItem> {
-        self.stage_archive(path, cat, target, None)
+        let key = format!(
+            "path:{}:{}:{}",
+            txt(path),
+            stamp(path)?,
+            path.metadata()?.len()
+        );
+        self.stage_source(path, cat, target, None, &key)
+    }
+    pub(super) fn staged_source(&self, key: &str) -> AppResult<Option<StagingItem>> {
+        let Some(stage) = self.db.get::<String>("staging_sources", key)? else {
+            return Ok(None);
+        };
+        Ok(self
+            .db
+            .get::<StagingItem>("staging_items", &stage)?
+            .filter(|i| {
+                i.status != "installed" && self.stage_dir(&stage).is_ok_and(|d| d.is_dir())
+            }))
+    }
+    pub(super) fn stage_source(
+        &mut self,
+        path: &Path,
+        cat: Option<String>,
+        target: Option<String>,
+        intent: Option<&nexus_bundle::Intent>,
+        key: &str,
+    ) -> AppResult<StagingItem> {
+        if let Some(item) = self.staged_source(key)? {
+            return Ok(item);
+        }
+        self.stage_archive(path, cat, target, intent, key)
     }
     pub(super) fn stage_archive(
         &mut self,
@@ -278,6 +308,7 @@ impl Engine {
         cat: Option<String>,
         target: Option<String>,
         intent: Option<&nexus_bundle::Intent>,
+        source: &str,
     ) -> AppResult<StagingItem> {
         if !path.is_absolute() || !path.is_file() {
             return Err(invalid());
@@ -401,6 +432,7 @@ impl Engine {
         fs::rename(tmp.path(), self.root.join("staging").join(&stage_id))?;
         self.db.transaction(|| {
             self.db.put("staging_items", &stage_id, &item)?;
+            self.db.put("staging_sources", source, &stage_id)?;
             if let Some(intent) = intent {
                 self.db.put("nexus_bundle_stages", &stage_id, intent)?;
                 intent.consume_pending(&self.db)?;
@@ -498,9 +530,20 @@ impl Engine {
         Ok(i)
     }
     pub fn remove_staging_item(&self, p: StageIdPayload) -> AppResult<SimpleOk> {
-        let _: StagingItem = self.db.need("staging_items", &p.stage_id)?;
+        let item: StagingItem = self.db.need("staging_items", &p.stage_id)?;
         let dir = self.stage_dir(&p.stage_id)?;
         fs::remove_dir_all(dir.parent().ok_or_else(invalid)?)?;
+        let source = Path::new(&item.source_path);
+        if source.parent() == Some(self.root.join("staging").as_path()) && source.is_file() {
+            fs::remove_file(checked(
+                &self.root,
+                &format!("staging/{}", txt(source.file_name().ok_or_else(invalid)?)),
+            )?)?;
+        }
+        self.db.0.execute(
+            "DELETE FROM staging_sources WHERE body=?",
+            [serde_json::to_string(&p.stage_id)?],
+        )?;
         self.db
             .0
             .execute("DELETE FROM nexus_bundle_stages WHERE id=?", [&p.stage_id])?;

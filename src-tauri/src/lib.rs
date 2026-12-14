@@ -123,6 +123,7 @@ struct Engine {
     cfg: config::Config,
     logs: PathBuf,
     http: nexus_client::Client,
+    downloads: reqwest::Client,
     app: Option<tauri::AppHandle>,
     library: Option<scanner::Library>,
     local_glossary: Option<Vec<(String, String)>>,
@@ -148,6 +149,7 @@ impl Engine {
             .timeout(std::time::Duration::from_secs(90))
             .build()?;
         Ok(Self {
+            downloads: github_client::download_client(std::time::Duration::from_secs(60))?,
             http: nexus_client::Client::new(http, &root),
             root,
             db,

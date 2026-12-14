@@ -77,6 +77,9 @@ impl Engine {
                 "免费账户需要带授权的官方链接",
             ));
         }
+        if let Some(i) = self.existing_nexus(&n, f)? {
+            return Ok(i);
+        }
         let url = block(nexus_client::link(
             &self.http,
             &self.cfg.nexus_api_key,
@@ -85,11 +88,13 @@ impl Engine {
             &q,
         ))?;
         let file = block(github_client::download(
-            &self.http,
+            &self.downloads,
             &url,
             &self.root.join("staging"),
         ))?;
-        let item = self.stage_nxm_download(&n, f, &file)?;
+        let item = self.stage_nxm_download(&n, f, &file).inspect_err(|_| {
+            let _ = fs::remove_file(&file);
+        })?;
         self.emit(
             "nxm_received",
             &item.stage_id,
@@ -99,6 +104,13 @@ impl Engine {
             Some(json!(item)),
         );
         Ok(item)
+    }
+    fn existing_nexus(&mut self, n: &str, f: i64) -> AppResult<Option<StagingItem>> {
+        let Some(i) = self.staged_source(&format!("nexus:{n}:{f}"))? else {
+            return Ok(None);
+        };
+        self.stage_nxm_download(n, f, Path::new(&i.source_path))
+            .map(Some)
     }
     pub(super) fn stage_nxm_download(
         &mut self,
@@ -115,6 +127,6 @@ impl Engine {
             .into_iter()
             .find(|p| p.source_type == "nexus" && p.source_id == n)
             .map(|t| t.suite_key);
-        self.stage(file, None, key)
+        self.stage_source(file, None, key, None, &format!("nexus:{n}:{f}"))
     }
 }
