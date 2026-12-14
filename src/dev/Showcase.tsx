@@ -21,11 +21,14 @@ import {
   MenuSeparator,
   Num,
   ProgressBar,
+  RadioRow,
   SearchBox,
   Segmented,
+  Select,
   Skeleton,
   Spinner,
   Switch,
+  Textarea,
   Tooltip,
   VersionJump,
 } from "../components/ui";
@@ -63,6 +66,7 @@ function Inner() {
   const toast = useToast();
   const [sw, setSw] = useState(true);
   const [n, setN] = useState(402);
+  const [radio, setRadio] = useState(0);
   const [cb, setCb] = useState(true);
   const [seg, setSeg] = useState<"a" | "b" | "c">("a");
   const [q, setQ] = useState("Automate");
@@ -200,6 +204,31 @@ function Inner() {
             </Field>
             <SearchBox value={q} onChange={setQ} placeholder="搜索模组" />
             <SearchBox size="lg" value="" onChange={() => undefined} placeholder="大号搜索框" />
+            <Field label="已修改未保存（modified）">
+              <Input mono modified defaultValue="D:\Steam\Stardew Valley" />
+            </Field>
+            <Field label="下拉选择">
+              <Select defaultValue="b">
+                <option value="a">按名称</option>
+                <option value="b">按更新时间</option>
+              </Select>
+            </Field>
+            <Field label="多行文字" className="col-span-2">
+              <Textarea rows={2} placeholder="记一句大白话备忘" />
+            </Field>
+          </div>
+          <div className="max-w-[720px] space-y-2" role="radiogroup" aria-label="单选列表">
+            <RadioRow checked={radio === 0} onSelect={() => setRadio(0)}>
+              <span className="text-callout font-medium text-ink">Automate 2.3.3</span>
+              <span className="block text-caption text-ink-3">选中态</span>
+            </RadioRow>
+            <RadioRow checked={radio === 1} onSelect={() => setRadio(1)}>
+              <span className="text-callout font-medium text-ink">Automate 2.3.2</span>
+              <span className="block text-caption text-ink-3">未选中</span>
+            </RadioRow>
+            <RadioRow checked={false} disabled onSelect={() => undefined}>
+              <span className="text-callout font-medium text-ink">禁用</span>
+            </RadioRow>
           </div>
           <Row label="Kbd">
             <Kbd>Ctrl</Kbd>

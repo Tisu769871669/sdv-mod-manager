@@ -118,7 +118,12 @@ function rasterize(ops: [number, number, number, number, string][], label?: stri
     g.textAlign = "center";
     g.fillText(label, 96, 101);
   }
-  return c.toDataURL("image/png");
+  // 转成 blob: 短链接（和真实后端返回图片地址一样是短字符串），避免几百 KB 的 data URL 在 mock 的深拷贝里拖慢列表
+  const b64 = c.toDataURL("image/png").split(",")[1];
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return URL.createObjectURL(new Blob([bytes], { type: "image/png" }));
 }
 
 type Cfg = { data: Record<string, unknown>; labels: Record<string, [string, string | null]> };
