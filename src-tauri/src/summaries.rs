@@ -185,7 +185,8 @@ impl Engine {
         let p = &self.cfg.public;
         let configured = |fields: &[&str]| fields.iter().all(|s| !s.trim().is_empty());
         let llm = configured(&[&p.llm_base_url, &p.llm_model, &self.cfg.llm_api_key]);
-        let ollama = configured(&[&p.ollama_base_url, &p.ollama_model]);
+        let ollama = configured(&[&p.ollama_base_url, &p.ollama_model])
+            && config::validate_url(&p.ollama_base_url).is_ok();
         match engine {
             "auto" if llm => Ok("openai_compatible".into()),
             "auto" => {

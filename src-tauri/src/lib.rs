@@ -149,6 +149,8 @@ impl Engine {
         options::seed_exclusive_groups(&db)?;
         let http = reqwest::Client::builder()
             .user_agent("SDV-Mod-Manager/1.0")
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(std::time::Duration::from_secs(15))
             .timeout(std::time::Duration::from_secs(90))
             .build()?;
         let engine = Self {
@@ -365,12 +367,7 @@ pub fn run() {
                 std::env::var_os("SDV_MM_DATA_DIR").map(Into::into),
             );
             let path = checked(&root, "settings.json")?;
-            let mut cfg: config::Config = if path.try_exists()? {
-                serde_json::from_slice(&fs::read(&path)?)?
-            } else {
-                config::Config::new(config::detect())
-            };
-            cfg.flags();
+            let cfg = config::Config::load(&path, config::detect)?;
             let mut engine = Engine::open(root, cfg, config::logs())?;
             if !path.try_exists()? {
                 write_json(&path, &engine.cfg)?;

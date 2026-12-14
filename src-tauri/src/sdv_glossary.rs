@@ -99,7 +99,7 @@ pub(super) fn same_mod_terms(entries: &[I18nEntryDiff]) -> Vec<Term> {
         .collect()
 }
 
-// 只读索引与盘点兼容旧汉化的裸键、单引号转义和跨行文本。写入路径仍要求原文件能严格解析。
+// 只读索引与盘点兼容旧汉化的裸键、单引号转义和跨行文本。规范化后仍无法解析则拒绝写入。
 pub(super) fn read_index_dict(path: &Path) -> AppResult<Value> {
     let bytes = fs::read(path)?;
     if let Ok(value) = jsonc::parse(bytes.clone()) {

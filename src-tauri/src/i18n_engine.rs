@@ -109,6 +109,7 @@ pub(super) async fn send_chat(
             if flash {
                 body["thinking"] = json!({"type":"disabled"});
             }
+            config::validate_url(&p.llm_base_url)?;
             let url = format!("{}/chat/completions", p.llm_base_url.trim_end_matches('/'));
             let post = |body: &Value| {
                 http.post(&url)
@@ -144,6 +145,7 @@ pub(super) async fn send_chat(
             (response, "/choices/0/message/content")
         }
         "ollama" => {
+            config::validate_url(&p.ollama_base_url)?;
             let mut body = json!({"model":p.ollama_model,"prompt":user,"stream":false});
             if let Some(sys) = system {
                 body["system"] = json!(sys);
@@ -185,7 +187,7 @@ fn dict(p: &Path) -> AppResult<Value> {
     if !p.try_exists()? {
         return Ok(json!({}));
     }
-    let v = jsonc::read(p)?;
+    let v = sdv_glossary::read_index_dict(p)?;
     if !v.is_object() {
         return Err(invalid());
     }
@@ -373,7 +375,7 @@ impl Engine {
         let result = changes
             .iter()
             .try_for_each(|(path, value)| {
-                write_json(path, value)?;
+                jsonc::write(path, value)?;
                 written += 1;
                 Ok(())
             })

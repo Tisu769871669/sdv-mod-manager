@@ -57,10 +57,11 @@ pub fn drift(game: &str, mods: &str) -> StardropDriftInfo {
         active_path: Some(game.into()),
         ..Default::default()
     };
-    for root in [dirs::data_dir(), dirs::document_dir(), Some(game.into())]
-        .into_iter()
-        .flatten()
-    {
+    #[cfg(test)]
+    let roots = [Some(PathBuf::from(game))];
+    #[cfg(not(test))]
+    let roots = [dirs::data_dir(), dirs::document_dir(), Some(game.into())];
+    for root in roots.into_iter().flatten() {
         let Ok(s) = fs::read_to_string(root.join("Stardrop/Data/Settings.json")) else {
             continue;
         };
@@ -158,6 +159,7 @@ pub fn detect() -> DetectedPaths {
     }
 }
 #[derive(Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Config {
     #[serde(flatten)]
     pub public: SettingsPublic,
@@ -168,7 +170,68 @@ pub struct Config {
     #[serde(default)]
     pub llm_api_key: String,
 }
+impl Default for Config {
+    fn default() -> Self {
+        Self::new(Default::default())
+    }
+}
+pub(super) fn validate_url(raw: &str) -> AppResult<()> {
+    let u = reqwest::Url::parse(raw).map_err(|_| invalid())?;
+    let local = u.host_str().is_some_and(|host| {
+        host == "localhost"
+            || host
+                .trim_matches(['[', ']'])
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback())
+    });
+    if !(u.scheme() == "https" || u.scheme() == "http" && local)
+        || !u.username().is_empty()
+        || u.password().is_some()
+        || u.query().is_some()
+        || u.fragment().is_some()
+    {
+        return Err(AppError::invalid(
+            "远程服务须使用 HTTPS，地址不得包含凭据、查询参数或片段",
+        ));
+    }
+    Ok(())
+}
 impl Config {
+    pub(super) fn load(path: &Path, detect: impl FnOnce() -> DetectedPaths) -> AppResult<Self> {
+        if !path.try_exists()? {
+            return Ok(Self::new(detect()));
+        }
+        let bytes = fs::read(path)?;
+        let parsed = serde_json::from_slice::<Value>(&bytes).and_then(|saved| {
+            let mut defaults = serde_json::to_value(Self::default())?;
+            if let Value::Object(fields) = saved {
+                defaults.as_object_mut().expect("配置对象").extend(fields);
+                serde_json::from_value::<Self>(defaults)
+            } else {
+                serde_json::from_value(saved)
+            }
+        });
+        match parsed {
+            Ok(mut cfg) => {
+                cfg.github_token = cfg.github_token.trim().into();
+                cfg.llm_api_key = cfg.llm_api_key.trim().into();
+                cfg.nexus_api_key = cfg.nexus_api_key.trim().into();
+                cfg.flags();
+                Ok(cfg)
+            }
+            Err(_) => {
+                fs::rename(
+                    path,
+                    path.with_file_name(format!(
+                        "settings.json.bad-{}-{}",
+                        chrono::Utc::now().timestamp_millis(),
+                        id()
+                    )),
+                )?;
+                Ok(Self::new(detect()))
+            }
+        }
+    }
     pub fn new(p: DetectedPaths) -> Self {
         Self {
             public: SettingsPublic {
@@ -203,14 +266,24 @@ impl Engine {
             c.public.nexus_account_mode = if c.nexus_api_key.is_empty() {
                 "free".into()
             } else {
-                block(nexus_client::validate(&self.http, &c.nexus_api_key))?
+                block(nexus_client::validate(&self.http, &c.nexus_api_key)).unwrap_or_else(|_| {
+                    self.emit(
+                        "scan_progress",
+                        "",
+                        0,
+                        1,
+                        "Nexus 验证失败，暂按免费账户保存设置",
+                        Some(json!({"warning":"NEXUS_VALIDATION_FAILED"})),
+                    );
+                    "free".into()
+                })
             }
         }
         if let Some(k) = p.github_token {
-            c.github_token = k
+            c.github_token = k.trim().into()
         }
         if let Some(k) = p.llm_api_key {
-            c.llm_api_key = k
+            c.llm_api_key = k.trim().into()
         }
         if let Some(n) = &p.default_new_mod_category {
             leaf(n)?;
@@ -225,15 +298,7 @@ impl Engine {
             .flatten()
             .filter(|s| !s.is_empty())
         {
-            let u = reqwest::Url::parse(raw).map_err(|_| invalid())?;
-            if !matches!(u.scheme(), "http" | "https")
-                || !u.username().is_empty()
-                || u.password().is_some()
-                || u.query().is_some()
-                || u.fragment().is_some()
-            {
-                return Err(AppError::invalid("服务地址不能包含凭据、查询参数或片段"));
-            }
+            validate_url(raw)?;
         }
         macro_rules! set{($($k:ident),*)=>{$(if let Some(v)=p.$k{c.public.$k=v;})*}}
         set!(

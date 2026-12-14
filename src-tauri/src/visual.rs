@@ -243,6 +243,27 @@ impl Engine {
             &format!("backups/configs/{}.json.bak", safe(&c.unique_id)),
         )
     }
+    fn rotate_config(&self, c: &ModComponent, path: &Path) -> AppResult<()> {
+        let latest = self.backup_config(c)?;
+        if latest.is_file() {
+            let history = checked(
+                &self.root,
+                &format!("backups/configs/{}.history", safe(&c.unique_id)),
+            )?;
+            fs::create_dir_all(&history)?;
+            let stamp = chrono::Utc::now().format("%Y%m%d%H%M%S%9f");
+            atomic(
+                &history.join(format!("{stamp}-{}.bak", id())),
+                &fs::read(&latest)?,
+            )?;
+            let files = staging::files(&history)?;
+            let excess = files.len().saturating_sub(4);
+            for old in files.into_iter().take(excess) {
+                fs::remove_file(old)?
+            }
+        }
+        atomic(&latest, &fs::read(path)?)
+    }
     fn config_file(&self, c: &ModComponent) -> AppResult<ModConfigFile> {
         let dir = checked(self.mods(), &c.rel_path)?;
         let path = checked(&dir, "config.json")?;
@@ -315,16 +336,16 @@ impl Engine {
                 obj.as_object_mut().ok_or_else(invalid)?.extend(map);
                 obj
             }
-            (None, Some(raw)) => serde_json::from_str(&raw)?,
+            (None, Some(raw)) => jsonc::parse(raw.into_bytes())?,
             _ => return Err(invalid()),
         };
         if !v.is_object() {
             return Err(invalid());
         }
         if path.is_file() {
-            atomic(&self.backup_config(&c)?, &fs::read(&path)?)?
+            self.rotate_config(&c, &path)?
         }
-        write_json(&path, &v)?;
+        jsonc::write(&path, &v)?;
         self.invalidate_library();
         self.record(&id(), "save_config", 1, start, None)?;
         self.config_file(&c)

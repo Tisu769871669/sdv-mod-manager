@@ -992,6 +992,7 @@ pub struct JobReport {
 // ── F. Portable Settings ─────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct SettingsPublic {
     pub game_dir: String,
     pub mods_dir: String,

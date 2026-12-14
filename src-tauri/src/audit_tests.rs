@@ -575,3 +575,136 @@ fn startup_recovers_interrupted_install() -> Result {
     }
     Ok(())
 }
+
+#[test]
+fn jsonc_accepts_utf16_bom_and_bare_keys_for_install() -> Result {
+    let (t, mut e) = setup()?;
+    let path = t.path().join("utf/A/i18n/zh.json");
+    let bytes: Vec<_> = std::iter::once(0xfeff)
+        .chain("{k:'你好', 'other':'it\\'s ok',}".encode_utf16())
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    file(&path, bytes)?;
+    let zip = t.path().join("legacy.zip");
+    staging::zip_tree(&t.path().join("utf"), &zip)?;
+    let i = e.stage(&zip, None, None)?;
+    assert!(apply(&mut e, &i)?.results[0].message.contains("规范化"));
+    let v = jsonc::read(e.mods().join("分类/A/i18n/zh.json"))?;
+    assert_eq!(v, json!({"k":"你好","other":"it's ok"}));
+    Ok(())
+}
+#[test]
+fn settings_tolerate_missing_fields_and_corruption() -> Result {
+    let (t, _e) = sandbox()?;
+    let path = t.path().join("settings.json");
+    file(&path, r#"{"watch_downloads":true}"#)?;
+    let cfg = config::Config::load(&path, || panic!("不应重建"))?;
+    assert!(cfg.public.watch_downloads && cfg.public.preserve_config_json);
+    assert_eq!(cfg.public.default_i18n_strategy, "merge_missing");
+    file(&path, "broken")?;
+    let cfg = config::Config::load(&path, Default::default)?;
+    assert_eq!(cfg.public.nexus_account_mode, "free");
+    assert!(fs::read_dir(t.path())?
+        .flatten()
+        .any(|x| txt(x.file_name()).starts_with("settings.json.bad-")
+            && fs::read(x.path()).unwrap() == b"broken"));
+    Ok(())
+}
+#[test]
+fn update_settings_trims_tokens() -> Result {
+    let (_t, mut e) = sandbox()?;
+    let fake = " synthetic \n";
+    e.update_settings(UpdateSettingsRequest {
+        github_token: Some(fake.into()),
+        llm_api_key: Some(fake.into()),
+        ..Default::default()
+    })?;
+    assert!(e.cfg.github_token == fake.trim() && e.cfg.llm_api_key == fake.trim());
+    Ok(())
+}
+#[test]
+fn llm_base_url_rejects_plain_http_remote() -> Result {
+    let (_t, mut e) = sandbox()?;
+    for url in [
+        "http://example.invalid",
+        "http://localhost.example.invalid",
+        "http://10.0.0.1",
+    ] {
+        assert!(e
+            .update_settings(UpdateSettingsRequest {
+                llm_base_url: Some(url.into()),
+                ..Default::default()
+            })
+            .is_err())
+    }
+    for url in [
+        "http://127.0.0.1:1245",
+        "http://[::1]",
+        "http://localhost",
+        "https://example.invalid",
+    ] {
+        config::validate_url(url)?;
+    }
+    Ok(())
+}
+#[test]
+fn config_backup_keeps_original_after_two_saves() -> Result {
+    let (_t, mut e) = setup()?;
+    let path = e.mods().join("分类/A/config.json");
+    let original = "{ // 字段说明\n \"z\":0, \"a\":true }";
+    file(&path, original)?;
+    for value in [1, 2] {
+        e.save_mod_config(SaveModConfigRequest {
+            unique_id: "A".into(),
+            entries: Some(HashMap::from([("z".into(), json!(value))])),
+            ..Default::default()
+        })?;
+    }
+    assert!(fs::read_to_string(path)?.contains("// 字段说明"));
+    assert!(staging::files(&e.root.join("backups/configs"))?
+        .iter()
+        .any(|p| fs::read_to_string(p).unwrap() == original));
+    e.restore_mod_config_backup(UniqueIdPayload {
+        unique_id: "A".into(),
+    })?;
+    assert_eq!(jsonc::read(e.mods().join("分类/A/config.json"))?["z"], 1);
+    Ok(())
+}
+#[test]
+fn write_json_preserves_key_order() -> Result {
+    let (t, _e) = sandbox()?;
+    let path = t.path().join("output.json");
+    write_json(&path, &jsonc::parse(br#"{"z":1,"a":2}"#.to_vec())?)?;
+    let s = fs::read_to_string(path)?;
+    assert!(s.find('z') < s.find('a'));
+    Ok(())
+}
+
+#[test]
+fn offline_nexus_validation_keeps_other_settings() -> Result {
+    let (_t, mut e) = sandbox()?;
+    let local = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let proxy = reqwest::Proxy::all(format!("http://{}", local.local_addr()?))?;
+    let reject = std::thread::spawn(move || {
+        drop(local.accept().unwrap());
+    });
+    e.http = nexus_client::Client::new(
+        reqwest::Client::builder()
+            .proxy(proxy)
+            .timeout(std::time::Duration::from_secs(2))
+            .build()?,
+        &e.root,
+    );
+    let saved = e.update_settings(UpdateSettingsRequest {
+        nexus_api_key: Some(" synthetic ".into()),
+        watch_downloads: Some(true),
+        ..Default::default()
+    })?;
+    reject.join().unwrap();
+    assert!(saved.watch_downloads && saved.has_nexus_api_key);
+    assert_eq!(saved.nexus_account_mode, "free");
+    assert!(e.events.lock().unwrap().iter().any(|(_, d)| d
+        .as_ref()
+        .is_some_and(|v| v["warning"] == "NEXUS_VALIDATION_FAILED")));
+    Ok(())
+}

@@ -100,15 +100,18 @@ fn install_dictionary(
     };
     let file = checked(w, &format!("i18n/{name}"))?;
     fs::create_dir_all(w.join("i18n"))?;
-    let new = jsonc::read(src)?;
+    let new = sdv_glossary::read_index_dict(src)?;
+    if serde_json::from_slice::<Value>(&fs::read(src)?).is_err() {
+        r.message = "旧格式词典已规范化为 UTF-8 JSON".into();
+    }
     let old = if file.exists() {
-        jsonc::read(&file)?
+        sdv_glossary::read_index_dict(&file)?
     } else {
         json!({})
     };
     let merged = merge(&old, &new, strategy)?;
     r.merged_i18n_keys += merged.as_object().map_or(0, |v| v.len() as u64);
-    write_json(&file, &merged)
+    jsonc::write(&file, &merged)
 }
 fn guard_content(old: &Path, new: &Path) -> AppResult<()> {
     let manifest = jsonc::read(checked(old, "manifest.json")?)?;
@@ -158,18 +161,18 @@ fn preserve(
         let file = checked(dst, &rel)?;
         fs::create_dir_all(file.parent().ok_or_else(invalid)?)?;
         let new = if file.is_file() {
-            jsonc::read(&file)?
+            sdv_glossary::read_index_dict(&file)?
         } else {
             json!({})
         };
-        let m = merge(&jsonc::read(path)?, &new, strategy)?;
+        let m = merge(&sdv_glossary::read_index_dict(&path)?, &new, strategy)?;
         r.merged_i18n_keys += m
             .as_object()
             .into_iter()
             .flatten()
             .filter(|(k, v)| new.get(*k) != Some(*v))
             .count() as u64;
-        write_json(&file, &m)?
+        jsonc::write(&file, &m)?
     }
     Ok(())
 }
