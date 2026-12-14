@@ -408,11 +408,11 @@ export const CORE_SUITES: SuiteSeed[] = [
 ];
 
 const FILLER_CATS: { cat: string; count: number; tier: PriorityTier }[] = [
-  { cat: "[1]功能性", count: 92, tier: "normal" },
-  { cat: "[1]美化", count: 80, tier: "cosmetic" },
-  { cat: "[2]NPC扩充", count: 66, tier: "normal" },
-  { cat: "[3]家具装饰", count: 52, tier: "cosmetic" },
-  { cat: "[1]前置", count: 20, tier: "framework" },
+  { cat: "[1]功能性", count: 130, tier: "normal" },
+  { cat: "[1]美化", count: 112, tier: "cosmetic" },
+  { cat: "[2]NPC扩充", count: 88, tier: "normal" },
+  { cat: "[3]家具装饰", count: 70, tier: "cosmetic" },
+  { cat: "[1]前置", count: 24, tier: "framework" },
 ];
 
 const ADJ = ["Better", "Simple", "Lively", "Seasonal", "Tiny", "Cozy", "Extra", "Hidden", "Custom", "More", "Rustic", "Golden", "Gentle", "Quiet", "Smart", "Happy", "Magic", "Ancient", "Wild", "Starry"];
@@ -424,6 +424,15 @@ const NOUN: Record<string, string[]> = {
   "[1]前置": ["Core", "Framework", "Utils", "API", "Tokens", "Toolkit", "Loader", "Bridge", "Patcher", "Hooks", "Lib", "Runtime", "Compat", "Schema", "Events"],
 };
 const AUTHORS = ["Airyn", "aedenthorn", "atravita", "Shockah", "Espy", "Kisaa", "Lumisteria", "Mizu", "Nom0ri", "Pet", "Sakura", "Tofu", "Ilyeana", "Hime", "Bog", "Jen", "Rokugin", "Ophelia", "Moonslime", "Yri"];
+
+const CN_ADJ = ["温馨", "四季", "精致", "田园", "星光", "复古", "简约", "梦幻", "治愈", "丰收", "小镇", "森林"];
+const CN_NOUN: Record<string, string[]> = {
+  "[1]功能性": ["钓鱼助手", "自动收获", "背包整理", "任务提醒", "商店扩展", "机器增强", "日历标注", "社交助手"],
+  "[1]美化": ["肖像重绘", "四季树木", "水面美化", "围栏重制", "界面主题", "服装合集", "发型包", "花卉重绘"],
+  "[2]NPC扩充": ["新村民", "旅行商人", "花店老板", "面包师", "森林巫女", "渔夫一家", "流浪画家"],
+  "[3]家具装饰": ["家具合集", "地毯包", "壁纸大全", "厨房家具", "庭院装饰", "床铺合集", "灯具合集"],
+  "[1]前置": ["核心框架", "工具库"],
+};
 
 function mulberry32(seed: number) {
   let a = seed;
@@ -459,6 +468,14 @@ export function buildFillerSuites(targetManifests: number, existing: number): Su
       const r = rnd();
       const loc: LocalizationMode =
         r < 0.36 ? "builtin_i18n" : r < 0.62 ? "untranslated" : r < 0.8 ? "overlay_translation" : r < 0.9 ? "native_cn" : r < 0.94 ? "direct_content_cn" : "builtin_i18n";
+      if (loc === "native_cn") {
+        const cn = `${pick(CN_ADJ)}${pick(CN_NOUN[cat] ?? CN_NOUN["[1]功能性"])}`;
+        if (!used.has(cn)) {
+          used.delete(name);
+          name = cn;
+          used.add(name);
+        }
+      }
       const multi = rnd() < 0.18 ? 2 + Math.floor(rnd() * 2) : 1;
       const isCp = cat !== "[1]前置" && rnd() < 0.78;
       const hasI18n = loc === "builtin_i18n" || loc === "overlay_translation";

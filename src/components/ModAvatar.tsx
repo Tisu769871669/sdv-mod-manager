@@ -140,8 +140,10 @@ export function ModAvatar({
   return (
     <span
       aria-hidden
+      data-ph=""
       className={cx("flex shrink-0 items-center justify-center border font-semibold tracking-tight select-none", base, className)}
       style={{
+        ["--ph" as string]: tint.fg,
         background: cover ? `linear-gradient(140deg, ${tint.bg}, #fff 120%)` : tint.bg,
         color: tint.fg,
         borderColor: cover ? "transparent" : tint.ring,

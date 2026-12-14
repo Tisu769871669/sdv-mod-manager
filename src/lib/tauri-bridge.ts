@@ -142,7 +142,14 @@ export class IpcError extends Error {
  * Tauri 运行时绝不会加载该模块：所有调用 100% 走原生 `@tauri-apps/api/core` invoke。
  */
 let mockModule: Promise<typeof import("./mock-backend")> | null = null;
-function loadMock() {
+function loadMock(): Promise<typeof import("./mock-backend")> {
+  // 仅开发环境（vite dev）才会引用 mock 后端；生产构建中 import.meta.env.DEV 为常量 false，
+  // 下方动态 import 分支被整体剔除，dist/ 中不存在 mock-backend chunk。
+  if (!import.meta.env.DEV) {
+    return Promise.reject(
+      new IpcError({ error: "NOT_DESKTOP", message: "请在桌面版中打开本软件（当前不是 Tauri 运行环境）。" }),
+    );
+  }
   if (!mockModule) mockModule = import("./mock-backend");
   return mockModule;
 }

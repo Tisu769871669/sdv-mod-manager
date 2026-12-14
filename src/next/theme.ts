@@ -1,0 +1,108 @@
+// 外观偏好：设计方向 / 深浅色（跟随系统或手动）/ 季节主题。持久化到 localStorage，并同步到 <html> data-* 属性。
+import { useEffect, useSyncExternalStore } from "react";
+
+export type Direction = "a" | "b";
+export type ModePref = "system" | "light" | "dark";
+export type Season = "spring" | "summer" | "autumn" | "winter";
+export type SeasonPref = Season | "auto";
+
+export interface Appearance {
+  direction: Direction;
+  mode: ModePref;
+  season: SeasonPref;
+}
+
+const KEY = "sdv.appearance.v1";
+const DEFAULTS: Appearance = { direction: "a", mode: "system", season: "auto" };
+
+function read(): Appearance {
+  try {
+    const raw = localStorage.getItem(KEY);
+    if (raw) return { ...DEFAULTS, ...(JSON.parse(raw) as Partial<Appearance>) };
+  } catch {
+    /* ignore */
+  }
+  return DEFAULTS;
+}
+
+let state: Appearance = typeof window === "undefined" ? DEFAULTS : read();
+const subs = new Set<() => void>();
+const mql = typeof window !== "undefined" ? window.matchMedia("(prefers-color-scheme: dark)") : null;
+
+export function seasonForDate(d = new Date()): Season {
+  const m = d.getMonth() + 1;
+  return m >= 3 && m <= 5 ? "spring" : m >= 6 && m <= 8 ? "summer" : m >= 9 && m <= 11 ? "autumn" : "winter";
+}
+
+export function resolvedMode(a: Appearance = state): "light" | "dark" {
+  if (a.mode === "system") return mql?.matches ? "dark" : "light";
+  return a.mode;
+}
+
+export function resolvedSeason(a: Appearance = state): Season {
+  return a.season === "auto" ? seasonForDate() : a.season;
+}
+
+function apply() {
+  const el = document.documentElement;
+  el.dataset.dir = state.direction;
+  el.dataset.mode = resolvedMode();
+  el.dataset.season = resolvedSeason();
+  const meta = document.querySelector('meta[name="color-scheme"]');
+  meta?.setAttribute("content", resolvedMode());
+}
+
+export function setAppearance(patch: Partial<Appearance>) {
+  state = { ...state, ...patch };
+  try {
+    localStorage.setItem(KEY, JSON.stringify(state));
+  } catch {
+    /* ignore */
+  }
+  apply();
+  subs.forEach((f) => f());
+}
+
+export function initAppearance(overrides?: Partial<Appearance>) {
+  if (overrides) state = { ...state, ...overrides };
+  apply();
+  mql?.addEventListener("change", () => {
+    apply();
+    subs.forEach((f) => f());
+  });
+}
+
+let snapshotKey = "";
+let snapshot = { ...state, resolvedMode: resolvedMode(), resolvedSeason: resolvedSeason() };
+function getSnapshot() {
+  const k = `${state.direction}|${state.mode}|${state.season}|${resolvedMode()}|${resolvedSeason()}`;
+  if (k !== snapshotKey) {
+    snapshotKey = k;
+    snapshot = { ...state, resolvedMode: resolvedMode(), resolvedSeason: resolvedSeason() };
+  }
+  return snapshot;
+}
+
+export function useAppearance() {
+  return useSyncExternalStore(
+    (cb) => {
+      subs.add(cb);
+      return () => subs.delete(cb);
+    },
+    getSnapshot,
+  );
+}
+
+/** 尊重系统「减少动态效果」 */
+export function usePrefersReducedMotion(): boolean {
+  const q = typeof window !== "undefined" ? window.matchMedia("(prefers-reduced-motion: reduce)") : null;
+  const v = useSyncExternalStore(
+    (cb) => {
+      q?.addEventListener("change", cb);
+      return () => q?.removeEventListener("change", cb);
+    },
+    () => !!q?.matches,
+  );
+  useEffect(() => undefined, []);
+  return v;
+}
