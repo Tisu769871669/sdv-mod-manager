@@ -29,11 +29,20 @@ async fn request(
     engine: &str,
     text: &str,
 ) -> AppResult<String> {
-    let p = &c.public;
     let (masked, tokens) = protect(text);
     let prompt = format!(
         "将以下星露谷游戏文本翻译成简体中文，完整保留所有 __SDV数字__ 标记，仅返回译文。\n{masked}"
     );
+    restore(send(http, c, engine, &prompt, &masked).await?, &tokens)
+}
+pub(super) async fn send(
+    http: &reqwest::Client,
+    c: &config::Config,
+    engine: &str,
+    prompt: &str,
+    masked: &str,
+) -> AppResult<String> {
+    let p = &c.public;
     let (req, key) = match engine {
         "openai_compatible" => (
             http.post(format!(
@@ -54,20 +63,24 @@ async fn request(
         ),
         "mymemory" => (
             http.get("https://api.mymemory.translated.net/get")
-                .query(&[("q", masked.as_str()), ("langpair", "en|zh-CN")]),
+                .query(&[("q", masked), ("langpair", "en|zh-CN")]),
             "/responseData/translatedText",
         ),
         _ => return Err(invalid()),
     };
     let v: Value = req.send().await?.error_for_status()?.json().await?;
-    restore(
-        v.pointer(key)
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| nexus_client::network("未返回译文"))?
-            .to_owned(),
-        &tokens,
-    )
+    if engine == "mymemory"
+        && (v["quotaFinished"] == true
+            || v.get("responseStatus")
+                .is_some_and(|status| nexus_client::int(status) != Some(200)))
+    {
+        return Err(nexus_client::network("MyMemory 额度不足或翻译失败"));
+    }
+    v.pointer(key)
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .map(String::from)
+        .ok_or_else(|| nexus_client::network("未返回译文"))
 }
 fn dict(p: &Path) -> AppResult<Value> {
     if !p.try_exists()? {

@@ -384,6 +384,31 @@ impl Engine {
             u.installed_ids
                 .insert(rel.clone(), (c.unique_id, c.installed_version));
         }
+        // 使用落盘前的组件版本和暂存目录中实际将安装的版本，组合安装沿用第一步快照。
+        if base.is_none() {
+            let mut snapshots = Vec::new();
+            for s in &self.library.as_ref().ok_or_else(invalid)?.suites {
+                let Some((component, to_version)) = s.components.iter().find_map(|c| {
+                    let (_, version) = u.installed_ids.get(&c.rel_path)?;
+                    (version != &c.installed_version).then_some((c, version))
+                }) else {
+                    continue;
+                };
+                if let Some(log) = self
+                    .db
+                    .get::<SuiteChangelogResponse>("suite_changelogs", &s.suite_key)?
+                    .filter(|x| !x.entries.is_empty())
+                {
+                    let bullets: Vec<_> = log.entries.iter().flat_map(|x| &x.bullets).collect();
+                    snapshots.push(
+                        json!({"suite_key":s.suite_key,"display_name":s.display_name,
+                        "from_version":component.installed_version,"to_version":to_version,
+                        "bullets":bullets,"summary_zh":log.summary_zh}),
+                    );
+                }
+            }
+            u.changelogs = Some(snapshots);
+        }
         self.execute(&moves, || {
             self.db.transaction(|| {
                 for i in &u.stages {

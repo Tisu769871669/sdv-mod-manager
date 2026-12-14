@@ -603,7 +603,15 @@ fn archives_install_rollback() -> Result {
     };
     assert!(e.apply_staging(p.clone())?.backup_path.is_none());
     p.dry_run = false;
+    let suite = e.suite("uid:A")?;
+    e.db.put("suite_changelogs", "uid:A", &log_fixture(&suite))?;
     let r = e.apply_staging(p)?;
+    let job = e.db.need::<JobRecord>("jobs", &r.job_id)?;
+    let details: Value = serde_json::from_str(&job.details_json.ok_or_else(invalid)?)?;
+    assert_eq!(
+        details["changelogs"],
+        json!([{"suite_key":"uid:A","display_name":"A","from_version":"1.0","to_version":"2.0","bullets":["More fish"],"summary_zh":"新增鱼类"}])
+    );
     assert_eq!(r.installed_count, 1);
     assert!(a.join("manifest.json").is_file());
     assert!(!a.join("A").exists());
@@ -717,9 +725,20 @@ fn contract_registration() {
     let spec = include_str!("../../docs/IPC_CONTRACT.md");
     assert_eq!(
         handlers.split(',').filter(|s| !s.trim().is_empty()).count(),
-        80
+        85
     );
+    let registered: HashSet<_> = handlers
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    assert_eq!(registered.len(), 85);
     for name in [
+        "sync_suite_summaries",
+        "translate_suite_summaries",
+        "save_suite_summary_zh",
+        "fetch_suite_changelog",
+        "translate_suite_changelog",
         "search_nexus_mods",
         "get_nexus_mod_bundle",
         "install_nexus_bundle",
@@ -2208,4 +2227,339 @@ fn nexus_file_order_and_fallback() {
         .retain(|x| x["category"] != "MAIN");
     let rows = nexus_bundle::files("3753", &v);
     assert!(rows[0].is_recommended && rows[0].file_id == 4);
+}
+
+#[test]
+fn changelog_sources_and_filters() {
+    assert_eq!(changelog::clean("[list][*][size=2][b]Fix[/b][/size] [URL=https://x]fish[/URL][*][color=red]New[/color][/list]<br /><p>Roe &gt; eggs</p>\n- **See** [map](https://x)"),["Fix fish","New","Roe > eggs","See map"]);
+    let files = json!([
+        {"fileId":1,"category":"MAIN","version":"1","changelogText":["old"]},
+        {"fileId":3,"category":"MAIN","version":"3","changelogText":["new","- more"],"description":"omit","date":1751325459},
+        {"fileId":4,"category":"OPTIONAL","version":"4","description":"skip"},
+        {"fileId":2,"category":"UPDATE","version":"2","description":"[b]fixed[/b]"},
+        {"fileId":5,"category":"MAIN","version":"5","description":"[URL=https://x]Installation Guide[/URL]<br />"}
+    ]);
+    let files = files.as_array().unwrap();
+    let entries = changelog::nexus_entries(files, "1");
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0].version, "3");
+    assert_eq!(entries[0].raw_text, "new\nmore");
+    assert!(entries[0].uploaded_at.is_some());
+    assert_eq!(entries[1].bullets, ["fixed"]);
+    assert_eq!(changelog::nexus_entries(files, "unknown")[1].version, "1");
+    let gh = json!([{"tag_name":"v2.0","body":"## What's Changed\n* **Fix** [crash](https://x)"},{"tag_name":"v1","body":"Old"}]);
+    assert_eq!(
+        changelog::github_entries(&gh, "1")[0].bullets,
+        ["Fix crash"]
+    );
+    assert_eq!(changelog::github_entries(&gh, "3").len(), 1);
+    let rest = json!({"1.9":["new"],"1.10":["latest"],"1.0":["old"],"1.1":["older"]});
+    assert_eq!(changelog::rest_entries(&rest, "1.8").len(), 2);
+    assert_eq!(changelog::rest_entries(&rest, "2.0")[0].version, "1.10");
+    assert_eq!(changelog::rest_entries(&rest, "2.0").len(), 3);
+}
+
+fn sample_suite(e: &Engine) -> Result {
+    file(
+        e.mods().join("SVE/manifest.json"),
+        r#"{"Name":"Expanded","UniqueID":"Example.SVE","Version":"1.0","UpdateKeys":["Nexus:3753"],"Description":"Expansion pack"}"#,
+    )
+}
+
+#[test]
+fn summaries_search_and_overrides() -> Result {
+    let (_t, mut e) = sandbox()?;
+    sample_suite(&e)?;
+    file(
+        e.mods().join("Native/manifest.json"),
+        r#"{"Name":"Native","UniqueID":"Native","Description":"自动浇水并收获"}"#,
+    )?;
+    e.db.put(
+        "remote",
+        "nexus:3753",
+        &json!({"other":"keep","pictureUrl":"https://example.org/image"}),
+    )?;
+    e.http.cache_metadata(&HashMap::from([(
+        "3753".into(),
+        json!({"summary":"Castle expansion","pictureUrl":null}),
+    )]))?;
+    let meta = e.db.need::<Value>("remote", "nexus:3753")?;
+    assert_eq!(meta["other"], "keep");
+    assert_eq!(meta["pictureUrl"], "https://example.org/image");
+    let r = e.sync_suite_summaries(Default::default())?;
+    assert_eq!((r.total_targets, r.skipped_cached), (1, 1));
+    let query = |s: &str| SuiteQuery {
+        search: Some(s.into()),
+        ..Default::default()
+    };
+    let guide = |s: &str| SuiteGuideRequest {
+        suite_key: s.into(),
+        fetch_remote_summary: false,
+    };
+    assert_eq!(
+        e.list_suites(query("浇水"))?.items[0].summary_zh.as_deref(),
+        Some("自动浇水并收获")
+    );
+    assert_eq!(
+        e.get_suite_guide(guide("uid:Native"))?
+            .summary_zh_source
+            .as_deref(),
+        Some("manifest_cn")
+    );
+    assert_eq!(e.list_suites(query("castle"))?.total, 1);
+    let save = |s: &str| SaveSuiteSummaryZhRequest {
+        suite_key: "nexus:3753".into(),
+        summary_zh: s.into(),
+    };
+    e.save_suite_summary_zh(save("  新增城堡地图 "))?;
+    e.library = None;
+    assert_eq!(
+        e.list_suites(query("城堡"))?.items[0].display_name,
+        "Expanded"
+    );
+    let g = e.get_suite_guide(guide("nexus:3753"))?;
+    assert_eq!(g.summary_zh.as_deref(), Some("新增城堡地图"));
+    assert_eq!(g.summary_zh_source.as_deref(), Some("user"));
+    let r = e.translate_suite_summaries(TranslateSummariesRequest {
+        limit: Some(0),
+        ..Default::default()
+    })?;
+    assert_eq!((r.skipped_already_cn, r.remaining_untranslated), (1, 0));
+    e.save_suite_summary_zh(save(" "))?;
+    assert_eq!(e.list_suites(query("城堡"))?.total, 0);
+    assert_eq!(
+        e.translate_suite_summaries(TranslateSummariesRequest {
+            limit: Some(0),
+            ..Default::default()
+        })?
+        .remaining_untranslated,
+        1
+    );
+    Ok(())
+}
+
+fn log_fixture(s: &ModSuite) -> SuiteChangelogResponse {
+    SuiteChangelogResponse {
+        suite_key: s.suite_key.clone(),
+        display_name: s.display_name.clone(),
+        installed_version: s.installed_version.clone(),
+        latest_version: s.latest_version.clone(),
+        source: Some("nexus_graphql".into()),
+        entries: vec![ChangelogVersionBlock {
+            version: "2.0".into(),
+            uploaded_at: None,
+            bullets: vec!["More fish".into()],
+            raw_text: "More fish".into(),
+        }],
+        summary_zh: Some("新增鱼类".into()),
+        fetched_at: Some(now()),
+    }
+}
+
+#[test]
+fn scan_changelog_queue_and_cache() -> Result {
+    let (_t, mut e) = sandbox()?;
+    sample_suite(&e)?;
+    e.db.put(
+        "remote",
+        "Example.SVE",
+        &smapi_client::Remote {
+            version: Some("2.0".into()),
+            ..Default::default()
+        },
+    )?;
+    e.db.put(
+        "translation_pairings",
+        "1",
+        &TranslationPairing {
+            id: 1,
+            suite_key: "nexus:3753".into(),
+            source_type: "nexus".into(),
+            source_id: "10342".into(),
+            ..Default::default()
+        },
+    )?;
+    let meta = HashMap::from([
+        (
+            "3753".into(),
+            json!({"files":[{"category":"MAIN","fileId":1,"version":"2.0","changelogText":["More fish","Added pond"]}]}),
+        ),
+        (
+            "10342".into(),
+            json!({"files":[{"category":"MAIN","fileId":2,"version":"2.0","changelogText":["2025年07月05日 21:42:00"],"description":"[b]兼容新版[/b]"}]}),
+        ),
+    ]);
+    e.http.cache_metadata(&meta)?;
+    let s = e.suite("nexus:3753")?;
+    e.db.put("suite_changelogs", &s.suite_key, &log_fixture(&s))?;
+    e.cache_scan_changelogs(std::slice::from_ref(&s), &meta)?;
+    let q = e.get_update_queue()?;
+    let item = &q.items[0];
+    assert_eq!(
+        item.changelog_entries[0].bullets,
+        ["More fish", "Added pond"]
+    );
+    assert_eq!(item.changelog_zh.as_deref(), Some("新增鱼类"));
+    assert_eq!(item.changelog_source.as_deref(), Some("nexus_graphql"));
+    assert_eq!(
+        item.translation_links[0].changelog_note.as_deref(),
+        Some("兼容新版")
+    );
+    let r = e.translate_suite_changelog(TranslateChangelogRequest {
+        suite_key: s.suite_key.clone(),
+        engine: "invalid".into(),
+        force: false,
+    })?;
+    assert_eq!(r.summary_zh, item.changelog_zh);
+    let mut updated = s;
+    updated.latest_version = Some("3".into());
+    e.cache_scan_changelogs(std::slice::from_ref(&updated), &meta)?;
+    assert!(e.cached_changelog(&updated)?.unwrap().summary_zh.is_none());
+    Ok(())
+}
+#[test]
+#[ignore = "仅显式访问 Nexus 公开 GraphQL，使用临时模组和缓存"]
+fn public_v12_changelog() -> Result {
+    let (_t, mut e) = sandbox()?;
+    sample_suite(&e)?;
+    assert!(e.cfg.nexus_api_key.is_empty());
+    let sync = e.sync_suite_summaries(SyncSummariesRequest {
+        include_thumbnails: false,
+        ..Default::default()
+    })?;
+    assert_eq!((sync.fetched_count, sync.failed), (1, 0));
+    assert_eq!(
+        e.sync_suite_summaries(Default::default())?.skipped_cached,
+        1
+    );
+    let r = e.fetch_suite_changelog(FetchChangelogRequest {
+        suite_key: "nexus:3753".into(),
+        force_refresh: true,
+    })?;
+    assert_eq!(r.source.as_deref(), Some("nexus_graphql"));
+    let rows = block(nexus_client::metadata(
+        &e.http,
+        vec!["3753".into(), "10342".into()],
+        true,
+    ))?;
+    let first = &r.entries[0];
+    let raw = &rows["3753"]["file"]["changelogText"];
+    assert!(raw.as_array().is_some_and(|v| !v.is_empty()));
+    assert_eq!(
+        first.bullets[0],
+        changelog::clean(raw[0].as_str().unwrap())[0]
+    );
+    assert!(!first.raw_text.contains("&gt;"));
+    let meta = e.db.need::<Value>("remote", "nexus:10342")?;
+    let note = meta["changelog_note"].as_str().ok_or_else(invalid)?;
+    assert!(summaries::chinese(note));
+    println!(
+        "3753 v{} {} 条，首条 {}。10342 {}",
+        first.version,
+        first.bullets.len(),
+        first.bullets[0],
+        note
+    );
+    Ok(())
+}
+
+#[test]
+fn resumable_translation_and_changelog_zh() -> Result {
+    use std::io::{BufRead, BufReader, Read};
+    let (_t, mut e) = sandbox()?;
+    for i in 0..14 {
+        file(e.mods().join(format!("Test{i}/manifest.json")),json!({"Name":format!("Test{i}"),"UniqueID":format!("Test{i}"),"Description":"Local fallback"}).to_string())?;
+    }
+    let server = std::net::TcpListener::bind("127.0.0.1:0")?;
+    e.http = nexus_client::Client::new(
+        reqwest::Client::builder()
+            .no_proxy()
+            .timeout(std::time::Duration::from_secs(4))
+            .build()?,
+        &e.root,
+    );
+    e.cfg.public.llm_base_url = format!("http://{}", server.local_addr()?);
+    e.cfg.public.llm_model = "test".into();
+    e.cfg.llm_api_key = "test".into();
+    // 首批故意漏掉一项，第二轮仅翻译漏项与超过 limit 的那一项。
+    let mock = std::thread::spawn(move || -> Result {
+        for (i, size) in [12, 1, 2, 0].into_iter().enumerate() {
+            let (mut socket, _) = server.accept()?;
+            let mut reader = BufReader::new(&mut socket);
+            let mut len = 0;
+            for line in reader.by_ref().lines() {
+                let line = line?;
+                if line.is_empty() {
+                    break;
+                }
+                if let Some(n) = line.to_lowercase().strip_prefix("content-length: ") {
+                    len = n.parse().unwrap();
+                }
+            }
+            let mut data = vec![0; len];
+            reader.read_exact(&mut data)?;
+            let body: Value = serde_json::from_slice(&data)?;
+            let prompt = body["messages"][0]["content"].as_str().unwrap();
+            let output = if size == 0 {
+                assert!(prompt.contains("More fish"));
+                "- 新增鱼类\n- 修复鱼塘".to_owned()
+            } else {
+                let mut rows: Vec<Value> = serde_json::from_str(prompt.lines().last().unwrap())?;
+                assert_eq!(rows.len(), size);
+                if i == 0 {
+                    rows.pop();
+                }
+                let result: Vec<_> = rows
+                    .iter()
+                    .rev()
+                    .map(|row| json!({"id":row["id"],"zh":"翻译完成"}))
+                    .collect();
+                format!("```json\n{}\n```", json!(result))
+            };
+            let response = json!({"choices":[{"message":{"content":output}}]}).to_string();
+            write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
+                response.len(),
+                response
+            )?;
+        }
+        Ok(())
+    });
+    let r = e.translate_suite_summaries(TranslateSummariesRequest {
+        limit: Some(13),
+        ..Default::default()
+    })?;
+    assert_eq!(r.engine_used, "openai_compatible");
+    assert_eq!(
+        (r.translated_count, r.failed, r.remaining_untranslated),
+        (12, 1, 2)
+    );
+    assert_eq!(e.db.all::<Value>("suite_summaries_zh")?.len(), 12);
+    e.library = None;
+    let r = e.translate_suite_summaries(Default::default())?;
+    assert_eq!(
+        (r.translated_count, r.failed, r.remaining_untranslated),
+        (2, 0, 0)
+    );
+    let suite = e.suite("uid:Test0")?;
+    assert_eq!(suite.summary_zh.as_deref(), Some("翻译完成"));
+    e.db.put("suite_changelogs", &suite.suite_key, &log_fixture(&suite))?;
+    let req = TranslateChangelogRequest {
+        suite_key: suite.suite_key,
+        engine: "auto".into(),
+        force: true,
+    };
+    let log = e.translate_suite_changelog(req.clone())?;
+    assert_eq!(log.summary_zh.as_deref(), Some("- 新增鱼类\n- 修复鱼塘"));
+    mock.join().unwrap()?;
+    assert_eq!(
+        e.translate_suite_changelog(TranslateChangelogRequest {
+            force: false,
+            ..req
+        })?
+        .summary_zh,
+        log.summary_zh
+    );
+    Ok(())
 }

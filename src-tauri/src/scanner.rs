@@ -133,9 +133,11 @@ fn json_bool(v: &Value, default: bool) -> bool {
     }
 }
 pub fn manifest(path: &Path) -> AppResult<ModComponent> {
-    let v = jsonc::read(path)?;
-    let uid = string(&v, "UniqueID").ok_or_else(|| AppError::invalid("缺少 UniqueID"))?;
-    let keys = field(&v, "UpdateKeys");
+    parse_manifest(&jsonc::read(path)?)
+}
+fn parse_manifest(v: &Value) -> AppResult<ModComponent> {
+    let uid = string(v, "UniqueID").ok_or_else(|| AppError::invalid("缺少 UniqueID"))?;
+    let keys = field(v, "UpdateKeys");
     let raw = match keys {
         Value::Array(a) => a.as_slice(),
         Value::Null => &[],
@@ -143,7 +145,7 @@ pub fn manifest(path: &Path) -> AppResult<ModComponent> {
     };
     let mut dependencies = vec![];
     for (k, pack) in [("Dependencies", false), ("ContentPackFor", true)] {
-        let d = field(&v, k);
+        let d = field(v, k);
         for x in d
             .as_array()
             .map(Vec::as_slice)
@@ -160,14 +162,14 @@ pub fn manifest(path: &Path) -> AppResult<ModComponent> {
             }
         }
     }
-    let name = string(&v, "Name").unwrap_or_else(|| uid.clone());
+    let name = string(v, "Name").unwrap_or_else(|| uid.clone());
     Ok(ModComponent {
         unique_id: uid,
-        author: string(&v, "Author").unwrap_or_default(),
-        installed_version: string(&v, "Version").unwrap_or_else(|| "0".into()),
-        minimum_api_version: string(&v, "MinimumApiVersion"),
+        author: string(v, "Author").unwrap_or_default(),
+        installed_version: string(v, "Version").unwrap_or_else(|| "0".into()),
+        minimum_api_version: string(v, "MinimumApiVersion"),
         cjk_in_content_or_manifest: cjk(&name)
-            || cjk(&string(&v, "Description").unwrap_or_default()),
+            || cjk(&string(v, "Description").unwrap_or_default()),
         name,
         raw_update_keys: raw
             .iter()
@@ -184,6 +186,7 @@ pub fn manifest(path: &Path) -> AppResult<ModComponent> {
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct Cached {
     c: ModComponent,
+    description: String,
     missing: u64,
 }
 struct FileInfo {
@@ -193,7 +196,9 @@ struct FileInfo {
 }
 fn parse_one(root: &Path, dir: &Path, files: &[&FileInfo]) -> AppResult<Cached> {
     let rel = txt(dir.strip_prefix(root).map_err(|_| invalid())?).replace('\\', "/");
-    let mut c = manifest(&dir.join("manifest.json"))?;
+    let v = jsonc::read(dir.join("manifest.json"))?;
+    let description = string(&v, "Description").unwrap_or_default();
+    let mut c = parse_manifest(&v)?;
     c.folder_name = txt(dir.file_name().ok_or_else(invalid)?);
     c.enabled = !c.folder_name.starts_with('.');
     c.category = rel.split_once('/').map(|x| x.0).unwrap_or("未分类").into();
@@ -227,7 +232,11 @@ fn parse_one(root: &Path, dir: &Path, files: &[&FileInfo]) -> AppResult<Cached> 
     } else {
         0
     };
-    Ok(Cached { c, missing })
+    Ok(Cached {
+        c,
+        missing,
+        description,
+    })
 }
 
 fn rank(c: &ModComponent) -> (bool, bool, usize, String) {
@@ -307,6 +316,8 @@ fn group(mut mods: Vec<Cached>) -> Vec<ModSuite> {
             };
             let n = cs.iter().filter(|x| x.enabled).count();
             ModSuite {
+                summary_zh: summaries::chinese(&xs[0].description)
+                    .then(|| xs[0].description.trim().into()),
                 suite_key,
                 display_name: c.name.clone(),
                 primary_unique_id: c.unique_id.clone(),
@@ -447,8 +458,8 @@ impl Engine {
                 .map(|f| format!("{}:{}:{}", txt(&f.path), f.mtime, f.size))
                 .collect::<Vec<_>>()
                 .join("|");
-            // 旧缓存会把字符串 "false" 记为必需依赖，升级后需重新解析一次。
-            let fingerprint = format!("v2|{fingerprint}");
+            // 指纹缓存新增简介，旧记录需重新解析一次。
+            let fingerprint = format!("v3|{fingerprint}");
             let cached: Option<String> = q
                 .query_row(
                     rusqlite::params![txt(dir), fingerprint, bytes as i64],
@@ -515,13 +526,18 @@ impl Engine {
                 normalize(&c.raw_update_keys, &c.unique_id, remote.nexus.as_deref())
         }
         let mut remote_time = std::time::Duration::ZERO;
+        let mut metadata = HashMap::new();
         if p.check_remote || p.check_smapi || p.check_paired_translations {
             let t = Instant::now();
-            self.check_updates(&p, mods.iter_mut().map(|x| &mut x.c).collect(), &versions)?;
+            metadata =
+                self.check_updates(&p, mods.iter_mut().map(|x| &mut x.c).collect(), &versions)?;
             remote_time = t.elapsed()
         }
         let mut suites = group(mods);
         self.decorate(&mut suites)?;
+        if p.check_remote {
+            self.cache_scan_changelogs(&suites, &metadata)?;
+        }
         let graph = deps::build(&mut suites, issues, versions.1.as_deref());
         let mut library = Library {
             suites,

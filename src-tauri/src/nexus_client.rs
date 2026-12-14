@@ -30,18 +30,47 @@ impl Client {
         )?);
         db.transaction(|| {
             for (n, row) in rows {
-                let info = json!({
-                    "summary": row["summary"],
-                    "pictureUrl": row["pictureUrl"],
-                    "thumbnailUrl": row["thumbnailUrl"]
-                });
-                db.put("remote", &format!("nexus:{n}"), &info)?;
+                let key = format!("nexus:{n}");
+                let mut info = db
+                    .get::<Value>("remote", &key)?
+                    .unwrap_or_else(|| json!({}));
+                merge_metadata(&mut info, row);
+                db.put("remote", &key, &info)?;
             }
             Ok(())
         })
     }
 }
 
+pub(super) fn merge_metadata(info: &mut Value, row: &Value) {
+    for field in [
+        "modId",
+        "name",
+        "summary",
+        "version",
+        "updatedAt",
+        "endorsements",
+        "thumbnailUrl",
+        "pictureUrl",
+    ] {
+        let v = &row[field];
+        if !v.is_null() && !v.as_str().is_some_and(|s| s.trim().is_empty()) {
+            info[field] = v.clone();
+        }
+    }
+    if let Some(files) = row["files"].as_array() {
+        info["changelog_note"] = json!(changelog::latest_note(files));
+    }
+}
+pub(super) fn files_query(n: &str) -> AppResult<String> {
+    numeric(n)?;
+    Ok(format!(
+        r#"modFiles(gameId:"1303",modId:"{n}"){{fileId name version category date changelogText description}}"#
+    ))
+}
+pub(super) fn file_rows(v: &Value) -> Option<&Vec<Value>> {
+    v.as_array().or_else(|| v["nodes"].as_array())
+}
 pub async fn summary(http: &reqwest::Client, n: &str) -> AppResult<Value> {
     // 指南与本地 IPC 共用串行调度器，离线时应尽快返回本地内容。
     let query = by_id(n, "modId summary pictureUrl thumbnailUrl")?;
@@ -73,7 +102,7 @@ pub fn numeric(n: &str) -> AppResult<&str> {
 pub fn network(msg: &str) -> AppError {
     AppError::new("NETWORK_ERROR", msg)
 }
-async fn rest(
+pub(super) async fn rest(
     http: &reqwest::Client,
     key: &str,
     path: &str,
@@ -189,9 +218,7 @@ async fn metadata_chunk(
             "modId name version updatedAt endorsements thumbnailUrl pictureUrl summary";
         q.push_str(&format!(" m{n}: {}", by_id(n, FIELDS)?));
         if files {
-            q.push_str(&format!(
-                r#" f{n}: modFiles(gameId:"1303",modId:"{n}"){{fileId name category version date}}"#
-            ))
+            q.push_str(&format!(" f{n}: {}", files_query(n)?))
         }
     }
     let v = graphql(http, q).await?;
@@ -202,15 +229,17 @@ async fn metadata_chunk(
             continue;
         }
         let f = &v[format!("f{n}")];
-        if let Some(file) = f
-            .as_array()
-            .or_else(|| f["nodes"].as_array())
-            .into_iter()
-            .flatten()
-            .filter(|x| matches!(x["category"].as_str(), Some("MAIN" | "UPDATE")))
-            .max_by_key(|x| int(&x["fileId"]))
-        {
-            m["file"] = file.clone()
+        if let Some(rows) = file_rows(f) {
+            // 不保留历史归档、可选包等无关文件的长篇日志。
+            let active: Vec<_> = rows
+                .iter()
+                .filter(|f| changelog::relevant(f))
+                .cloned()
+                .collect();
+            if let Some(file) = active.iter().max_by_key(|x| int(&x["fileId"])) {
+                m["file"] = file.clone();
+            }
+            m["files"] = Value::Array(active);
         }
         out.insert(n.clone(), m);
     }

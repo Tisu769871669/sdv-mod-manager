@@ -188,6 +188,9 @@ pub struct TranslationPairing {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ModSuite {
     #[serde(default)]
+    pub summary_zh: Option<String>,
+
+    #[serde(default)]
     pub thumbnail_url: Option<String>,
     #[serde(default)]
     pub has_local_avatar: bool,
@@ -595,6 +598,9 @@ pub struct DeferSuiteRequest {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct QueueTranslationLink {
+    #[serde(default)]
+    pub changelog_note: Option<String>,
+
     pub pairing_id: i64,
     pub name: String,
     pub source_type: String,
@@ -608,6 +614,13 @@ pub struct QueueTranslationLink {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct QueueItem {
+    #[serde(default)]
+    pub changelog_entries: Vec<ChangelogVersionBlock>,
+    #[serde(default)]
+    pub changelog_zh: Option<String>,
+    #[serde(default)]
+    pub changelog_source: Option<String>,
+
     pub suite_key: String,
     pub display_name: String,
     pub category: String,
@@ -1262,6 +1275,11 @@ pub struct ModHotkeyItem {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SuiteGuideResponse {
+    #[serde(default)]
+    pub summary_zh: Option<String>,
+    #[serde(default)]
+    pub summary_zh_source: Option<String>,
+
     pub suite_key: String,
     pub display_name: String,
     pub author: String,
@@ -1418,4 +1436,110 @@ pub struct InstallNexusBundleResponse {
     pub install_report: Option<InstallJobReport>,
     pub pairing_saved: bool,
     pub nxm_urls_to_open: Vec<String>,
+}
+
+// ── M. V1.2 简介同步、翻译与版本日志 ──
+fn default_auto_engine() -> String {
+    "auto".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SyncSummariesRequest {
+    pub suite_keys: Option<Vec<String>>,
+    #[serde(default)]
+    pub force: bool,
+    #[serde(default = "default_true")]
+    pub include_thumbnails: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SyncSummariesResult {
+    pub job_id: String,
+    pub total_targets: u64,
+    pub fetched_count: u64,
+    pub skipped_cached: u64,
+    pub failed: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TranslateSummariesRequest {
+    pub suite_keys: Option<Vec<String>>,
+    #[serde(default = "default_auto_engine")]
+    pub engine: String,
+    #[serde(default)]
+    pub force: bool,
+    pub limit: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TranslateSummariesResult {
+    pub job_id: String,
+    pub engine_used: String,
+    pub translated_count: u64,
+    pub skipped_already_cn: u64,
+    pub remaining_untranslated: u64,
+    pub failed: u64,
+    pub errors: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SaveSuiteSummaryZhRequest {
+    pub suite_key: String,
+    pub summary_zh: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChangelogVersionBlock {
+    pub version: String,
+    pub uploaded_at: Option<String>,
+    pub bullets: Vec<String>,
+    pub raw_text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FetchChangelogRequest {
+    pub suite_key: String,
+    #[serde(default)]
+    pub force_refresh: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SuiteChangelogResponse {
+    pub suite_key: String,
+    pub display_name: String,
+    pub installed_version: String,
+    pub latest_version: Option<String>,
+    pub source: Option<String>,
+    pub entries: Vec<ChangelogVersionBlock>,
+    pub summary_zh: Option<String>,
+    pub fetched_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TranslateChangelogRequest {
+    pub suite_key: String,
+    #[serde(default = "default_auto_engine")]
+    pub engine: String,
+    #[serde(default)]
+    pub force: bool,
+}
+
+impl Default for SyncSummariesRequest {
+    fn default() -> Self {
+        Self {
+            suite_keys: None,
+            force: false,
+            include_thumbnails: true,
+        }
+    }
+}
+impl Default for TranslateSummariesRequest {
+    fn default() -> Self {
+        Self {
+            suite_keys: None,
+            engine: default_auto_engine(),
+            force: false,
+            limit: None,
+        }
+    }
 }

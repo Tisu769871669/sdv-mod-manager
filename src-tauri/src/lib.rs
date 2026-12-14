@@ -18,6 +18,7 @@ macro_rules! re {
     }};
 }
 mod catalog;
+mod changelog;
 mod config;
 mod db;
 mod deps;
@@ -38,6 +39,7 @@ mod scanner;
 mod smapi_client;
 mod smapi_log;
 mod staging;
+mod summaries;
 #[cfg(test)]
 mod tests;
 mod visual;
@@ -225,6 +227,11 @@ dispatch(state.inner().clone(),move|e|e.$name($($p)?)).await
 };
 }
 commands! {
+sync_suite_summaries(payload:SyncSummariesRequest)->SyncSummariesResult;
+translate_suite_summaries(payload:TranslateSummariesRequest)->TranslateSummariesResult;
+save_suite_summary_zh(payload:SaveSuiteSummaryZhRequest)->SimpleOk;
+fetch_suite_changelog(payload:FetchChangelogRequest)->SuiteChangelogResponse;
+translate_suite_changelog(payload:TranslateChangelogRequest)->SuiteChangelogResponse;
 search_nexus_mods(payload:NexusSearchRequest)->NexusSearchResponse;
 get_nexus_mod_bundle(payload:NexusModIdPayload)->NexusModBundleResponse;
 install_nexus_bundle(payload:InstallNexusBundleRequest)->InstallNexusBundleResponse;
@@ -353,6 +360,11 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            sync_suite_summaries,
+            translate_suite_summaries,
+            save_suite_summary_zh,
+            fetch_suite_changelog,
+            translate_suite_changelog,
             search_nexus_mods,
             get_nexus_mod_bundle,
             install_nexus_bundle,

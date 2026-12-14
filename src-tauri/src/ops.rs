@@ -30,6 +30,8 @@ pub struct Undo {
     pub stages: Vec<StagingItem>,
     pub install_root: Option<PathBuf>,
     pub installed_ids: HashMap<String, (String, String)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changelogs: Option<Vec<Value>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bundle_pairings: Vec<(TranslationPairing, Option<TranslationPairing>)>,
 }
