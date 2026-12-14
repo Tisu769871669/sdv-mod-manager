@@ -8,6 +8,7 @@ import { cx, formatBeijing, formatBeijingDate, formatBytes, formatMs, formatNumb
 import { JOB_STATUS, JOB_TYPE } from "../lib/labels";
 import { useConfirm, useToast } from "../components/overlays";
 import { Badge, Button, EmptyState, ErrorState, LoadingBlock, Segmented, SubTabs, ViewHeader } from "../components/ui";
+import { JobChangelogList, JobChangelogToggle, parseJobChangelogs } from "../components/ChangelogPanel";
 
 type Tab = "jobs" | "vault" | "trash";
 
@@ -100,33 +101,47 @@ function JobsTab({ jobs, error, reload }: { jobs: JobRecord[] | undefined; error
           <section key={date} className="mb-4">
             <h3 className="num mb-1.5 px-1 text-[12px] font-semibold text-ink-mute">{date}</h3>
             <div className="card divide-y divide-line">
-              {list.map((j) => {
-                const t = JOB_TYPE[j.job_type];
-                const st = JOB_STATUS[j.status];
-                return (
-                  <div key={j.job_id} className={cx("flex items-center gap-3 px-4 py-2.5", j.status === "rolled_back" && "opacity-60")}>
-                    <span className="num w-[64px] shrink-0 text-[12px] text-ink-soft">{formatBeijing(j.created_at).slice(11)}</span>
-                    <Badge size="xs" tone={t.tone}>
-                      {t.label}
-                    </Badge>
-                    <div className="min-w-0 flex-1">
-                      <p className={cx("truncate text-[13px] text-ink", j.status === "rolled_back" && "line-through decoration-ink-faint")}>{j.summary}</p>
-                      <p className="num text-[10.5px] text-ink-faint">
-                        {j.job_id} · 影响 {formatNumber(j.affected_count)} 项 · 耗时 {formatMs(j.duration_ms)} · {formatRelative(j.created_at)}
-                      </p>
-                    </div>
-                    <Badge size="xs" tone={st.tone} dot>
-                      {st.label}
-                    </Badge>
-                    <Button size="xs" variant="secondary" icon={<RotateCcw className="size-3" />} disabled={!j.can_rollback || gameRunning} onClick={() => rollback(j)}>
-                      回滚此操作
-                    </Button>
-                  </div>
-                );
-              })}
+              {list.map((j) => (
+                <JobRow key={j.job_id} j={j} locked={gameRunning} onRollback={() => rollback(j)} />
+              ))}
             </div>
           </section>
         ))
+      )}
+    </div>
+  );
+}
+
+function JobRow({ j, locked, onRollback }: { j: JobRecord; locked: boolean; onRollback: () => void }) {
+  const t = JOB_TYPE[j.job_type];
+  const st = JOB_STATUS[j.status];
+  const logs = useMemo(() => parseJobChangelogs(j), [j]);
+  const [open, setOpen] = useState(false);
+  return (
+    <div className={cx("px-4 py-2.5", j.status === "rolled_back" && "opacity-60")}>
+      <div className="flex items-center gap-3">
+        <span className="num w-[64px] shrink-0 text-[12px] text-ink-soft">{formatBeijing(j.created_at).slice(11)}</span>
+        <Badge size="xs" tone={t.tone}>
+          {t.label}
+        </Badge>
+        <div className="min-w-0 flex-1">
+          <p className={cx("truncate text-[13px] text-ink", j.status === "rolled_back" && "line-through decoration-ink-faint")}>{j.summary}</p>
+          <p className="num text-[10.5px] text-ink-faint">
+            {j.job_id} · 影响 {formatNumber(j.affected_count)} 项 · 耗时 {formatMs(j.duration_ms)} · {formatRelative(j.created_at)}
+          </p>
+          {logs.length > 0 && <JobChangelogToggle count={logs.length} open={open} onToggle={() => setOpen((v) => !v)} />}
+        </div>
+        <Badge size="xs" tone={st.tone} dot>
+          {st.label}
+        </Badge>
+        <Button size="xs" variant="secondary" icon={<RotateCcw className="size-3" />} disabled={!j.can_rollback || locked} onClick={onRollback}>
+          回滚此操作
+        </Button>
+      </div>
+      {open && logs.length > 0 && (
+        <div className="mt-2 ml-[76px]">
+          <JobChangelogList logs={logs} />
+        </div>
       )}
     </div>
   );

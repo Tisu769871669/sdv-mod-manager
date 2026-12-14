@@ -1,13 +1,16 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { BookOpen, ChevronDown, ChevronRight, CloudDownload, FileText, Keyboard, Lightbulb, NotebookPen, Save, TriangleAlert } from "lucide-react";
+import { BookOpen, ChevronDown, ChevronRight, CloudDownload, FileText, Keyboard, Languages, Lightbulb, NotebookPen, PencilLine, RotateCcw, Save, TriangleAlert } from "lucide-react";
 import type { ModHotkeyItem, SuiteGuideResponse } from "../lib/ipc-types";
 import { api } from "../lib/tauri-bridge";
+import { useApp } from "../lib/app-context";
 import { cx, formatBeijingClock } from "../lib/format";
 import { useToast } from "./overlays";
 import { Keycaps } from "./HotkeyDirectoryModal";
 import { Button, ErrorState, LoadingBlock } from "./ui";
+import { engineLabel, SummarySourcePill } from "./SummaryTools";
 
 const NOTE_MAX = 2000;
+const SUMMARY_MAX = 600;
 
 function Section({ icon, title, extra, children }: { icon: ReactNode; title: string; extra?: ReactNode; children: ReactNode }) {
   return (
@@ -76,7 +79,7 @@ export function SuiteGuideTab({
     setFetching(true);
     try {
       const g = await api.getSuiteGuide({ suite_key: suiteKey, fetch_remote_summary: true });
-      setGuide((prev) => (prev ? { ...prev, nexus_summary: g.nexus_summary } : g));
+      setGuide((prev) => (prev ? { ...prev, nexus_summary: g.nexus_summary, summary_zh: g.summary_zh, summary_zh_source: g.summary_zh_source } : g));
       if (g.nexus_summary) toast.success("已拉取 Nexus 简介");
       else toast.info("Nexus 上暂无简介");
     } catch (e) {
@@ -109,25 +112,14 @@ export function SuiteGuideTab({
 
   return (
     <div className="space-y-3 p-4" data-testid="suite-guide">
-      {/* 功能简介 */}
-      <Section icon={<BookOpen className="size-3.5" />} title="功能简介" extra={`${guide.author} · v${guide.installed_version}`}>
-        {guide.nexus_summary ? (
-          <p className="text-[13px] leading-relaxed text-ink">{guide.nexus_summary}</p>
-        ) : nexusModId ? (
-          <div className="flex items-center gap-2 rounded-lg border border-dashed border-line-strong bg-canvas px-3 py-2">
-            <span className="flex-1 text-[12px] text-ink-mute">还没有中文简介，可从 Nexus 拉取作者写的 Mod 介绍</span>
-            <Button size="xs" variant="soft" icon={<CloudDownload className="size-3" />} loading={fetching} onClick={fetchSummary}>
-              拉取 Nexus 简介
-            </Button>
-          </div>
-        ) : null}
-        {guide.manifest_description && (
-          <blockquote className={cx("border-l-2 border-line-strong pl-2.5 text-[12px] leading-relaxed text-ink-soft italic select-text", (guide.nexus_summary || nexusModId) && "mt-2.5")}>
-            {guide.manifest_description}
-            <span className="ml-1.5 text-[10.5px] text-ink-faint not-italic">— manifest.json</span>
-          </blockquote>
-        )}
-      </Section>
+      {/* 功能简介（V1.2：中文简介优先 + 一键机翻 + 手动编辑 + 英文原文折叠） */}
+      <SummaryCard
+        guide={guide}
+        nexusModId={nexusModId}
+        fetching={fetching}
+        onFetch={fetchSummary}
+        onChange={(patch) => setGuide((prev) => (prev ? { ...prev, ...patch } : prev))}
+      />
 
       {/* 小白上手提示 */}
       {guide.beginner_tips.length > 0 && (
@@ -248,5 +240,210 @@ function HotkeyRow({ h, suiteEnabled, onClick }: { h: ModHotkeyItem; suiteEnable
         </span>
       )}
     </button>
+  );
+}
+
+type SummaryPatch = Pick<SuiteGuideResponse, "summary_zh" | "summary_zh_source" | "nexus_summary">;
+
+function SummaryCard({
+  guide,
+  nexusModId,
+  fetching,
+  onFetch,
+  onChange,
+}: {
+  guide: SuiteGuideResponse;
+  nexusModId: string | null;
+  fetching: boolean;
+  onFetch: () => void;
+  onChange: (patch: Partial<SummaryPatch>) => void;
+}) {
+  const { bump } = useApp();
+  const toast = useToast();
+  const [translating, setTranslating] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [enOpen, setEnOpen] = useState(false);
+
+  const zh = guide.summary_zh?.trim() || null;
+  const nexus = guide.nexus_summary?.trim() || null;
+  const manifest = guide.manifest_description?.trim() || null;
+  // 与中文简介不同的英文原文（Nexus 简介 / manifest 描述），去重
+  const originals = [
+    nexus && { label: "Nexus 简介", text: nexus },
+    manifest && manifest !== nexus && { label: "manifest.json", text: manifest },
+  ].filter((x): x is { label: string; text: string } => !!x && x.text !== zh);
+
+  const reloadSummary = async () => {
+    const g = await api.getSuiteGuide({ suite_key: guide.suite_key, fetch_remote_summary: false });
+    onChange({ summary_zh: g.summary_zh ?? null, summary_zh_source: g.summary_zh_source ?? null, nexus_summary: g.nexus_summary });
+    return g;
+  };
+
+  const translate = async (force: boolean) => {
+    setTranslating(true);
+    try {
+      const r = await api.translateSuiteSummaries({ suite_keys: [guide.suite_key], engine: "auto", force });
+      const g = await reloadSummary();
+      bump();
+      if (r.translated_count > 0) toast.success("已译为中文简介", `引擎：${engineLabel(r.engine_used)}`);
+      else if (r.failed > 0) toast.error("翻译失败", r.errors[0] ?? "翻译引擎未返回结果");
+      else if (g.summary_zh) toast.info("该 Mod 已有中文简介", "如需覆盖请点「重新翻译」");
+      else toast.info("没有可翻译的英文简介");
+    } catch (e) {
+      toast.error("翻译简介失败", e);
+    } finally {
+      setTranslating(false);
+    }
+  };
+
+  const startEdit = () => {
+    setDraft(zh ?? "");
+    setEditing(true);
+  };
+
+  const save = async () => {
+    setSaving(true);
+    try {
+      const text = draft.trim();
+      const r = await api.saveSuiteSummaryZh({ suite_key: guide.suite_key, summary_zh: text });
+      onChange({ summary_zh: text || null, summary_zh_source: text ? "user" : null });
+      setEditing(false);
+      bump();
+      toast.success(text ? "中文简介已保存" : "已清空中文简介", r.message ?? undefined);
+    } catch (e) {
+      toast.error("保存中文简介失败", e);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const editor = (
+    <div className="space-y-2" data-testid="summary-editor">
+      <textarea
+        autoFocus
+        value={draft}
+        maxLength={SUMMARY_MAX}
+        onChange={(e) => setDraft(e.target.value)}
+        onKeyDown={(e) => {
+          if ((e.ctrlKey || e.metaKey) && e.key === "s") {
+            e.preventDefault();
+            void save();
+          } else if (e.key === "Escape") {
+            e.stopPropagation();
+            setEditing(false);
+          }
+        }}
+        rows={3}
+        placeholder="用一两句大白话说明这个 Mod 是干什么的，例如：把机器摆在箱子旁边即可自动供料收货"
+        className="field h-auto min-h-[72px] resize-y py-2 text-[13px] leading-relaxed"
+        aria-label="编辑中文简介"
+      />
+      <div className="flex items-center gap-2">
+        <span className="num text-[11px] text-ink-faint">
+          {draft.length} / {SUMMARY_MAX} · Ctrl+S 保存 · 留空即清除
+        </span>
+        <Button size="xs" variant="ghost" className="ml-auto" onClick={() => setEditing(false)}>
+          取消
+        </Button>
+        <Button size="xs" variant="primary" icon={<Save className="size-3" />} loading={saving} onClick={save}>
+          保存简介
+        </Button>
+      </div>
+    </div>
+  );
+
+  return (
+    <Section
+      icon={<BookOpen className="size-3.5" />}
+      title="功能简介"
+      extra={
+        <span className="num">
+          {guide.author} · v{guide.installed_version}
+        </span>
+      }
+    >
+      <div data-testid="summary-card">
+        {editing ? (
+          editor
+        ) : zh ? (
+          <div className="rounded-lg border border-pine-line/70 bg-pine-soft/40 px-3 py-2.5">
+            <p className="text-[14px] leading-relaxed text-ink select-text" data-testid="summary-zh-text">
+              {zh}
+            </p>
+            <div className="mt-2 flex flex-wrap items-center gap-1.5">
+              <SummarySourcePill source={guide.summary_zh_source ?? "translated"} />
+              <span className="flex-1" />
+              <Button size="xs" variant="ghost" icon={<PencilLine className="size-3" />} onClick={startEdit}>
+                编辑
+              </Button>
+              {(nexus || manifest) && (
+                <Button size="xs" variant="ghost" icon={<RotateCcw className="size-3" />} loading={translating} onClick={() => translate(true)}>
+                  重新翻译
+                </Button>
+              )}
+            </div>
+          </div>
+        ) : (
+          <div className="space-y-2.5">
+            {nexus || manifest ? (
+              <p className="text-[12.5px] leading-relaxed text-ink-soft select-text" lang="en">
+                {nexus ?? manifest}
+                <span className="ml-1.5 text-[10.5px] text-ink-faint">— {nexus ? "Nexus 简介" : "manifest.json"}</span>
+              </p>
+            ) : (
+              <p className="text-[12px] text-ink-mute">作者没有提供任何描述</p>
+            )}
+            {nexus && manifest && manifest !== nexus && (
+              <blockquote className="border-l-2 border-line-strong pl-2.5 text-[12px] leading-relaxed text-ink-mute italic select-text" lang="en">
+                {manifest}
+                <span className="ml-1.5 text-[10.5px] text-ink-faint not-italic">— manifest.json</span>
+              </blockquote>
+            )}
+            <div className="flex flex-wrap items-center gap-2 rounded-lg border border-dashed border-line-strong bg-canvas px-3 py-2">
+              <span className="min-w-0 flex-1 text-[12px] text-ink-mute">还没有中文简介 · 一键机翻后，库列表每行都会显示这句中文说明</span>
+              {!nexus && nexusModId && (
+                <Button size="xs" variant="secondary" icon={<CloudDownload className="size-3" />} loading={fetching} onClick={onFetch}>
+                  拉取 Nexus 简介
+                </Button>
+              )}
+              {(nexus || manifest) && (
+                <Button size="xs" variant="soft" icon={<Languages className="size-3" />} loading={translating} onClick={() => translate(false)}>
+                  一键译为中文
+                </Button>
+              )}
+              <Button size="xs" variant="ghost" icon={<PencilLine className="size-3" />} onClick={startEdit}>
+                手动填写
+              </Button>
+            </div>
+          </div>
+        )}
+
+        {zh && originals.length > 0 && !editing && (
+          <div className="mt-2">
+            <button
+              type="button"
+              aria-expanded={enOpen}
+              onClick={() => setEnOpen((v) => !v)}
+              className="inline-flex items-center gap-1 text-[11.5px] font-medium text-ink-mute hover:text-pine"
+            >
+              {enOpen ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}
+              查看英文原文
+            </button>
+            {enOpen && (
+              <div className="mt-1.5 space-y-2 animate-fade-in">
+                {originals.map((o) => (
+                  <blockquote key={o.label} className="border-l-2 border-line-strong pl-2.5 text-[12px] leading-relaxed text-ink-soft select-text" lang="en">
+                    {o.text}
+                    <span className="ml-1.5 text-[10.5px] text-ink-faint">— {o.label}</span>
+                  </blockquote>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    </Section>
   );
 }

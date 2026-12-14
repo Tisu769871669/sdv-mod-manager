@@ -45,7 +45,7 @@ const CP = "Pathoschild.ContentPatcher";
 export const CORE_SUITES: SuiteSeed[] = [
   // ── [1]前置 ──
   {
-    name: "Content Patcher", cat: "[1]前置", author: "Pathoschild", ver: "2.8.0", latest: "2.8.1", tier: "framework",
+    name: "Content Patcher", cat: "[1]前置", author: "Pathoschild", ver: "2.8.0", latest: "2.9.1", tier: "framework",
     loc: "builtin_i18n", nexus: "1915", github: "Pathoschild/StardewMods", fileId: 131544, load: 1840, tags: ["必装"],
     comps: [{ id: CP, folder: "ContentPatcher", kb: 2860, config: true, i18n: 24, zh: "full", minApi: "4.0.0" }],
   },
@@ -566,7 +566,7 @@ export interface GuideSeed {
 export const GUIDE_SEEDS: Record<string, GuideSeed> = {
   "Pathoschild.ContentPatcher": {
     desc: "Loads content packs which edit game data, images, and maps without replacing XNB files.",
-    nexus: "Content Patcher 是星露谷绝大多数美化 / 扩展 Mod 的基础框架：它读取 [CP] 内容包里的 content.json，在不覆盖原版 XNB 的前提下替换贴图、地图与数据。",
+    nexus: "Content Patcher loads content packs that change the game's images, maps and data without replacing XNB files. Almost every [CP] mod needs it.",
     tips: ["游戏内按 F3 可开启 Content Patcher 调试模式，查看每张贴图被哪个内容包修改", "SMAPI 控制台输入 patch summary 可查看所有 [CP] 补丁是否生效"],
     readme: {
       file: "README.md",
@@ -585,12 +585,12 @@ export const GUIDE_SEEDS: Record<string, GuideSeed> = {
   },
   "tstaples.GiftTasteHelper": {
     desc: "Shows villager gift tastes when hovering over their birthday on the calendar or in the social tab.",
-    nexus: "鼠标悬停日历上 NPC 的生日格或社交页头像，即可显示他 / 她最爱、喜欢的礼物；已送过的礼物自动记录。",
+    nexus: "Hover over a villager's birthday on the calendar or their portrait in the social tab to see the gifts they love and like. Gifts you have already given are remembered automatically.",
     tips: ["打开日历或社交页，把鼠标悬停在 NPC 头像上即可看到礼物喜好", "按 F1 开关礼物提示（与 Lookup Anything 默认键冲突，建议改成 F2）"],
   },
   "Platonymous.Portraiture": {
     desc: "Allows you to use HD portraits and switch between installed portrait packs in-game.",
-    nexus: "Portraiture 让你同时安装多套高清立绘包，并在游戏内随时切换；对话框会自动使用所选立绘包的高清头像。",
+    nexus: "Portraiture lets you install several HD portrait packs at once and switch between them in-game. Dialogue boxes automatically use the HD portraits of the selected pack.",
     tips: ["进入游戏后按 P 键打开立绘切换菜单，左右箭头选择立绘包", "立绘包放在 Mods/Portraiture/Portraits/ 子目录下，无需额外 [CP] 前置"],
     readme: {
       file: "说明.txt",
@@ -599,7 +599,7 @@ export const GUIDE_SEEDS: Record<string, GuideSeed> = {
   },
   "PeacefulEnd.FashionSense": {
     desc: "A framework for adding custom hairstyles, accessories, hats, shirts, pants and sleeves.",
-    nexus: "Fashion Sense 是换装框架：安装 [FS] 发型 / 衣服包后，用游戏内的「手镜 Hand Mirror」打开换装菜单，自由搭配而不占用原版服装槽位。",
+    nexus: "Fashion Sense is an outfit framework: install [FS] hair and clothing packs, then use the Hand Mirror in-game to mix and match without taking up vanilla clothing slots.",
     tips: ["在皮埃尔商店购买「手镜 Hand Mirror」，手持右键打开换装菜单", "也可以按 P 键直接打开快捷换装菜单（与 Portraiture 默认键冲突）"],
   },
   "Lumisteria.FS.CozyHair": {
@@ -608,7 +608,7 @@ export const GUIDE_SEEDS: Record<string, GuideSeed> = {
   },
   "PeacefulEnd.AlternativeTextures": {
     desc: "Allows you to use custom textures on any compatible object, building, furniture and more.",
-    nexus: "Alternative Textures (AT) 让同一建筑 / 家具拥有多套可切换外观；用商店买的「油漆桶 Paint Bucket」点击即可换贴图，多个 AT 包可以共存不冲突。",
+    nexus: "Alternative Textures (AT) gives buildings and furniture multiple switchable looks. Use the Paint Bucket from the carpenter's shop to change textures; multiple AT packs can coexist without conflicts.",
     tips: ["在罗宾木匠店购买「油漆桶 Paint Bucket」，手持点击建筑 / 家具即可切换贴图", "用「手术刀 Scissors」可以把贴图恢复为原版"],
   },
   "Elle.SeasonalBuildings": {
@@ -617,11 +617,11 @@ export const GUIDE_SEEDS: Record<string, GuideSeed> = {
   },
   "Siviruu.DSV": {
     desc: "Diverse Stardew Valley — new portraits and sprites for the townsfolk with a cohesive, diverse art style.",
-    nexus: "DSV 重绘了全镇居民的立绘与行走图，画风统一、肤色发型更多元；可在 config.json 中为每位 NPC 单独开关。",
+    nexus: "DSV redraws the portraits and sprites of all townsfolk in a cohesive, more diverse art style. Each NPC can be toggled individually in config.json.",
   },
   "Poltergeister.SeasonalCuteCharacters": {
     desc: "Cute seasonal portraits and sprites for all villagers. Changes with every season!",
-    nexus: "SCC 为全部村民绘制可爱的季节立绘与服装，春夏秋冬自动切换；与 DSV、Nyapu 等立绘包互斥，只能选一套。",
+    nexus: "SCC gives every villager cute seasonal portraits and outfits that change automatically each season. It conflicts with other portrait packs such as DSV or Nyapu — pick one.",
   },
   "Nyapu.Portraits": {
     desc: "Anime-styled portraits for vanilla villagers.",
@@ -652,7 +652,7 @@ export const GUIDE_SEEDS: Record<string, GuideSeed> = {
   },
   "FlashShifter.StardewValleyExpandedCP": {
     desc: "Stardew Valley Expanded adds 27 new NPCs, 60+ new locations, 250+ events and a reimagined world.",
-    nexus: "SVE 是最大的星露谷扩展：新增 27 位 NPC、60+ 新地图、250+ 剧情事件，并重做原版城镇；建议新开存档体验。",
+    nexus: "Stardew Valley Expanded is the biggest Stardew expansion: 27 new NPCs, 60+ new maps, 250+ events and a reworked Pelican Town. A new save is recommended.",
     readme: {
       file: "Read Me.txt",
       text: "Stardew Valley Expanded\n\nREQUIRED: SMAPI, Content Patcher, Expanded Preconditions Utility, Farm Type Manager, SpaceCore.\n\n- Delete any older SVE folders before updating.\n- A new save is recommended but not required.\n- Frontier Farm and Grandpa's Farm are selectable in the farm type menu.",
@@ -662,6 +662,153 @@ export const GUIDE_SEEDS: Record<string, GuideSeed> = {
     desc: "A large, immersive farm map with lots of space for farming, foraging and decorating.",
     tips: ["农场地图需在新建存档时选择「标准农场」位置；已有存档更换会导致建筑错位"],
   },
+};
+
+// ─────────────────────────── V1.2 · 中文功能简介 / 更新日志种子 ───────────────────────────
+
+export type SummaryZhSource = "manifest_cn" | "translated" | "user";
+
+/** 按 display_name 预置的中文功能简介：一部分已机翻 / 手动编辑 / 原版中文，其余保持英文以便测试「一键译为中文」。 */
+export const SUMMARY_ZH_SEEDS: Record<string, { zh: string; source: SummaryZhSource }> = {
+  "Content Patcher": { source: "translated", zh: "星露谷绝大多数美化 / 扩展 Mod 的基础前置框架：读取 [CP] 内容包，在不覆盖原版 XNB 的前提下替换贴图、地图与数据。" },
+  "Stardew Valley Expanded": { source: "translated", zh: "最大的星露谷扩展：新增 27 位 NPC、60+ 张新地图、250+ 剧情事件，并重做鹈鹕镇；建议新开存档体验。" },
+  "Ridgeside Village": { source: "translated", zh: "在鹈鹕镇北侧山脚新增完整村庄「里村」，含 40+ 位新 NPC、特别订单、新任务与可攻略角色。" },
+  "Automate": { source: "translated", zh: "把机器摆在箱子旁边即可全自动供料与收货，熔炉、酿酒桶、蜂房等统统解放双手。" },
+  "Lookup Anything": { source: "user", zh: "按 F1 查看光标下任何东西的详细信息：村民礼物喜好、作物成熟日、机器剩余时间、动物心情等。" },
+  "Gift Taste Helper": { source: "translated", zh: "悬停日历上村民的生日或社交页头像，即可查看他 / 她最爱和喜欢的礼物；已送过的礼物自动记录。" },
+  "Portraiture": { source: "user", zh: "高清立绘框架：同时安装多套立绘包，游戏内按 P 随时切换，对话框自动使用所选高清头像。" },
+  "Fashion Sense": { source: "translated", zh: "换装框架：安装 [FS] 发型 / 服装包后，用「手镜」打开换装菜单自由搭配，不占用原版服装槽位。" },
+  "Diverse Stardew Valley (DSV)": { source: "translated", zh: "以统一且更多元的画风重绘全镇居民立绘与行走图，可在 config.json 中为每位 NPC 单独开关。" },
+  "Seasonal Cute Characters (SCC)": { source: "translated", zh: "为全部村民绘制可爱的季节立绘与服装，四季自动切换；与 DSV、Nyapu 等立绘包互斥。" },
+  "多角恋甜蜜 Polyamory Sweet": { source: "manifest_cn", zh: "允许同时与多位村民结婚并共同生活，含全新多人婚礼、日常对话与家庭事件。" },
+  "Mister Ginger (Cat NPC) 汉化": { source: "manifest_cn", zh: "为橘猫 NPC「金吉先生」提供完整中文对话与事件文本。" },
+  "里村 Ridgeside Village 简体中文汉化": { source: "manifest_cn", zh: "里村 Ridgeside Village 的完整简体中文汉化，含全部对话、事件与任务文本。" },
+};
+
+/** 已知英文简介 → 中文译文（Mock 机翻查表；未命中时按分类生成通顺的中文概述） */
+export const SUMMARY_TRANSLATIONS: Record<string, string> = {
+  "Alternative Textures": "让建筑、家具等拥有多套可切换外观：在罗宾木匠店买「油漆桶」点击即可换贴图，多个 AT 包可共存。",
+  "Chests Anywhere": "随时随地按 B 打开任意箱子，并可给箱子命名、分类，整理仓库更轻松。",
+  "UI Info Suite 2": "在界面上增加运气、天气、作物成熟、礼物喜好等实用小图标，可在游戏菜单逐项开关。",
+  "NPC Map Locations": "在大地图和小地图上实时显示村民位置，按 Tab 打开带头像的地图。",
+  "Tractor Mod": "向罗宾购买拖拉机车库，随时召唤拖拉机高效耕地、浇水、收割。",
+  "CJB Cheats Menu": "游戏内按 P 打开作弊菜单：调时间、改天气、无限体力、瞬间成熟等。",
+  "CJB Item Spawner": "按 I 打开物品生成菜单，可直接获取游戏内任意物品。",
+  "Generic Mod Config Menu": "在游戏内为其他 Mod 提供统一的图形化设置菜单，无需手改 config.json。",
+  "SpaceCore": "多个大型 Mod 依赖的通用前置框架，提供新技能、自定义事件等底层能力。",
+  "Farm Type Manager (FTM)": "前置框架：按规则在地图上自动生成可采集物、矿石与怪物，SVE 等扩展必需。",
+  "Seasonal Villager Outfits": "为村民换上随季节变化的服装，春夏秋冬各有不同造型。",
+  "Grandpa's Farm": "SVE 附带的「爷爷的农场」地图：经典布局，带有可修复的旧建筑与隐藏区域。",
+  "Frontier Farm": "SVE 附带的「边境农场」地图：超大开阔农田，适合大规模种植。",
+  "East Scarp": "在鹈鹕镇东侧新增海边小镇「东斯卡普」，含多位新 NPC、剧情与可攻略角色。",
+  "Sunberry Village": "新增热带风情的「阳莓村」，含新 NPC、商店、节日与完整剧情线。",
+  "Better Crafting": "重做制作菜单：支持搜索、收藏、分类与从附近箱子直接取材料制作。",
+  "Better Junimos": "强化收集箱精灵：可帮你种植、浇水、施肥，并可升级工作范围。",
+  "Immersive Farm 2 Remastered": "超大沉浸式农场地图，拥有大量种植、采集与装饰空间。",
+  "Vintage Interface v2": "复古棕色系界面主题，替换菜单、对话框与背包贴图。",
+};
+
+const CAT_ZH: Record<string, string[]> = {
+  "[1]前置": ["前置框架 Mod，其他 Mod 依赖它运行，请保持启用。", "为其他 Mod 提供底层接口的依赖库，本身不增加游戏内容。"],
+  "[1]美化": ["以清新统一的画风重绘游戏部分贴图，让画面更耐看。", "重绘作物、建筑或界面贴图，整体色调更柔和温暖。", "季节感更强的贴图替换包，春夏秋冬各有不同外观。"],
+  "[1]功能性": ["增加便利的生活质量功能，让日常种田、整理与查询更省心。", "在界面上补充实用信息提示，省去反复查攻略的麻烦。", "简化重复操作的小工具，可在模组配置中按需开关。"],
+  "[2]NPC扩充": ["新增可互动的村民 NPC，含专属对话、事件与好感剧情。", "新增一位可攻略角色，拥有完整的心事件与婚后对话。", "为镇上新增一户居民，带有日程、礼物喜好与节日对话。"],
+  "[3]家具装饰": ["新增一批风格统一的家具与装饰品，可在商店购买布置家园。", "新增田园风家具套组，可在罗宾或家具目录中购买。"],
+  "[2]农场地图": ["替换农场或农场建筑的自定义地图。"],
+};
+
+function catPhrase(name: string, category: string): string {
+  const list = CAT_ZH[category] ?? ["为星露谷增添新的内容与玩法。"];
+  let h = 0;
+  for (let i = 0; i < name.length; i++) h = (h * 31 + name.charCodeAt(i)) >>> 0;
+  return list[h % list.length];
+}
+
+/** Mock 机翻：英文简介 → 中文功能简介 */
+export function mockTranslateSummary(name: string, category: string): string {
+  return SUMMARY_TRANSLATIONS[name] ?? catPhrase(name, category);
+}
+
+/** 原生中文 Mod（manifest 即中文）的中文描述 */
+export function mockNativeCnSummary(name: string, category: string): string {
+  return `${catPhrase(name, category)}（作者原版中文）`;
+}
+
+export interface ChangelogSeed {
+  source: "nexus_graphql" | "github_release" | "nexus_rest";
+  /** 新 → 旧；bullets 为 [英文, 中文] */
+  entries: { version: string; daysAgo: number; bullets: [string, string][] }[];
+  /** 预置已翻译 */
+  translated?: boolean;
+}
+
+export const CHANGELOG_SEEDS: Record<string, ChangelogSeed> = {
+  "Stardew Valley Expanded": {
+    source: "nexus_graphql",
+    entries: [
+      {
+        version: "1.15.12",
+        daysAgo: 2,
+        bullets: [
+          ["Fixed Claire's 8-heart event not triggering on rainy days.", "修复雨天无法触发 Claire 8 心事件的问题。"],
+          ["Fixed a crash when entering the Highlands at night with Farm Type Manager 1.24.", "修复搭配 Farm Type Manager 1.24 时夜间进入高地会崩溃的问题。"],
+          ["Updated Galdora map tile properties for Stardew Valley 1.6.15 compatibility.", "更新 Galdora 地图图块属性，兼容星露谷 1.6.15。"],
+          ["Rebalanced sell prices of Fable Reef forage items.", "重新平衡寓言礁采集物的售价。"],
+          ["Morris now has a new event after completing the Joja route.", "完成 Joja 路线后 Morris 新增一段专属事件。"],
+        ],
+      },
+    ],
+  },
+  "Content Patcher": {
+    source: "github_release",
+    entries: [
+      {
+        version: "2.9.1",
+        daysAgo: 6,
+        bullets: [
+          ["Fixed error loading content packs that use the {{Random}} token inside When conditions.", "修复在 When 条件中使用 {{Random}} 令牌的内容包加载报错。"],
+          ["Fixed `patch summary` omitting some map edits.", "修复 `patch summary` 命令遗漏部分地图修改的问题。"],
+        ],
+      },
+      {
+        version: "2.9.0",
+        daysAgo: 20,
+        bullets: [
+          ["Added support for conditional warps in EditMap patches.", "EditMap 补丁新增条件传送点支持。"],
+          ["Added the {{ModId}} token for content packs.", "内容包新增 {{ModId}} 令牌。"],
+          ["Improved load performance for large content packs by ~15%.", "大型内容包加载性能提升约 15%。"],
+        ],
+      },
+      {
+        version: "2.8.1",
+        daysAgo: 41,
+        bullets: [
+          ["Fixed compatibility with SMAPI 4.5.", "修复与 SMAPI 4.5 的兼容性。"],
+          ["Updated translations (thanks to contributors!).", "更新多语言翻译（感谢贡献者！）。"],
+        ],
+      },
+    ],
+  },
+};
+
+/** 通用更新日志词条池（拉取未缓存的 Mod 时按哈希挑选） */
+export const CHANGELOG_POOL: [string, string][] = [
+  ["Fixed compatibility with Stardew Valley 1.6.15.", "修复与星露谷 1.6.15 的兼容性。"],
+  ["Fixed a rare crash when loading a save.", "修复读档时偶发的崩溃。"],
+  ["Added Chinese and Korean translations.", "新增中文与韩文翻译。"],
+  ["Improved performance when many items are on screen.", "画面物品较多时的性能优化。"],
+  ["Added a config option to disable the HUD icon.", "新增可关闭 HUD 图标的配置项。"],
+  ["Fixed incorrect sprite offsets in winter.", "修复冬季贴图偏移错误。"],
+  ["Updated Generic Mod Config Menu integration.", "更新与 Generic Mod Config Menu 的集成。"],
+  ["Fixed multiplayer sync issues for farmhands.", "修复联机农场帮手的同步问题。"],
+  ["Rebalanced prices and recipes.", "重新平衡价格与配方。"],
+  ["Removed debug logging spam from the SMAPI console.", "移除 SMAPI 控制台中多余的调试日志。"],
+];
+
+/** 汉化包对应本体更新的配套说明（按汉化包名称） */
+export const CHANGELOG_NOTES: Record<string, string> = {
+  "SVE 简体中文汉化修正补丁": "汉化已同步 1.15.12：补全 Morris 新事件与 Galdora 新对话，修正 3 处错译",
+  "UI Info Suite 2 中文补全": "补全 2.3.7 新增的 6 条设置项中文",
 };
 
 // ─────────────────────────── V1.1.1 · N 网在线检索目录（Mock） ───────────────────────────
@@ -729,7 +876,7 @@ export const NEXUS_CATALOG: NexusCatalogSeed[] = [
     endorse: 156000, downloads: 5_102_000, days: 3, mainFileId: 131560, mainKb: 1_780,
   },
   {
-    id: "1915", name: "Content Patcher", author: "Pathoschild", ver: "2.8.1", zh: "内容补丁 前置 CP",
+    id: "1915", name: "Content Patcher", author: "Pathoschild", ver: "2.9.1", zh: "内容补丁 前置 CP",
     summary: "Loads content packs which change the game's images and data without replacing XNB files.",
     endorse: 201000, downloads: 8_900_000, days: 14, mainFileId: 131544, mainKb: 2_860,
   },

@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import {
+  BookText,
   Bot,
   Crown,
   Eye,
@@ -9,6 +10,7 @@ import {
   HardDrive,
   Images,
   KeyRound,
+  Languages,
   Link2,
   Radar,
   Save,
@@ -25,6 +27,7 @@ import { cx } from "../lib/format";
 import { I18N_STRATEGY } from "../lib/labels";
 import { useToast } from "../components/overlays";
 import { avatarStore } from "../components/ModAvatar";
+import { engineStatusText, useSummaryBatch } from "../components/SummaryTools";
 import { Badge, Button, ErrorState, Field, LoadingBlock, Toggle, ViewHeader } from "../components/ui";
 
 type SecretKey = "nexus_api_key" | "github_token" | "llm_api_key";
@@ -46,6 +49,7 @@ export default function SettingsPage() {
   const [nxmBusy, setNxmBusy] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [loadErr, setLoadErr] = useState<unknown>(null);
+  const summaryBatch = useSummaryBatch();
 
   useEffect(() => {
     if (!settings) api.getSettings().then(setSettings).catch(setLoadErr);
@@ -325,8 +329,31 @@ export default function SettingsPage() {
           >
             <p className="text-[12px] text-ink-mute">批量获取 Nexus 缩略图并缓存到 ./data/，离线也能显示封面；未匹配的 Mod 显示分类着色字母徽标，可在 Mod 详情中自定义头像。</p>
           </Section>
+
+          <Section icon={<BookText className="size-4" />} title="全库简介与封面维护">
+            <div className="flex flex-wrap items-center gap-3" data-testid="summary-maintenance">
+              <div className="min-w-[260px] flex-1">
+                <p className="text-[12.5px] text-ink-soft">
+                  一次性拉取全部 Nexus Mod 的作者简介与封面，再批量翻译成一句中文；库列表每行都会显示中文功能说明，并支持用中文关键词搜索（如「自动」「立绘」「礼物」）。
+                </p>
+                <p className="mt-1.5 text-[11.5px] leading-relaxed text-ink-mute">
+                  提示：在上方「机翻引擎」配置 OpenAI 兼容 API（如 DeepSeek）或本地 Ollama 后，批量汉化会比免费 MyMemory 快得多、译文也更通顺。
+                  <span className="mt-0.5 block text-ink-faint">当前：{engineStatusText(settings)}</span>
+                </p>
+              </div>
+              <div className="flex shrink-0 flex-wrap gap-2">
+                <Button size="sm" variant="secondary" icon={<BookText className="size-3.5" />} loading={summaryBatch.syncing} onClick={summaryBatch.syncSummaries}>
+                  批量拉取 Nexus 简介与封面
+                </Button>
+                <Button size="sm" variant="soft" icon={<Languages className="size-3.5" />} onClick={summaryBatch.openTranslate}>
+                  批量汉化英文简介
+                </Button>
+              </div>
+            </div>
+          </Section>
         </div>
       </div>
+      {summaryBatch.modal}
     </>
   );
 }

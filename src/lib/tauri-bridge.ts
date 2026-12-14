@@ -22,6 +22,14 @@ import type {
   SuiteGuideRequest,
   SuiteGuideResponse,
   SuitePreviewResponse,
+  SyncSummariesRequest,
+  SyncSummariesResult,
+  TranslateSummariesRequest,
+  TranslateSummariesResult,
+  SaveSuiteSummaryZhRequest,
+  FetchChangelogRequest,
+  SuiteChangelogResponse,
+  TranslateChangelogRequest,
   ExclusiveGroupIdPayload,
   ExclusiveSelectResult,
   ModConfigFile,
@@ -247,7 +255,7 @@ export async function pickDirectory(title = "选择目录"): Promise<string | nu
   return typeof selected === "string" ? selected : null;
 }
 
-// ── Typed API Facade (Commands matching docs/IPC_CONTRACT.md · M0.1 · V1.1 · V1.1.1) ──
+// ── Typed API Facade (Commands matching docs/IPC_CONTRACT.md · M0.1 · V1.1 · V1.1.1 · V1.2) ──
 
 export const api = {
   // A. Health & Overview
@@ -384,4 +392,16 @@ export const api = {
   getNexusModBundle: (payload: NexusModIdPayload) => invokeCommand<NexusModBundleResponse>("get_nexus_mod_bundle", payload),
   installNexusBundle: (payload: InstallNexusBundleRequest) =>
     invokeCommand<InstallNexusBundleResponse>("install_nexus_bundle", payload),
+
+  // M. V1.2 Batch Summary Sync, Chinese Translation & Update Changelogs
+  syncSuiteSummaries: (payload: SyncSummariesRequest) =>
+    invokeCommand<SyncSummariesResult>("sync_suite_summaries", payload),
+  translateSuiteSummaries: (payload: TranslateSummariesRequest) =>
+    invokeCommand<TranslateSummariesResult>("translate_suite_summaries", payload),
+  saveSuiteSummaryZh: (payload: SaveSuiteSummaryZhRequest) =>
+    invokeCommand<SimpleOk>("save_suite_summary_zh", payload),
+  fetchSuiteChangelog: (payload: FetchChangelogRequest) =>
+    invokeCommand<SuiteChangelogResponse>("fetch_suite_changelog", payload),
+  translateSuiteChangelog: (payload: TranslateChangelogRequest) =>
+    invokeCommand<SuiteChangelogResponse>("translate_suite_changelog", payload),
 };

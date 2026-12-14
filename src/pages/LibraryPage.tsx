@@ -10,7 +10,9 @@ import {
   FolderInput,
   FolderOpen,
   FolderPlus,
+  BookText,
   Images,
+  Languages,
   Layers,
   PanelRightOpen,
   Power,
@@ -30,6 +32,7 @@ import { DUAL_TRACK, LOCALIZATION, PRIORITY } from "../lib/labels";
 import { Modal, ModalIcon, Popover, useToast } from "../components/overlays";
 import { useModActions } from "../components/DisableImpactModal";
 import { avatarStore, ModAvatar } from "../components/ModAvatar";
+import { SummaryLine, useSummaryBatch } from "../components/SummaryTools";
 import {
   Badge,
   Button,
@@ -77,6 +80,7 @@ export default function LibraryPage() {
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [newCatOpen, setNewCatOpen] = useState(false);
   const [syncing, setSyncing] = useState(false);
+  const summaryBatch = useSummaryBatch();
   const searchRef = useRef<HTMLDivElement>(null);
   const q = useDebounced(search, 140);
 
@@ -318,8 +322,8 @@ export default function LibraryPage() {
       {/* ── 右：高密度列表 ── */}
       <section className="flex min-w-0 flex-1 flex-col">
         <div className="flex shrink-0 items-center gap-2 border-b border-line bg-surface/70 px-4 py-2.5">
-          <div ref={searchRef} className="w-[320px] min-w-[180px] flex-1 lg:flex-none">
-            <SearchBox value={search} onChange={setSearch} placeholder="搜名称、N 网尾号（如 3753）、UniqueID、作者、标签或笔记…  (Ctrl+F)" />
+          <div ref={searchRef} className="w-[320px] min-w-[160px] flex-1 2xl:flex-none">
+            <SearchBox value={search} onChange={setSearch} placeholder="搜名称、中文简介、N 网尾号（如 3753）、作者或标签...  (Ctrl+F)" />
           </div>
           <label className="flex items-center gap-1.5 text-[12px] text-ink-mute">
             <ArrowDownUp className="size-3.5" />
@@ -346,11 +350,42 @@ export default function LibraryPage() {
             </button>
           )}
           <div className="flex-1" />
-          <span className="num shrink-0 text-[12px] whitespace-nowrap text-ink-mute">{list.data ? `${formatNumber(list.data.total)} 个 Suite` : "—"}</span>
-          <Button size="sm" variant="secondary" icon={<Images className="size-3.5" />} loading={syncing} onClick={syncCovers} title="通过 Nexus 批量获取封面并缓存到 ./data/">
-            <span className="hidden xl:inline">同步 Nexus 封面图</span>
-            <span className="xl:hidden">封面</span>
-          </Button>
+          <span className="num shrink-0 text-[12px] whitespace-nowrap text-ink-mute">
+            {list.data ? formatNumber(list.data.total) : "—"}
+            <span className="hidden xl:inline"> 个 Suite</span>
+          </span>
+          <div className="flex shrink-0 items-center rounded-lg border border-line bg-surface p-0.5 shadow-card" role="group" aria-label="封面与简介维护">
+            <Button size="xs" variant="ghost" icon={<Images className="size-3.5" />} loading={syncing} onClick={syncCovers} aria-label="同步 Nexus 封面图" title="通过 Nexus 批量获取封面并缓存到 ./data/">
+              <span className="hidden xl:inline">同步封面</span>
+              <span className="xl:hidden">封面</span>
+            </Button>
+            <span className="h-4 w-px bg-line" />
+            <Button
+              size="xs"
+              variant="ghost"
+              icon={<BookText className="size-3.5" />}
+              loading={summaryBatch.syncing}
+              onClick={summaryBatch.syncSummaries}
+              aria-label="批量拉简介"
+              title="批量拉取所有 Nexus Mod 的作者简介（顺带同步封面图），已缓存的自动跳过"
+            >
+              <span className="hidden xl:inline">批量拉简介</span>
+              <span className="xl:hidden">拉简介</span>
+            </Button>
+            <span className="h-4 w-px bg-line" />
+            <Button
+              size="xs"
+              variant="ghost"
+              className="text-pine hover:text-pine"
+              icon={<Languages className="size-3.5" />}
+              onClick={summaryBatch.openTranslate}
+              aria-label="批量汉化简介"
+              title="把英文简介批量翻译成一句中文，列表每行即可显示中文功能说明"
+            >
+              <span className="hidden xl:inline">批量汉化简介</span>
+              <span className="xl:hidden">汉化简介</span>
+            </Button>
+          </div>
           <IconButton label="刷新列表" onClick={list.reload}>
             <RefreshCw className={cx("size-4", list.loading && "animate-spin")} />
           </IconButton>
@@ -420,6 +455,7 @@ export default function LibraryPage() {
       </section>
 
       <NewCategoryModal open={newCatOpen} onClose={() => setNewCatOpen(false)} onCreated={bump} />
+      {summaryBatch.modal}
     </div>
   );
 }
@@ -456,7 +492,7 @@ function SuiteRow({
         checked ? "bg-pine-soft/60" : "hover:bg-surface",
         disabled && !checked && "bg-canvas/40",
       )}
-      style={{ containIntrinsicSize: "auto 58px" }}
+      style={{ containIntrinsicSize: s.summary_zh ? "auto 76px" : "auto 58px" }}
     >
       <Checkbox checked={checked} onChange={onCheck} />
       <div className={cx(disabled && "opacity-55 grayscale-[35%]")}>
@@ -518,6 +554,7 @@ function SuiteRow({
             </span>
           ))}
         </div>
+        <SummaryLine text={s.summary_zh} className={cx(disabled && "opacity-70")} />
       </div>
       <div className="hidden w-[150px] shrink-0 items-center gap-1 xl:flex">
         <Chip mono>{formatBytes(s.disk_bytes)}</Chip>
