@@ -352,7 +352,7 @@ impl Engine {
             } else {
                 &row.file
             };
-            if !re!(r"(?i)^i18n/zh[\w.-]*\.json$").is_match(file) {
+            if !re!(r"(?i)^i18n/(?:zh(?:[-_][a-z]+)?\.json|zh/[^/\\]+\.json)$").is_match(file) {
                 return Err(unsafe_path());
             }
             let path = checked(self.mods(), &format!("{}/{file}", c.rel_path))?;

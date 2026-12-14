@@ -120,6 +120,77 @@ fn multi_mod_zh_collection_is_not_partially_installed() -> Result {
     Ok(())
 }
 #[test]
+fn collection_with_missing_component_never_falls_back_to_one_suite() -> Result {
+    let (t, mut e) = sandbox()?;
+    add(&e, "A", "")?;
+    let p = package(
+        &t,
+        &[
+            ("A/i18n/zh.json", "{}"),
+            ("Absent/i18n/zh.json", "{}"),
+            ("Optional/manifest.json", OPTIONAL),
+        ],
+    )?;
+    let before = mods_snapshot(e.mods())?;
+    let i = e.stage(&p, None, None)?;
+    assert_eq!(i.status, "needs_review");
+    let i = e.update_staging_item(UpdateStagingRequest {
+        stage_id: i.stage_id,
+        matched_suite_key: Some("uid:A".into()),
+        ..Default::default()
+    })?;
+    assert_eq!(i.status, "needs_review");
+    assert!(apply(&mut e, &i).is_err());
+    assert_eq!(before, mods_snapshot(e.mods())?);
+    Ok(())
+}
+#[test]
+fn keep_new_combines_all_translation_shards() -> Result {
+    let (t, mut e) = setup()?;
+    let dest = e.mods().join("分类/A/i18n/zh.json");
+    file(&dest, r#"{"old":"旧"}"#)?;
+    let p = package(
+        &t,
+        &[
+            ("A/i18n/zh/a.json", r#"{"a":"甲"}"#),
+            ("A/i18n/zh/b.json", r#"{"b":"乙"}"#),
+        ],
+    )?;
+    let i = e.stage(&p, None, None)?;
+    e.apply_staging(ApplyStagingRequest {
+        stage_ids: vec![i.stage_id],
+        i18n_strategy: "keep_new".into(),
+        ..Default::default()
+    })?;
+    assert_eq!(jsonc::read(dest)?, json!({"a":"甲","b":"乙"}));
+    Ok(())
+}
+#[test]
+fn full_update_normalizes_root_zh_and_keeps_english() -> Result {
+    let (t, mut e) = setup()?;
+    let a = e.mods().join("分类/A");
+    file(a.join("i18n/default.json"), r#"{"k":"Hello"}"#)?;
+    let zip = package(
+        &t,
+        &[
+            ("A/manifest.json", r#"{"UniqueID":"A","Version":"2"}"#),
+            ("A/content.json", "{}"),
+            ("A/zh.json", r#"{"j":"在根目录"}"#),
+            ("A/i18n/default.json", r#"{"k":"你好"}"#),
+        ],
+    )?;
+    let i = e.stage(&zip, None, None)?;
+    assert_eq!(i.role, "base_update");
+    apply(&mut e, &i)?;
+    assert_eq!(jsonc::read(a.join("i18n/default.json"))?["k"], "Hello");
+    assert_eq!(
+        jsonc::read(a.join("i18n/zh.json"))?,
+        json!({"j":"在根目录","k":"你好"})
+    );
+    assert!(!a.join("zh.json").exists());
+    Ok(())
+}
+#[test]
 fn chinese_default_json_installs_as_zh_without_touching_english() -> Result {
     let (t, mut e) = setup()?;
     let a = e.mods().join("分类/A/i18n");

@@ -423,12 +423,7 @@ impl Engine {
         } else {
             self.describe(&mut item)?;
         }
-        if item.status == "ready" && !item.zh_files_found.is_empty() {
-            if let Err(error) = self.dictionary_targets(&item, &dir) {
-                item.status = "needs_review".into();
-                item.conflict_note = Some(error.message);
-            }
-        }
+        self.validate_dictionaries(&mut item, &dir);
         fs::rename(tmp.path(), self.root.join("staging").join(&stage_id))?;
         self.db.transaction(|| {
             self.db.put("staging_items", &stage_id, &item)?;
@@ -448,6 +443,14 @@ impl Engine {
             Some(json!(item)),
         );
         Ok(item)
+    }
+    pub(super) fn validate_dictionaries(&mut self, item: &mut StagingItem, dir: &Path) {
+        if item.status == "ready" && !item.zh_files_found.is_empty() {
+            if let Err(error) = self.dictionary_targets(item, dir) {
+                item.status = "needs_review".into();
+                item.conflict_note = Some(error.message);
+            }
+        }
     }
     pub(super) fn describe(&mut self, i: &mut StagingItem) -> AppResult<()> {
         i.order_index = order(&i.role);
@@ -573,6 +576,7 @@ impl Engine {
             i.target_category = p.target_category
         }
         self.describe(&mut i)?;
+        self.validate_dictionaries(&mut i, &self.stage_dir(&p.stage_id)?);
         self.db.put("staging_items", &p.stage_id, &i)?;
         Ok(i)
     }

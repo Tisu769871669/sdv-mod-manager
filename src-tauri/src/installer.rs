@@ -82,6 +82,7 @@ pub fn merge(old: &Value, new: &Value, strategy: &str) -> AppResult<Value> {
     Ok(Value::Object(result))
 }
 fn install_dictionary(
+    written: &mut HashSet<PathBuf>,
     src: &Path,
     w: &Path,
     strategy: &str,
@@ -108,6 +109,13 @@ fn install_dictionary(
         sdv_glossary::read_index_dict(&file)?
     } else {
         json!({})
+    };
+    // keep_new 只抛弃旧版译文，同一压缩包内的多个分片仍要合并。
+    let first = written.insert(file.clone());
+    let strategy = if !first && strategy == "keep_new" {
+        "merge_missing"
+    } else {
+        strategy
     };
     let merged = merge(&old, &new, strategy)?;
     r.merged_i18n_keys += merged.as_object().map_or(0, |v| v.len() as u64);
@@ -186,6 +194,24 @@ impl Engine {
         let mut out = vec![];
         let root = self.mods().to_owned();
         let suites = &self.lib()?.suites;
+        let roots: HashSet<_> = i
+            .zh_files_found
+            .iter()
+            .filter(|p| staging::owner(i, p).is_none())
+            .filter_map(|p| {
+                let parent = Path::new(p).parent()?;
+                Some(
+                    parent
+                        .ancestors()
+                        .find(|a| {
+                            a.file_name()
+                                .is_some_and(|n| n.eq_ignore_ascii_case("i18n"))
+                        })
+                        .and_then(Path::parent)
+                        .unwrap_or(parent),
+                )
+            })
+            .collect();
         for path in &i.zh_files_found {
             let owner = staging::owner(i, path);
             if owner.is_some() && i.role != "overlay_translation" {
@@ -216,13 +242,13 @@ impl Engine {
                 .collect();
             if let Some(uid) = uid {
                 choices.retain(|(_, c)| c.unique_id.eq_ignore_ascii_case(&uid))
-            } else if choices.len() > 1 || i.matched_suite_key.is_none() {
+            } else if roots.len() > 1 || choices.len() > 1 || i.matched_suite_key.is_none() {
                 let named: Vec<_> = choices
                     .iter()
                     .copied()
                     .filter(|(_, c)| staging::named(path, c))
                     .collect();
-                if !named.is_empty() || i.matched_suite_key.is_none() {
+                if roots.len() > 1 || !named.is_empty() || i.matched_suite_key.is_none() {
                     choices = named
                 }
             }
@@ -444,6 +470,7 @@ impl Engine {
                 "备份并组装新版本",
                 None,
             );
+            let mut written = HashSet::new();
             for a in actions {
                 let dst = checked(self.mods(), &a.rel)?;
                 let w = if let Some(w) = working.get(&a.rel) {
@@ -475,7 +502,7 @@ impl Engine {
                     }
                     fs::copy(&a.src, target)?;
                 } else if a.overlay {
-                    install_dictionary(&a.src, &w, &strategy, r)?;
+                    install_dictionary(&mut written, &a.src, &w, &strategy, r)?;
                 } else {
                     staging::copy_tree(&a.src, &w)?;
                     // 完整更新包也可能带有放错位置的词典，先规整再合并旧译文。
@@ -487,13 +514,19 @@ impl Engine {
                             || (staging::zh_dictionary(&rel)
                                 && !rel.to_ascii_lowercase().starts_with("i18n/"))
                         {
-                            install_dictionary(&path, &w, &strategy, r)?;
+                            install_dictionary(&mut written, &path, &w, &strategy, r)?;
                             if chinese {
                                 fs::copy(dst.join(&rel), w.join(&rel))?;
                             } else {
                                 fs::remove_file(w.join(&rel))?;
                             }
                         }
+                    }
+                    if dst.join("i18n/default.json").is_file()
+                        && !w.join("i18n/default.json").exists()
+                    {
+                        fs::create_dir_all(w.join("i18n"))?;
+                        fs::copy(dst.join("i18n/default.json"), w.join("i18n/default.json"))?;
                     }
                     if dst.exists() {
                         guard_content(&dst, &w)?;

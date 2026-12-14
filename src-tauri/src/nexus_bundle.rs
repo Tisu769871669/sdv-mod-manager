@@ -379,6 +379,8 @@ impl Engine {
         if let Some(mut item) = self.staged_source(&source)? {
             item.target_category = Some(intent.request.target_category.clone());
             self.describe_bundle(&mut item, intent)?;
+            let dir = self.stage_dir(&item.stage_id)?;
+            self.validate_dictionaries(&mut item, &dir);
             self.db.transaction(|| {
                 self.db.put("staging_items", &item.stage_id, &item)?;
                 self.db.put("nexus_bundle_stages", &item.stage_id, intent)?;
@@ -486,6 +488,7 @@ impl Engine {
             let mut item: StagingItem = self.db.need("staging_items", &id)?;
             if item.status != "installed" {
                 self.describe_bundle(&mut item, &tr)?;
+                self.validate_dictionaries(&mut item, &self.stage_dir(&id)?);
                 self.db.put("staging_items", &id, &item)?;
                 self.emit(
                     "staging_updated",
