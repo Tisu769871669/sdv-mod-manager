@@ -259,6 +259,8 @@ export interface ModSuite {
   changed_en_keys: number;
   components: ModComponent[];
   translation_pairings: TranslationPairing[];
+  thumbnail_url: string | null;
+  has_local_avatar: boolean;
 }
 
 export interface SuiteQuery {
@@ -939,4 +941,138 @@ export interface UpdateSettingsRequest {
   auto_backup_save_on_launch?: boolean | null;
   launch_args?: string | null;
   default_new_mod_category?: string | null;
+}
+
+
+// ── G. Exclusive Option Groups (N-choose-1, e.g. Farm Maps) & Playthrough Wizard ──
+export interface ExclusiveGroup {
+  id: string;
+  name: string;
+  description: string;
+  icon: "map" | "sparkles" | "home" | "palette" | "layers" | string;
+  allow_none: boolean;
+  is_builtin: boolean;
+  member_suite_keys: string[];
+  active_suite_key: string | null;
+  conflict_suite_keys: string[];
+}
+
+export interface SaveExclusiveGroupRequest {
+  id?: string | null;
+  name: string;
+  description: string;
+  icon: string;
+  allow_none: boolean;
+  member_suite_keys: string[];
+}
+
+export interface ExclusiveGroupIdPayload {
+  group_id: string;
+}
+
+export interface SelectExclusiveOptionRequest {
+  group_id: string;
+  selected_suite_key: string | null;
+  dry_run?: boolean;
+}
+
+export interface ExclusiveSelectResult {
+  group_id: string;
+  selected_suite_key: string | null;
+  job_id: string | null;
+  enabled_suite_keys: string[];
+  disabled_suite_keys: string[];
+}
+
+export interface SuggestExclusiveRequest {
+  preset_kind: "farm_map" | "recolor" | "portrait" | "building";
+}
+
+export interface ExclusiveCandidate {
+  suite_key: string;
+  display_name: string;
+  category: string;
+  reason: string;
+  confidence: number;
+}
+
+export interface CreatePlaythroughRequest {
+  name: string;
+  description: string;
+  color?: string | null;
+  bound_save_folder?: string | null;
+  clone_from_profile_id?: string | null;
+  exclusive_selections: Record<string, string | null>;
+  activate_now: boolean;
+}
+
+export interface PlaythroughCreateResult {
+  profile: ModProfile;
+  switch_report: ProfileSwitchReport | null;
+}
+
+// ── H. Mod Avatars / Cover Thumbnails ─────────────────────────────────────
+
+export interface SuiteKeysPayload {
+  suite_keys: string[];
+}
+
+export interface SetSuiteAvatarRequest {
+  suite_key: string;
+  source_path: string | null;
+}
+
+export interface AvatarResult {
+  suite_key: string;
+  data_url: string | null;
+  source: "custom" | "local_mod_image" | "cached_nexus" | "none" | string;
+}
+
+export interface SyncThumbnailsRequest {
+  suite_keys?: string[] | null;
+  download_local_cache: boolean;
+}
+
+export interface SyncThumbnailsResult {
+  job_id: string;
+  fetched_urls: number;
+  downloaded_files: number;
+  failed: number;
+}
+
+// ── I. Visual Mod config.json Editor (Promoted to V1.0) ───────────────────
+
+export interface ConfigFieldItem {
+  key: string;
+  value: unknown;
+  value_type: "boolean" | "number" | "string" | "array" | "object" | "null" | string;
+  label_zh: string | null;
+  desc_zh: string | null;
+}
+
+export interface ModConfigFile {
+  unique_id: string;
+  component_name: string;
+  rel_path: string;
+  config_path: string;
+  exists: boolean;
+  has_backup: boolean;
+  raw_json: string;
+  fields: ConfigFieldItem[];
+}
+
+export interface SuiteConfigsResponse {
+  suite_key: string;
+  display_name: string;
+  configs: ModConfigFile[];
+}
+
+export interface SaveModConfigRequest {
+  unique_id: string;
+  entries?: Record<string, unknown> | null;
+  raw_json?: string | null;
+}
+
+export interface UniqueIdPayload {
+  unique_id: string;
 }
