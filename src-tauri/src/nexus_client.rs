@@ -286,7 +286,11 @@ async fn metadata_chunk(
     Ok(out)
 }
 pub fn fill(t: &mut TranslationPairing, v: &Value) {
-    t.latest_version = v["version"].as_str().map(String::from);
+    t.latest_version = v["file"]["version"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| v["version"].as_str())
+        .map(String::from);
     t.latest_file_id = int(&v["file"]["fileId"]);
     t.latest_file_name = v["file"]["name"].as_str().map(String::from);
     t.endorsements = int(&v["endorsements"]).unwrap_or_default();

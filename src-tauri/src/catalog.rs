@@ -8,7 +8,7 @@ fn paired_update(s: &ModSuite) -> bool {
 pub(super) fn covered(s: &ModSuite) -> bool {
     s.missing_zh_keys == 0 && s.components.iter().any(|c| c.has_i18n_zh)
 }
-const ESTIMATE: &str = "根据本地中文词典完整覆盖推定已装版本";
+pub(super) const ESTIMATE: &str = "根据本地中文词典完整覆盖推定已装版本";
 pub(super) fn infer_version(t: &mut TranslationPairing, s: &ModSuite) {
     if t.installed_version.is_none() && t.latest_version.is_some() && covered(s) {
         t.installed_version = t.latest_version.clone();

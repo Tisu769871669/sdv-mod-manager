@@ -489,6 +489,40 @@ fn pairing_without_installed_version_not_flagged_when_fully_translated() -> Resu
 }
 
 #[test]
+fn overlay_pairing_uses_matching_nexus_file_not_manifest_version() -> Result {
+    for (file_id, expected) in [(456, Some("2.1")), (457, None)] {
+        let (t, mut e) = sandbox()?;
+        sample_suite(&e)?;
+        let mut pair = TranslationPairing {
+            suite_key: "nexus:3753".into(),
+            source_type: "nexus".into(),
+            source_id: "10342".into(),
+            ..Default::default()
+        };
+        nexus_client::fill(
+            &mut pair,
+            &json!({"version":"9","file":{"fileId":file_id,"version":"2.1"}}),
+        );
+        e.upsert(pair)?;
+        let p = package(
+            &t,
+            &[
+                (
+                    "SVE/manifest.json",
+                    r#"{"UniqueID":"Example.SVE","Version":"8"}"#,
+                ),
+                ("SVE/i18n/zh.json", r#"{"k":"中文"}"#),
+            ],
+        )?;
+        let intents = e.bundle_intents(bundle_request())?;
+        let i = e.stage_bundle_file(&p, &intents[1])?;
+        assert_eq!(i.role, "overlay_translation");
+        apply(&mut e, &i)?;
+        assert_eq!(e.list_pairings()?[0].installed_version.as_deref(), expected);
+    }
+    Ok(())
+}
+#[test]
 fn scan_downloads_skips_bad_archive_and_continues() -> Result {
     let (t, mut e) = setup()?;
     let dir = t.path().join("downloads");

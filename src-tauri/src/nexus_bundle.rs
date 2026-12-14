@@ -574,6 +574,14 @@ impl Engine {
                 } else {
                     None
                 };
+                // 实际安装的文件覆盖此前按本地词典完整性推定的版本，保留用户备注。
+                if t.notes.lines().last() == Some(catalog::ESTIMATE) {
+                    t.notes = t
+                        .notes
+                        .trim_end_matches(catalog::ESTIMATE)
+                        .trim_end()
+                        .to_owned();
+                }
                 t.verified_by_user = true;
                 if t.latest_file_id == Some(f) && t.installed_version.is_none() {
                     t.installed_version = t.latest_version.clone();
