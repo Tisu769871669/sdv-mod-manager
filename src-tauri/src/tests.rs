@@ -2359,6 +2359,53 @@ fn log_fixture(s: &ModSuite) -> SuiteChangelogResponse {
 }
 
 #[test]
+fn queue_only_includes_base_download_when_base_is_outdated() -> Result {
+    let (_t, mut e) = sandbox()?;
+    sample_suite(&e)?;
+    e.cfg.public.nexus_account_mode = "premium".into();
+    e.upsert(TranslationPairing {
+        suite_key: "nexus:3753".into(),
+        source_type: "nexus".into(),
+        source_id: "10342".into(),
+        installed_version: Some("1.0".into()),
+        latest_version: Some("2.0".into()),
+        latest_file_id: Some(456),
+        ..Default::default()
+    })?;
+    for (version, status, base_file) in [
+        ("1.0", "translation_only_update", None),
+        ("2.0", "both_updatable_synced", Some(123)),
+    ] {
+        e.db.put(
+            "remote",
+            "Example.SVE",
+            &smapi_client::Remote {
+                version: Some(version.into()),
+                file: Some(123),
+                ..Default::default()
+            },
+        )?;
+        e.invalidate_library();
+        let queue = e.get_update_queue()?;
+        assert_eq!(queue.total, 1);
+        let item = &queue.items[0];
+        assert_eq!(item.dual_track_status, status);
+        assert_eq!(item.base_file_id, base_file);
+        assert_eq!(
+            item.base_direct_file_url,
+            base_file.map(|id| nexus_client::direct("3753", id))
+        );
+        let translation = &item.translation_links[0];
+        assert_eq!(translation.file_id, Some(456));
+        assert_eq!(
+            translation.direct_file_url,
+            Some(nexus_client::direct("10342", 456))
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn scan_changelog_queue_and_cache() -> Result {
     let (_t, mut e) = sandbox()?;
     sample_suite(&e)?;

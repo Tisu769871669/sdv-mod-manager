@@ -423,7 +423,8 @@ impl Ranking {
         }
         score += (c.endorsements.max(0) as f64).ln_1p().min(10.0) * 0.002;
         let text = format!("{} {}", c.name, c.summary);
-        let machine = re!(r"(?i)machine|机翻|ai\s*翻|gpt|deepl|未校对").is_match(&text);
+        let machine = re!(r"(?i)machine|机翻|ai\s*翻|gemini\s*(?:翻译|机翻)|gpt|deepl|未校对")
+            .is_match(&text);
         if machine {
             // 为机翻和异版分别保留低分段，避免历史赞数或版本号盖过适用性。
             score = 0.70 + (score - 0.70) * 0.10;
@@ -568,7 +569,7 @@ fn batch_targets(suites: &[ModSuite], p: &BatchDiscoverRequest) -> Vec<(String, 
             s.translation_pairings.is_empty()
                 && s.localization_mode != "standalone_translation_mod"
                 && (s.localization_mode == "overlay_translation"
-                    || s.localization_mode == "none"
+                    || matches!(s.localization_mode.as_str(), "untranslated" | "none")
                         && (s.nexus_mod_id.is_some()
                             || s.components.iter().any(|c| c.has_i18n_default))
                     || s.missing_zh_keys > 0
@@ -580,7 +581,7 @@ fn batch_targets(suites: &[ModSuite], p: &BatchDiscoverRequest) -> Vec<(String, 
             std::cmp::Reverse(s.missing_zh_keys + s.changed_en_keys),
             match s.localization_mode.as_str() {
                 "overlay_translation" => 0,
-                "none" => 1,
+                "untranslated" | "none" => 1,
                 _ => 2,
             },
             &s.display_name,
@@ -772,13 +773,15 @@ mod pairing_tests {
 
     #[test]
     fn batch_prioritizes_gaps_before_limiting_unpaired_suites() {
-        let mut haley = suite("Haley Ever After", "builtin_zh");
+        let mut haley = suite("Haley Ever After", "builtin_i18n");
         haley.missing_zh_keys = 1383;
         let mut changed = suite("Changed", "builtin_zh");
         changed.changed_en_keys = 3;
-        let mut caroline = suite("Caroline", "none");
+        let mut caroline = suite("Caroline", "untranslated");
         caroline.nexus_mod_id = Some("16220".into());
-        let mut local = suite("A", "none");
+        let mut legacy = suite("B", "none");
+        legacy.nexus_mod_id = Some("123".into());
+        let mut local = suite("A", "untranslated");
         local.components.push(ModComponent {
             has_i18n_default: true,
             ..Default::default()
@@ -792,9 +795,10 @@ mod pairing_tests {
             paired,
             standalone,
             local,
+            legacy,
             suite("Z", "overlay_translation"),
-            suite("No data", "none"),
-            suite("Complete", "builtin_zh"),
+            suite("No data", "untranslated"),
+            suite("Complete", "builtin_i18n"),
             changed,
             haley,
         ];
@@ -811,7 +815,7 @@ mod pairing_tests {
         };
         assert_eq!(
             keys(&p),
-            ["Haley Ever After", "Changed", "Z", "A", "Caroline"]
+            ["Haley Ever After", "Changed", "Z", "A", "B", "Caroline"]
         );
         p.limit = 1;
         assert_eq!(keys(&p), ["Haley Ever After"]);
@@ -971,6 +975,30 @@ mod pairing_tests {
             assert!(child.confidence < 0.70 && main.confidence >= 0.70, "{base}");
             assert!(candidate_order(&main, &child).is_lt());
             assert!(!different_edition(&format!("{base} {extra}"), &child.name));
+        }
+    }
+
+    #[test]
+    fn gemini_direct_translations_rank_below_human_edits() {
+        let s = suite("Haley Ever After", "builtin_i18n");
+        let mut human = PairingCandidate {
+            name: "Haley Ever After Chinese".into(),
+            summary: "人工精校".into(),
+            ..Default::default()
+        };
+        ranking().score_candidate(&s, &mut human, false);
+        for summary in ["全部文本使用gemini翻译", "使用 Gemini 翻译", "GEMINI 机翻"] {
+            let mut machine = PairingCandidate {
+                name: human.name.clone(),
+                version: Some("1.50.0".into()),
+                updated_at: Some("2026-12-01T00:00:00Z".into()),
+                endorsements: 20_000,
+                summary: summary.into(),
+                ..Default::default()
+            };
+            ranking().score_candidate(&s, &mut machine, true);
+            assert!(machine.match_reason.contains("机翻"), "{summary}");
+            assert!(candidate_order(&human, &machine).is_lt(), "{summary}");
         }
     }
 

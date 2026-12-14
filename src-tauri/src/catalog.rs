@@ -364,6 +364,14 @@ impl Engine {
                     .cached_changelog(s)?
                     .map(|log| (log.entries, log.summary_zh, log.source))
                     .unwrap_or_default();
+                let (base_file_id, base_direct_file_url) = if s.has_base_update {
+                    (
+                        self.remote(&s.primary_unique_id)?.file,
+                        s.base_direct_file_url.clone(),
+                    )
+                } else {
+                    (None, None)
+                };
                 group.items.push(QueueItem {
                     changelog_entries,
                     changelog_zh,
@@ -379,9 +387,9 @@ impl Engine {
                     deferred_until_translation: s.deferred_until_translation,
                     auto_download_via: via.map(String::from),
                     nexus_mod_id: s.nexus_mod_id.clone(),
-                    base_file_id: self.remote(&s.primary_unique_id)?.file,
+                    base_file_id,
                     base_url: s.base_url.clone(),
-                    base_direct_file_url: s.base_direct_file_url.clone(),
+                    base_direct_file_url,
                     translation_links: s
                         .translation_pairings
                         .iter()
