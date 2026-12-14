@@ -9,7 +9,7 @@ import { useApp } from "../lib/app-context";
 import { cx, formatMs, formatNumber } from "../lib/format";
 import { errorMessage } from "../lib/errors";
 import { setAppearance, useAppearance, type ModePref } from "./theme";
-import { NBtn } from "./kit";
+import { Button, Input } from "../components/ui";
 import { setUi, useUi } from "./ui-store";
 
 const KEY = "sdv.onboarded.v1";
@@ -124,28 +124,28 @@ function Wizard() {
   ];
 
   return (
-    <div className="fixed inset-0 z-[85] flex items-center justify-center bg-[#1b140c]/45 p-6 backdrop-blur-sm">
-      <div role="dialog" aria-modal="true" aria-label="首次设置" className="flex max-h-[92vh] w-full max-w-[760px] animate-pop-in flex-col overflow-hidden rounded-[var(--radius-sheet)] border border-sep bg-surface shadow-[var(--s-float)]">
+    <div className="fixed inset-0 z-[85] flex items-center justify-center bg-scrim p-6 backdrop-blur-sm">
+      <div role="dialog" aria-modal="true" aria-label="首次设置" className="flex max-h-[92vh] w-full max-w-[760px] animate-pop-in flex-col overflow-hidden rounded-sheet bg-surface shadow-float">
         <div className="relative h-[150px] shrink-0 overflow-hidden">
           <div className="hero-mesh absolute inset-[-40%]" aria-hidden />
           <div className="absolute inset-0 bg-gradient-to-r from-surface from-40% via-surface/60 to-transparent" />
           <div className="relative flex h-full items-center gap-4 px-8">
-            <span className="flex size-14 items-center justify-center rounded-[18px] bg-accent text-on-accent shadow-[var(--s-card)]">
-              <Sprout className="size-8" />
+            <span className="flex size-14 items-center justify-center rounded-card bg-[linear-gradient(160deg,color-mix(in_srgb,var(--c-accent)_70%,var(--color-on-accent)),var(--c-accent))] text-on-accent shadow-btn">
+              <Sprout className="size-7" />
             </span>
             <div>
-              <p className="text-[22px] font-bold">欢迎使用星露谷模组管家</p>
-              <p className="text-[13.5px] text-ink-2">花一分钟设置好，之后开游戏、更新、装汉化都只要点一下。</p>
+              <p className="text-title2 font-semibold">欢迎使用星露谷模组管家</p>
+              <p className="text-callout text-ink-2">花一分钟设置好，之后开游戏、更新、装汉化都只要点一下。</p>
             </div>
           </div>
         </div>
-        <ol className="flex shrink-0 items-center gap-2 border-y border-sep bg-canvas/60 px-8 py-3" aria-label="设置步骤">
+        <ol className="flex shrink-0 items-center gap-2 border-b border-sep px-8 py-3.5" aria-label="设置步骤">
           {STEPS.map((s, i) => (
             <li key={s} className="flex items-center gap-2" aria-current={i === step ? "step" : undefined}>
-              <span className={cx("grid size-6 place-items-center rounded-full text-[12px] font-bold", i < step ? "bg-accent text-on-accent" : i === step ? "bg-accent text-white" : "bg-fill text-ink-3")}>
+              <span className={cx("num grid size-6 place-items-center rounded-full text-caption font-semibold transition-colors duration-200", i <= step ? "bg-accent text-on-accent" : "bg-fill-2 text-ink-3")}>
                 {i < step ? <Check className="size-3.5" /> : i + 1}
               </span>
-              <span className={cx("text-[13px]", i === step ? "font-semibold text-ink" : "text-ink-3")}>{s}</span>
+              <span className={cx("text-footnote", i === step ? "font-medium text-ink" : "text-ink-3")}>{s}</span>
               {i < STEPS.length - 1 && <span className="mx-1 h-px w-6 bg-sep" />}
             </li>
           ))}
@@ -159,14 +159,14 @@ function Wizard() {
                   ["更新连同汉化", "模组有新版时，汉化会成对更新，不会突然变回英文。"],
                   ["出错说人话", "缺前置、报错都翻译成中文，并给出一键修复。"],
                 ].map(([t, d]) => (
-                  <li key={t} className="rounded-[14px] border border-sep bg-canvas/60 p-4">
-                    <p className="text-[14px] font-semibold">{t}</p>
-                    <p className="mt-1 text-[12.5px] text-ink-2">{d}</p>
+                  <li key={t} className="rounded-card bg-fill p-4">
+                    <p className="text-callout font-semibold text-ink">{t}</p>
+                    <p className="mt-1 text-footnote text-ink-2">{d}</p>
                   </li>
                 ))}
               </ul>
               <div>
-                <p className="mb-2 text-[14px] font-semibold">界面喜欢白天还是夜晚？</p>
+                <p className="mb-2 text-callout font-semibold">界面喜欢白天还是夜晚？</p>
                 <div className="flex gap-2" role="radiogroup" aria-label="深浅色">
                   {modes.map((m) => (
                     <button
@@ -175,7 +175,7 @@ function Wizard() {
                       role="radio"
                       aria-checked={ap.mode === m.v}
                       onClick={() => setAppearance({ mode: m.v })}
-                      className={cx("flex h-11 items-center gap-2 rounded-[12px] border px-4 text-[14px] font-medium", ap.mode === m.v ? "border-accent bg-accent-soft text-accent" : "border-sep hover:border-sep-strong")}
+                      className={cx("press flex h-11 items-center gap-2 rounded-ctl px-4 text-callout font-medium transition-colors", ap.mode === m.v ? "bg-accent-soft text-accent-ink ring-1 ring-accent" : "bg-fill text-ink-2 hover:bg-fill-2")}
                     >
                       {m.icon}
                       {m.label}
@@ -188,10 +188,10 @@ function Wizard() {
           {step === 1 && (
             <div className="space-y-4">
               <div className="flex items-center gap-3">
-                <p className="flex-1 text-[14px] text-ink-2">我们会自动找星露谷装在哪。找得不对的话，可以手动改。</p>
-                <NBtn size="sm" icon={detecting ? <LoaderCircle className="size-4 animate-spin" /> : <Radar className="size-4" />} disabled={detecting} onClick={detect}>
+                <p className="flex-1 text-callout text-ink-2">我们会自动找星露谷装在哪。找得不对的话，可以手动改。</p>
+                <Button size="sm" icon={detecting ? <LoaderCircle className="size-4 animate-spin" /> : <Radar className="size-4" />} disabled={detecting} onClick={detect}>
                   重新查找
-                </NBtn>
+                </Button>
               </div>
               {(["game_dir", "mods_dir", "saves_dir"] as const).map((k) => (
                 <PathRow
@@ -202,8 +202,8 @@ function Wizard() {
                 />
               ))}
               {detected && (
-                <div className={cx("flex items-start gap-2 rounded-[12px] px-4 py-3 text-[13px]", detected.smapi_version ? "bg-accent-soft text-ink-2" : "bg-warning-soft text-warning")}>
-                  {detected.smapi_version ? <Check className="mt-0.5 size-4 shrink-0 text-accent" /> : <CircleAlert className="mt-0.5 size-4 shrink-0" />}
+                <div className={cx("flex items-start gap-2 rounded-ctl px-4 py-3 text-footnote", detected.smapi_version ? "bg-fill text-ink-2" : "bg-warning-soft text-warning")}>
+                  {detected.smapi_version ? <Check className="mt-0.5 size-4 shrink-0 text-success" /> : <CircleAlert className="mt-0.5 size-4 shrink-0" />}
                   <span>
                     {detected.game_version ? `找到星露谷 ${detected.game_version}` : "没找到游戏版本信息"}
                     {detected.smapi_version ? `，模组加载器 SMAPI ${detected.smapi_version} 已安装。` : "，但还没安装模组加载器 SMAPI，模组需要它才能运行。"}
@@ -220,49 +220,49 @@ function Wizard() {
           )}
           {step === 2 && (
             <div className="space-y-4">
-              <p className="text-[14px] text-ink-2">
+              <p className="text-callout text-ink-2">
                 填上 N 网（Nexus Mods）账号的 API Key 后，就能自动检查更新、拉封面和中文简介、找汉化。<b className="text-ink">不填也能用</b>，随时可以在「设置」里补。
               </p>
               <label className="block">
-                <span className="mb-1.5 block text-[13px] font-medium text-ink-2">N 网 API Key</span>
+                <span className="mb-1.5 block text-footnote font-medium text-ink-2">N 网 API Key</span>
                 <span className="relative flex items-center">
                   <KeyRound className="pointer-events-none absolute left-3 size-4 text-ink-3" />
-                  <input type="password" value={key} onChange={(e) => setKey(e.target.value)} placeholder={settings?.has_nexus_api_key ? "已经保存过，留空表示不修改" : "粘贴 API Key"} className="field h-11 pl-9" autoComplete="off" />
+                  <Input type="password" value={key} onChange={(e) => setKey(e.target.value)} placeholder={settings?.has_nexus_api_key ? "已经保存过，留空表示不修改" : "粘贴 API Key"} className="h-11 pl-9" autoComplete="off" />
                 </span>
               </label>
-              <button type="button" onClick={() => openExternalUrl("https://www.nexusmods.com/users/myaccount?tab=api")} className="text-[13px] font-medium text-accent hover:underline">
+              <button type="button" onClick={() => openExternalUrl("https://www.nexusmods.com/users/myaccount?tab=api")} className="text-footnote font-medium text-accent-ink hover:underline">
                 在哪里找 API Key？（打开 N 网账号页面）
               </button>
-              <p className="text-[12.5px] text-ink-3">API Key 只保存在本机，加密存储，不会显示明文。</p>
+              <p className="text-footnote text-ink-3">API Key 只保存在本机，加密存储，不会显示明文。</p>
             </div>
           )}
           {step === 3 && (
             <div className="flex flex-col items-center py-6 text-center">
               {busy ? (
                 <>
-                  <LoaderCircle className="size-10 animate-spin text-accent" />
-                  <p className="mt-4 text-[16px] font-semibold">正在清点你的模组…</p>
-                  <p className="mt-1 text-[13px] text-ink-3">几百个模组通常一两秒就好。</p>
+                  <LoaderCircle className="size-10 animate-spin text-accent-ink" />
+                  <p className="mt-4 text-title3 font-semibold">正在清点你的模组…</p>
+                  <p className="mt-1 text-footnote text-ink-3">几百个模组通常一两秒就好。</p>
                 </>
               ) : scan ? (
                 <>
                   <span className="grid size-14 place-items-center rounded-full bg-accent text-on-accent">
                     <Check className="size-7" />
                   </span>
-                  <p className="mt-4 text-[20px] font-bold">找到 {formatNumber(scan.suites)} 个模组</p>
-                  <p className="mt-1 text-[13px] text-ink-3">
+                  <p className="mt-4 text-title2 font-semibold">找到 {formatNumber(scan.suites)} 个模组</p>
+                  <p className="mt-1 text-footnote text-ink-3">
                     用时 {formatMs(scan.ms)}（共 {formatNumber(scan.manifests)} 个组件文件夹）。设置完成，去首页看看吧。
                   </p>
                 </>
               ) : (
-                <NBtn variant="primary" onClick={runScan}>
+                <Button variant="primary" onClick={runScan}>
                   开始扫描
-                </NBtn>
+                </Button>
               )}
             </div>
           )}
           {err && (
-            <p role="alert" className="mt-4 flex items-start gap-2 rounded-[12px] bg-danger-soft px-4 py-3 text-[13px] text-danger">
+            <p role="alert" className="mt-4 flex items-start gap-2 rounded-ctl bg-danger-soft px-4 py-3 text-footnote text-danger">
               <CircleAlert className="mt-0.5 size-4 shrink-0" />
               {err}
             </p>
@@ -270,33 +270,33 @@ function Wizard() {
         </div>
         <div className="flex shrink-0 items-center gap-2 border-t border-sep px-8 py-4">
           {step < 3 && (
-            <NBtn variant="ghost" onClick={finish}>
+            <Button variant="ghost" onClick={finish}>
               跳过设置
-            </NBtn>
+            </Button>
           )}
           <span className="flex-1" />
           {step > 0 && step < 3 && (
-            <NBtn variant="ghost" icon={<ArrowLeft className="size-4" />} onClick={() => setStep(step - 1)}>
+            <Button variant="ghost" icon={<ArrowLeft className="size-4" />} onClick={() => setStep(step - 1)}>
               上一步
-            </NBtn>
+            </Button>
           )}
           {step === 0 && (
-            <NBtn variant="primary" iconRight={<ArrowRight className="size-4" />} onClick={() => setStep(1)}>
+            <Button variant="primary" iconRight={<ArrowRight className="size-4" />} onClick={() => setStep(1)}>
               开始
-            </NBtn>
+            </Button>
           )}
           {step === 1 && (
-            <NBtn variant="primary" iconRight={<ArrowRight className="size-4" />} loading={busy} disabled={!paths.mods_dir.trim()} onClick={savePaths}>
+            <Button variant="primary" iconRight={<ArrowRight className="size-4" />} loading={busy} disabled={!paths.mods_dir.trim()} onClick={savePaths}>
               路径没问题
-            </NBtn>
+            </Button>
           )}
           {step === 2 && (
-            <NBtn variant="primary" iconRight={<ArrowRight className="size-4" />} loading={busy} onClick={saveKey}>
+            <Button variant="primary" iconRight={<ArrowRight className="size-4" />} loading={busy} onClick={saveKey}>
               {key.trim() ? "保存并继续" : "先跳过"}
-            </NBtn>
+            </Button>
           )}
           {step === 3 && (
-            <NBtn
+            <Button
               variant="primary"
               disabled={busy}
               onClick={() => {
@@ -305,7 +305,7 @@ function Wizard() {
               }}
             >
               进入首页
-            </NBtn>
+            </Button>
           )}
         </div>
       </div>
@@ -316,10 +316,10 @@ function Wizard() {
 function PathRow({ label, value, onChange }: { label: string; value: string; onChange: (v: string) => void }) {
   return (
     <label className="block">
-      <span className="mb-1.5 block text-[13px] font-medium text-ink-2">{label}</span>
+      <span className="mb-1.5 block text-footnote font-medium text-ink-2">{label}</span>
       <span className="flex gap-2">
-        <input value={value} onChange={(e) => onChange(e.target.value)} className="field num h-11 flex-1 text-[13px]" spellCheck={false} />
-        <NBtn
+        <Input value={value} onChange={(e) => onChange(e.target.value)} className="num h-11 flex-1 text-footnote" spellCheck={false} />
+        <Button
           size="md"
           icon={<FolderOpen className="size-4" />}
           onClick={async () => {
@@ -329,7 +329,7 @@ function PathRow({ label, value, onChange }: { label: string; value: string; onC
           }}
         >
           浏览
-        </NBtn>
+        </Button>
       </span>
     </label>
   );

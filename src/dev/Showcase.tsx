@@ -205,7 +205,7 @@ function Inner() {
             <Kbd>Ctrl</Kbd>
             <Kbd>K</Kbd>
             <span className="keycap">F1</span>
-            <span className="keycap keycap-clay">P</span>
+            <span className="keycap keycap-danger">P</span>
           </Row>
         </Section>
 
@@ -296,7 +296,7 @@ function Inner() {
             <ProgressBar indeterminate label="不确定进度" />
             <ProgressBar value={30} tone="danger" label="危险" />
             <div className="flex items-center gap-4">
-              <Skeleton className="size-10 rounded-[9px]" />
+              <Skeleton className="size-10 rounded-sm" />
               <div className="flex-1 space-y-2">
                 <Skeleton className="h-3.5 w-1/3" />
                 <Skeleton className="h-3 w-2/3" />
@@ -364,7 +364,7 @@ function Inner() {
               <div>
                 <p className="text-callout font-semibold">已停用：Automate</p>
                 <p className="text-footnote text-ink-2">toast 样张</p>
-                <span className="mt-2 inline-block rounded-[8px] bg-fill-2 px-2.5 py-1 text-footnote font-medium text-accent-ink">撤销</span>
+                <span className="mt-2 inline-block rounded-sm bg-fill-2 px-2.5 py-1 text-footnote font-medium text-accent-ink">撤销</span>
               </div>
             </div>
           </div>

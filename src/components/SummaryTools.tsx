@@ -7,7 +7,7 @@ import { useApp } from "../lib/app-context";
 import { cx, formatNumber } from "../lib/format";
 import { Modal, ModalIcon, useToast } from "./overlays";
 import { avatarStore } from "./ModAvatar";
-import { Button, Segmented } from "./ui";
+import { Button, Radio, Segmented } from "./ui";
 
 export type SummaryEngine = "auto" | "openai_compatible" | "ollama" | "mymemory";
 
@@ -34,22 +34,22 @@ export function engineLabel(engineUsed: string | null | undefined): string {
 }
 
 export const SUMMARY_SOURCE: Record<string, { label: string; cls: string }> = {
-  manifest_cn: { label: "原版中文", cls: "border-sep bg-accent-soft text-accent" },
-  translated: { label: "已机翻", cls: "border-sep bg-accent-soft text-accent-ink" },
-  user: { label: "手动编辑", cls: "border-sep bg-warning-soft text-warning" },
+  manifest_cn: { label: "原版中文", cls: "border-sep text-ink-3" },
+  translated: { label: "已机翻", cls: "border-sep text-ink-3" },
+  user: { label: "手动编辑", cls: "border-sep text-ink-3" },
 };
 
 export function SummarySourcePill({ source, className }: { source: string | null | undefined; className?: string }) {
   if (!source) return null;
   const s = SUMMARY_SOURCE[source] ?? { label: source, cls: "border-sep bg-fill text-ink-2" };
-  return <span className={cx("inline-flex h-[18px] shrink-0 items-center rounded border px-1.5 text-[10.5px] font-medium", s.cls, className)}>{s.label}</span>;
+  return <span className={cx("inline-flex h-[18px] shrink-0 items-center rounded-xs border px-1.5 text-caption font-medium", s.cls, className)}>{s.label}</span>;
 }
 
 /** Mod 行下方的一行中文功能简介 */
 export function SummaryLine({ text, className }: { text: string | null | undefined; className?: string }) {
   if (!text) return null;
   return (
-    <p className={cx("mt-0.5 line-clamp-1 text-[11.5px] leading-[1.45] text-ink-2/80", className)} title={text} data-testid="summary-zh">
+    <p className={cx("mt-0.5 line-clamp-1 text-caption leading-[1.45] text-ink-2/80", className)} title={text} data-testid="summary-zh">
       {text}
     </p>
   );
@@ -140,7 +140,7 @@ export function TranslateSummariesModal({ open, onClose, onTranslated }: { open:
       onClose={close}
       width="max-w-[520px]"
       icon={
-        <ModalIcon tone="mist">
+        <ModalIcon tone="accent">
           <Languages className="size-4" />
         </ModalIcon>
       }
@@ -173,7 +173,7 @@ export function TranslateSummariesModal({ open, onClose, onTranslated }: { open:
       {!result ? (
         <div className="space-y-4">
           <div>
-            <p className="mb-1.5 text-[12px] font-semibold text-ink-2">翻译引擎</p>
+            <p className="mb-1.5 text-caption font-semibold text-ink-2">翻译引擎</p>
             <div className="grid grid-cols-2 gap-1.5">
               {ENGINE_OPTIONS.map((o) => (
                 <button
@@ -182,19 +182,19 @@ export function TranslateSummariesModal({ open, onClose, onTranslated }: { open:
                   aria-pressed={engine === o.value}
                   onClick={() => setEngine(o.value)}
                   className={cx(
-                    "flex h-9 items-center gap-2 rounded-lg border px-2.5 text-left text-[12.5px] transition-colors",
-                    engine === o.value ? "border-accent bg-accent-soft font-semibold text-accent" : "border-sep bg-surface text-ink-2 hover:border-sep-strong",
+                    "flex h-9 items-center gap-2 rounded-sm px-2.5 text-left text-footnote transition-colors",
+                    engine === o.value ? "bg-accent-soft font-medium text-accent-ink ring-1 ring-accent" : "bg-fill text-ink-2 hover:bg-fill-2",
                   )}
                 >
-                  <span className={cx("size-3 shrink-0 rounded-full border-2", engine === o.value ? "border-accent bg-accent shadow-[inset_0_0_0_2px_#fff]" : "border-sep-strong")} />
+                  <Radio checked={engine === o.value} className="!size-3.5" />
                   {o.label}
                 </button>
               ))}
             </div>
-            <p className="mt-1.5 text-[11.5px] leading-relaxed text-ink-3">{engineHint}</p>
+            <p className="mt-1.5 text-caption leading-relaxed text-ink-3">{engineHint}</p>
           </div>
           <div>
-            <p className="mb-1.5 text-[12px] font-semibold text-ink-2">本次数量</p>
+            <p className="mb-1.5 text-caption font-semibold text-ink-2">本次数量</p>
             <Segmented
               size="sm"
               value={limit}
@@ -205,7 +205,7 @@ export function TranslateSummariesModal({ open, onClose, onTranslated }: { open:
               ]}
             />
           </div>
-          {settings && <p className="rounded-lg border border-sep bg-canvas px-3 py-2 text-[11.5px] leading-relaxed text-ink-3">{engineStatusText(settings)}</p>}
+          {settings && <p className="rounded-sm px-3 py-2 text-caption leading-relaxed text-ink-3 bg-fill">{engineStatusText(settings)}</p>}
         </div>
       ) : (
         <TranslateResult r={result} totalDone={totalDone} />
@@ -218,21 +218,21 @@ function TranslateResult({ r, totalDone }: { r: TranslateSummariesResult; totalD
   const done = r.remaining_untranslated === 0;
   return (
     <div className="space-y-3" data-testid="translate-result">
-      <div className={cx("flex items-center gap-2 rounded-lg border px-3 py-2 text-[12.5px]", done ? "border-sep bg-accent-soft text-accent" : "border-sep bg-accent-soft text-accent-ink")}>
+      <div className="flex items-center gap-2 rounded-sm bg-fill px-3 py-2 text-footnote text-ink-2">
         {done ? <CircleCheck className="size-4 shrink-0" /> : <BookText className="size-4 shrink-0" />}
         <span className="min-w-0 flex-1">
           {done ? "全部英文简介已汉化完成" : `本批已完成，还剩 ${formatNumber(r.remaining_untranslated)} 条未汉化，可随时继续`}
         </span>
-        <span className="shrink-0 text-[11px] opacity-80">引擎：{engineLabel(r.engine_used)}</span>
+        <span className="shrink-0 text-caption opacity-80">引擎：{engineLabel(r.engine_used)}</span>
       </div>
       <div className="grid grid-cols-3 gap-2">
-        <ResultStat label="本次已翻译" value={r.translated_count} tone="text-accent" />
+        <ResultStat label="本次已翻译" value={r.translated_count} tone="text-accent-ink" />
         <ResultStat label="跳过原版中文/已有" value={r.skipped_already_cn} />
         <ResultStat label="剩余未汉化" value={r.remaining_untranslated} tone={r.remaining_untranslated > 0 ? "text-warning" : undefined} />
       </div>
-      {totalDone > r.translated_count && <p className="num text-[11.5px] text-ink-3">本次会话累计翻译 {formatNumber(totalDone)} 条</p>}
+      {totalDone > r.translated_count && <p className="num text-caption text-ink-3">本次会话累计翻译 {formatNumber(totalDone)} 条</p>}
       {r.failed > 0 && (
-        <div className="rounded-lg border border-sep bg-danger-soft/60 px-3 py-2 text-[11.5px] text-danger">
+        <div className="rounded-sm bg-danger-soft/60 px-3 py-2 text-caption text-danger">
           <p className="mb-1 flex items-center gap-1 font-semibold">
             <TriangleAlert className="size-3.5" /> {r.failed} 条翻译失败（下次继续时会重试）
           </p>
@@ -251,9 +251,9 @@ function TranslateResult({ r, totalDone }: { r: TranslateSummariesResult; totalD
 
 function ResultStat({ label, value, tone }: { label: string; value: number; tone?: string }) {
   return (
-    <div className="rounded-lg border border-sep bg-surface px-3 py-2">
-      <p className={cx("num text-[20px] leading-tight font-semibold", tone ?? "text-ink")}>{formatNumber(value)}</p>
-      <p className="text-[11px] text-ink-3">{label}</p>
+    <div className="rounded-sm px-3 py-2 bg-fill">
+      <p className={cx("num text-title2 leading-tight font-semibold", tone ?? "text-ink")}>{formatNumber(value)}</p>
+      <p className="text-caption text-ink-3">{label}</p>
     </div>
   );
 }

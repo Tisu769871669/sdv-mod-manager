@@ -25,9 +25,9 @@
 }
 
 @theme {
-  /* 字体：Inter 负责拉丁字母与数字，中文落到系统雅黑（可选打包思源黑体，见设置） */
-  --font-sans: "InterVariable", var(--font-cjk, "Microsoft YaHei UI"), "Microsoft YaHei", "PingFang SC", "Noto Sans SC", "Noto Sans CJK SC",
-    "Source Han Sans SC", system-ui, sans-serif;
+  /* 字体：Inter 负责拉丁字母与数字；中文默认用内置思源黑体（Noto Sans SC 可变字体，按 unicode-range 子集本地打包），
+     设置里可切回系统「微软雅黑」（:root[data-cjk="system"]）。 */
+  --font-sans: "InterVariable", var(--font-cjk), "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", system-ui, sans-serif;
   --font-mono: "Cascadia Mono", "JetBrains Mono", Consolas, ui-monospace, monospace;
 
   /* 字号阶梯 34 / 28 / 22 / 17 / 15 / 14 / 13 / 12 */
@@ -53,7 +53,9 @@
   --text-caption: 12px;
   --text-caption--line-height: 1.35;
 
-  /* 圆角：控件 10 / 卡片 14 / 面板 20 */
+  /* 圆角：主尺度 控件 10 / 卡片 14 / 面板 20；嵌套小元素 6 / 8（分段里的滑块、键帽、行内小块） */
+  --radius-xs: 6px;
+  --radius-sm: 8px;
   --radius-ctl: 10px;
   --radius-card: 14px;
   --radius-sheet: 20px;
@@ -134,6 +136,9 @@
   --color-accent-ink: var(--c-accent-ink);
   --color-accent-soft: var(--c-accent-soft);
   --color-on-accent: #ffffff;
+  /* 压在图片上的文字和遮罩（不随深浅色变化） */
+  --color-on-media: #ffffff;
+  --color-overlay: rgba(0, 0, 0, 0.55);
   --color-danger: var(--c-danger);
   --color-danger-soft: var(--c-danger-soft);
   --color-warning: var(--c-warning);
@@ -153,6 +158,11 @@
   --shadow-split: inset 1px 0 0 rgba(255, 255, 255, 0.22);
   --shadow-inner-ring: inset 0 0 0 0.5px var(--c-sep);
   --shadow-hairline: inset 0 -0.5px 0 var(--c-sep);
+  --shadow-hairline-top: inset 0 0.5px 0 var(--c-sep);
+  --shadow-field: inset 0 0 0 1.5px var(--c-sep-strong);
+  --shadow-keyline: inset 0 0 0 1px var(--c-sep-strong);
+  --shadow-focus-ring: inset 0 0 0 1px var(--c-accent);
+  --shadow-radio-dot: inset 0 0 0 2px var(--c-surface);
   --color-season-spring: #b8326a;
   --color-season-summer: #0b7552;
   --color-season-autumn: #ad4e16;
@@ -161,6 +171,14 @@
   --color-media: #1c1c1e;
   --shadow-ring: inset 0 0 0 1px var(--c-sep);
   --shadow-focus: 0 0 0 3px var(--c-accent-soft-strong);
+}
+
+/* ─────────────── 中文字体 ─────────────── */
+:root {
+  --font-cjk: "Noto Sans SC Variable";
+}
+:root[data-cjk="system"] {
+  --font-cjk: "Microsoft YaHei UI";
 }
 
 /* ─────────────── 浅色 ─────────────── */
@@ -186,7 +204,8 @@
   --c-warning-soft: rgba(196, 120, 0, 0.1);
   --c-success: #1f7a3d;
   --c-success-soft: rgba(31, 122, 61, 0.09);
-  --c-scrim: rgba(20, 18, 14, 0.32);
+  --c-scrim: rgba(0, 0, 0, 0.28);
+  --c-shimmer: rgba(255, 255, 255, 0.45);
   --c-noise-opacity: 0.03;
 
   /* 季节强调色（默认冬：蓝） */
@@ -328,3 +347,18 @@
     radial-gradient(50% 70% at 85% 90%, color-mix(in srgb, var(--mesh-3) 50%, var(--c-chrome)), transparent 70%),
     var(--c-chrome);
 }
+
+/* ─────────────── 无封面兜底：按分类色相（--ph-h）的低饱和中性渐变 ─────────────── */
+  .cover-ph {
+    background:
+      radial-gradient(120% 90% at 100% 0%, hsl(var(--ph-h) 22% 94% / 0.9), transparent 60%),
+      linear-gradient(160deg, hsl(var(--ph-h) 12% 90%), hsl(var(--ph-h) 9% 80%));
+    color: hsl(var(--ph-h) 16% 30%);
+  }
+  :root[data-mode="dark"] .cover-ph {
+    background:
+      radial-gradient(120% 90% at 100% 0%, hsl(var(--ph-h) 16% 30% / 0.8), transparent 60%),
+      linear-gradient(160deg, hsl(var(--ph-h) 9% 24%), hsl(var(--ph-h) 7% 16%));
+    color: hsl(var(--ph-h) 14% 80%);
+  }
+

@@ -7,7 +7,7 @@ import { ModDetailDrawer } from "./components/ModDetailDrawer";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { HotkeyDirectoryModal } from "./components/HotkeyDirectoryModal";
 import { Shell } from "./next/Shell";
-import { PageSkeleton } from "./next/kit";
+import { PageSkeleton } from "./components/ui";
 import { CommandPalette } from "./next/CommandPalette";
 import { Onboarding } from "./next/Onboarding";
 import { setUi, useUi } from "./next/ui-store";

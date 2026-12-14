@@ -86,9 +86,9 @@ function cleanName(name: string): string {
 }
 
 const SIZES = {
-  xs: "size-6 rounded-[6px]",
-  sm: "size-7 rounded-[7px]",
-  md: "size-9 rounded-[9px]",
+  xs: "size-6 rounded-xs",
+  sm: "size-7 rounded-sm",
+  md: "size-9 rounded-sm",
   lg: "size-12 rounded-ctl",
 } as const;
 const ICON = { xs: "size-3", sm: "size-3.5", md: "size-4", lg: "size-5" } as const;
@@ -130,7 +130,7 @@ export function ModAvatar({
           if (src === suite.thumbnail_url) setFailed(src);
           else if (stored && src === stored) avatarStore.set(suite.suite_key, null);
         }}
-        className={cx("shrink-0 bg-fill object-cover", base, !cover && "shadow-[inset_0_0_0_0.5px_var(--c-sep)]", className)}
+        className={cx("shrink-0 bg-fill object-cover", base, !cover && "shadow-inner-ring", className)}
       />
     );
   }

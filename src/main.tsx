@@ -1,5 +1,6 @@
 import { StrictMode, lazy, Suspense } from "react";
 import { createRoot } from "react-dom/client";
+import "@fontsource-variable/noto-sans-sc/wght.css";
 import "./index.css";
 import App from "./App";
 import { initAppearance } from "./next/theme";

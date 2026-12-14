@@ -34,7 +34,7 @@ import { Modal, ModalIcon, useToast } from "../components/overlays";
 import { useModActions } from "../components/DisableImpactModal";
 import { SummaryLine } from "../components/SummaryTools";
 import { ModAvatar } from "../components/ModAvatar";
-import { Badge, Button, Checkbox, Chip, EmptyState, ErrorState, LoadingBlock, Spinner, SubTabs, Toggle, ViewHeader } from "../components/ui";
+import { Badge, Button, Checkbox, Chip, EmptyState, ErrorState, Input, LoadingBlock, RadioRow, Segmented, Select, Spinner, Switch, ViewHeader } from "../components/ui";
 
 type Mode = "local" | "online";
 type Sort = NonNullable<NexusSearchRequest["sort"]>;
@@ -68,7 +68,7 @@ export default function SearchHubPage() {
         title="发现新模组"
         description="在 N 网上找模组，选好文件后会自动带上中文汉化，一键装进对应分类"
       >
-        <SubTabs
+        <Segmented
           value={mode}
           onChange={setMode}
           items={[
@@ -119,28 +119,28 @@ function LocalSearch({ query, setQuery, onGoOnline }: { query: string; setQuery:
   const nexusHit = /^\d{1,7}$/.test(q);
 
   return (
-    <div className="mx-auto max-w-[1180px] space-y-4 px-6 pt-1 pb-8">
-      <div className="card p-4">
+    <div className="mx-auto max-w-[1180px] space-y-4 px-8 pt-1 pb-8">
+      <div className="card p-5">
         <div className="relative">
           <Search className="pointer-events-none absolute top-1/2 left-3.5 size-5 -translate-y-1/2 text-ink-4" />
-          <input
+          <Input
             autoFocus
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="搜已装的模组：名称、中文简介、N 网编号、作者、分类、标签、我的笔记"
             aria-label="在已装的模组里搜"
             spellCheck={false}
-            className="field h-12 pr-24 pl-11 text-[15px]"
+            className="h-12 pr-24 pl-11 text-body"
           />
           <span className="absolute top-1/2 right-3 -translate-y-1/2">
-            {loading ? <Spinner /> : data && q ? <span className="num text-[12px] text-ink-3">{formatNumber(data.total)} 个结果</span> : null}
+            {loading ? <Spinner /> : data && q ? <span className="num text-caption text-ink-3">{formatNumber(data.total)} 个结果</span> : null}
           </span>
         </div>
-        <div className="mt-2.5 flex flex-wrap items-center gap-1.5 text-[11.5px] text-ink-3">
+        <div className="mt-2.5 flex flex-wrap items-center gap-1.5 text-caption text-ink-3">
           <Info className="size-3.5 text-ink-4" />
           中文名、英文名、N 网编号（如 3753）、作者、分类、标签、笔记都能搜 · 试试：
           {LOCAL_EXAMPLES.map((x) => (
-            <button key={x} type="button" onClick={() => setQuery(x)} className="rounded-full border border-sep bg-canvas px-2 py-0.5 font-medium text-ink-2 hover:border-sep hover:bg-accent-soft hover:text-accent">
+            <button key={x} type="button" onClick={() => setQuery(x)} className="press rounded-full bg-fill-2 px-2.5 py-0.5 text-ink-2 transition-colors hover:bg-fill-3 hover:text-ink">
               {x}
             </button>
           ))}
@@ -167,11 +167,11 @@ function LocalSearch({ query, setQuery, onGoOnline }: { query: string; setQuery:
       ) : (
         <>
           {nexusHit && (
-            <p className="flex items-center gap-1.5 text-[12px] text-accent">
+            <p className="flex items-center gap-1.5 text-caption text-ink-2">
               <CircleCheck className="size-3.5" />按 N 网尾号 #{q} 精确命中 {items.filter((s) => s.nexus_mod_id === q).length} 个模组
             </p>
           )}
-          <div className="grid grid-cols-1 gap-2.5 xl:grid-cols-2" data-testid="local-results">
+          <div className="grid grid-cols-1 gap-3 xl:grid-cols-2" data-testid="local-results">
             {items.slice(0, LOCAL_LIMIT).map((s) => (
               <LocalCard
                 key={s.suite_key}
@@ -184,8 +184,8 @@ function LocalSearch({ query, setQuery, onGoOnline }: { query: string; setQuery:
               />
             ))}
           </div>
-          {items.length > LOCAL_LIMIT && <p className="text-center text-[12px] text-ink-3">仅显示前 {LOCAL_LIMIT} 条，请输入更具体的关键词</p>}
-          <button type="button" onClick={() => onGoOnline(q)} className="mx-auto flex items-center gap-1 text-[12px] font-medium text-accent-ink hover:underline">
+          {items.length > LOCAL_LIMIT && <p className="text-center text-caption text-ink-3">仅显示前 {LOCAL_LIMIT} 条，请输入更具体的关键词</p>}
+          <button type="button" onClick={() => onGoOnline(q)} className="mx-auto flex items-center gap-1 text-caption font-medium text-accent-ink hover:underline">
             没找到想要的？去 N 网搜「{q}」 <ArrowRight className="size-3.5" />
           </button>
         </>
@@ -211,23 +211,21 @@ function LocalCard({
 }) {
   const on = s.enabled_state !== "disabled";
   return (
-    <article className={cx("card flex items-center gap-3 px-3.5 py-3", !on && "bg-canvas")}>
+    <article className={cx("flex items-center gap-3 px-4 py-3", on ? "card" : "rounded-card bg-fill")}>
       <ModAvatar suite={s} size="md" />
       <div className="min-w-0 flex-1">
         <div className="flex min-w-0 items-center gap-1.5">
-          <p className={cx("truncate text-[13.5px] font-semibold", on ? "text-ink" : "text-ink-3")} title={s.display_name}>
+          <p className={cx("truncate text-callout font-medium", on ? "text-ink" : "text-ink-3")} title={s.display_name}>
             {s.display_name}
           </p>
           {s.nexus_mod_id && (
-            <Chip mono className="bg-warning-soft text-warning">
+            <Chip mono>
               #{s.nexus_mod_id}
             </Chip>
           )}
         </div>
-        <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[11.5px] text-ink-3">
-          <Badge size="xs" tone="stone">
-            {s.category}
-          </Badge>
+        <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-caption text-ink-3">
+          <span className="shrink-0">{s.category}</span>
           <span className="num shrink-0">v{s.installed_version}</span>
           <span className="truncate">· {s.author}</span>
         </div>
@@ -240,7 +238,7 @@ function LocalCard({
         <Button size="xs" variant="ghost" icon={<FileCog className="size-3" />} onClick={onConfig}>
           去配置
         </Button>
-        <Toggle
+        <Switch
           size="sm"
           checked={s.enabled_state === "enabled"}
           partial={s.enabled_state === "partial"}
@@ -297,9 +295,9 @@ function OnlineSearch({ seed }: { seed: { q: string; nonce: number } | null }) {
   const pages = data ? Math.max(1, Math.ceil(data.total_count / data.page_size)) : 1;
 
   return (
-    <div className="mx-auto max-w-[1180px] space-y-4 px-6 pt-1 pb-8">
+    <div className="mx-auto max-w-[1180px] space-y-4 px-8 pt-1 pb-8">
       <form
-        className="card space-y-2.5 p-4"
+        className="card space-y-3 p-5"
         onSubmit={(e) => {
           e.preventDefault();
           run();
@@ -308,34 +306,34 @@ function OnlineSearch({ seed }: { seed: { q: string; nonce: number } | null }) {
         <div className="flex items-center gap-2">
           <div className="relative min-w-0 flex-1">
             <Globe className="pointer-events-none absolute top-1/2 left-3.5 size-5 -translate-y-1/2 text-ink-4" />
-            <input
+            <Input
               value={input}
               onChange={(e) => setInput(e.target.value)}
               placeholder="输入英文/中文关键词如 Automate / Farm，或直接输入 N 网尾号如 3753 / N 网链接"
               aria-label="N 网在线检索"
               spellCheck={false}
-              className="field h-12 pl-11 text-[15px]"
+              className="h-12 pl-11 text-body"
             />
           </div>
-          <select
-            className="field h-12 w-[124px] text-[13px]"
+          <Select
+            className="h-12 w-[124px] text-footnote"
             value={sort}
             aria-label="排序"
             onChange={(e) => {
-              const s = e.target.value as Sort;
-              setSort(s);
-              if (req) run(req.query, 1, s);
+            const s = e.target.value as Sort;
+            setSort(s);
+            if (req) run(req.query, 1, s);
             }}
           >
             <option value="endorsements">最多点赞</option>
             <option value="downloads">最多下载</option>
             <option value="updated">最近更新</option>
-          </select>
+          </Select>
           <Button type="submit" size="lg" variant="primary" icon={<Search className="size-4" />} loading={loading} className="h-12">
             搜索 N 网
           </Button>
         </div>
-        <div className="flex flex-wrap items-center gap-1.5 text-[11.5px] text-ink-3">
+        <div className="flex flex-wrap items-center gap-1.5 text-caption text-ink-3">
           <Info className="size-3.5 text-ink-4" />
           直接在 N 网上搜，已经装过的会标出来 · 试试：
           {ONLINE_EXAMPLES.map((x) => (
@@ -346,7 +344,7 @@ function OnlineSearch({ seed }: { seed: { q: string; nonce: number } | null }) {
                 setInput(x);
                 run(x);
               }}
-              className="max-w-[260px] truncate rounded-full border border-sep bg-canvas px-2 py-0.5 font-medium text-ink-2 hover:border-sep hover:bg-accent-soft hover:text-accent-ink"
+              className="press max-w-[260px] truncate rounded-full bg-fill-2 px-2.5 py-0.5 text-ink-2 transition-colors hover:bg-fill-3 hover:text-ink"
             >
               {x}
             </button>
@@ -364,9 +362,9 @@ function OnlineSearch({ seed }: { seed: { q: string; nonce: number } | null }) {
         <EmptyState icon={<Search className="size-5" />} title={`N 网上没有找到「${data.query}」`} description={data.is_id_lookup ? "这个编号不存在，或者模组被作者隐藏了" : "换个英文关键词试试（N 网上大多是英文名）"} />
       ) : (
         <>
-          <div className="flex items-center gap-2 text-[12px] text-ink-3">
+          <div className="flex items-center gap-2 text-caption text-ink-3">
             {data.is_id_lookup ? (
-              <span className="flex items-center gap-1 text-accent">
+              <span className="flex items-center gap-1 text-ink-2">
                 <Link2 className="size-3.5" /> 按 N 网尾号精确查找
               </span>
             ) : (
@@ -376,7 +374,7 @@ function OnlineSearch({ seed }: { seed: { q: string; nonce: number } | null }) {
             )}
             {loading && <Spinner />}
           </div>
-          <div className={cx("grid grid-cols-1 gap-3 xl:grid-cols-2", loading && "opacity-60")} data-testid="nexus-results">
+          <div className={cx("grid grid-cols-1 gap-4 xl:grid-cols-2", loading && "opacity-60")} data-testid="nexus-results">
             {data.items.map((it) => (
               <NexusCard key={it.mod_id} it={it} onBundle={() => setBundleFor(it)} onOpenLocal={() => it.installed_suite_key && openSuite(it.installed_suite_key, "guide")} />
             ))}
@@ -386,7 +384,7 @@ function OnlineSearch({ seed }: { seed: { q: string; nonce: number } | null }) {
               <Button size="sm" variant="secondary" disabled={data.page <= 1 || loading} onClick={() => run(data.query, data.page - 1, req.sort)}>
                 上一页
               </Button>
-              <span className="num text-[12px] text-ink-3">
+              <span className="num text-caption text-ink-3">
                 第 {data.page} / {pages} 页 · 共 {formatNumber(data.total_count)} 个
               </span>
               <Button size="sm" variant="secondary" disabled={data.page >= pages || loading} onClick={() => run(data.query, data.page + 1, req.sort)}>
@@ -424,23 +422,21 @@ function Thumb({ src, alt, className }: { src: string | null; alt: string; class
 function NexusCard({ it, onBundle, onOpenLocal }: { it: NexusSearchResultItem; onBundle: () => void; onOpenLocal: () => void }) {
   const updatable = it.installed_version && it.version && it.installed_version !== it.version;
   return (
-    <article className="card flex gap-3.5 p-3">
-      <Thumb src={it.thumbnail_url} alt={it.name} className="h-[104px] w-[138px] shrink-0 rounded-lg border border-sep" />
+    <article className="card flex gap-4 p-4">
+      <Thumb src={it.thumbnail_url} alt={it.name} className="h-[104px] w-[138px] shrink-0 rounded-ctl" />
       <div className="flex min-w-0 flex-1 flex-col">
         <div className="flex min-w-0 items-center gap-1.5">
-          <p className="truncate text-[14px] font-semibold text-ink" title={it.name}>
+          <p className="truncate text-body font-semibold text-ink" title={it.name}>
             {it.name}
           </p>
-          <Chip mono className="bg-warning-soft text-warning">
+          <Chip mono>
             #{it.mod_id}
           </Chip>
           {it.version && (
-            <Chip mono className="bg-fill">
-              v{it.version}
-            </Chip>
+            <Chip mono>v{it.version}</Chip>
           )}
         </div>
-        <p className="num mt-0.5 flex flex-wrap items-center gap-x-2.5 text-[11.5px] text-ink-3">
+        <p className="num mt-0.5 flex flex-wrap items-center gap-x-2.5 text-caption text-ink-3">
           <span className="font-sans">{it.author}</span>
           <span className="inline-flex items-center gap-0.5" title="点赞">
             <ThumbsUp className="size-3" /> {formatNumber(it.endorsements)}
@@ -450,11 +446,11 @@ function NexusCard({ it, onBundle, onOpenLocal }: { it: NexusSearchResultItem; o
           </span>
           <span title={`北京时间 ${formatBeijingDate(it.updated_at)}`}>更新于 {formatBeijingDate(it.updated_at)}</span>
         </p>
-        <p className="mt-1 line-clamp-2 text-[12px] leading-relaxed text-ink-2">{it.summary}</p>
+        <p className="mt-1 line-clamp-2 text-caption leading-relaxed text-ink-2">{it.summary}</p>
         <div className="mt-auto flex flex-wrap items-center gap-1.5 pt-2">
           {it.installed_suite_key && (
             <>
-              <Badge size="xs" tone={updatable ? "amber" : "pine"} icon={<PackageCheck className="size-3" />}>
+              <Badge size="xs" tone={updatable ? "accent" : "neutral"} plain={!updatable} icon={<PackageCheck className="size-3" />}>
                 已安装 v{it.installed_version}
                 {updatable ? ` · 可更新` : ""}
               </Badge>
@@ -463,7 +459,7 @@ function NexusCard({ it, onBundle, onOpenLocal }: { it: NexusSearchResultItem; o
               </Button>
             </>
           )}
-          <Button size="xs" variant="primary" icon={<CloudDownload className="size-3" />} className="ml-auto" onClick={onBundle}>
+          <Button size="sm" variant="tinted" icon={<CloudDownload className="size-3.5" />} className="ml-auto" onClick={onBundle}>
             选文件 · 连汉化一起装
           </Button>
         </div>
@@ -476,24 +472,16 @@ function NexusCard({ it, onBundle, onOpenLocal }: { it: NexusSearchResultItem; o
 
 function StepTitle({ n, title, hint }: { n: number; title: string; hint?: string }) {
   return (
-    <h4 className="mb-2 flex items-center gap-2 text-[13px] font-semibold text-ink">
-      <span className="num flex size-5 items-center justify-center rounded-full bg-accent text-[11px] text-on-accent">{n}</span>
+    <h4 className="mb-2.5 flex items-baseline gap-2 text-callout font-semibold text-ink">
+      <span className="num text-ink-3">{n}.</span>
       {title}
-      {hint && <span className="text-[11.5px] font-normal text-ink-3">{hint}</span>}
+      {hint && <span className="text-caption font-normal text-ink-3">{hint}</span>}
     </h4>
   );
 }
 
-function Radio({ checked }: { checked: boolean }) {
-  return (
-    <span className={cx("mt-0.5 flex size-4 shrink-0 items-center justify-center rounded-full border-2", checked ? "border-accent" : "border-sep-strong")}>
-      {checked && <span className="size-2 rounded-full bg-accent" />}
-    </span>
-  );
-}
-
-function confidenceTone(c: number) {
-  return c >= 0.85 ? "pine" : c >= 0.7 ? "amber" : "stone";
+function confidenceTone(c: number): "accent" | "neutral" {
+  return c >= 0.85 ? "accent" : "neutral";
 }
 
 function BundleModal({ item, onClose, onInstalled }: { item: NexusSearchResultItem; onClose: () => void; onInstalled: () => void }) {
@@ -603,7 +591,7 @@ function BundleModal({ item, onClose, onInstalled }: { item: NexusSearchResultIt
       onClose={onClose}
       width="max-w-[820px]"
       icon={
-        <ModalIcon tone="mist">
+        <ModalIcon tone="accent">
           <CloudDownload className="size-4" />
         </ModalIcon>
       }
@@ -612,10 +600,8 @@ function BundleModal({ item, onClose, onInstalled }: { item: NexusSearchResultIt
       footer={
         bundle && (
           <>
-            <span className={cx("mr-auto flex items-center gap-1.5 text-[11.5px]", premium ? "text-accent" : "text-warning")}>
-              <Badge size="xs" tone={premium ? "pine" : "amber"}>
-                {premium ? "N 网会员" : "N 网免费账号"}
-              </Badge>
+            <span className="mr-auto flex items-center gap-1.5 text-caption text-ink-3">
+              <Badge size="xs">{premium ? "N 网会员" : "N 网免费账号"}</Badge>
               {premium ? "可以全程自动下载安装" : "需要在 N 网网页上点一下下载"}
             </span>
             <Button variant="ghost" onClick={onClose}>
@@ -626,7 +612,7 @@ function BundleModal({ item, onClose, onInstalled }: { item: NexusSearchResultIt
                 {autoInstall ? (withTrans ? "下载并安装（连同汉化）" : "下载并安装") : withTrans ? "一键下载到待安装（本体 + 适配汉化）" : "一键下载到待安装（仅本体）"}
               </Button>
             ) : (
-              <Button variant="amber" icon={<ExternalLink className="size-4" />} loading={submitting} disabled={!file || !category} onClick={submit}>
+              <Button variant="primary" icon={<ExternalLink className="size-4" />} loading={submitting} disabled={!file || !category} onClick={submit}>
                 去 N 网下载{withTrans ? "（模组 + 汉化）" : ""}
               </Button>
             )}
@@ -642,10 +628,10 @@ function BundleModal({ item, onClose, onInstalled }: { item: NexusSearchResultIt
         <div className="space-y-4" data-testid="bundle-modal">
           {/* 封面 + 简介 */}
           <div className="flex gap-3.5">
-            <Thumb src={info.picture_url ?? info.thumbnail_url} alt={info.name} className="h-[118px] w-[168px] shrink-0 rounded-xl border border-sep" />
+            <Thumb src={info.picture_url ?? info.thumbnail_url} alt={info.name} className="h-[118px] w-[168px] shrink-0 rounded-card shadow-card" />
             <div className="min-w-0 flex-1">
-              <p className="line-clamp-3 text-[12.5px] leading-relaxed text-ink-2">{info.summary}</p>
-              <div className="num mt-1.5 flex flex-wrap items-center gap-x-3 text-[11.5px] text-ink-3">
+              <p className="line-clamp-3 text-footnote leading-relaxed text-ink-2">{info.summary}</p>
+              <div className="num mt-1.5 flex flex-wrap items-center gap-x-3 text-caption text-ink-3">
                 <span className="inline-flex items-center gap-0.5">
                   <ThumbsUp className="size-3" /> {formatNumber(info.endorsements)}
                 </span>
@@ -660,7 +646,7 @@ function BundleModal({ item, onClose, onInstalled }: { item: NexusSearchResultIt
                 </Button>
                 {installed && (
                   <>
-                    <Badge size="xs" tone="pine" icon={<PackageCheck className="size-3" />}>
+                    <Badge size="xs" plain icon={<PackageCheck className="size-3" />}>
                       已安装 v{bundle.mod_info.installed_version}
                     </Badge>
                     <Button
@@ -682,38 +668,23 @@ function BundleModal({ item, onClose, onInstalled }: { item: NexusSearchResultIt
           {/* Step 1 */}
           <section>
             <StepTitle n={1} title="选择要下载的文件" hint="已经帮你选好了作者推荐的主文件" />
-            <div className="space-y-1.5" role="radiogroup" aria-label="要下载的文件">
+            <div className="space-y-2" role="radiogroup" aria-label="要下载的文件">
               {bundle.files.map((f) => (
-                <button
-                  key={f.file_id}
-                  type="button"
-                  role="radio"
-                  aria-checked={fileId === f.file_id}
-                  onClick={() => setFileId(f.file_id)}
-                  className={cx(
-                    "flex w-full items-start gap-2.5 rounded-xl border px-3 py-2 text-left transition-colors",
-                    fileId === f.file_id ? "border-accent bg-accent-soft/50" : "border-sep bg-surface hover:border-sep-strong",
-                  )}
-                >
-                  <Radio checked={fileId === f.file_id} />
-                  <span className="min-w-0 flex-1">
-                    <span className="flex items-center gap-1.5">
-                      <span className="truncate text-[13px] font-medium text-ink">{f.name}</span>
-                      <Badge size="xs" tone={f.category === "MAIN" ? "pine" : f.category === "OLD_VERSION" ? "stone" : "mist"}>
-                        {f.category}
+                <RadioRow key={f.file_id} checked={fileId === f.file_id} onSelect={() => setFileId(f.file_id)}>
+                  <span className="flex items-center gap-1.5">
+                    <span className="truncate text-callout font-medium text-ink">{f.name}</span>
+                    <Badge size="xs">{f.category}</Badge>
+                    {f.is_recommended && (
+                      <Badge size="xs" tone="accent">
+                        推荐
                       </Badge>
-                      {f.is_recommended && (
-                        <Badge size="xs" tone="amber">
-                          推荐
-                        </Badge>
-                      )}
-                    </span>
-                    <span className="num block text-[11px] text-ink-3">
-                      {f.version ? `v${f.version} · ` : ""}
-                      {f.size_kb != null ? formatBytes(f.size_kb * 1024) : "大小未知"} · 上传于 {formatBeijingDate(f.uploaded_at)}
-                    </span>
+                    )}
                   </span>
-                </button>
+                  <span className="num block text-caption text-ink-3">
+                    {f.version ? `v${f.version} · ` : ""}
+                    {f.size_kb != null ? formatBytes(f.size_kb * 1024) : "大小未知"} · 上传于 {formatBeijingDate(f.uploaded_at)}
+                  </span>
+                </RadioRow>
               ))}
             </div>
           </section>
@@ -721,66 +692,47 @@ function BundleModal({ item, onClose, onInstalled }: { item: NexusSearchResultIt
           {/* Step 2 */}
           <section>
             <StepTitle n={2} title="一起装中文汉化" hint="已经自动在 N 网上找了能用的汉化" />
-            <div className="space-y-1.5" role="radiogroup" aria-label="中文汉化">
+            <div className="space-y-2" role="radiogroup" aria-label="中文汉化">
               {bundle.chinese_translations.map((t) => (
-                <button
+                <RadioRow
                   key={t.mod_id}
-                  type="button"
-                  role="radio"
-                  aria-checked={transId === t.mod_id}
+                  checked={transId === t.mod_id}
                   disabled={!t.recommended_file_id}
-                  onClick={() => {
+                  onSelect={() => {
                     setTransId(t.mod_id);
                     setSavePairing(true);
                   }}
-                  className={cx(
-                    "flex w-full items-start gap-2.5 rounded-xl border px-3 py-2 text-left transition-colors disabled:opacity-50",
-                    transId === t.mod_id ? "border-accent bg-accent-soft/50" : "border-sep bg-surface hover:border-sep-strong",
-                  )}
                 >
-                  <Radio checked={transId === t.mod_id} />
-                  <span className="min-w-0 flex-1">
-                    <span className="flex items-center gap-1.5">
-                      <Languages className="size-3.5 shrink-0 text-accent-ink" />
-                      <span className="truncate text-[13px] font-medium text-ink">{t.name}</span>
-                      <Badge size="xs" tone={confidenceTone(t.confidence)}>
-                        匹配 {Math.round(t.confidence * 100)}%
-                      </Badge>
-                    </span>
-                    <span className="num block text-[11px] text-ink-3">
-                      #{t.mod_id} · {t.author}
-                      {t.version ? ` · v${t.version}` : ""} · 👍 {formatNumber(t.endorsements)} · {formatRelative(t.updated_at)}更新
-                    </span>
-                    <span className="block truncate text-[11.5px] text-ink-2">
-                      {t.summary}
-                      {t.recommended_file_name && <span className="num ml-1.5 text-ink-3">→ {t.recommended_file_name}</span>}
-                    </span>
+                  <span className="flex items-center gap-1.5">
+                    <Languages className="size-3.5 shrink-0 text-ink-3" />
+                    <span className="truncate text-callout font-medium text-ink">{t.name}</span>
+                    <Badge size="xs" plain tone={confidenceTone(t.confidence)}>
+                      匹配 {Math.round(t.confidence * 100)}%
+                    </Badge>
                   </span>
-                </button>
+                  <span className="num block text-caption text-ink-3">
+                    #{t.mod_id} · {t.author}
+                    {t.version ? ` · v${t.version}` : ""} · 👍 {formatNumber(t.endorsements)} · {formatRelative(t.updated_at)}更新
+                  </span>
+                  <span className="block truncate text-caption text-ink-2">
+                    {t.summary}
+                    {t.recommended_file_name && <span className="num ml-1.5 text-ink-3">→ {t.recommended_file_name}</span>}
+                  </span>
+                </RadioRow>
               ))}
-              <button
-                type="button"
-                role="radio"
-                aria-checked={transId === null}
-                onClick={() => setTransId(null)}
-                className={cx(
-                  "flex w-full items-center gap-2.5 rounded-xl border px-3 py-2 text-left transition-colors",
-                  transId === null ? "border-accent bg-accent-soft/50" : "border-dashed border-sep-strong bg-canvas hover:border-sep-strong",
-                )}
-              >
-                <Radio checked={transId === null} />
-                <span className="text-[12.5px] text-ink-2">
+              <RadioRow checked={transId === null} onSelect={() => setTransId(null)}>
+                <span className="text-callout text-ink-2">
                   暂不下载汉化（仅装本体）
                   {bundle.chinese_translations.length === 0 && <span className="ml-1.5 text-ink-3">· N 网上暂时没找到这个模组的汉化</span>}
                 </span>
-              </button>
+              </RadioRow>
             </div>
             <Checkbox
               className="mt-2"
               checked={withTrans && savePairing}
               disabled={!withTrans}
               onChange={setSavePairing}
-              label={<span className="text-[12.5px] text-ink-2">记住这个汉化，以后模组更新时自动带上它</span>}
+              label={<span className="text-footnote text-ink-2">记住这个汉化，以后模组更新时自动带上它</span>}
             />
           </section>
 
@@ -788,30 +740,30 @@ function BundleModal({ item, onClose, onInstalled }: { item: NexusSearchResultIt
           <section>
             <StepTitle n={3} title="装到哪里" />
             <div className="flex flex-wrap items-center gap-3">
-              <label className="flex items-center gap-2 text-[12.5px] text-ink-2">
+              <label className="flex items-center gap-2 text-footnote text-ink-2">
                 <FolderTree className="size-4 text-ink-4" />
                 目标中文分类目录
-                <select className="field h-8 w-[180px] py-0 text-[12.5px]" value={category} onChange={(e) => setCategory(e.target.value)} aria-label="装进哪个分类">
+                <Select fieldSize="sm" className="w-[180px]" value={category} onChange={(e) => setCategory(e.target.value)} aria-label="装进哪个分类">
                   {categories.map((c) => (
                     <option key={c} value={c}>
                       {c}
                     </option>
                   ))}
-                </select>
+                </Select>
               </label>
               <Checkbox
                 checked={premium && autoInstall}
                 disabled={!premium}
                 onChange={setAutoInstall}
-                label={<span className="text-[12.5px] text-ink-2">下载好直接安装（不用再手动确认）</span>}
+                label={<span className="text-footnote text-ink-2">下载好直接安装（不用再手动确认）</span>}
               />
             </div>
-            {installed && <p className="mt-1.5 text-[11.5px] text-ink-3">已经装过这个模组：会直接更新原来的（保留你的设置和已有中文），分类选择仅对新模组生效。</p>}
+            {installed && <p className="mt-1.5 text-caption text-ink-3">已经装过这个模组：会直接更新原来的（保留你的设置和已有中文），分类选择仅对新模组生效。</p>}
             {!premium && (
-              <div className="mt-2.5 rounded-xl border border-sep bg-warning-soft/60 px-3 py-2.5 text-[12px] leading-relaxed text-warning">
+              <div className="mt-2.5 rounded-card bg-warning-soft/60 px-3 py-2.5 text-caption leading-relaxed text-warning">
                 当前为 Nexus 免费账号，已记住目标分类并打开官方直达文件页；在网页点 Slow Download 后将由 <code className="num">nxm://</code> 自动拉入待安装准备解压安装。
                 {!nxmRegistered && (
-                  <button type="button" onClick={registerNxm} className="ml-1 font-semibold text-accent underline-offset-2 hover:underline">
+                  <button type="button" onClick={registerNxm} className="ml-1 font-semibold text-accent-ink underline-offset-2 hover:underline">
                     尚未注册 nxm:// 协议，点此一键注册 →
                   </button>
                 )}
@@ -821,18 +773,18 @@ function BundleModal({ item, onClose, onInstalled }: { item: NexusSearchResultIt
 
           {/* 结果报告 */}
           {result && (
-            <section className={cx("rounded-xl border px-3.5 py-3", result.mode === "premium_auto" ? "border-sep bg-accent-soft/60" : "border-sep bg-warning-soft/50")} data-testid="bundle-result">
-              <p className={cx("flex items-center gap-1.5 text-[13px] font-semibold", result.mode === "premium_auto" ? "text-accent" : "text-warning")}>
+            <section className={cx("rounded-card px-4 py-3", result.mode === "premium_auto" ? "bg-fill" : "bg-warning-soft")} data-testid="bundle-result">
+              <p className={cx("flex items-center gap-1.5 text-footnote font-semibold", result.mode === "premium_auto" ? "text-ink" : "text-warning")}>
                 <CircleCheck className="size-4" />
                 {result.message}
               </p>
-              <div className="num mt-1.5 flex flex-wrap gap-x-4 gap-y-1 text-[12px] text-ink-2">
+              <div className="num mt-1.5 flex flex-wrap gap-x-4 gap-y-1 text-caption text-ink-2">
                 {result.mode === "premium_auto" ? (
                   <>
                     <span>暂存 {result.staged_items.length} 个归档</span>
                     {result.install_report && (
                       <>
-                        <span className="text-accent">安装成功 {result.install_report.installed_count}</span>
+                        <span className="text-accent-ink">安装成功 {result.install_report.installed_count}</span>
                         {result.install_report.blocked_count > 0 && <span className="text-warning">拦截 {result.install_report.blocked_count}</span>}
                         {result.install_report.error_count > 0 && <span className="text-danger">失败 {result.install_report.error_count}</span>}
                       </>
@@ -849,8 +801,8 @@ function BundleModal({ item, onClose, onInstalled }: { item: NexusSearchResultIt
               {result.install_report && (
                 <ul className="mt-2 space-y-1">
                   {result.install_report.results.map((r) => (
-                    <li key={r.stage_id} className="flex items-center gap-2 text-[11.5px]">
-                      <Badge size="xs" tone={r.status === "installed" ? "pine" : r.status === "blocked" ? "amber" : "clay"}>
+                    <li key={r.stage_id} className="flex items-center gap-2 text-caption">
+                      <Badge size="xs" tone={r.status === "installed" ? "accent" : r.status === "blocked" ? "warning" : "danger"}>
                         {r.status === "installed" ? "已装好" : r.status === "blocked" ? "被拦下" : r.status === "dry_run" ? "预览" : "失败"}
                       </Badge>
                       <span className="num truncate text-ink-2">{r.filename}</span>
@@ -862,7 +814,7 @@ function BundleModal({ item, onClose, onInstalled }: { item: NexusSearchResultIt
               {installedSuiteKey && (
                 <Button
                   size="xs"
-                  variant="soft"
+                  variant="tinted"
                   className="mt-2"
                   onClick={() => {
                     onClose();

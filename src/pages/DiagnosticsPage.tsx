@@ -20,17 +20,7 @@ import { cx, formatBeijing, formatBytes, formatMs, formatNumber } from "../lib/f
 import { ISSUE_TYPE } from "../lib/labels";
 import { useToast } from "../components/overlays";
 import { useModActions } from "../components/DisableImpactModal";
-import {
-  Badge,
-  Button,
-  EmptyState,
-  ErrorState,
-  LoadingBlock,
-  SearchBox,
-  Segmented,
-  SubTabs,
-  ViewHeader,
-} from "../components/ui";
+import { Badge, Button, EmptyState, ErrorState, LoadingBlock, SearchBox, Segmented, Select, ViewHeader } from "../components/ui";
 
 type Tab = "deps" | "log";
 
@@ -60,7 +50,7 @@ export default function DiagnosticsPage() {
           </Button>
         }
       >
-        <SubTabs
+        <Segmented
           value={tab}
           onChange={setTab}
           items={[
@@ -136,7 +126,7 @@ function DepsTab({ graph, focus, setFocus }: { graph: DependencyGraphResponse; f
   }, [nodeSearch, graph.nodes]);
 
   return (
-    <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-6 pb-8">
+    <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-8 pb-8">
       <div className="flex flex-wrap items-center gap-2">
         <Segmented
           value={type}
@@ -146,18 +136,18 @@ function DepsTab({ graph, focus, setFocus }: { graph: DependencyGraphResponse; f
             ...ISSUE_ORDER.filter((t) => counts.get(t)).map((t) => ({ value: t, label: ISSUE_TYPE[t].label, count: counts.get(t) })),
           ]}
         />
-        <span className="text-[12.5px] text-ink-3">红色的会让模组失效，建议先处理</span>
+        <span className="text-footnote text-ink-3">红色的会让模组失效，建议先处理</span>
       </div>
       {issues.length === 0 ? (
-        <div className="mt-4 flex items-center gap-4 rounded-[var(--radius-sheet)] border border-dashed border-sep bg-accent-soft px-6 py-8">
-          <Stethoscope className="size-8 text-accent" />
+        <div className="card mt-4 flex items-center gap-4 px-6 py-8">
+          <Stethoscope className="size-8 text-ink-3" />
           <div>
-            <p className="text-[16px] font-semibold">没有发现问题</p>
-            <p className="text-[13px] text-ink-2">所有模组的前置都齐了，安心开玩吧。</p>
+            <p className="text-title3 font-semibold">没有发现问题</p>
+            <p className="text-footnote text-ink-2">所有模组的前置都齐了，安心开玩吧。</p>
           </div>
         </div>
       ) : (
-        <ul className="mt-4 grid gap-3 xl:grid-cols-2" data-testid="issue-list">
+        <ul className="mt-4 grid gap-4 xl:grid-cols-2" data-testid="issue-list">
           {issues.map((i, idx) => (
             <IssueCard key={`${i.unique_id}-${idx}`} issue={i} graph={graph} nodeById={nodeById} onGraph={() => (nodeById.has(i.unique_id) ? setFocus(i.unique_id) : i.suite_key && setFocus(`suite:${i.suite_key}`), setShowGraph(true))} />
           ))}
@@ -165,22 +155,22 @@ function DepsTab({ graph, focus, setFocus }: { graph: DependencyGraphResponse; f
       )}
 
       <details className="group mt-6" open={showGraph} onToggle={(e) => setShowGraph((e.target as HTMLDetailsElement).open)}>
-        <summary className="flex cursor-pointer list-none items-center gap-2 text-[14px] font-semibold text-ink-2 select-none hover:text-ink">
+        <summary className="flex cursor-pointer list-none items-center gap-2 text-callout font-semibold text-ink-2 select-none hover:text-ink">
           <GitBranch className="size-4" />
           高级：查看模组之间的依赖关系图
-          <span className="text-[12.5px] font-normal text-ink-3">（谁需要谁，一目了然）</span>
+          <span className="text-footnote font-normal text-ink-3">（谁需要谁，一目了然）</span>
         </summary>
       <div className="mt-3">
         {/* 关系图 */}
         <section className="card flex min-h-[420px] flex-col">
           <div className="flex items-center gap-2 border-b border-sep px-4 py-2.5">
-            <GitBranch className="size-4 text-accent" />
-            <h3 className="shrink-0 text-[13px] font-semibold text-ink">依赖关系图</h3>
-            <span className="hidden truncate text-[12px] text-ink-3 2xl:inline">只显示选中模组需要谁、谁需要它</span>
+            <GitBranch className="size-4 text-ink-3" />
+            <h3 className="shrink-0 text-footnote font-semibold text-ink">依赖关系图</h3>
+            <span className="hidden truncate text-caption text-ink-3 2xl:inline">只显示选中模组需要谁、谁需要它</span>
             <div className="relative ml-auto w-[200px]">
               <SearchBox value={nodeSearch} onChange={setNodeSearch} placeholder="找一个模组" />
               {searchHits.length > 0 && (
-                <ul className="absolute top-full right-0 z-20 mt-1 w-[280px] overflow-hidden rounded-xl border border-sep bg-surface shadow-float">
+                <ul className="absolute top-full right-0 z-20 mt-1 w-[280px] overflow-hidden rounded-card bg-surface shadow-float">
                   {searchHits.map((n) => (
                     <li key={n.id}>
                       <button
@@ -191,8 +181,8 @@ function DepsTab({ graph, focus, setFocus }: { graph: DependencyGraphResponse; f
                           setNodeSearch("");
                         }}
                       >
-                        <span className="truncate text-[12.5px] font-medium text-ink">{n.display_name}</span>
-                        <span className="num truncate text-[10.5px] text-ink-3">{n.id}</span>
+                        <span className="truncate text-footnote font-medium text-ink">{n.display_name}</span>
+                        <span className="num truncate text-caption text-ink-3">{n.id}</span>
                       </button>
                     </li>
                   ))}
@@ -281,7 +271,7 @@ function NeighborhoodGraph({
 
   return (
     <div className="flex flex-1 flex-col">
-      <div className="flex items-center gap-3 border-b border-sep bg-canvas px-4 py-1.5 text-[11px] text-ink-3">
+      <div className="flex items-center gap-3 border-b border-sep bg-canvas px-4 py-1.5 text-caption text-ink-3">
         <span>
           ← 上游前置 <b className="num text-ink">{up.length}</b>
         </span>
@@ -363,7 +353,7 @@ function NeighborhoodGraph({
           )}
         </svg>
       </div>
-      <div className="flex items-center gap-2 border-t border-sep px-4 py-2 text-[11.5px] text-ink-3">
+      <div className="flex items-center gap-2 border-t border-sep px-4 py-2 text-caption text-ink-3">
         <span className="truncate">
           中心：<b className="text-ink">{center.display_name}</b> · {center.category ?? "未安装"} · 入度 {center.in_degree} / 出度 {center.out_degree}
         </span>
@@ -422,10 +412,10 @@ function LogTab() {
   const r = report.data;
 
   return (
-    <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-6 pb-8">
+    <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-8 pb-8">
       <div className="mb-4 flex flex-wrap items-center gap-2">
-        <span className="text-[13px] text-ink-3">看哪一次的游戏记录：</span>
-        <select className="field h-9 w-[360px]" value={path ?? ""} onChange={(e) => setPath(e.target.value || null)}>
+        <span className="text-footnote text-ink-3">看哪一次的游戏记录：</span>
+        <Select className="h-9 w-[360px]" value={path ?? ""} onChange={(e) => setPath(e.target.value || null)}>
           <option value="">最近一次游戏</option>
           {(files.data ?? [])
             .filter((f) => !f.is_latest)
@@ -434,8 +424,8 @@ function LogTab() {
                 {f.filename} · {formatBeijing(f.modified_at)} · {formatBytes(f.size_bytes)}
               </option>
             ))}
-        </select>
-        {r && <span className="truncate text-[12px] text-ink-3" title={r.log_path}>记录于 {formatBeijing(r.modified_at)}</span>}
+        </Select>
+        {r && <span className="truncate text-caption text-ink-3" title={r.log_path}>记录于 {formatBeijing(r.modified_at)}</span>}
         <span className="flex-1" />
         <Button size="sm" variant="secondary" icon={<RefreshCw className={cx("size-3.5", report.loading && "animate-spin")} />} onClick={report.reload}>
           重新读取
@@ -453,8 +443,8 @@ function LogTab() {
             <MiniStat label="SMAPI 版本" value={r.smapi_version ?? "—"} />
             <MiniStat label="成功加载的模组" value={formatNumber(r.loaded_mod_count)} />
             <MiniStat label="内容包" value={formatNumber(r.content_pack_count)} />
-            <MiniStat label="进游戏总耗时" value={formatMs(r.total_load_ms)} tone="amber" />
-            <MiniStat label="报错 / 警告 / 没加载" value={`${r.error_count} / ${r.warn_count} / ${r.skipped_count}`} tone={r.error_count ? "clay" : undefined} />
+            <MiniStat label="进游戏总耗时" value={formatMs(r.total_load_ms)} tone="warning" />
+            <MiniStat label="报错 / 警告 / 没加载" value={`${r.error_count} / ${r.warn_count} / ${r.skipped_count}`} tone={r.error_count ? "danger" : undefined} />
           </div>
 
           <div className="mt-4 grid gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
@@ -469,7 +459,7 @@ function LogTab() {
                   items={[
                     { value: "errors", label: "报错", count: r.error_count },
                     { value: "warnings", label: "警告", count: r.warn_count },
-                    { value: "alerts", label: <span className="text-accent-ink">提醒 / 更新</span>, count: r.alert_count },
+                    { value: "alerts", label: "提醒 / 更新", count: r.alert_count },
                     { value: "skipped", label: "没加载的模组", count: r.skipped_count },
                   ]}
                 />
@@ -482,7 +472,7 @@ function LogTab() {
                     r.skipped_mods.map((m) => (
                       <LogCard
                         key={m.name}
-                        tone="clay"
+                        tone="danger"
                         title={m.name}
                         hint={m.zh_hint}
                         raw={m.reason}
@@ -516,11 +506,11 @@ function LogTab() {
   );
 }
 
-function MiniStat({ label, value, tone }: { label: string; value: ReactNode; tone?: "amber" | "clay" }) {
+function MiniStat({ label, value, tone }: { label: string; value: ReactNode; tone?: "warning" | "danger" }) {
   return (
     <div className="card px-3.5 py-2.5">
-      <p className="text-[11px] font-medium text-ink-3">{label}</p>
-      <p className={cx("num mt-0.5 truncate text-[18px] font-semibold", tone === "amber" ? "text-warning" : tone === "clay" ? "text-danger" : "text-ink")}>{value}</p>
+      <p className="text-caption font-medium text-ink-3">{label}</p>
+      <p className={cx("num mt-0.5 truncate text-title3 font-semibold", tone === "danger" ? "text-danger" : "text-ink")}>{value}</p>
     </div>
   );
 }
@@ -534,8 +524,8 @@ function LoadTimeChart({ report, onOpen }: { report: SmapiLogReport; onOpen: (k:
   return (
     <section className="card flex flex-col">
       <div className="flex items-center justify-between border-b border-sep px-4 py-2.5">
-        <h3 className="text-[13px] font-semibold text-ink">最拖慢进游戏的 20 个模组</h3>
-        <span className="text-[11px] text-ink-3">点击条目打开模组详情</span>
+        <h3 className="text-footnote font-semibold text-ink">最拖慢进游戏的 20 个模组</h3>
+        <span className="text-caption text-ink-3">点击条目打开模组详情</span>
       </div>
       <ol className="space-y-[2px] px-4 py-3" role="list" aria-label="加载耗时排行">
         {data.map((d, i) => {
@@ -549,24 +539,24 @@ function LoadTimeChart({ report, onOpen }: { report: SmapiLogReport; onOpen: (k:
                 onClick={() => d.matched_suite_key && onOpen(d.matched_suite_key)}
                 onMouseEnter={() => setHover(i)}
                 onMouseLeave={() => setHover(null)}
-                className={cx("grid w-full grid-cols-[18px_minmax(0,170px)_minmax(0,1fr)_56px] items-center gap-2 rounded-md px-1 py-[3px] text-left", hover === i && "bg-fill")}
+                className={cx("grid w-full grid-cols-[18px_minmax(0,170px)_minmax(0,1fr)_56px] items-center gap-2 rounded-xs px-1 py-[3px] text-left", hover === i && "bg-fill")}
                 title={`${d.mod_name}\n${d.category ?? "未知分类"}\n加载耗时 ${formatMs(d.load_ms)}（占总耗时 ${share.toFixed(1)}%）`}
               >
-                <span className="num text-right text-[10.5px] text-ink-4">{i + 1}</span>
-                <span className="truncate text-[12px] text-ink">{d.mod_name}</span>
+                <span className="num text-right text-caption text-ink-4">{i + 1}</span>
+                <span className="truncate text-caption text-ink">{d.mod_name}</span>
                 <span className="relative h-3.5">
                   <span
-                    className={cx("absolute inset-y-0 left-0 rounded-r-[4px] transition-colors", hover === i ? "bg-accent-hover" : "bg-accent")}
+                    className={cx("absolute inset-y-0 left-0 rounded-r-xs transition-colors", hover === i ? "bg-accent-hover" : "bg-accent")}
                     style={{ width: `max(${pct}%, 3px)` }}
                   />
                 </span>
-                <span className="num text-right text-[11.5px] text-ink-2">{formatMs(d.load_ms)}</span>
+                <span className="num text-right text-caption text-ink-2">{formatMs(d.load_ms)}</span>
               </button>
             </li>
           );
         })}
       </ol>
-      <p className="mt-auto border-t border-sep px-4 py-2 text-[11px] text-ink-3">
+      <p className="mt-auto border-t border-sep px-4 py-2 text-caption text-ink-3">
         Top 20 合计 <span className="num">{formatMs(data.reduce((n, d) => n + d.load_ms, 0))}</span> · 全部模组合计 <span className="num">{formatMs(total)}</span>
       </p>
     </section>
@@ -576,7 +566,7 @@ function LoadTimeChart({ report, onOpen }: { report: SmapiLogReport; onOpen: (k:
 function EntryCard({ e, onOpen, onCopy }: { e: SmapiLogEntry; onOpen: (k: string) => void; onCopy: () => void }) {
   return (
     <LogCard
-      tone={e.level === "error" ? "clay" : e.level === "alert" ? "mist" : "amber"}
+      tone={e.level === "error" ? "danger" : e.level === "alert" ? "accent" : "warning"}
       title={e.matched_suite_name ?? e.source}
       meta={`[${e.source}] 第 ${e.line_number} 行 · ${formatBeijing(e.timestamp)}`}
       hint={e.zh_hint}
@@ -596,7 +586,7 @@ function LogCard({
   action,
   onCopy,
 }: {
-  tone: "clay" | "amber" | "mist";
+  tone: "danger" | "warning" | "accent";
   title: string;
   meta?: string;
   hint: string | null;
@@ -605,15 +595,15 @@ function LogCard({
   onCopy?: () => void;
 }) {
   return (
-    <div className={cx("rounded-xl border px-3.5 py-2.5", tone === "clay" ? "border-sep bg-danger-soft/40" : tone === "mist" ? "border-sep bg-accent-soft/40" : "border-sep bg-warning-soft/40")}>
+    <div className={cx("rounded-card px-4 py-3", tone === "danger" ? "bg-danger-soft" : tone === "accent" ? "bg-fill" : "bg-warning-soft")}>
       <div className="flex items-center gap-2">
-        {tone === "clay" ? <CircleAlert className="size-4 shrink-0 text-danger" /> : tone === "mist" ? <Bell className="size-4 shrink-0 text-accent-ink" /> : <TriangleAlert className="size-4 shrink-0 text-warning" />}
-        <span className="min-w-0 truncate text-[13px] font-semibold text-ink">{title}</span>
+        {tone === "danger" ? <CircleAlert className="size-4 shrink-0 text-danger" /> : tone === "accent" ? <Bell className="size-4 shrink-0 text-ink-3" /> : <TriangleAlert className="size-4 shrink-0 text-warning" />}
+        <span className="min-w-0 truncate text-footnote font-semibold text-ink">{title}</span>
       </div>
-      <p className="mt-1.5 text-[13px] font-medium text-ink">{hint ?? "这条信息还没有中文解释，可以把原文复制给模组作者或群友看看。"}</p>
+      <p className="mt-1.5 text-footnote font-medium text-ink">{hint ?? "这条信息还没有中文解释，可以把原文复制给模组作者或群友看看。"}</p>
       <details className="mt-1">
-        <summary className="cursor-pointer text-[12px] text-ink-3 select-none">查看日志原文{meta ? `（${meta}）` : ""}</summary>
-        <p className="num mt-1 text-[11.5px] leading-relaxed break-words text-ink-3 select-text">{raw}</p>
+        <summary className="cursor-pointer text-caption text-ink-3 select-none">查看日志原文{meta ? `（${meta}）` : ""}</summary>
+        <p className="num mt-1 text-caption leading-relaxed break-words text-ink-3 select-text">{raw}</p>
       </details>
       <div className="mt-2 flex items-center gap-1.5">
         {action && (
@@ -688,25 +678,25 @@ function IssueCard({
   const blockedByGame = gameRunning && (i.issue_type === "disabled_required" || i.issue_type === "orphan_translation");
 
   return (
-    <li className="flex gap-4 rounded-[var(--radius-sheet)] border border-sep bg-surface p-4 shadow-[var(--s-card)]">
-      <span className={cx("mt-0.5 grid size-9 shrink-0 place-items-center rounded-full", err ? "bg-danger-soft text-danger" : "bg-warning-soft text-warning")}>
-        {err ? <CircleAlert className="size-[18px]" /> : <TriangleAlert className="size-[18px]" />}
+    <li className="card flex gap-3.5 p-5">
+      <span className={cx("mt-0.5 shrink-0", err ? "text-danger" : "text-warning")}>
+        {err ? <CircleAlert className="size-5" /> : <TriangleAlert className="size-5" />}
       </span>
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-2">
           <Badge size="xs" tone={meta.tone}>
             {meta.label}
           </Badge>
-          <button type="button" className="min-w-0 truncate text-[14.5px] font-semibold hover:underline" onClick={() => i.suite_key && openSuite(i.suite_key)}>
+          <button type="button" className="min-w-0 truncate text-body font-semibold text-ink hover:underline" onClick={() => i.suite_key && openSuite(i.suite_key)}>
             {i.mod_name}
           </button>
         </div>
-        <p className="mt-1 text-[13.5px] text-ink-2">{explain}</p>
+        <p className="mt-1 text-callout text-ink-2">{explain}</p>
         <div className="mt-3 flex flex-wrap items-center gap-2">
           {fix && (
             <Button
               size="sm"
-              variant={err ? "primary" : "secondary"}
+              variant={err ? "tinted" : "secondary"}
               loading={busy}
               disabled={blockedByGame}
               title={blockedByGame ? "游戏还开着，先退出游戏" : undefined}
@@ -733,7 +723,7 @@ function IssueCard({
             </Button>
           )}
         </div>
-        <details className="mt-2 text-[12px] text-ink-3">
+        <details className="mt-2 text-caption text-ink-3">
           <summary className="cursor-pointer select-none">查看详情</summary>
           <p className="mt-1">{i.message}</p>
           <p className="num mt-0.5 break-all">

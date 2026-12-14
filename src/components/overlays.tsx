@@ -16,7 +16,7 @@ import { Button, Checkbox } from "./ui";
 
 /* ══════════════════════════ Toast ══════════════════════════ */
 
-type ToastTone = "success" | "error" | "warning" | "info";
+type ToastTone = "success" | "error" | "warning" | "accent";
 
 interface ToastItem {
   id: number;
@@ -46,7 +46,7 @@ const TOAST_STYLE: Record<ToastTone, { icon: ReactNode; bar: string }> = {
   success: { icon: <CircleCheck className="size-[18px] text-success" />, bar: "" },
   error: { icon: <CircleAlert className="size-[18px] text-danger" />, bar: "" },
   warning: { icon: <TriangleAlert className="size-[18px] text-warning" />, bar: "" },
-  info: { icon: <Info className="size-[18px] text-ink-3" />, bar: "" },
+  accent: { icon: <Info className="size-[18px] text-ink-3" />, bar: "" },
 };
 
 export function ToastProvider({ children }: { children: ReactNode }) {
@@ -55,7 +55,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   const dismiss = useCallback((id: number) => setItems((xs) => xs.filter((x) => x.id !== id)), []);
 
   const push = useCallback<ToastApi["push"]>(
-    ({ tone = "info", title, message, duration, action }) => {
+    ({ tone = "accent", title, message, duration, action }) => {
       const id = ++seq.current;
       const d = duration ?? (tone === "error" ? 8000 : action ? 6500 : 4200);
       setItems((xs) => [...xs.slice(-3), { id, tone, title, message, action }]);
@@ -90,7 +90,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
         });
       },
       warning: (title, message) => push({ tone: "warning", title, message }),
-      info: (title, message) => push({ tone: "info", title, message }),
+      info: (title, message) => push({ tone: "accent", title, message }),
     }),
     [push],
   );
@@ -114,7 +114,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
                   <button
                     type="button"
                     data-toast-action=""
-                    className="press mt-2 rounded-[8px] bg-fill-2 px-2.5 py-1 text-footnote font-medium text-accent-ink hover:bg-fill-3"
+                    className="press mt-2 rounded-sm bg-fill-2 px-2.5 py-1 text-footnote font-medium text-accent-ink hover:bg-fill-3"
                     onClick={() => {
                       t.action?.onClick();
                       dismiss(t.id);
@@ -263,8 +263,8 @@ export function Modal({
   );
 }
 
-export function ModalIcon({ tone = "pine", children }: { tone?: "pine" | "clay" | "amber" | "mist"; children: ReactNode }) {
-  const cls = { pine: "text-ink-2", clay: "text-danger", amber: "text-warning", mist: "text-ink-2" }[tone];
+export function ModalIcon({ tone = "accent", children }: { tone?: "accent" | "neutral" | "danger" | "warning"; children: ReactNode }) {
+  const cls = { accent: "text-ink-2", neutral: "text-ink-2", danger: "text-danger", warning: "text-warning" }[tone];
   return <span className={cx("flex size-9 shrink-0 items-center justify-center rounded-full bg-fill-2 [&_svg]:size-[18px]", cls)}>{children}</span>;
 }
 
@@ -312,7 +312,7 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
         tone={state?.tone}
         icon={
           danger ? (
-            <ModalIcon tone="clay">
+            <ModalIcon tone="danger">
               <TriangleAlert className="size-4" />
             </ModalIcon>
           ) : (
@@ -341,7 +341,7 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
           {state?.message}
           {state?.acknowledge && (
             <div className="rounded-ctl bg-danger-soft px-3 py-2.5">
-              <Checkbox tone="clay" checked={ack} onChange={setAck} label={<span className="text-danger">{state.acknowledge}</span>} />
+              <Checkbox checked={ack} onChange={setAck} label={<span className="text-danger">{state.acknowledge}</span>} />
             </div>
           )}
         </div>

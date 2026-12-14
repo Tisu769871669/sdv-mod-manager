@@ -14,25 +14,26 @@ import type {
   TranslationKind,
 } from "./ipc-types";
 
-export type Tone = "pine" | "amber" | "clay" | "mist" | "stone" | "plum";
+import type { Tone } from "../components/ui";
+export type { Tone };
 
 export const DUAL_TRACK: Record<DualTrackStatus, { label: string; tone: Tone; hint: string }> = {
-  both_updatable_synced: { label: "本体和汉化都有新版", tone: "pine", hint: "本体和汉化会一起更新（先本体、后汉化）" },
-  translation_lagging: { label: "汉化还没跟上", tone: "amber", hint: "本体出了新版，但汉化还是旧的，建议等汉化更新后再一起更新" },
-  translation_only_update: { label: "只有汉化更新", tone: "mist", hint: "模组本身已是最新，汉化出了新版" },
-  base_only_update: { label: "有新版", tone: "pine", hint: "可以直接更新" },
-  direct_cn_warning: { label: "汉化易丢失", tone: "clay", hint: "汉化直接改在原文件里，更新会把中文覆盖掉" },
-  up_to_date: { label: "已是最新", tone: "stone", hint: "本体和汉化都是最新" },
-  untracked: { label: "不知道去哪查更新", tone: "stone", hint: "这个模组没写更新地址，也没绑定来源" },
+  both_updatable_synced: { label: "本体和汉化都有新版", tone: "neutral", hint: "本体和汉化会一起更新（先本体、后汉化）" },
+  translation_lagging: { label: "汉化还没跟上", tone: "warning", hint: "本体出了新版，但汉化还是旧的，建议等汉化更新后再一起更新" },
+  translation_only_update: { label: "只有汉化更新", tone: "neutral", hint: "模组本身已是最新，汉化出了新版" },
+  base_only_update: { label: "有新版", tone: "neutral", hint: "可以直接更新" },
+  direct_cn_warning: { label: "汉化易丢失", tone: "warning", hint: "汉化直接改在原文件里，更新会把中文覆盖掉" },
+  up_to_date: { label: "已是最新", tone: "neutral", hint: "本体和汉化都是最新" },
+  untracked: { label: "不知道去哪查更新", tone: "neutral", hint: "这个模组没写更新地址，也没绑定来源" },
 };
 
 export const LOCALIZATION: Record<LocalizationMode, { label: string; tone: Tone; hint: string }> = {
-  builtin_i18n: { label: "自带中文", tone: "pine", hint: "作者自带中文翻译" },
-  overlay_translation: { label: "已装汉化", tone: "amber", hint: "中文来自单独下载的汉化文件" },
-  standalone_translation_mod: { label: "汉化包", tone: "mist", hint: "这是给别的模组用的汉化" },
-  direct_content_cn: { label: "汉化易丢失", tone: "clay", hint: "汉化直接改在原文件里，更新本体会把中文覆盖掉" },
-  native_cn: { label: "中文模组", tone: "plum", hint: "作者原版就是中文" },
-  untranslated: { label: "英文", tone: "stone", hint: "还没有中文" },
+  builtin_i18n: { label: "自带中文", tone: "neutral", hint: "作者自带中文翻译" },
+  overlay_translation: { label: "已装汉化", tone: "neutral", hint: "中文来自单独下载的汉化文件" },
+  standalone_translation_mod: { label: "汉化包", tone: "neutral", hint: "这是给别的模组用的汉化" },
+  direct_content_cn: { label: "汉化易丢失", tone: "warning", hint: "汉化直接改在原文件里，更新本体会把中文覆盖掉" },
+  native_cn: { label: "中文模组", tone: "neutral", hint: "作者原版就是中文" },
+  untranslated: { label: "英文", tone: "neutral", hint: "还没有中文" },
 };
 
 export const TIER_ORDER: PriorityTier[] = ["framework", "expansion", "normal", "cosmetic"];
@@ -43,28 +44,28 @@ export const PRIORITY: Record<PriorityTier, { label: string; short: string; grou
     short: "前置",
     groupTitle: "① 前置模组",
     groupHint: "很多模组都依赖它们，先更新这些",
-    tone: "mist",
+    tone: "neutral",
   },
   expansion: {
     label: "大型扩展",
     short: "扩展",
     groupTitle: "② 大型扩展",
     groupHint: "SVE、东斯卡普、里村、阳莓村等，记得汉化一起更新",
-    tone: "plum",
+    tone: "neutral",
   },
   normal: {
     label: "功能与 NPC",
     short: "常规",
     groupTitle: "③ 功能与 NPC",
     groupHint: "功能类模组和新村民",
-    tone: "pine",
+    tone: "neutral",
   },
   cosmetic: {
     label: "美化",
     short: "美化",
     groupTitle: "④ 美化",
     groupHint: "家具、立绘、贴图，最后更新",
-    tone: "amber",
+    tone: "neutral",
   },
 };
 
@@ -84,19 +85,19 @@ export const SOURCE_TYPE: Record<SourceType, string> = {
 };
 
 export const STAGE_ROLE: Record<StagingRole, { label: string; step: string; tone: Tone; order: number }> = {
-  base_update: { label: "模组更新", step: "①", tone: "pine", order: 1 },
-  standalone_translation: { label: "汉化模组", step: "②", tone: "mist", order: 2 },
-  overlay_translation: { label: "汉化文件", step: "③", tone: "amber", order: 3 },
-  mixed_bundle: { label: "整合包", step: "④", tone: "plum", order: 4 },
-  new_mod: { label: "新模组", step: "⑤", tone: "stone", order: 5 },
-  unknown: { label: "认不出来", step: "?", tone: "clay", order: 6 },
+  base_update: { label: "模组更新", step: "①", tone: "neutral", order: 1 },
+  standalone_translation: { label: "汉化模组", step: "②", tone: "neutral", order: 2 },
+  overlay_translation: { label: "汉化文件", step: "③", tone: "neutral", order: 3 },
+  mixed_bundle: { label: "整合包", step: "④", tone: "neutral", order: 4 },
+  new_mod: { label: "新模组", step: "⑤", tone: "neutral", order: 5 },
+  unknown: { label: "认不出来", step: "?", tone: "danger", order: 6 },
 };
 
 export const STAGE_STATUS: Record<StagingItem["status"], { label: string; tone: Tone }> = {
-  ready: { label: "可以装", tone: "pine" },
-  needs_review: { label: "需要你确认", tone: "amber" },
-  installed: { label: "已装好", tone: "stone" },
-  error: { label: "有问题", tone: "clay" },
+  ready: { label: "可以装", tone: "accent" },
+  needs_review: { label: "需要你确认", tone: "warning" },
+  installed: { label: "已装好", tone: "neutral" },
+  error: { label: "有问题", tone: "danger" },
 };
 
 export const I18N_STRATEGY: Record<I18nStrategy, { label: string; hint: string }> = {
@@ -118,31 +119,31 @@ export const TRANSLATE_MODE: Record<TranslateI18nRequest["mode"], string> = {
 };
 
 export const JOB_TYPE: Record<JobRecord["job_type"], { label: string; tone: Tone }> = {
-  install: { label: "安装", tone: "pine" },
-  toggle: { label: "启用/停用", tone: "mist" },
-  move_category: { label: "移动分类", tone: "plum" },
-  uninstall: { label: "卸载", tone: "clay" },
-  restore_trash: { label: "从回收站找回", tone: "amber" },
-  switch_profile: { label: "切换方案", tone: "pine" },
-  translate: { label: "机器翻译", tone: "mist" },
-  rollback: { label: "撤销", tone: "stone" },
+  install: { label: "安装", tone: "neutral" },
+  toggle: { label: "启用/停用", tone: "neutral" },
+  move_category: { label: "移动分类", tone: "neutral" },
+  uninstall: { label: "卸载", tone: "neutral" },
+  restore_trash: { label: "从回收站找回", tone: "neutral" },
+  switch_profile: { label: "切换方案", tone: "neutral" },
+  translate: { label: "机器翻译", tone: "neutral" },
+  rollback: { label: "撤销", tone: "neutral" },
 };
 
 export const JOB_STATUS: Record<JobRecord["status"], { label: string; tone: Tone }> = {
-  completed: { label: "已完成", tone: "pine" },
-  partial: { label: "部分成功", tone: "amber" },
-  rolled_back: { label: "已撤销", tone: "stone" },
-  failed: { label: "失败", tone: "clay" },
+  completed: { label: "已完成", tone: "neutral" },
+  partial: { label: "部分成功", tone: "warning" },
+  rolled_back: { label: "已撤销", tone: "neutral" },
+  failed: { label: "失败", tone: "danger" },
 };
 
 export const ISSUE_TYPE: Record<DependencyIssue["issue_type"], { label: string; tone: Tone; hint: string }> = {
-  missing_required: { label: "缺少前置", tone: "clay", hint: "它依赖的模组没装，进游戏后不会生效" },
-  disabled_required: { label: "前置被停用", tone: "clay", hint: "它依赖的模组装了但被停用了" },
-  outdated_dep: { label: "前置太旧", tone: "amber", hint: "它依赖的模组版本太低，需要更新" },
-  duplicate_unique_id: { label: "装重复了", tone: "clay", hint: "同一个模组装了两份，游戏会拒绝加载" },
-  broken_manifest: { label: "文件损坏", tone: "clay", hint: "模组的说明文件（manifest.json）坏了或不完整" },
-  unmet_minimum_api: { label: "SMAPI 太旧", tone: "amber", hint: "这个模组需要更新版本的 SMAPI" },
-  orphan_translation: { label: "多余的汉化", tone: "plum", hint: "汉化包对应的模组已经不在了" },
+  missing_required: { label: "缺少前置", tone: "danger", hint: "它依赖的模组没装，进游戏后不会生效" },
+  disabled_required: { label: "前置被停用", tone: "danger", hint: "它依赖的模组装了但被停用了" },
+  outdated_dep: { label: "前置太旧", tone: "warning", hint: "它依赖的模组版本太低，需要更新" },
+  duplicate_unique_id: { label: "装重复了", tone: "danger", hint: "同一个模组装了两份，游戏会拒绝加载" },
+  broken_manifest: { label: "文件损坏", tone: "danger", hint: "模组的说明文件（manifest.json）坏了或不完整" },
+  unmet_minimum_api: { label: "SMAPI 太旧", tone: "warning", hint: "这个模组需要更新版本的 SMAPI" },
+  orphan_translation: { label: "多余的汉化", tone: "neutral", hint: "汉化包对应的模组已经不在了" },
 };
 
 export const EVENT_LABEL: Record<AppEventType, string> = {

@@ -2,39 +2,19 @@
 //  基础组件系统：所有页面只用这里（+ overlays.tsx 的弹层 + ModAvatar 的 Cover）
 //  只引用设计令牌（src/styles/tokens.css），不写死色值和阴影。
 // ═════════════════════════════════════════════════════════════
-import { forwardRef, useRef, type ButtonHTMLAttributes, type InputHTMLAttributes, type KeyboardEvent as ReactKeyboardEvent, type ReactElement, type ReactNode } from "react";
+import { forwardRef, useRef, type ButtonHTMLAttributes, type InputHTMLAttributes, type KeyboardEvent as ReactKeyboardEvent, type ReactElement, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from "react";
 import { ArrowRight, Check, ChevronRight, CircleAlert, LoaderCircle, Minus, RefreshCw, Search, X } from "lucide-react";
 import { cx } from "../lib/format";
 import { errorCode, errorHint, errorMessage } from "../lib/errors";
 
-/** 语义色调。旧名（pine/amber/clay/mist/stone/plum）仍可传入，会映射到新语义。 */
-export type Tone = "neutral" | "accent" | "danger" | "warning" | "success" | "pine" | "amber" | "clay" | "mist" | "stone" | "plum" | "season" | "info" | "special" | "warn";
-type CoreTone = "neutral" | "accent" | "danger" | "warning" | "success";
-export function coreTone(t: Tone | undefined): CoreTone {
-  switch (t) {
-    case "accent":
-    case "pine":
-    case "mist":
-    case "info":
-    case "season":
-      return "accent";
-    case "danger":
-    case "clay":
-      return "danger";
-    case "warning":
-    case "amber":
-    case "warn":
-      return "warning";
-    case "success":
-      return "success";
-    default:
-      return "neutral";
-  }
-}
+/** 语义色调：中性 / 强调 / 危险 / 警告 / 成功。状态色只用在真正需要用户处理的地方。 */
+export type Tone = "neutral" | "accent" | "danger" | "warning" | "success";
+type CoreTone = Tone;
+export const coreTone = (t: Tone | undefined): Tone => t ?? "neutral";
 
 /* ───────────── Button ───────────── */
 
-export type ButtonVariant = "primary" | "secondary" | "tinted" | "ghost" | "danger" | "danger-ghost" | "amber" | "mist" | "soft";
+export type ButtonVariant = "primary" | "secondary" | "tinted" | "ghost" | "danger" | "danger-ghost" | "link";
 type Size = "xs" | "sm" | "md" | "lg" | "xl";
 
 const VARIANT: Record<ButtonVariant, string> = {
@@ -44,16 +24,14 @@ const VARIANT: Record<ButtonVariant, string> = {
   ghost: "text-ink-2 hover:bg-fill hover:text-ink",
   danger: "bg-danger text-on-accent hover:brightness-110",
   "danger-ghost": "text-danger hover:bg-danger-soft",
-  amber: "bg-fill-2 text-ink hover:bg-fill-3",
-  mist: "bg-accent-soft text-accent-ink hover:brightness-[0.97]",
-  soft: "bg-accent-soft text-accent-ink hover:brightness-[0.97]",
+  link: "!h-auto !px-0 text-accent-ink hover:underline underline-offset-2",
 };
 
 const SIZE: Record<Size, string> = {
-  xs: "h-7 px-2.5 text-caption gap-1 rounded-[8px]",
+  xs: "h-7 px-2.5 text-caption gap-1 rounded-sm",
   sm: "h-8 px-3 text-footnote gap-1.5 rounded-ctl",
   md: "h-9 px-3.5 text-callout gap-1.5 rounded-ctl",
-  lg: "h-11 px-5 text-body gap-2 rounded-[12px]",
+  lg: "h-11 px-5 text-body gap-2 rounded-ctl",
   xl: "h-13 px-7 text-title3 gap-2.5 rounded-card",
 };
 
@@ -126,10 +104,9 @@ const BADGE_TONE: Record<CoreTone, string> = {
 };
 const TEXT_TONE: Record<CoreTone, string> = { neutral: "text-ink-3", accent: "text-accent-ink", danger: "text-danger", warning: "text-warning", success: "text-success" };
 const DOT_TONE: Record<CoreTone, string> = { neutral: "bg-ink-4", accent: "bg-accent", danger: "bg-danger", warning: "bg-warning", success: "bg-success" };
-const proxied = (m: Record<CoreTone, string>) => new Proxy({} as Record<string, string>, { get: (_t, k: string) => m[coreTone(k as Tone)] });
-export const TONE_BADGE = proxied(BADGE_TONE);
-export const TONE_TEXT = proxied(TEXT_TONE);
-export const TONE_DOT = proxied(DOT_TONE);
+export const TONE_BADGE = BADGE_TONE;
+export const TONE_TEXT = TEXT_TONE;
+export const TONE_DOT = DOT_TONE;
 
 export function Badge({
   tone = "neutral",
@@ -167,7 +144,6 @@ export function Badge({
     </span>
   );
 }
-export const Tag = Badge;
 
 /* ───────────── Card / ListRow ───────────── */
 
@@ -293,7 +269,7 @@ export function Segmented<T extends string>({
             tabIndex={active ? 0 : -1}
             onClick={() => onChange(it.value)}
             className={cx(
-              "inline-flex shrink-0 items-center gap-1.5 rounded-[7px] font-medium whitespace-nowrap transition-[background-color,color,box-shadow] duration-200 [&_svg]:size-3.5",
+              "inline-flex shrink-0 items-center gap-1.5 rounded-sm font-medium whitespace-nowrap transition-[background-color,color,box-shadow] duration-200 [&_svg]:size-3.5",
               size === "sm" ? "h-7 px-2.5 text-caption" : "h-8 px-3 text-footnote",
               active ? "bg-thumb text-ink shadow-card" : "text-ink-3 hover:text-ink",
             )}
@@ -307,7 +283,6 @@ export function Segmented<T extends string>({
     </div>
   );
 }
-export const SubTabs = Segmented;
 export const Tabs = Segmented;
 
 /* ───────────── Spinner / Skeleton / Progress ───────────── */
@@ -322,7 +297,22 @@ export function Spinner({ className, label }: { className?: string; label?: stri
 }
 
 export function Skeleton({ className }: { className?: string }) {
-  return <span aria-hidden className={cx("block animate-pulse rounded-[8px] bg-fill-2", className)} />;
+  return <span aria-hidden className={cx("block animate-pulse rounded-sm bg-fill-2", className)} />;
+}
+
+/** 页面级骨架屏（懒加载页面时显示） */
+export function PageSkeleton() {
+  return (
+    <div className="space-y-5 px-8 pt-[calc(var(--bar-h)+16px)]" aria-busy="true" aria-label="正在加载">
+      <Skeleton className="h-8 w-48" />
+      <Skeleton className="h-9 w-80" />
+      <div className="grid gap-4 lg:grid-cols-2">
+        {[0, 1, 2, 3].map((i) => (
+          <Skeleton key={i} className="h-28 rounded-card" />
+        ))}
+      </div>
+    </div>
+  );
 }
 
 export function LoadingBlock({ rows = 5, label = "正在加载…" }: { rows?: number; label?: string }) {
@@ -444,7 +434,7 @@ export function ErrorState({
       <details className="mt-4 max-w-lg text-caption text-ink-3">
         <summary className="cursor-pointer select-none">查看详情</summary>
         <p className="mt-1 break-words">{errorMessage(error)}</p>
-        {code && <code className="mono mt-1 inline-block rounded bg-fill px-1.5 py-0.5">{code}</code>}
+        {code && <code className="mono mt-1 inline-block rounded-xs bg-fill px-1.5 py-0.5">{code}</code>}
       </details>
     </div>
   );
@@ -468,7 +458,6 @@ export function Switch({
   label?: string;
   loading?: boolean;
   busy?: boolean;
-  tone?: string;
   size?: "sm" | "md";
   partial?: boolean;
 }) {
@@ -504,7 +493,6 @@ export function Switch({
     </button>
   );
 }
-export const Toggle = Switch;
 
 /* ───────────── Checkbox ───────────── */
 
@@ -520,7 +508,6 @@ export function Checkbox({
   checked: boolean;
   onChange: (v: boolean) => void;
   label?: ReactNode;
-  tone?: string;
   disabled?: boolean;
   className?: string;
   indeterminate?: boolean;
@@ -562,7 +549,7 @@ export function CheckboxBox({
         }}
         onClick={(e) => e.stopPropagation()}
         onChange={(e) => onChange(e.target.checked)}
-        className="peer size-full cursor-pointer appearance-none rounded-[5px] bg-surface shadow-[inset_0_0_0_1.5px_var(--c-sep-strong)] transition-colors duration-150 checked:bg-accent checked:shadow-none indeterminate:bg-accent indeterminate:shadow-none"
+        className="peer size-full cursor-pointer appearance-none rounded-xs bg-surface shadow-field transition-colors duration-150 checked:bg-accent checked:shadow-none indeterminate:bg-accent indeterminate:shadow-none"
       />
       <Check className="pointer-events-none absolute inset-[2px] size-[14px] text-on-accent opacity-0 peer-checked:opacity-100" style={{ strokeWidth: 3 }} />
       {indeterminate && <Minus className="pointer-events-none absolute inset-[2px] size-[14px] text-on-accent" style={{ strokeWidth: 3 }} />}
@@ -570,10 +557,63 @@ export function CheckboxBox({
   );
 }
 
+/* ───────────── Radio / RadioRow（单选列表项） ───────────── */
+
+export function Radio({ checked, className }: { checked: boolean; className?: string }) {
+  return (
+    <span aria-hidden className={cx("flex size-[18px] shrink-0 items-center justify-center rounded-full transition-colors duration-150", checked ? "bg-accent" : "bg-surface shadow-field", className)}>
+      <span className={cx("size-1.5 rounded-full bg-knob transition-transform duration-200 ease-[var(--ease-spring)]", checked ? "scale-100" : "scale-0")} />
+    </span>
+  );
+}
+
+export function RadioRow({ checked, onSelect, disabled, children, className }: { checked: boolean; onSelect: () => void; disabled?: boolean; children: ReactNode; className?: string }) {
+  return (
+    <button
+      type="button"
+      role="radio"
+      aria-checked={checked}
+      disabled={disabled}
+      onClick={onSelect}
+      className={cx(
+        "flex w-full items-start gap-3 rounded-ctl px-3.5 py-2.5 text-left transition-colors duration-150 disabled:opacity-50",
+        checked ? "bg-accent-soft ring-1 ring-accent" : "bg-fill hover:bg-fill-2",
+        className,
+      )}
+    >
+      <Radio checked={checked} className="mt-0.5" />
+      <span className="min-w-0 flex-1">{children}</span>
+    </button>
+  );
+}
+
 /* ───────────── Inputs ───────────── */
 
-export const Input = forwardRef<HTMLInputElement, InputHTMLAttributes<HTMLInputElement>>(function Input({ className, ...rest }, ref) {
-  return <input ref={ref} className={cx("field", className)} {...rest} />;
+type FieldSize = "sm" | "md";
+const FIELD_SIZE: Record<FieldSize, string> = { sm: "!h-8 text-footnote", md: "" };
+interface FieldExtras {
+  /** 尺寸：sm 用在工具条和表格行里 */
+  fieldSize?: FieldSize;
+  /** 有未保存的修改（显示强调色描边） */
+  modified?: boolean;
+  /** 路径、网址、版本号：等宽数字 */
+  mono?: boolean;
+}
+
+export const Input = forwardRef<HTMLInputElement, InputHTMLAttributes<HTMLInputElement> & FieldExtras>(function Input({ className, fieldSize = "md", modified, mono, ...rest }, ref) {
+  return <input ref={ref} data-modified={modified || undefined} className={cx("field", FIELD_SIZE[fieldSize], mono && "num", className)} spellCheck={mono ? false : undefined} {...rest} />;
+});
+
+export const Select = forwardRef<HTMLSelectElement, SelectHTMLAttributes<HTMLSelectElement> & FieldExtras>(function Select({ className, fieldSize = "md", modified, mono, children, ...rest }, ref) {
+  return (
+    <select ref={ref} data-modified={modified || undefined} className={cx("field", FIELD_SIZE[fieldSize], mono && "num", className)} {...rest}>
+      {children}
+    </select>
+  );
+});
+
+export const Textarea = forwardRef<HTMLTextAreaElement, TextareaHTMLAttributes<HTMLTextAreaElement> & FieldExtras>(function Textarea({ className, modified, mono, ...rest }, ref) {
+  return <textarea ref={ref} data-modified={modified || undefined} className={cx("field resize-none", mono && "num", className)} spellCheck={mono ? false : undefined} {...rest} />;
 });
 
 export const SearchBox = forwardRef<
@@ -600,7 +640,7 @@ export const SearchBox = forwardRef<
         onKeyDown={(e) => e.key === "Escape" && value && (e.stopPropagation(), onChange(""))}
         placeholder={placeholder}
         aria-label={ariaLabel ?? placeholder}
-        className={cx("field pr-9", size === "lg" ? "h-10 rounded-[11px] pl-10 text-callout" : "pl-9")}
+        className={cx("field pr-9", size === "lg" ? "h-10 rounded-ctl pl-10 text-callout" : "pl-9")}
         spellCheck={false}
         {...inputProps}
       />
@@ -637,7 +677,7 @@ export function Tooltip({ label, children, side = "bottom" }: { label: ReactNode
       <span
         role="tooltip"
         className={cx(
-          "material-float pointer-events-none absolute left-1/2 z-[95] w-max max-w-[240px] -translate-x-1/2 scale-95 rounded-[8px] px-2.5 py-1 text-caption text-ink opacity-0 shadow-float transition-[opacity,transform] duration-150 group-hover/tip:scale-100 group-hover/tip:opacity-100 group-hover/tip:delay-500 group-has-[:focus-visible]/tip:scale-100 group-has-[:focus-visible]/tip:opacity-100",
+          "material-float pointer-events-none absolute left-1/2 z-[95] w-max max-w-[240px] -translate-x-1/2 scale-95 rounded-sm px-2.5 py-1 text-caption text-ink opacity-0 shadow-float transition-[opacity,transform] duration-150 group-hover/tip:scale-100 group-hover/tip:opacity-100 group-hover/tip:delay-500 group-has-[:focus-visible]/tip:scale-100 group-has-[:focus-visible]/tip:opacity-100",
           side === "top" ? "bottom-full mb-2" : "top-full mt-2",
         )}
       >
@@ -696,7 +736,7 @@ export function MenuItem({
       disabled={disabled}
       onClick={onClick}
       className={cx(
-        "flex w-full items-start gap-3 rounded-[8px] px-3 py-2 text-left transition-colors duration-100 hover:bg-fill-2 focus-visible:bg-fill-2 focus-visible:outline-none disabled:opacity-45",
+        "flex w-full items-start gap-3 rounded-sm px-3 py-2 text-left transition-colors duration-100 hover:bg-fill-2 focus-visible:bg-fill-2 focus-visible:outline-none disabled:opacity-45",
         danger ? "text-danger" : "text-ink",
         selected && "bg-accent-soft",
       )}
@@ -757,7 +797,7 @@ export function SourcePill({ source, className }: { source: string | null | unde
 
 export function Kbd({ children }: { children: ReactNode }) {
   return (
-    <kbd className="num inline-flex h-5 min-w-5 items-center justify-center rounded-[5px] px-1 font-sans text-[11px] font-medium text-ink-3 shadow-[inset_0_0_0_1px_var(--c-sep-strong)]">
+    <kbd className="num inline-flex h-5 min-w-5 items-center justify-center rounded-xs px-1 font-sans text-caption font-medium text-ink-3 shadow-keyline">
       {children}
     </kbd>
   );

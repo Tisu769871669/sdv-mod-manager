@@ -30,20 +30,30 @@ export function Reveal({ children, className, delay = 0 }: { children: ReactNode
   );
 }
 
-/** 首页大图背景：自己的模组封面做大尺寸模糊拼贴 + 季节色调的渐变网格 + 细颗粒；缓慢流动，失焦/游戏中/减少动态时暂停 */
+/**
+ * 首页大图背景：季节色调渐变网格打底；封面足够多（≥6 张）时，右侧叠一层用自己模组封面做的大尺寸模糊拼贴，
+ * 再用季节色统一色相（避免几十种颜色糊在一起发灰发脏），四周清晰渐隐；封面不够时只用渐变网格。
+ * 渐变缓慢流动，失焦 / 游戏中 / 减少动态时暂停。
+ */
 function HeroBackdrop({ covers, running }: { covers: ModSuite[]; running: boolean }) {
   const motion = useAmbientMotion(running);
+  const collage = covers.length >= 6;
   return (
-    <div className="grain absolute inset-0 -z-10 overflow-hidden [mask-image:linear-gradient(to_bottom,black_55%,transparent)]" aria-hidden>
-      <div className="absolute inset-[-12%] grid grid-cols-6 opacity-70 blur-[44px] saturate-[1.3]">
-        {covers.slice(0, 12).map((s) => (
-          <div key={s.suite_key} className="aspect-[4/3] overflow-hidden">
-            <ModAvatar suite={s} cover />
-          </div>
-        ))}
-      </div>
+    <div className="grain absolute inset-0 -z-10 overflow-hidden [mask-image:linear-gradient(to_bottom,black_60%,transparent)]" aria-hidden>
       <div className={cx("hero-mesh absolute inset-[-30%]", !motion && "[animation-play-state:paused]")} />
-      <div className="absolute inset-0 bg-[linear-gradient(90deg,var(--c-canvas)_10%,color-mix(in_srgb,var(--c-canvas)_62%,transparent)_48%,transparent_100%)]" />
+      {collage && (
+        <div className="hero-collage-mask absolute inset-y-0 right-0 w-[72%]">
+          <div className="hero-collage absolute inset-[-8%] grid grid-cols-4 grid-rows-2">
+            {covers.slice(0, 8).map((s) => (
+              <div key={s.suite_key} className="overflow-hidden">
+                <ModAvatar suite={s} cover />
+              </div>
+            ))}
+          </div>
+          <div className="hero-tint absolute inset-0" />
+        </div>
+      )}
+      <div className="absolute inset-0 bg-[linear-gradient(90deg,var(--c-canvas)_18%,color-mix(in_srgb,var(--c-canvas)_55%,transparent)_45%,transparent_75%)]" />
     </div>
   );
 }

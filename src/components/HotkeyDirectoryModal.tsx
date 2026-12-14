@@ -14,24 +14,24 @@ export function Keycaps({
   size = "md",
 }: {
   binding: string;
-  tone?: "default" | "clay" | "mute";
+  tone?: "default" | "danger" | "mute";
   size?: "sm" | "md";
 }) {
   const alts = binding
     .split(",")
     .map((a) => a.split("+").map((t) => t.trim()).filter(Boolean))
     .filter((a) => a.length > 0);
-  const cap = cx("keycap", tone === "clay" && "keycap-clay", tone === "mute" && "keycap-mute", size === "sm" && "!h-[21px] !min-w-[21px] !px-1.5 !text-[10.5px]");
+  const cap = cx("keycap", tone === "danger" && "keycap-danger", tone === "mute" && "keycap-mute", size === "sm" && "!h-[21px] !min-w-[21px] !px-1.5 !text-caption");
   if (alts.length === 0 || (alts.length === 1 && alts[0].length === 1 && /^none$/i.test(alts[0][0])))
-    return <kbd className={cx("keycap keycap-mute", size === "sm" && "!h-[21px] !text-[10.5px]")}>未绑定</kbd>;
+    return <kbd className={cx("keycap keycap-mute", size === "sm" && "!h-[21px] !text-caption")}>未绑定</kbd>;
   return (
     <span className="inline-flex flex-wrap items-center gap-1">
       {alts.map((combo, i) => (
         <Fragment key={i}>
-          {i > 0 && <span className="px-0.5 text-[10.5px] text-ink-4">或</span>}
+          {i > 0 && <span className="px-0.5 text-caption text-ink-4">或</span>}
           {combo.map((k, j) => (
             <Fragment key={j}>
-              {j > 0 && <span className="text-[11px] font-semibold text-ink-4">+</span>}
+              {j > 0 && <span className="text-caption font-semibold text-ink-4">+</span>}
               <kbd className={cap}>{k}</kbd>
             </Fragment>
           ))}
@@ -100,7 +100,7 @@ export function HotkeyDirectoryModal({ open, onClose, onLoaded }: { open: boolea
       onClose={onClose}
       width="max-w-[960px]"
       icon={
-        <ModalIcon tone="amber">
+        <ModalIcon tone="warning">
           <Keyboard className="size-4" />
         </ModalIcon>
       }
@@ -115,12 +115,12 @@ export function HotkeyDirectoryModal({ open, onClose, onLoaded }: { open: boolea
         <div className="space-y-4">
           <div className="grid grid-cols-3 gap-3">
             <Stat label="总快捷键数" icon={<Keyboard className="size-3.5" />} value={formatNumber(data.total_hotkeys)} hint="含已停用模组" />
-            <Stat label="已启用模组按键数" icon={<Zap className="size-3.5" />} value={formatNumber(data.enabled_hotkeys)} tone="pine" hint="进游戏即生效" />
+            <Stat label="已启用模组按键数" icon={<Zap className="size-3.5" />} value={formatNumber(data.enabled_hotkeys)} tone="accent" hint="进游戏即生效" />
             <Stat
               label="按键冲突组数"
               icon={<Radar className="size-3.5" />}
               value={formatNumber(data.conflict_count)}
-              tone={data.conflict_count > 0 ? "clay" : "pine"}
+              tone={data.conflict_count > 0 ? "danger" : "accent"}
               hint={data.conflict_count > 0 ? "同一按键会同时触发多个模组" : "没有抢键，放心玩"}
               onClick={data.conflict_count > 0 ? () => setFilter("conflicts") : undefined}
             />
@@ -142,22 +142,22 @@ export function HotkeyDirectoryModal({ open, onClose, onLoaded }: { open: boolea
           {conflictCards.length > 0 && (
             <section className="space-y-2.5" aria-label="按键冲突">
               {conflictCards.map((g) => (
-                <div key={g.normalized_binding} className="overflow-hidden rounded-xl border border-sep bg-surface shadow-card">
+                <div key={g.normalized_binding} className="overflow-hidden rounded-card bg-surface shadow-card">
                   <div className="flex items-center gap-2.5 border-b border-sep bg-danger-soft px-3.5 py-2">
-                    <Keycaps binding={g.display_binding} tone="clay" />
-                    <span className="text-[12.5px] font-semibold text-danger">被 {g.entries.length} 个已启用模组同时占用</span>
-                    <span className="ml-auto text-[11.5px] text-danger/80">按下时会同时触发，建议只保留一个</span>
+                    <Keycaps binding={g.display_binding} tone="danger" />
+                    <span className="text-footnote font-semibold text-danger">被 {g.entries.length} 个已启用模组同时占用</span>
+                    <span className="ml-auto text-caption text-danger/80">按下时会同时触发，建议只保留一个</span>
                   </div>
                   <ul className="divide-y divide-sep">
                     {g.entries.map((e) => (
                       <li key={e.unique_id + e.config_key} className="flex items-center gap-3 px-3.5 py-2">
                         <span className="size-1.5 shrink-0 rounded-full bg-danger" />
                         <div className="min-w-0 flex-1">
-                          <p className="truncate text-[13px] font-medium text-ink">
+                          <p className="truncate text-footnote font-medium text-ink">
                             {e.display_name}
-                            <span className="ml-2 text-[12px] font-normal text-ink-2">{e.label_zh ?? e.config_key}</span>
+                            <span className="ml-2 text-caption font-normal text-ink-2">{e.label_zh ?? e.config_key}</span>
                           </p>
-                          <p className="num truncate text-[11px] text-ink-3">
+                          <p className="num truncate text-caption text-ink-3">
                             {e.component_name} · {e.config_key}
                           </p>
                         </div>
@@ -176,9 +176,9 @@ export function HotkeyDirectoryModal({ open, onClose, onLoaded }: { open: boolea
             (rows.length === 0 ? (
               <EmptyState icon={<Keyboard className="size-5" />} title="没有匹配的快捷键" description={q ? `没有找到与「${query}」相关的按键` : undefined} />
             ) : (
-              <div className="overflow-hidden rounded-xl border border-sep">
-                <table className="w-full text-left text-[12.5px]">
-                  <thead className="bg-canvas text-[11.5px] text-ink-3">
+              <div className="overflow-hidden rounded-card border border-sep">
+                <table className="w-full text-left text-footnote">
+                  <thead className="bg-canvas text-caption text-ink-3">
                     <tr>
                       <th className="w-[190px] px-3 py-2 font-medium">按键</th>
                       <th className="px-3 py-2 font-medium">功能</th>
@@ -190,26 +190,26 @@ export function HotkeyDirectoryModal({ open, onClose, onLoaded }: { open: boolea
                     {rows.map((e) => (
                       <tr key={e.unique_id + e.config_key} className={cx(!e.enabled && "bg-canvas/60", e.has_conflict && "bg-danger-soft/30")}>
                         <td className="px-3 py-2">
-                          <Keycaps binding={e.binding} size="sm" tone={e.has_conflict ? "clay" : e.enabled ? "default" : "mute"} />
+                          <Keycaps binding={e.binding} size="sm" tone={e.has_conflict ? "danger" : e.enabled ? "default" : "mute"} />
                         </td>
                         <td className="px-3 py-2">
                           <p className="text-ink">{e.label_zh ?? e.config_key}</p>
-                          {e.label_zh && <p className="num text-[10.5px] text-ink-4">{e.config_key}</p>}
+                          {e.label_zh && <p className="num text-caption text-ink-4">{e.config_key}</p>}
                         </td>
                         <td className="max-w-[260px] px-3 py-2">
-                          <button type="button" onClick={() => goRebind(e.suite_key)} className="block max-w-full truncate text-left font-medium text-ink hover:text-accent hover:underline">
+                          <button type="button" onClick={() => goRebind(e.suite_key)} className="block max-w-full truncate text-left font-medium text-ink hover:text-accent-ink hover:underline">
                             {e.display_name}
                           </button>
-                          <p className="truncate text-[10.5px] text-ink-3">{e.category}</p>
+                          <p className="truncate text-caption text-ink-3">{e.category}</p>
                         </td>
                         <td className="px-3 py-2">
                           <div className="flex items-center justify-end gap-1.5">
                             {e.has_conflict ? (
-                              <Badge size="xs" tone="clay">
+                              <Badge size="xs" tone="danger">
                                 抢键
                               </Badge>
                             ) : (
-                              <Badge size="xs" tone={e.enabled ? "pine" : "stone"}>
+                              <Badge size="xs" tone={e.enabled ? "accent" : "neutral"}>
                                 {e.enabled ? "已启用" : "已停用"}
                               </Badge>
                             )}

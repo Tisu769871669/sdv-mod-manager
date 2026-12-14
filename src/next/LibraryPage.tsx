@@ -10,7 +10,7 @@ import { Modal, ModalIcon, Popover, useToast } from "../components/overlays";
 import { useModActions } from "../components/DisableImpactModal";
 import { avatarStore, ModAvatar } from "../components/ModAvatar";
 import { useSummaryBatch } from "../components/SummaryTools";
-import { Badge, Button, CheckboxBox, Field, Menu, MenuItem, MenuSeparator, SearchBox, Segmented, Skeleton, Switch } from "../components/ui";
+import { Badge, Button, CheckboxBox, Field, Input, Menu, MenuItem, MenuSeparator, SearchBox, Segmented, Select, Skeleton, Switch } from "../components/ui";
 import { BUCKET_LABEL, bucketCounts, filterSuites, prettyCategory, useAllSuites, type Bucket } from "./model";
 import { VirtualGrid, VirtualList } from "./Virtual";
 import { statusChips, zhLabel } from "./words";
@@ -188,14 +188,14 @@ export default function LibraryPage() {
               aria-label={v === "list" ? "列表视图" : "封面视图"}
               title={v === "list" ? "列表视图" : "封面视图"}
               onClick={() => setViewP(v)}
-              className={cx("grid h-[34px] w-9 place-items-center rounded-[7px] transition-colors duration-200", view === v ? "bg-thumb text-ink shadow-card" : "text-ink-3 hover:text-ink")}
+              className={cx("grid h-[34px] w-9 place-items-center rounded-sm transition-colors duration-200", view === v ? "bg-thumb text-ink shadow-card" : "text-ink-3 hover:text-ink")}
             >
               {v === "list" ? <List className="size-4" /> : <LayoutGrid className="size-4" />}
             </button>
           ))}
         </div>
         <div className="relative">
-          <Button variant="secondary" className="h-10 rounded-[11px]" icon={<Ellipsis className="size-4" />} onClick={() => setToolsOpen((v) => !v)} aria-expanded={toolsOpen} aria-label="整理工具">
+          <Button variant="secondary" className="h-10 rounded-ctl" icon={<Ellipsis className="size-4" />} onClick={() => setToolsOpen((v) => !v)} aria-expanded={toolsOpen} aria-label="整理工具">
             <span className="max-[1280px]:hidden">整理工具</span>
           </Button>
           <Popover open={toolsOpen} onClose={() => setToolsOpen(false)} anchorClass="right-0 top-full mt-2" className="w-[300px]">
@@ -267,13 +267,13 @@ export default function LibraryPage() {
         <label className="relative flex items-center text-ink-3">
           <ArrowDownUp className="pointer-events-none absolute left-2.5 size-3.5" />
           <span className="sr-only">排序</span>
-          <select aria-label="排序" value={sort} onChange={(e) => setSort(e.target.value as SortKey)} className="field h-[34px] w-auto rounded-ctl pl-8 text-footnote">
+          <Select aria-label="排序" value={sort} onChange={(e) => setSort(e.target.value as SortKey)} className="h-[34px] w-auto rounded-ctl pl-8 text-footnote">
             {SORTS.map((s) => (
               <option key={s.v} value={s.v}>
                 {s.label}
               </option>
             ))}
-          </select>
+          </Select>
         </label>
         {filtered && (
           <button
@@ -333,7 +333,7 @@ export default function LibraryPage() {
       <div className="space-y-4 px-8 py-4" aria-busy="true" aria-label="正在加载模组列表">
         {Array.from({ length: 8 }, (_, i) => (
           <div key={i} className="flex items-center gap-4">
-            <Skeleton className="size-10 rounded-[9px]" />
+            <Skeleton className="size-10 rounded-sm" />
             <div className="flex-1 space-y-2">
               <Skeleton className="h-3.5 w-1/3" />
               <Skeleton className="h-3 w-2/3" />
@@ -489,11 +489,11 @@ interface ItemProps {
 
 /** 只把真正需要用户处理的状态做成带颜色的标记；其余信息用灰色文字 */
 function ItemFlags({ s, max = 2 }: { s: ModSuite; max?: number }) {
-  const chips = statusChips(s).filter((c) => c.tone === "danger" || c.tone === "warn" || c.tone === "info").slice(0, max);
+  const chips = statusChips(s).filter((c) => c.tone === "danger" || c.tone === "warning" || c.tone === "accent").slice(0, max);
   return (
     <>
       {chips.map((c) => (
-        <Badge key={c.label} size="xs" tone={c.tone === "info" ? "accent" : c.tone === "warn" ? "warning" : "danger"} title={c.hint}>
+        <Badge key={c.label} size="xs" tone={c.tone === "accent" ? "accent" : c.tone === "warning" ? "warning" : "danger"} title={c.hint}>
           {c.label}
         </Badge>
       ))}
@@ -514,9 +514,9 @@ const Row = memo(function Row({ s, checked, selecting, busy, locked, onCheck, on
       )}
     >
       <CheckboxBox ariaLabel={`选择 ${s.display_name}`} checked={checked} onChange={onCheck} className={cx("transition-opacity", selecting || checked ? "opacity-100" : "opacity-0 group-hover:opacity-100 focus-within:opacity-100")} />
-      <button type="button" data-row-focus="" onClick={onOpen} className="flex min-w-0 items-center gap-4 rounded-[8px] text-left" aria-label={`${s.display_name}，${off ? "已停用" : "已启用"}，查看详情`}>
+      <button type="button" data-row-focus="" onClick={onOpen} className="flex min-w-0 items-center gap-4 rounded-sm text-left" aria-label={`${s.display_name}，${off ? "已停用" : "已启用"}，查看详情`}>
         <span className={cx("shrink-0 transition-[filter,opacity] duration-200", off && "opacity-45 grayscale")}>
-          <ModAvatar suite={s} size="lg" className="!size-10 !rounded-[9px]" />
+          <ModAvatar suite={s} size="lg" className="!size-10 !rounded-sm" />
         </span>
         <span className="min-w-0 flex-1">
           <span className="flex min-w-0 items-center gap-2">
@@ -554,7 +554,7 @@ const Row = memo(function Row({ s, checked, selecting, busy, locked, onCheck, on
 
 const Card = memo(function Card({ s, checked, selecting, busy, locked, onCheck, onToggle, onOpen }: ItemProps) {
   const off = s.enabled_state === "disabled";
-  const flag = statusChips(s).find((c) => c.tone === "danger" || c.tone === "warn" || c.tone === "info");
+  const flag = statusChips(s).find((c) => c.tone === "danger" || c.tone === "warning" || c.tone === "accent");
   return (
     <div className="group relative flex h-full flex-col">
       <button
@@ -578,7 +578,7 @@ const Card = memo(function Card({ s, checked, selecting, busy, locked, onCheck, 
           </p>
           <p className="mt-0.5 truncate text-footnote text-ink-3">
             {flag ? (
-              <span className={cx("font-medium", flag.tone === "danger" ? "text-danger" : flag.tone === "warn" ? "text-warning" : "text-accent-ink")} title={flag.hint}>
+              <span className={cx("font-medium", flag.tone === "danger" ? "text-danger" : flag.tone === "warning" ? "text-warning" : "text-accent-ink")} title={flag.hint}>
                 {flag.label}
               </span>
             ) : off ? (
@@ -658,7 +658,7 @@ function BatchBar({
               setTagOpen(false);
             }}
           >
-            <input autoFocus className="field h-8" placeholder="比如：必装、测试中" value={tagText} onChange={(e) => setTagText(e.target.value)} aria-label="标签名" />
+            <Input autoFocus fieldSize="sm" placeholder="比如：必装、测试中" value={tagText} onChange={(e) => setTagText(e.target.value)} aria-label="标签名" />
             <Button size="sm" variant="primary" type="submit">
               添加
             </Button>
@@ -719,7 +719,7 @@ function NewCategoryModal({ open, onClose, onCreated }: { open: boolean; onClose
       }
     >
       <Field label="分类名称" hint="前面加 [序号] 可以控制排序，比如 [2]NPC扩充、[3]家具装饰">
-        <input autoFocus className="field" value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === "Enter" && name.trim() && create()} />
+        <Input autoFocus value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === "Enter" && name.trim() && create()} />
       </Field>
     </Modal>
   );

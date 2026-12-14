@@ -76,7 +76,7 @@ export function StyleCompareModal({ group, onClose }: { group: ExclusiveGroup | 
         onClose={onClose}
         width="max-w-[1120px]"
         icon={
-          <ModalIcon tone="mist">
+          <ModalIcon tone="accent">
             <Columns2 className="size-4" />
           </ModalIcon>
         }
@@ -91,7 +91,7 @@ export function StyleCompareModal({ group, onClose }: { group: ExclusiveGroup | 
         footer={
           <>
             {enabledCount > 1 && (
-              <span className="mr-auto text-[12px] font-medium text-danger">● 当前同时启用了 {enabledCount} 个选项，会互相覆盖，请选用一套</span>
+              <span className="mr-auto text-caption font-medium text-danger">● 当前同时启用了 {enabledCount} 个选项，会互相覆盖，请选用一套</span>
             )}
             {group.allow_none && (
               <Button size="sm" variant="ghost" icon={<RotateCcw className="size-3.5" />} loading={busy === "__none"} disabled={!!busy} onClick={() => select(null)}>
@@ -109,7 +109,7 @@ export function StyleCompareModal({ group, onClose }: { group: ExclusiveGroup | 
         ) : !data ? (
           <LoadingBlock rows={5} label="正在读取对比素材…" />
         ) : data.members.length < 2 ? (
-          <p className="rounded-xl bg-canvas px-4 py-6 text-center text-[12.5px] text-ink-3">该互斥组少于 2 个选项，无需对比</p>
+          <p className="rounded-card bg-canvas px-4 py-6 text-center text-footnote text-ink-3">该互斥组少于 2 个选项，无需对比</p>
         ) : data.compare_mode === "portrait_matrix" ? (
           <PortraitMatrix data={data} busy={busy} onSelect={select} onOpen={openTile} />
         ) : (
@@ -125,7 +125,7 @@ function SelectButton({ m, busy, onSelect, label }: { m: ExclusiveCompareMember;
   return (
     <Button
       size="xs"
-      variant={m.enabled ? "soft" : "primary"}
+      variant={m.enabled ? "tinted" : "primary"}
       icon={m.enabled ? <Check className="size-3" /> : undefined}
       loading={busy === m.suite_key}
       disabled={!!busy}
@@ -156,21 +156,21 @@ function PortraitMatrix({
       <div>
         {/* 表头：每套立绘一列 */}
         <div className="sticky top-0 z-10 grid gap-2 bg-surface pb-2" style={grid}>
-          <div className="flex items-end pb-1 text-[11px] font-medium text-ink-3">角色 ＼ 立绘包</div>
+          <div className="flex items-end pb-1 text-caption font-medium text-ink-3">角色 ＼ 立绘包</div>
           {data.members.map((m) => (
-            <div key={m.suite_key} className={cx("rounded-xl border p-2", m.enabled ? (multi ? "border-sep bg-danger-soft/50" : "border-sep bg-accent-soft/60") : "border-sep bg-canvas")}>
-              <p className="truncate text-[12.5px] font-semibold text-ink" title={m.display_name}>
+            <div key={m.suite_key} className={cx("rounded-card p-2", m.enabled ? (multi ? "bg-danger-soft" : "bg-accent-soft ring-1 ring-accent") : "bg-fill")}>
+              <p className="truncate text-footnote font-semibold text-ink" title={m.display_name}>
                 {m.display_name}
               </p>
               <div className="mt-0.5 mb-1.5 flex items-center gap-1.5">
                 {m.enabled ? (
-                  <Badge size="xs" tone={multi ? "clay" : "pine"}>
+                  <Badge size="xs" tone={multi ? "danger" : "accent"}>
                     {multi ? "冲突 · 已启用" : "当前启用"}
                   </Badge>
                 ) : (
                   <Badge size="xs">未启用</Badge>
                 )}
-                <span className="num truncate text-[10.5px] text-ink-3">{formatNumber(m.total_png_count)} 张</span>
+                <span className="num truncate text-caption text-ink-3">{formatNumber(m.total_png_count)} 张</span>
               </div>
               <SelectButton m={m} busy={busy} onSelect={onSelect} label="选用这套" />
             </div>
@@ -180,7 +180,7 @@ function PortraitMatrix({
         <div className="space-y-2">
           {data.shared_subjects.map((subj) => (
             <div key={subj} className="grid items-center gap-2" style={grid}>
-              <div className="text-[12.5px] font-semibold text-ink-2">{subj}</div>
+              <div className="text-footnote font-semibold text-ink-2">{subj}</div>
               {data.members.map((m) => {
                 const t = m.samples.find((x) => x.subject === subj);
                 return t ? (
@@ -189,12 +189,12 @@ function PortraitMatrix({
                     type="button"
                     onClick={() => onOpen(m, t)}
                     title={`${m.display_name} · ${subj}（点击查看完整表情表）`}
-                    className="group relative mx-auto block w-full max-w-[148px] overflow-hidden rounded-xl border border-sep bg-surface shadow-card transition-all hover:-translate-y-0.5 hover:border-sep-strong hover:shadow-float"
+                    className="group relative mx-auto block w-full max-w-[148px] overflow-hidden rounded-card bg-surface shadow-card transition-all hover:-translate-y-0.5 hover:border-sep-strong hover:shadow-float"
                   >
                     {t.is_portrait_sheet ? <PortraitCrop src={t.data_url} pixel={t.is_pixel_art} /> : <AssetThumb src={t.data_url} isPortraitSheet={false} isPixelArt={t.is_pixel_art} alt={subj} />}
                   </button>
                 ) : (
-                  <div key={m.suite_key} className="mx-auto flex aspect-square w-full max-w-[148px] flex-col items-center justify-center gap-1 rounded-xl border border-dashed border-sep-strong bg-canvas text-[11px] text-ink-4">
+                  <div key={m.suite_key} className="mx-auto flex aspect-square w-full max-w-[148px] flex-col items-center justify-center gap-1 rounded-card border border-dashed border-sep-strong bg-canvas text-caption text-ink-4">
                     <ImageOff className="size-4" />
                     未包含（保留原版）
                   </div>
@@ -228,7 +228,7 @@ function CoverCards({
         return (
           <article
             key={m.suite_key}
-            className={cx("flex flex-col overflow-hidden rounded-xl border-2 bg-surface shadow-card", m.enabled ? (multi ? "border-danger" : "border-accent") : "border-sep")}
+            className={cx("flex flex-col overflow-hidden rounded-card bg-surface shadow-card", m.enabled && (multi ? "ring-2 ring-danger" : "ring-2 ring-accent"))}
           >
             <div className="relative aspect-[4/3] bg-fill">
               {cover ? (
@@ -239,17 +239,17 @@ function CoverCards({
                 </div>
               )}
               {m.enabled && (
-                <span className={cx("absolute top-2 left-2 rounded px-1.5 text-[10.5px] font-semibold text-on-accent", multi ? "bg-danger" : "bg-accent")}>
+                <span className={cx("absolute top-2 left-2 rounded-xs px-1.5 text-caption font-semibold text-on-accent", multi ? "bg-danger" : "bg-accent")}>
                   {multi ? "冲突 · 已启用" : "当前启用"}
                 </span>
               )}
             </div>
             <div className="flex flex-1 flex-col gap-2 p-3">
               <div className="min-w-0">
-                <p className="truncate text-[13px] font-semibold text-ink" title={m.display_name}>
+                <p className="truncate text-footnote font-semibold text-ink" title={m.display_name}>
                   {m.display_name}
                 </p>
-                <p className="num truncate text-[11px] text-ink-3">
+                <p className="num truncate text-caption text-ink-3">
                   {m.category} · {formatNumber(m.total_png_count)} 张 PNG
                 </p>
               </div>
@@ -261,14 +261,14 @@ function CoverCards({
                       type="button"
                       onClick={() => onOpen(m, t)}
                       title={t.subject}
-                      className="overflow-hidden rounded-lg border border-sep transition-colors hover:border-sep-strong"
+                      className="overflow-hidden rounded-sm border border-sep transition-colors hover:border-sep-strong"
                     >
                       <AssetThumb src={t.data_url} isPortraitSheet={t.is_portrait_sheet} isPixelArt={t.is_pixel_art} alt={t.subject} className="!p-1" />
                     </button>
                   ))}
                 </div>
               ) : (
-                <p className="rounded-lg bg-canvas px-2 py-2 text-center text-[11px] text-ink-4">没有本地 PNG 素材</p>
+                <p className="rounded-sm bg-canvas px-2 py-2 text-center text-caption text-ink-4">没有本地 PNG 素材</p>
               )}
               <div className="mt-auto pt-1">
                 <SelectButton m={m} busy={busy} onSelect={onSelect} label="选用这一套" />

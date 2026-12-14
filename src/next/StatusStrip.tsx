@@ -10,7 +10,7 @@ export function StatusStrip() {
   const shown = tasks.slice(-3);
   const running = tasks.filter((t) => !t.done);
   return (
-    <footer className="flex h-8 shrink-0 items-center gap-3 px-6 text-caption text-ink-3 shadow-[inset_0_0.5px_0_var(--c-sep)]" aria-live="polite">
+    <footer className="flex h-8 shrink-0 items-center gap-3 px-6 text-caption text-ink-3 shadow-hairline-top" aria-live="polite">
       <div className="flex min-w-0 flex-1 items-center gap-2">
         {shown.length === 0 ? (
           <span className="flex min-w-0 items-center gap-1.5">
@@ -28,7 +28,7 @@ export function StatusStrip() {
                 className={cx("flex h-6 min-w-0 animate-fade-in items-center gap-1.5 rounded-full px-2.5", t.done ? "text-success" : "bg-fill-2 text-ink-2")}
                 title={t.message}
               >
-                {t.done ? <CircleCheck className="size-3.5 shrink-0" /> : <LoaderCircle className="size-3.5 shrink-0 animate-spin text-accent" />}
+                {t.done ? <CircleCheck className="size-3.5 shrink-0" /> : <LoaderCircle className="size-3.5 shrink-0 animate-spin text-accent-ink" />}
                 <b className="shrink-0 font-medium">{t.label}</b>
                 <span className="max-w-[240px] truncate">{t.message}</span>
                 {pct != null && !t.done && (

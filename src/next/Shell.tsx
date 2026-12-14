@@ -113,7 +113,7 @@ export function Shell({ children }: { children: ReactNode }) {
         aria-label={collapsed ? `${it.label}${it.badge ? `（${it.badge}）` : ""}` : undefined}
         title={collapsed ? undefined : it.hint ? `${it.hint}（Alt+${idx}）` : `Alt+${idx}`}
         className={cx(
-          "group relative flex h-9 w-full items-center gap-3 rounded-[8px] text-left text-callout transition-colors duration-150 [&_svg]:size-[18px]",
+          "group relative flex h-9 w-full items-center gap-3 rounded-sm text-left text-callout transition-colors duration-150 [&_svg]:size-[18px]",
           collapsed ? "justify-center px-0" : "px-3",
           active ? "bg-fill-2 font-medium text-ink" : "text-ink-2 hover:bg-fill hover:text-ink",
         )}
@@ -147,7 +147,7 @@ export function Shell({ children }: { children: ReactNode }) {
       </a>
       <aside className={cx("material-chrome grain flex shrink-0 flex-col transition-[width] duration-300 ease-[var(--ease-soft)]", collapsed ? "w-[64px]" : "w-[232px]")}>
         <div className={cx("relative z-[2] flex h-14 items-center gap-2.5", collapsed ? "justify-center" : "px-5")}>
-          <span className="grid size-8 shrink-0 place-items-center rounded-[9px] bg-[linear-gradient(160deg,color-mix(in_srgb,var(--c-accent)_70%,white),var(--c-accent))] text-on-accent shadow-btn">
+          <span className="grid size-8 shrink-0 place-items-center rounded-sm bg-[linear-gradient(160deg,color-mix(in_srgb,var(--c-accent)_70%,var(--color-on-accent)),var(--c-accent))] text-on-accent shadow-btn">
             <Sprout className="size-[18px]" />
           </span>
           {!collapsed && (
@@ -165,7 +165,7 @@ export function Shell({ children }: { children: ReactNode }) {
         <div className={cx("relative z-[2] space-y-2.5 pb-3", collapsed ? "px-2" : "px-4")}>
           {!collapsed && (
             <>
-              <div className="flex rounded-[8px] bg-fill-2 p-[3px]" role="radiogroup" aria-label="深浅色">
+              <div className="flex rounded-sm bg-fill-2 p-[3px]" role="radiogroup" aria-label="深浅色">
                 {modes.map((m) => (
                   <button
                     key={m.v}
@@ -175,7 +175,7 @@ export function Shell({ children }: { children: ReactNode }) {
                     aria-label={m.label}
                     title={m.label}
                     onClick={() => setAppearance({ mode: m.v })}
-                    className={cx("flex h-6 flex-1 items-center justify-center rounded-[6px] transition-colors", ap.mode === m.v ? "bg-thumb text-ink shadow-card" : "text-ink-3 hover:text-ink")}
+                    className={cx("flex h-6 flex-1 items-center justify-center rounded-xs transition-colors", ap.mode === m.v ? "bg-thumb text-ink shadow-card" : "text-ink-3 hover:text-ink")}
                   >
                     {m.icon}
                   </button>
@@ -187,7 +187,7 @@ export function Shell({ children }: { children: ReactNode }) {
             type="button"
             aria-label={collapsed ? "展开导航" : "收起导航"}
             onClick={() => setCollapsed(!collapsed)}
-            className={cx("flex h-8 w-full items-center gap-2 rounded-[8px] text-footnote text-ink-3 hover:bg-fill hover:text-ink", collapsed ? "justify-center" : "px-2")}
+            className={cx("flex h-8 w-full items-center gap-2 rounded-sm text-footnote text-ink-3 hover:bg-fill hover:text-ink", collapsed ? "justify-center" : "px-2")}
           >
             {collapsed ? <PanelLeftOpen className="size-4" /> : <PanelLeftClose className="size-4" />}
             {!collapsed && "收起导航"}
@@ -195,7 +195,7 @@ export function Shell({ children }: { children: ReactNode }) {
         </div>
       </aside>
       <div className="flex min-w-0 flex-1 flex-col pt-2 pr-2 pb-2">
-        <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden rounded-[12px] bg-canvas shadow-pane" style={{ ["--bar-h" as string]: "60px" }}>
+        <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden rounded-ctl bg-canvas shadow-pane" style={{ ["--bar-h" as string]: "60px" }}>
           <TopBar under={under.value} />
           <main ref={under.ref} id="main" tabIndex={-1} key={view} className="relative flex min-h-0 flex-1 animate-page-in flex-col overflow-hidden outline-none">
             {children}
@@ -280,7 +280,7 @@ function TopBar({ under }: { under: boolean }) {
       <button
         type="button"
         onClick={() => setUi({ palette: true })}
-        className="flex h-8 w-full max-w-[360px] min-w-[160px] items-center gap-2 rounded-[9px] bg-fill-2 px-3 text-left text-footnote text-ink-3 transition-colors hover:bg-fill-3"
+        className="flex h-8 w-full max-w-[360px] min-w-[160px] items-center gap-2 rounded-sm bg-fill-2 px-3 text-left text-footnote text-ink-3 transition-colors hover:bg-fill-3"
         aria-label="搜索模组或功能（Ctrl+K）"
       >
         <Search className="size-4 shrink-0" />

@@ -85,6 +85,9 @@
       inset 0 0 0 1px var(--c-accent),
       0 0 0 3px var(--c-accent-soft);
   }
+  .field[data-modified]:not(:focus) {
+    box-shadow: inset 0 0 0 1px var(--c-accent-soft-strong);
+  }
   .field:disabled {
     opacity: 0.55;
   }
@@ -195,18 +198,29 @@
     }
   }
 
-  /* 无封面兜底：按分类色相的低饱和中性渐变 */
-  .cover-ph {
-    background:
-      radial-gradient(120% 90% at 100% 0%, hsl(var(--ph-h) 22% 94% / 0.9), transparent 60%),
-      linear-gradient(160deg, hsl(var(--ph-h) 12% 90%), hsl(var(--ph-h) 9% 80%));
-    color: hsl(var(--ph-h) 16% 30%);
+  /* 首页大图：自己的封面做大尺寸模糊拼贴，只占右侧，用季节色统一色相，四周清晰渐隐 */
+  .hero-collage-mask {
+    -webkit-mask-image: linear-gradient(to right, transparent 0%, black 45%), linear-gradient(to bottom, black 50%, transparent 100%);
+    -webkit-mask-composite: source-in;
+    mask-image: linear-gradient(to right, transparent 0%, black 45%), linear-gradient(to bottom, black 50%, transparent 100%);
+    mask-composite: intersect;
   }
-  :root[data-mode="dark"] .cover-ph {
-    background:
-      radial-gradient(120% 90% at 100% 0%, hsl(var(--ph-h) 16% 30% / 0.8), transparent 60%),
-      linear-gradient(160deg, hsl(var(--ph-h) 9% 24%), hsl(var(--ph-h) 7% 16%));
-    color: hsl(var(--ph-h) 14% 80%);
+  .hero-collage {
+    filter: blur(56px) saturate(1.4) brightness(1.18) contrast(0.95);
+    opacity: 0.85;
+  }
+  :root[data-mode="dark"] .hero-collage {
+    filter: blur(56px) saturate(1.4) brightness(0.8) contrast(1.05);
+    opacity: 0.8;
+  }
+  /* 用季节色给拼贴「上色」：杂乱的色相被拉到同一色调，看起来是有意设计的 */
+  .hero-tint {
+    background: linear-gradient(120deg, var(--c-accent), var(--mesh-1) 70%);
+    mix-blend-mode: color;
+    opacity: 0.7;
+  }
+  :root[data-mode="dark"] .hero-tint {
+    opacity: 0.72;
   }
 
   /* 素材预览透明棋盘格 */
@@ -248,7 +262,7 @@
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
   }
-  .keycap-clay {
+  .keycap-danger {
     color: var(--c-danger);
     box-shadow:
       0 0 0 0.5px var(--c-danger),
@@ -261,7 +275,7 @@
   }
 
   .stripe-progress {
-    background-image: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.45), transparent);
+    background-image: linear-gradient(90deg, transparent, var(--c-shimmer), transparent);
     background-size: 200% 100%;
     animation: shimmer 1.2s linear infinite;
   }

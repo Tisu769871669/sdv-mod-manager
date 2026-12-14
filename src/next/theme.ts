@@ -6,13 +6,17 @@ export type ModePref = "system" | "light" | "dark";
 export type Season = "spring" | "summer" | "autumn" | "winter";
 export type SeasonPref = Season | "auto";
 
+/** 中文字体：内置思源黑体（默认）或系统微软雅黑 */
+export type CjkFont = "bundled" | "system";
+
 export interface Appearance {
   mode: ModePref;
   season: SeasonPref;
+  cjkFont: CjkFont;
 }
 
 const KEY = "sdv.appearance.v1";
-const DEFAULTS: Appearance = { mode: "system", season: "auto" };
+const DEFAULTS: Appearance = { mode: "system", season: "auto", cjkFont: "bundled" };
 
 function read(): Appearance {
   try {
@@ -46,6 +50,8 @@ function apply() {
   const el = document.documentElement;
   el.dataset.mode = resolvedMode();
   el.dataset.season = resolvedSeason();
+  if (state.cjkFont === "system") el.dataset.cjk = "system";
+  else delete el.dataset.cjk;
   const meta = document.querySelector('meta[name="color-scheme"]');
   meta?.setAttribute("content", resolvedMode());
   void syncWindowTheme();
@@ -108,7 +114,7 @@ export function initAppearance(overrides?: Partial<Appearance>) {
 let snapshotKey = "";
 let snapshot = { ...state, resolvedMode: resolvedMode(), resolvedSeason: resolvedSeason() };
 function getSnapshot() {
-  const k = `${state.mode}|${state.season}|${resolvedMode()}|${resolvedSeason()}`;
+  const k = `${state.mode}|${state.season}|${state.cjkFont}|${resolvedMode()}|${resolvedSeason()}`;
   if (k !== snapshotKey) {
     snapshotKey = k;
     snapshot = { ...state, resolvedMode: resolvedMode(), resolvedSeason: resolvedSeason() };
