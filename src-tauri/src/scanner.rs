@@ -216,7 +216,7 @@ fn parse_one(root: &Path, dir: &Path, files: &[&FileInfo]) -> AppResult<Cached> 
             }
             "config.json" => c.has_config = true,
             "i18n/default.json" => c.has_i18n_default = true,
-            x if x.starts_with("i18n/zh") && x.ends_with(".json") => {
+            x if x.starts_with("i18n/") && staging::zh_dictionary(x) => {
                 c.has_i18n_zh = true;
                 c.zh_files.push(r);
                 c.zh_newer_than_manifest |= f.mtime > time + 3_600_000_000_000;

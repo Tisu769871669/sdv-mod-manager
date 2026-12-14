@@ -190,6 +190,67 @@ pub fn extract(path: &Path, dst: &Path, seven: &str) -> AppResult<()> {
     }
     Ok(())
 }
+pub(super) fn named(path: &str, c: &ModComponent) -> bool {
+    path.split('/')
+        .any(|part| part.eq_ignore_ascii_case(c.folder_name.trim_start_matches('.')))
+}
+pub(super) fn zh_dictionary(path: &str) -> bool {
+    re!(r"(?i)(?:^|/)(?:zh(?:[-_][a-z]+)?\.json|i18n/zh/[^/]+\.json)$").is_match(path)
+}
+pub(super) fn chinese_default(path: &Path) -> bool {
+    if !path
+        .file_name()
+        .is_some_and(|s| s.eq_ignore_ascii_case("default.json"))
+        || !path
+            .parent()
+            .and_then(Path::file_name)
+            .is_some_and(|s| s.eq_ignore_ascii_case("i18n"))
+    {
+        return false;
+    }
+    let Ok(Value::Object(v)) = jsonc::read(path) else {
+        return false;
+    };
+    !v.is_empty()
+        && v.values()
+            .filter_map(Value::as_str)
+            .filter(|s| re!("[一-鿿]").is_match(s))
+            .count()
+            * 10
+            >= v.len() * 3
+}
+fn incomplete_manifest(m: &Path, paths: &[PathBuf]) -> AppResult<bool> {
+    let dir = m.parent().ok_or_else(invalid)?;
+    let v = jsonc::read(m)?;
+    if let Some(dll) = scanner::field(&v, "EntryDll")
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if !checked(dir, dll)?.is_file() {
+            return Ok(true);
+        }
+    }
+    let mut dictionary = false;
+    for p in paths.iter().filter(|p| p.starts_with(dir) && *p != m) {
+        let r = txt(p.strip_prefix(dir).map_err(|_| invalid())?).replace('\\', "/");
+        if !r.to_lowercase().starts_with("i18n/") && !zh_dictionary(&r) {
+            return Ok(false);
+        }
+        dictionary = true;
+    }
+    Ok(dictionary)
+}
+pub(super) fn owner<'a>(item: &'a StagingItem, path: &str) -> Option<&'a str> {
+    item.manifests_found
+        .iter()
+        .filter_map(|m| {
+            Path::new(path)
+                .starts_with(Path::new(m).parent()?)
+                .then_some(m.as_str())
+        })
+        .max_by_key(|m| m.len())
+}
 pub fn order(role: &str) -> i64 {
     match role {
         "base_update" | "mixed_bundle" => 0,
@@ -237,13 +298,15 @@ impl Engine {
         let mut standalone = false;
         let mut fresh = 0;
         let suites = &self.lib()?.suites;
-        for file in files(&dir)? {
+        let paths = files(&dir)?;
+        let mut incomplete = 0;
+        for file in &paths {
             let rel = txt(file.strip_prefix(&dir).map_err(|_| invalid())?).replace('\\', "/");
             if file
                 .file_name()
                 .is_some_and(|s| s.eq_ignore_ascii_case("manifest.json"))
             {
-                let c = scanner::manifest(&file)?;
+                let c = scanner::manifest(file)?;
                 standalone |= scanner::standalone(&c);
                 item.detected_version.get_or_insert(c.installed_version);
                 if let Some(s) = suites.iter().find(|s| {
@@ -251,6 +314,7 @@ impl Engine {
                         .iter()
                         .any(|v| v.unique_id.eq_ignore_ascii_case(&c.unique_id))
                 }) {
+                    incomplete += usize::from(incomplete_manifest(file, &paths)?);
                     ids.insert(s.suite_key.clone());
                     item.direct_cn_warning |= s.direct_cn_risk;
                     item.target_dirs.extend(
@@ -263,7 +327,7 @@ impl Engine {
                     fresh += 1
                 }
                 item.manifests_found.push(rel)
-            } else if re!(r"(?i)(^|/)zh[^/]*\.json$").is_match(&rel) {
+            } else if zh_dictionary(&rel) || chinese_default(file) {
                 item.zh_files_found.push(rel)
             }
         }
@@ -273,24 +337,35 @@ impl Engine {
         if item.manifests_found.len() == 1 {
             item.nested_flattened = item.manifests_found[0].matches('/').count() > 1
         }
-        if ids.len() == 1 {
+        if ids.len() == 1 && item.matched_suite_key.is_none() {
             item.matched_suite_key = ids.iter().next().cloned()
         }
         if item.matched_suite_key.is_none() && !item.zh_files_found.is_empty() {
-            let names = item.zh_files_found.join("/").to_lowercase();
             let mut hits = suites.iter().filter(|s| {
-                s.components.iter().any(|c| {
-                    names.contains(&format!(
-                        "{}/",
-                        c.folder_name.trim_start_matches('.').to_lowercase()
-                    ))
-                })
+                s.components
+                    .iter()
+                    .any(|c| item.zh_files_found.iter().any(|path| named(path, c)))
             });
             if let (Some(s), None) = (hits.next(), hits.next()) {
                 item.matched_suite_key = Some(s.suite_key.clone())
             }
         }
-        item.role = if item.manifests_found.is_empty() {
+        let outside = item
+            .zh_files_found
+            .iter()
+            .filter(|p| owner(&item, p).is_none())
+            .count();
+        item.role = if incomplete > 0 {
+            if incomplete == item.manifests_found.len() && !item.zh_files_found.is_empty() {
+                "overlay_translation"
+            } else {
+                item.conflict_note = Some("组件缺少入口或仅含语言文件，请核对压缩包".into());
+                "unknown"
+            }
+        } else if !item.manifests_found.is_empty() && outside > 0 {
+            item.conflict_note = Some(format!("含 {outside} 个覆盖汉化文件"));
+            "mixed_bundle"
+        } else if item.manifests_found.is_empty() {
             if item.zh_files_found.is_empty() {
                 "unknown"
             } else {
@@ -316,6 +391,12 @@ impl Engine {
             self.describe_bundle(&mut item, intent)?;
         } else {
             self.describe(&mut item)?;
+        }
+        if item.status == "ready" && !item.zh_files_found.is_empty() {
+            if let Err(error) = self.dictionary_targets(&item, &dir) {
+                item.status = "needs_review".into();
+                item.conflict_note = Some(error.message);
+            }
         }
         fs::rename(tmp.path(), self.root.join("staging").join(&stage_id))?;
         self.db.transaction(|| {

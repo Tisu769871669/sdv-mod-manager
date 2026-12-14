@@ -404,7 +404,7 @@ impl Engine {
                 return Err(AppError::invalid("独立汉化缺少 manifest.json"));
             }
             i.role = "standalone_translation".into();
-        } else {
+        } else if i.role != "mixed_bundle" && i.role != "unknown" || i.manifests_found.is_empty() {
             i.role = "overlay_translation".into();
         }
         i.matched_suite_key = base.map(|s| s.suite_key.clone());
