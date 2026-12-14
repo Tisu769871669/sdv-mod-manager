@@ -169,7 +169,7 @@ export async function invokeCommand<R>(
   command: string,
   payload?: unknown,
 ): Promise<R> {
-  if (!isTauriRuntime()) {
+  if (import.meta.env.DEV && !isTauriRuntime()) {
     const { mockInvoke } = await loadMock();
     try {
       return await mockInvoke<R>(command, payload);
@@ -191,7 +191,7 @@ export async function invokeCommand<R>(
 export async function subscribeAppEvents(
   handler: (event: AppEvent) => void,
 ): Promise<() => void> {
-  if (!isTauriRuntime()) {
+  if (import.meta.env.DEV && !isTauriRuntime()) {
     const { mockSubscribe } = await loadMock();
     return mockSubscribe(handler);
   }
