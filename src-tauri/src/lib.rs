@@ -117,6 +117,8 @@ fn block<T>(f: impl std::future::Future<Output = T>) -> T {
     tauri::async_runtime::block_on(f)
 }
 struct Engine {
+    #[cfg(test)]
+    events: Mutex<Vec<(String, Option<Value>)>>,
     game_running: fn() -> bool,
     root: PathBuf,
     db: db::Db,
@@ -158,6 +160,8 @@ impl Engine {
             app: None,
             library: None,
             local_glossary: None,
+            #[cfg(test)]
+            events: Mutex::default(),
             game_running: ops::running,
         })
     }
@@ -183,6 +187,11 @@ impl Engine {
         msg: &str,
         data: Option<Value>,
     ) {
+        #[cfg(test)]
+        self.events
+            .lock()
+            .unwrap()
+            .push((kind.into(), data.clone()));
         event(&self.app, kind, job, current, total, msg, data)
     }
 }

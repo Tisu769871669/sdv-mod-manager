@@ -1,5 +1,5 @@
 use super::*;
-use futures_util::{stream, StreamExt, TryStreamExt};
+use futures_util::{stream, StreamExt};
 use scanner::field;
 #[derive(Default, serde::Deserialize, serde::Serialize)]
 pub struct Remote {
@@ -81,14 +81,18 @@ impl Engine {
     pub fn check_updates(
         &self,
         p: &ScanRequest,
+        job: &str,
         mut cs: Vec<&mut ModComponent>,
         v: &(Option<String>, Option<String>),
     ) -> AppResult<HashMap<String, Value>> {
         let h = &self.http;
         let token = &self.cfg.github_token;
+        let mut errors = vec![];
         if p.check_smapi {
-            let (ver, _) = block(github_client::release(h, token, "Pathoschild/SMAPI"))?;
-            self.db.put("meta", "smapi", &ver)?
+            match block(github_client::release(h, token, "Pathoschild/SMAPI")) {
+                Ok((ver, _)) => self.db.put("meta", "smapi", &ver)?,
+                Err(e) => errors.push(e),
+            }
         }
         let mut remotes = HashMap::new();
         let mut repos = HashSet::new();
@@ -107,15 +111,24 @@ impl Engine {
                     )
                 }))
                 .buffer_unordered(5)
-                .try_collect::<Vec<_>>(),
-            )?;
-            for row in rows.into_iter().flatten() {
-                if let Some(k) = field(&row, "id").as_str() {
-                    remotes.insert(k.to_owned(), decode(&row));
+                .collect::<Vec<_>>(),
+            );
+            for chunk in rows {
+                match chunk {
+                    Ok(batch) => {
+                        for row in batch {
+                            if let Some(k) = field(&row, "id").as_str() {
+                                remotes.insert(k.to_owned(), decode(&row));
+                            }
+                        }
+                    }
+                    Err(e) => errors.push(e),
                 }
             }
             for c in &mut cs {
-                let r = remotes.entry(c.unique_id.clone()).or_default();
+                let r = remotes
+                    .entry(c.unique_id.clone())
+                    .or_insert(self.remote(&c.unique_id)?);
                 (c.normalized_update_keys, c.is_subordinate) =
                     scanner::normalize(&c.raw_update_keys, &c.unique_id, r.nexus.as_deref());
                 for k in &c.normalized_update_keys {
@@ -149,7 +162,7 @@ impl Engine {
         }
         let (meta, gh) = block(async {
             tokio::join!(
-                nexus_client::metadata(h, ids, true),
+                nexus_client::metadata_partial(h, ids, true),
                 stream::iter(repos.into_iter().map(|repo| async move {
                     let x = github_client::release(h, token, &repo).await;
                     (repo, x)
@@ -158,9 +171,37 @@ impl Engine {
                 .collect::<HashMap<_, _>>()
             )
         });
-        let meta = meta?;
+        let (meta, mut failures) = meta?;
+        errors.append(&mut failures);
+        errors.extend(gh.values().filter_map(|r| r.as_ref().err().cloned()));
+        for error in &errors {
+            self.emit(
+                "scan_progress",
+                job,
+                0,
+                cs.len(),
+                "部分远端更新检查失败，保留缓存",
+                Some(json!({"error":error.error,"message":error.message})),
+            );
+        }
         self.db.transaction(|| {
             for (k, mut r) in remotes {
+                if !errors.is_empty() {
+                    let old = self.remote(&k)?;
+                    if r.nexus.as_ref().is_some_and(|n| !meta.contains_key(n)) {
+                        r.file = old.file;
+                        r.file_version = old.file_version;
+                        r.files_checked = old.files_checked;
+                        r.version = old.version.clone().or(r.version);
+                    }
+                    if r.github
+                        .as_ref()
+                        .is_some_and(|g| gh.get(g).is_some_and(Result::is_err))
+                    {
+                        r.asset = old.asset;
+                        r.version = old.version.or(r.version);
+                    }
+                }
                 if let Some(m) = r.nexus.as_ref().and_then(|n| meta.get(n)) {
                     if let Some(files) = m["files"].as_array() {
                         r.files_checked = true;
@@ -202,7 +243,10 @@ impl Engine {
                 }
                 self.db.put("translation_pairings", &t.id.to_string(), t)?
             }
-            self.db.put("meta", "checked", &now())
+            if errors.is_empty() {
+                self.db.put("meta", "checked", &now())?;
+            }
+            Ok(())
         })?;
         Ok(meta)
     }

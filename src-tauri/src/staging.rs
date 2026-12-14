@@ -474,10 +474,52 @@ impl Engine {
         Ok(())
     }
     pub fn stage_archive_paths(&mut self, p: StagePathsRequest) -> AppResult<Vec<StagingItem>> {
-        p.paths
-            .iter()
-            .map(|s| self.stage(Path::new(s), p.default_category.clone(), None))
-            .collect()
+        let mut out = vec![];
+        for path in p.paths {
+            if let Some(item) =
+                self.try_archive(Path::new(&path), p.default_category.clone(), false)?
+            {
+                if !out
+                    .iter()
+                    .any(|i: &StagingItem| i.stage_id == item.stage_id)
+                {
+                    out.push(item)
+                }
+            }
+        }
+        Ok(out)
+    }
+    fn try_archive(
+        &mut self,
+        path: &Path,
+        cat: Option<String>,
+        scan: bool,
+    ) -> AppResult<Option<StagingItem>> {
+        let key = format!("staging_failed:{}", txt(path));
+        let time = stamp(path).ok();
+        if scan && time.is_some() && self.db.get::<String>("meta", &key)? == time {
+            return Ok(None);
+        }
+        match self.stage(path, cat, None) {
+            Ok(item) => {
+                self.db.0.execute("DELETE FROM meta WHERE id=?", [key])?;
+                Ok(Some(item))
+            }
+            Err(e) => {
+                self.emit(
+                    "staging_updated",
+                    "",
+                    0,
+                    1,
+                    &e.message,
+                    Some(json!({"filename":path.file_name().map(txt),"error":e.error})),
+                );
+                if let Some(stamp) = time {
+                    self.db.put("meta", &key, &stamp)?;
+                }
+                Ok(None)
+            }
+        }
     }
     pub fn scan_downloads_folder(&mut self, p: ScanFolderRequest) -> AppResult<Vec<StagingItem>> {
         let dir = p
@@ -485,20 +527,25 @@ impl Engine {
             .unwrap_or_else(|| self.cfg.public.downloads_dir.clone());
         let existing = self.db.all::<StagingItem>("staging_items")?;
         let mut items = vec![];
-        for e in fs::read_dir(dir)? {
-            let e = e?;
+        for entry in fs::read_dir(dir)? {
+            let e = match entry {
+                Ok(e) => e,
+                Err(err) => {
+                    self.emit("staging_updated", "", 0, 1, &err.to_string(), None);
+                    continue;
+                }
+            };
             let path = e.path();
             if matches!(ext(&path).as_str(), "zip" | "7z" | "rar")
-                && e.file_type()?.is_file()
-                && e.metadata()?
-                    .modified()?
-                    .elapsed()
-                    .unwrap_or_default()
-                    .as_secs()
-                    <= p.days.saturating_mul(86400)
+                && e.file_type().is_ok_and(|t| t.is_file())
+                && e.metadata().and_then(|m| m.modified()).is_ok_and(|t| {
+                    t.elapsed().unwrap_or_default().as_secs() <= p.days.saturating_mul(86400)
+                })
                 && !existing.iter().any(|s| s.source_path == txt(&path))
             {
-                items.push(self.stage(&path, None, None)?)
+                if let Some(item) = self.try_archive(&path, None, true)? {
+                    items.push(item)
+                }
             }
         }
         Ok(items)
@@ -532,7 +579,11 @@ impl Engine {
     pub fn remove_staging_item(&self, p: StageIdPayload) -> AppResult<SimpleOk> {
         let item: StagingItem = self.db.need("staging_items", &p.stage_id)?;
         let dir = self.stage_dir(&p.stage_id)?;
-        fs::remove_dir_all(dir.parent().ok_or_else(invalid)?)?;
+        if let Err(e) = fs::remove_dir_all(dir.parent().ok_or_else(invalid)?) {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                return Err(e.into());
+            }
+        }
         let source = Path::new(&item.source_path);
         if source.parent() == Some(self.root.join("staging").as_path()) && source.is_file() {
             fs::remove_file(checked(

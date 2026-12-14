@@ -405,3 +405,142 @@ fn pairing_without_installed_version_not_flagged_when_fully_translated() -> Resu
     );
     Ok(())
 }
+
+#[test]
+fn scan_downloads_skips_bad_archive_and_continues() -> Result {
+    let (t, mut e) = setup()?;
+    let dir = t.path().join("downloads");
+    let bad = dir.join("a_bad.zip");
+    let good = dir.join("b_good.zip");
+    file(&bad, "broken")?;
+    fs::copy(package(&t, &[("A/i18n/zh.json", "{}")])?, &good)?;
+    let p = ScanFolderRequest {
+        folder: Some(txt(&dir)),
+        days: 7,
+    };
+    let items = e.scan_downloads_folder(p.clone())?;
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].filename, "b_good.zip");
+    let count = e.events.lock().unwrap().len();
+    assert!(e.scan_downloads_folder(p)?.is_empty());
+    assert_eq!(count, e.events.lock().unwrap().len());
+    let dragged = e.stage_archive_paths(StagePathsRequest {
+        paths: vec![txt(bad), txt(good)],
+        ..Default::default()
+    })?;
+    assert_eq!(dragged.len(), 1);
+    Ok(())
+}
+#[test]
+fn remove_staging_tolerates_missing_dir() -> Result {
+    let (t, mut e) = setup()?;
+    let i = e.stage(&package(&t, &[("A/i18n/zh.json", "{}")])?, None, None)?;
+    fs::remove_dir_all(e.stage_dir(&i.stage_id)?.parent().unwrap())?;
+    e.remove_staging_item(StageIdPayload {
+        stage_id: i.stage_id,
+    })?;
+    assert!(e.list_staging()?.items.is_empty());
+    Ok(())
+}
+fn trash_a(e: &mut Engine) -> AppResult<String> {
+    e.uninstall_suites(UninstallRequest {
+        suite_keys: vec!["uid:A".into()],
+        ..Default::default()
+    })?;
+    Ok(e.list_trash()?[0].trash_id.clone())
+}
+#[test]
+fn purge_trash_tolerates_missing_dir() -> Result {
+    let (_t, mut e) = setup()?;
+    let trash_id = trash_a(&mut e)?;
+    fs::remove_dir_all(e.root.join("trash").join(&trash_id))?;
+    e.purge_trash(TrashIdPayload { trash_id })?;
+    assert!(e.list_trash()?.is_empty());
+    Ok(())
+}
+#[test]
+fn launch_backup_ignores_unrelated_broken_save_dir() -> Result {
+    let (t, e) = sandbox()?;
+    file(t.path().join("Saves/Bad/SaveGameInfo"), [255, 254, 255])?;
+    file(
+        t.path().join("Saves/Good/SaveGameInfo"),
+        "<Save><farmName>Farm</farmName></Save>",
+    )?;
+    assert_eq!(e.list_saves()?.len(), 1);
+    for (name, farm) in [("Good", "Farm"), ("Bad", "Bad")] {
+        let b = e.backup_save(BackupSaveRequest {
+            save_folder: name.into(),
+            label: None,
+        })?;
+        assert_eq!(b.farm_name, farm);
+        assert!(Path::new(&b.archive_path).is_file());
+    }
+    Ok(())
+}
+#[test]
+fn discover_batch_continues_after_single_failure() -> Result {
+    let (_t, mut e) = setup()?;
+    let mut n = 0;
+    let r = e.discover_batch_with(
+        BatchDiscoverRequest {
+            limit: 3,
+            ..Default::default()
+        },
+        |_, _| {
+            n += 1;
+            if n == 2 {
+                Err(invalid())
+            } else {
+                Ok(DiscoverPairingsResponse {
+                    candidates: vec![Default::default()],
+                    ..Default::default()
+                })
+            }
+        },
+    )?;
+    assert_eq!((r.processed, r.discovered), (3, 2));
+    assert_eq!(r.items[1].candidates_count, 0);
+    assert_eq!(r.items[2].candidates_count, 1);
+    assert!(e
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|(k, d)| k == "discover_progress" && d.is_some()));
+    Ok(())
+}
+#[test]
+fn scan_succeeds_when_remote_check_fails() -> Result {
+    let (_t, mut e) = setup()?;
+    let local = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let proxy = reqwest::Proxy::all(format!("http://{}", local.local_addr()?))?;
+    let reject = std::thread::spawn(move || {
+        drop(local.accept().unwrap());
+    });
+    e.http = nexus_client::Client::new(
+        reqwest::Client::builder()
+            .proxy(proxy)
+            .timeout(std::time::Duration::from_secs(2))
+            .build()?,
+        &e.root,
+    );
+    e.db.put("meta", "checked", &"old")?;
+    e.db.put("remote", "A", &json!({"version":"2"}))?;
+    e.scan_mods(ScanRequest {
+        check_remote: true,
+        ..Default::default()
+    })?;
+    reject.join().unwrap();
+    assert_eq!(e.lib()?.suites.len(), 3);
+    assert_eq!(e.remote("A")?.version.as_deref(), Some("2"));
+    assert_eq!(e.db.need::<String>("meta", "checked")?, "old");
+    assert!(
+        e.events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(k, d)| k == "scan_progress"
+                && d.as_ref().is_some_and(|v| v.get("error").is_some()))
+    );
+    Ok(())
+}

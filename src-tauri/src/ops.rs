@@ -368,7 +368,14 @@ impl Engine {
         let dir = checked(&self.root, &format!("trash/{}", leaf(&t.trash_id)?))?;
         let pending = tempfile::tempdir_in(self.root.join("trash"))?;
         let old = pending.path().join("purge");
-        fs::rename(&dir, &old)?;
+        if let Err(e) = fs::rename(&dir, &old) {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                return Err(e.into());
+            }
+            self.db
+                .transaction(|| self.consume(&t.job_id, Some(&t.trash_id)))?;
+            return ok();
+        }
         if let Err(e) = self
             .db
             .transaction(|| self.consume(&t.job_id, Some(&t.trash_id)))

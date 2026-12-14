@@ -1,5 +1,5 @@
 use super::*;
-use futures_util::{stream, StreamExt, TryStreamExt};
+use futures_util::{stream, StreamExt};
 
 // 批量更新与缩略图同步共用同一个客户端。按 Nexus ID 单独缓存，
 // 避免 SMAPI 刷新按 UniqueID 保存的版本记录时覆盖简介。
@@ -191,9 +191,20 @@ pub fn thumb(v: &Value) -> Option<String> {
 }
 pub async fn metadata(
     http: &Client,
-    mut ids: Vec<String>,
+    ids: Vec<String>,
     files: bool,
 ) -> AppResult<HashMap<String, Value>> {
+    let (rows, errors) = metadata_partial(http, ids, files).await?;
+    if let Some(error) = errors.into_iter().next() {
+        return Err(error);
+    }
+    Ok(rows)
+}
+pub(super) async fn metadata_partial(
+    http: &Client,
+    mut ids: Vec<String>,
+    files: bool,
+) -> AppResult<(HashMap<String, Value>, Vec<AppError>)> {
     ids.sort();
     ids.dedup();
     let chunks = stream::iter(
@@ -201,11 +212,18 @@ pub async fn metadata(
             .map(|batch| metadata_chunk(http, batch, files)),
     )
     .buffer_unordered(4)
-    .try_collect::<Vec<_>>()
-    .await?;
-    let rows = chunks.into_iter().flatten().collect();
+    .collect::<Vec<_>>()
+    .await;
+    let mut rows = HashMap::new();
+    let mut errors = vec![];
+    for chunk in chunks {
+        match chunk {
+            Ok(data) => rows.extend(data),
+            Err(e) => errors.push(e),
+        }
+    }
     http.cache_metadata(&rows)?;
-    Ok(rows)
+    Ok((rows, errors))
 }
 pub(super) fn newest_file<'a>(rows: &'a [Value], installed: Option<&str>) -> Option<&'a Value> {
     rows.iter()
@@ -668,6 +686,13 @@ impl Engine {
         &mut self,
         p: BatchDiscoverRequest,
     ) -> AppResult<BatchDiscoverResponse> {
+        self.discover_batch_with(p, Self::discover_pairings)
+    }
+    pub(super) fn discover_batch_with(
+        &mut self,
+        p: BatchDiscoverRequest,
+        mut discover: impl FnMut(&mut Self, SuiteKeyPayload) -> AppResult<DiscoverPairingsResponse>,
+    ) -> AppResult<BatchDiscoverResponse> {
         let targets = batch_targets(&self.lib()?.suites, &p);
         let n = targets.len();
         let mut r = BatchDiscoverResponse {
@@ -675,11 +700,18 @@ impl Engine {
             ..Default::default()
         };
         for (suite_key, display_name) in targets {
-            let cs = self
-                .discover_pairings(SuiteKeyPayload {
+            let (cs, error) = match discover(
+                self,
+                SuiteKeyPayload {
                     suite_key: suite_key.clone(),
-                })?
-                .candidates;
+                },
+            ) {
+                Ok(resp) => (resp.candidates, None),
+                Err(e) => (
+                    vec![],
+                    Some(json!({"suite_key":suite_key,"error":e.error,"message":e.message})),
+                ),
+            };
             r.processed += 1;
             r.discovered += !cs.is_empty() as u64;
             self.emit(
@@ -688,7 +720,7 @@ impl Engine {
                 r.processed as _,
                 n,
                 &display_name,
-                None,
+                error,
             );
             r.items.push(BatchDiscoverItem {
                 suite_key,

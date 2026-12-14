@@ -535,8 +535,12 @@ impl Engine {
         let mut metadata = HashMap::new();
         if p.check_remote || p.check_smapi || p.check_paired_translations {
             let t = Instant::now();
-            metadata =
-                self.check_updates(&p, mods.iter_mut().map(|x| &mut x.c).collect(), &versions)?;
+            metadata = self.check_updates(
+                &p,
+                job,
+                mods.iter_mut().map(|x| &mut x.c).collect(),
+                &versions,
+            )?;
             remote_time = t.elapsed()
         }
         let mut suites = group(mods);

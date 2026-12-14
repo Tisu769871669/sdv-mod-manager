@@ -180,18 +180,24 @@ impl Engine {
         }
         let ps = self.list_profiles()?;
         let backups = self.list_save_backups(Default::default())?;
-        for e in fs::read_dir(root)? {
-            let e = e?;
-            if !e.file_type()?.is_dir() {
+        for e in fs::read_dir(root)?.flatten() {
+            if !e.file_type().is_ok_and(|t| t.is_dir()) {
                 continue;
             }
             let folder = txt(e.file_name());
-            let path = self.save_path(&folder)?;
-            let info = checked(&path, "SaveGameInfo")?;
-            if !info.is_file() {
+            let Ok(path) = self.save_path(&folder) else {
                 continue;
-            }
-            let xml = fs::read_to_string(&info)?;
+            };
+            let Ok(info) = checked(&path, "SaveGameInfo") else {
+                continue;
+            };
+            let (Ok(xml), Ok(last_played_at), Ok(files)) = (
+                fs::read_to_string(&info),
+                stamp(&info),
+                staging::files(&path),
+            ) else {
+                continue;
+            };
             let doc = roxmltree::Document::parse(&xml).ok();
             let field = |name: &str| {
                 doc.as_ref()
@@ -213,11 +219,11 @@ impl Engine {
                     .or_else(|| field("DaysPlayed"))
                     .and_then(|x| x.parse().ok()),
                 game_version: field("gameVersion"),
-                size_bytes: staging::files(&path)?
+                size_bytes: files
                     .iter()
                     .map(|x| x.metadata().map(|m| m.len()).unwrap_or(0))
                     .sum(),
-                last_played_at: stamp(&info)?,
+                last_played_at,
                 backup_count: backups.iter().filter(|x| x.save_folder == folder).count() as _,
                 bound_profile_ids: ps
                     .iter()
@@ -233,11 +239,17 @@ impl Engine {
         let path = self.save_path(&p.save_folder)?;
         let backup_id = id();
         let out = checked(&self.root, &format!("save_backups/{backup_id}.zip"))?;
-        let farm_name = self
-            .list_saves()?
-            .into_iter()
-            .find(|x| x.folder_name == p.save_folder)
-            .map(|x| x.farm_name)
+        let farm_name = checked(&path, "SaveGameInfo")
+            .ok()
+            .and_then(|f| fs::read_to_string(f).ok())
+            .and_then(|xml| {
+                roxmltree::Document::parse(&xml)
+                    .ok()?
+                    .descendants()
+                    .find(|n| n.has_tag_name("farmName"))?
+                    .text()
+                    .map(String::from)
+            })
             .unwrap_or_else(|| p.save_folder.clone());
         staging::zip_tree(&path, &out)?;
         let r = SaveBackupRecord {
