@@ -377,6 +377,16 @@ export function Drawer({
 }) {
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
+  const asideRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const prev = document.activeElement as HTMLElement | null;
+    const t = window.setTimeout(() => asideRef.current?.focus(), 30);
+    return () => {
+      window.clearTimeout(t);
+      if (prev && document.contains(prev)) prev.focus({ preventScroll: true });
+    };
+  }, [open]);
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
@@ -391,8 +401,12 @@ export function Drawer({
     <div className="fixed inset-0 z-[60] flex justify-end">
       <div className="absolute inset-0 animate-fade-in bg-[#1b140c]/25" onClick={onClose} />
       <aside
+        ref={asideRef}
+        tabIndex={-1}
+        role="dialog"
+        aria-label="模组详情"
         className={cx(
-          "relative flex h-full max-w-[94vw] animate-slide-in flex-col rounded-l-[var(--n-radius-lg)] border-l border-line bg-canvas shadow-drawer",
+          "relative flex h-full max-w-[94vw] animate-slide-in outline-none flex-col rounded-l-[var(--n-radius-lg)] border-l border-line bg-canvas shadow-drawer",
           width,
         )}
       >

@@ -164,6 +164,7 @@ export default function LibraryPage() {
           <h1 className="text-[24px] leading-tight font-bold tracking-tight">我的模组</h1>
           <p className="text-[13px] text-n-text-3">
             共 {formatNumber(counts.all)} 个 · {formatNumber(counts.enabled)} 个已启用
+            <span className="sr-only">。在列表里可以用方向键上下移动，回车打开详情。</span>
           </p>
         </div>
         <label className="relative flex h-11 w-full max-w-[380px] min-w-[220px] flex-1 items-center">
@@ -502,7 +503,7 @@ function Row({ s, checked, selecting, busy, locked, onCheck, onToggle, onOpen, o
         onChange={(e) => onCheck(e.target.checked)}
         className={cx("size-4 accent-[var(--n-accent)] transition-opacity", selecting || checked ? "opacity-100" : "opacity-0 group-hover:opacity-100 focus:opacity-100")}
       />
-      <button type="button" onClick={onOpen} className="flex min-w-0 items-center gap-3.5 text-left" aria-label={`${s.display_name}，${off ? "已停用" : "已启用"}，查看详情`}>
+      <button type="button" data-row-focus="" onClick={onOpen} className="flex min-w-0 items-center gap-3.5 rounded-[10px] text-left" aria-label={`${s.display_name}，${off ? "已停用" : "已启用"}，查看详情`}>
         <span className={cx("shrink-0", off && "opacity-50 grayscale")}>
           <ModAvatar suite={s} size="lg" className="!size-11 !rounded-[12px]" />
         </span>
@@ -510,7 +511,7 @@ function Row({ s, checked, selecting, busy, locked, onCheck, onToggle, onOpen, o
           <span className="flex min-w-0 items-center gap-1.5">
             <span className={cx("truncate text-[14.5px] font-semibold", off ? "text-n-text-3" : "text-n-text")}>{s.display_name}</span>
             {s.component_count > 1 && (
-              <span className="num shrink-0 text-[11.5px] text-n-text-4" title={`包含 ${s.component_count} 个组件，已启用 ${s.enabled_count} 个`}>
+              <span className="num shrink-0 text-[11.5px] text-n-text-3" title={`包含 ${s.component_count} 个组件，已启用 ${s.enabled_count} 个`}>
                 {s.enabled_count}/{s.component_count}
               </span>
             )}
@@ -534,7 +535,7 @@ function Row({ s, checked, selecting, busy, locked, onCheck, onToggle, onOpen, o
           <span className="mt-0.5 hidden truncate text-[12.5px] text-n-text-3 min-[1600px]:block">作者 {s.author}</span>
         </span>
       </button>
-      <span className={cx("hidden text-[13px] leading-snug min-[1600px]:line-clamp-2", s.summary_zh ? "text-n-text-2" : "text-n-text-4")}>{s.summary_zh || "还没有中文简介"}</span>
+      <span className={cx("hidden text-[13px] leading-snug min-[1600px]:line-clamp-2", s.summary_zh ? "text-n-text-2" : "text-n-text-3")}>{s.summary_zh || "还没有中文简介"}</span>
       <span className="truncate text-[13px] text-n-text-2 max-[1279px]:hidden">{prettyCategory(s.category)}</span>
       <span className="num truncate text-[13px] text-n-text-2 max-[1279px]:hidden">
         {s.installed_version}
@@ -546,7 +547,7 @@ function Row({ s, checked, selecting, busy, locked, onCheck, onToggle, onOpen, o
       </span>
       <span className="flex items-center justify-end gap-1">
         <NSwitch checked={s.enabled_state === "enabled"} partial={s.enabled_state === "partial"} busy={busy} disabled={locked} label={`${off ? "启用" : "停用"} ${s.display_name}`} onChange={onToggle} />
-        <ChevronRight className="size-4 text-n-text-4 max-[1279px]:hidden" aria-hidden />
+        <ChevronRight className="size-4 text-n-text-3 max-[1279px]:hidden" aria-hidden />
       </span>
     </div>
   );
@@ -563,7 +564,7 @@ function Card({ s, checked, selecting, busy, locked, onCheck, onToggle, onOpen }
         checked ? "border-n-accent ring-2 ring-n-accent/40" : "border-n-line hover:border-n-line-strong",
       )}
     >
-      <button type="button" onClick={onOpen} className="relative block aspect-[16/9] w-full overflow-hidden bg-n-sunk" aria-label={`${s.display_name}，${off ? "已停用" : "已启用"}，查看详情`}>
+      <button type="button" data-row-focus="" onClick={onOpen} className="relative block aspect-[16/9] w-full overflow-hidden bg-n-sunk" aria-label={`${s.display_name}，${off ? "已停用" : "已启用"}，查看详情`}>
         <span className={cx("block size-full transition-transform duration-500 group-hover:scale-[1.03]", off && "opacity-45 grayscale")}>
           <ModAvatar suite={s} cover />
         </span>

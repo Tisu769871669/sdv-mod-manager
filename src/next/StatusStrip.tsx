@@ -16,7 +16,7 @@ export function StatusStrip() {
           <span className="flex min-w-0 items-center gap-1.5">
             <CircleCheck className="size-3.5 shrink-0 text-n-accent" />
             <span className="shrink-0">一切就绪</span>
-            {lastEvent && <span className="truncate text-n-text-4">· 最近：{lastEvent.message}（{formatBeijingClock(lastEvent.timestamp)}）</span>}
+            {lastEvent && <span className="truncate text-n-text-3">· 最近：{lastEvent.message}（{formatBeijingClock(lastEvent.timestamp)}）</span>}
           </span>
         ) : (
           shown.map((t) => {

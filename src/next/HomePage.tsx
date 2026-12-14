@@ -159,7 +159,7 @@ export default function HomePage() {
                       <span className="text-[14px] font-semibold">{t.title.replace(/^\d+\s*/, "")}</span>
                       <span className="ml-2 text-[12.5px] text-n-text-3 max-[1250px]:hidden">{t.detail}</span>
                     </span>
-                    <span className="hidden shrink-0 text-[11.5px] text-n-text-4 lg:inline">{KIND_WORD[t.kind]}</span>
+                    <span className="hidden shrink-0 text-[11.5px] text-n-text-3 lg:inline">{KIND_WORD[t.kind]}</span>
                     <span
                       className={cx(
                         "flex shrink-0 items-center gap-1 rounded-full px-3 py-1 text-[12.5px] font-semibold transition-colors",
@@ -316,7 +316,7 @@ function Quick({ icon, label, onClick }: { icon: ReactNode; label: string; onCli
     <button type="button" onClick={onClick} className="group flex h-10 w-full items-center gap-3 rounded-[10px] px-3 text-left text-[13.5px] font-medium text-n-text-2 hover:bg-n-sunk hover:text-n-text">
       <span className="text-n-text-3 group-hover:text-n-season-ink">{icon}</span>
       <span className="min-w-0 flex-1 truncate">{label}</span>
-      <ArrowRight className="size-3.5 text-n-text-4 opacity-0 transition-opacity group-hover:opacity-100" />
+      <ArrowRight className="size-3.5 text-n-text-3 opacity-0 transition-opacity group-hover:opacity-100" />
     </button>
   );
 }

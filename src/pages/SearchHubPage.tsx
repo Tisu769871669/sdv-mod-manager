@@ -360,7 +360,7 @@ function OnlineSearch({ seed }: { seed: { q: string; nonce: number } | null }) {
       ) : error && !data ? (
         <ErrorState error={error} title="N 网没搜出来" onRetry={() => run(req.query, req.page, req.sort)} />
       ) : !data ? (
-        <LoadingBlock rows={4} label="正在检索 N 网…" />
+        <LoadingBlock rows={4} label="正在 N 网上找…" />
       ) : data.items.length === 0 ? (
         <EmptyState icon={<Search className="size-5" />} title={`N 网上没有找到「${data.query}」`} description={data.is_id_lookup ? "这个编号不存在，或者模组被作者隐藏了" : "换个英文关键词试试（N 网上大多是英文名）"} />
       ) : (
@@ -550,7 +550,7 @@ function BundleModal({ item, onClose, onInstalled }: { item: NexusSearchResultIt
   const submit = async () => {
     if (!bundle || !file) return;
     if (premium && gameRunning) {
-      toast.warning("游戏运行中", "请先退出星露谷再安装");
+      toast.warning("游戏还开着", "先退出星露谷，再来安装");
       return;
     }
     setSubmitting(true);
@@ -571,7 +571,7 @@ function BundleModal({ item, onClose, onInstalled }: { item: NexusSearchResultIt
       setResult(r);
       if (r.mode === "free_nxm_guided") {
         for (const u of r.nxm_urls_to_open) await openExternalUrl(u);
-        toast.info("已打开 N 网直达下载页", `${r.nxm_urls_to_open.length} 个页面 · 点 Slow Download 后由 nxm:// 拉入待安装`);
+        toast.info("已打开 N 网下载页", `共 ${r.nxm_urls_to_open.length} 个页面。在网页上点「Slow Download」，下载好会自动出现在「待安装」里`);
       } else {
         toast.success(r.install_report ? "下载并安装完成" : "已下载到待安装", r.message);
         bump();
@@ -579,7 +579,7 @@ function BundleModal({ item, onClose, onInstalled }: { item: NexusSearchResultIt
         setTick((t) => t + 1); // 刷新「已安装」状态，便于直接打开本地详情
       }
     } catch (e) {
-      toast.error(premium ? "一键安装失败" : "打开下载页失败", e);
+      toast.error(premium ? "安装没成功" : "没能打开下载页", e);
     } finally {
       setSubmitting(false);
     }
@@ -589,9 +589,9 @@ function BundleModal({ item, onClose, onInstalled }: { item: NexusSearchResultIt
     try {
       const r = await api.registerNxmProtocol();
       setNxmRegistered(r.registered);
-      toast.success("已注册 nxm:// 协议", r.message);
+      toast.success("已开启：N 网下载按钮会直接下到这里", r.message);
     } catch (e) {
-      toast.error("注册 nxm:// 失败", e);
+      toast.error("没能开启", e);
     }
   };
 
@@ -615,20 +615,20 @@ function BundleModal({ item, onClose, onInstalled }: { item: NexusSearchResultIt
           <>
             <span className={cx("mr-auto flex items-center gap-1.5 text-[11.5px]", premium ? "text-pine" : "text-amber-ink")}>
               <Badge size="xs" tone={premium ? "pine" : "amber"}>
-                {premium ? "Nexus Premium" : "Nexus 免费账号"}
+                {premium ? "N 网会员" : "N 网免费账号"}
               </Badge>
-              {premium ? "支持 API 直链下载，全程自动" : "需在网页点 Slow Download，由 nxm:// 接管"}
+              {premium ? "可以全程自动下载安装" : "需要在 N 网网页上点一下下载"}
             </span>
             <Button variant="ghost" onClick={onClose}>
               {result ? "完成" : "取消"}
             </Button>
             {premium ? (
               <Button variant="primary" icon={<Download className="size-4" />} loading={submitting} disabled={!file || !category} onClick={submit}>
-                {autoInstall ? (withTrans ? "一键下载并解压安装（本体 + 适配汉化）" : "一键下载并解压安装（仅装本体）") : withTrans ? "一键下载到待安装（本体 + 适配汉化）" : "一键下载到待安装（仅本体）"}
+                {autoInstall ? (withTrans ? "下载并安装（连同汉化）" : "下载并安装") : withTrans ? "一键下载到待安装（本体 + 适配汉化）" : "一键下载到待安装（仅本体）"}
               </Button>
             ) : (
               <Button variant="amber" icon={<ExternalLink className="size-4" />} loading={submitting} disabled={!file || !category} onClick={submit}>
-                打开 N 网直达下载页（nxm:// 接管{withTrans ? "本体 + 汉化" : "本体"}）
+                去 N 网下载{withTrans ? "（模组 + 汉化）" : ""}
               </Button>
             )}
           </>
@@ -636,9 +636,9 @@ function BundleModal({ item, onClose, onInstalled }: { item: NexusSearchResultIt
       }
     >
       {error && !bundle ? (
-        <ErrorState error={error} title="读取 N 网文件列表失败" onRetry={() => setTick((t) => t + 1)} />
+        <ErrorState error={error} title="没读到这个模组的文件列表" onRetry={() => setTick((t) => t + 1)} />
       ) : !bundle ? (
-        <LoadingBlock rows={5} label="正在读取文件列表并联动检索中文汉化…" />
+        <LoadingBlock rows={5} label="正在看有哪些文件，顺便找中文汉化…" />
       ) : (
         <div className="space-y-4" data-testid="bundle-modal">
           {/* 封面 + 简介 */}
@@ -682,8 +682,8 @@ function BundleModal({ item, onClose, onInstalled }: { item: NexusSearchResultIt
 
           {/* Step 1 */}
           <section>
-            <StepTitle n={1} title="选择本体下载文件" hint="已预选 MAIN 推荐文件" />
-            <div className="space-y-1.5" role="radiogroup" aria-label="本体文件">
+            <StepTitle n={1} title="选择要下载的文件" hint="已经帮你选好了作者推荐的主文件" />
+            <div className="space-y-1.5" role="radiogroup" aria-label="要下载的文件">
               {bundle.files.map((f) => (
                 <button
                   key={f.file_id}
@@ -721,8 +721,8 @@ function BundleModal({ item, onClose, onInstalled }: { item: NexusSearchResultIt
 
           {/* Step 2 */}
           <section>
-            <StepTitle n={2} title="适配中文汉化" hint="已按本体名自动联动检索 N 网中文汉化" />
-            <div className="space-y-1.5" role="radiogroup" aria-label="适配中文汉化">
+            <StepTitle n={2} title="一起装中文汉化" hint="已经自动在 N 网上找了能用的汉化" />
+            <div className="space-y-1.5" role="radiogroup" aria-label="中文汉化">
               {bundle.chinese_translations.map((t) => (
                 <button
                   key={t.mod_id}
@@ -772,7 +772,7 @@ function BundleModal({ item, onClose, onInstalled }: { item: NexusSearchResultIt
                 <Radio checked={transId === null} />
                 <span className="text-[12.5px] text-ink-soft">
                   暂不下载汉化（仅装本体）
-                  {bundle.chinese_translations.length === 0 && <span className="ml-1.5 text-ink-mute">· N 网上暂未找到适配的中文汉化</span>}
+                  {bundle.chinese_translations.length === 0 && <span className="ml-1.5 text-ink-mute">· N 网上暂时没找到这个模组的汉化</span>}
                 </span>
               </button>
             </div>
@@ -781,18 +781,18 @@ function BundleModal({ item, onClose, onInstalled }: { item: NexusSearchResultIt
               checked={withTrans && savePairing}
               disabled={!withTrans}
               onChange={setSavePairing}
-              label={<span className="text-[12.5px] text-ink-soft">自动将此汉化写入双轨更新配对库</span>}
+              label={<span className="text-[12.5px] text-ink-soft">记住这个汉化，以后模组更新时自动带上它</span>}
             />
           </section>
 
           {/* Step 3 */}
           <section>
-            <StepTitle n={3} title="安装去向" />
+            <StepTitle n={3} title="装到哪里" />
             <div className="flex flex-wrap items-center gap-3">
               <label className="flex items-center gap-2 text-[12.5px] text-ink-soft">
                 <FolderTree className="size-4 text-ink-faint" />
                 目标中文分类目录
-                <select className="field h-8 w-[180px] py-0 text-[12.5px]" value={category} onChange={(e) => setCategory(e.target.value)} aria-label="目标中文分类目录">
+                <select className="field h-8 w-[180px] py-0 text-[12.5px]" value={category} onChange={(e) => setCategory(e.target.value)} aria-label="装进哪个分类">
                   {categories.map((c) => (
                     <option key={c} value={c}>
                       {c}
@@ -804,10 +804,10 @@ function BundleModal({ item, onClose, onInstalled }: { item: NexusSearchResultIt
                 checked={premium && autoInstall}
                 disabled={!premium}
                 onChange={setAutoInstall}
-                label={<span className="text-[12.5px] text-ink-soft">下载后自动拆平并直接解压安装（本体 → 汉化顺序）</span>}
+                label={<span className="text-[12.5px] text-ink-soft">下载好直接安装（不用再手动确认）</span>}
               />
             </div>
-            {installed && <p className="mt-1.5 text-[11.5px] text-ink-mute">本地已安装：将原位更新到现有目录（保留 config.json，i18n 三路合并），分类选择仅对新模组生效。</p>}
+            {installed && <p className="mt-1.5 text-[11.5px] text-ink-mute">已经装过这个模组：会直接更新原来的（保留你的设置和已有中文），分类选择仅对新模组生效。</p>}
             {!premium && (
               <div className="mt-2.5 rounded-xl border border-amber-line bg-amber-soft/60 px-3 py-2.5 text-[12px] leading-relaxed text-amber-ink">
                 当前为 Nexus 免费账号，已记住目标分类并打开官方直达文件页；在网页点 Slow Download 后将由 <code className="num">nxm://</code> 自动拉入待安装准备解压安装。
@@ -838,12 +838,12 @@ function BundleModal({ item, onClose, onInstalled }: { item: NexusSearchResultIt
                         {result.install_report.error_count > 0 && <span className="text-clay">失败 {result.install_report.error_count}</span>}
                       </>
                     )}
-                    <span>{result.pairing_saved ? "✓ 已写入双轨汉化配对" : "未写入配对"}</span>
+                    <span>{result.pairing_saved ? "✓ 已记住这个汉化" : "没有记住汉化"}</span>
                   </>
                 ) : (
                   <>
                     <span>已打开 {result.nxm_urls_to_open.length} 个官方文件页</span>
-                    <span>{result.pairing_saved ? "✓ 已写入双轨汉化配对" : "汉化配对将在安装后写入"}</span>
+                    <span>{result.pairing_saved ? "✓ 已记住这个汉化" : "装好后会记住这个汉化"}</span>
                   </>
                 )}
               </div>
@@ -852,7 +852,7 @@ function BundleModal({ item, onClose, onInstalled }: { item: NexusSearchResultIt
                   {result.install_report.results.map((r) => (
                     <li key={r.stage_id} className="flex items-center gap-2 text-[11.5px]">
                       <Badge size="xs" tone={r.status === "installed" ? "pine" : r.status === "blocked" ? "amber" : "clay"}>
-                        {r.status === "installed" ? "已安装" : r.status === "blocked" ? "已拦截" : r.status === "dry_run" ? "预览" : "失败"}
+                        {r.status === "installed" ? "已装好" : r.status === "blocked" ? "被拦下" : r.status === "dry_run" ? "预览" : "失败"}
                       </Badge>
                       <span className="num truncate text-ink-soft">{r.filename}</span>
                       <span className="truncate text-ink-mute">{r.message}</span>

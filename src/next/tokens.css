@@ -52,7 +52,7 @@
   --n-text: #2d251b;
   --n-text-2: #574a39;
   --n-text-3: #6e5f4b;
-  --n-text-4: #a08f74;
+  --n-text-4: #857459;
   --n-accent: #3b7547;
   --n-accent-hover: #2f6139;
   --n-accent-soft: #e2edd8;
@@ -82,7 +82,7 @@
   --n-shadow-2: 0 2px 4px rgba(94, 70, 36, 0.06), 0 14px 34px -10px rgba(94, 70, 36, 0.22);
   --n-font: "Microsoft YaHei UI", "PingFang SC", "HarmonyOS Sans SC", "Noto Sans SC", "Microsoft YaHei", system-ui, sans-serif;
   /* 季节（默认秋） */
-  --n-season: #c8692e;
+  --n-season: #ad531c;
   --n-season-ink: #8f4416;
   --n-season-soft: #f8e3d2;
   --n-sky-1: #f7d9b0;
@@ -92,7 +92,7 @@
   --n-hill-3: #5f3f24;
 }
 :root[data-dir="a"][data-season="spring"] {
-  --n-season: #c8577a;
+  --n-season: #b2456a;
   --n-season-ink: #973a59;
   --n-season-soft: #f8e1e8;
   --n-sky-1: #fbe4ea;
@@ -102,7 +102,7 @@
   --n-hill-3: #3f7547;
 }
 :root[data-dir="a"][data-season="summer"] {
-  --n-season: #2f8a6a;
+  --n-season: #257a5c;
   --n-season-ink: #1f6a50;
   --n-season-soft: #dcf0e6;
   --n-sky-1: #cfe9f7;
@@ -133,7 +133,7 @@
   --n-text: #f3eadb;
   --n-text-2: #d6c8b2;
   --n-text-3: #b3a28a;
-  --n-text-4: #7d6e5b;
+  --n-text-4: #958570;
   --n-accent: #86c48a;
   --n-accent-hover: #9dd3a0;
   --n-accent-soft: #24331f;
