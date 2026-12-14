@@ -188,7 +188,7 @@ impl Engine {
                 self.record(&job, kind, pairs.len(), start, Some(&undo))
             })
         })?;
-        self.library = None;
+        self.invalidate_library();
         Ok(Some(job))
     }
     pub fn toggle_mods(&mut self, p: ToggleModsRequest) -> AppResult<ToggleModsResult> {
@@ -256,14 +256,14 @@ impl Engine {
         tags.sort();
         tags.dedup();
         self.db.put("suite_tags", &p.suite_key, &tags)?;
-        self.library = None;
+        self.invalidate_library();
         Ok(tags)
     }
     pub fn create_category_folder(&mut self, p: CreateCategoryRequest) -> AppResult<CategoryNode> {
         self.guard()?;
         let dir = category(self.mods(), &p.name)?;
         fs::create_dir(dir)?;
-        self.library = None;
+        self.invalidate_library();
         Ok(CategoryNode {
             name: p.name,
             ..Default::default()
@@ -353,7 +353,7 @@ impl Engine {
             })
         })?;
         report.orphan_translations = Some(orphans);
-        self.library = None;
+        self.invalidate_library();
         Ok(report)
     }
     pub fn list_trash(&self) -> AppResult<Vec<TrashEntry>> {
@@ -474,7 +474,7 @@ impl Engine {
             })
         })?;
         drop(temp);
-        self.library = None;
+        self.invalidate_library();
         Ok(report)
     }
     pub fn open_path_in_explorer(&self, p: PathPayload) -> AppResult<SimpleOk> {

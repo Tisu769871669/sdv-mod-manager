@@ -20,7 +20,7 @@ impl Engine {
         Ok(ps)
     }
     fn capture(&mut self) -> AppResult<States> {
-        self.library = None;
+        self.invalidate_library();
         Ok(self
             .lib()?
             .suites
@@ -109,7 +109,7 @@ impl Engine {
         }
         let m: ModProfile = self.db.need("profiles", &p.profile_id)?;
         let mut states: States = self.db.need("profile_states", &p.profile_id)?;
-        self.library = None;
+        self.invalidate_library();
         let cs: Vec<_> = self
             .lib()?
             .suites

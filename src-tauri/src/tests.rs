@@ -1,4 +1,6 @@
 use super::*;
+#[path = "localization_tests.rs"]
+mod localization;
 use std::io::Write;
 type Result = AppResult<()>;
 fn sandbox() -> AppResult<(tempfile::TempDir, Engine)> {
@@ -2499,7 +2501,9 @@ fn resumable_translation_and_changelog_zh() -> Result {
             let mut data = vec![0; len];
             reader.read_exact(&mut data)?;
             let body: Value = serde_json::from_slice(&data)?;
-            let prompt = body["messages"][0]["content"].as_str().unwrap();
+            assert_eq!(body["messages"][0]["role"], "system");
+            assert_eq!(body["messages"][1]["role"], "user");
+            let prompt = body["messages"][1]["content"].as_str().unwrap();
             let output = if size == 0 {
                 assert!(prompt.contains("More fish"));
                 "- 新增鱼类\n- 修复鱼塘".to_owned()

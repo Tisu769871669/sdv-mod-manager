@@ -258,7 +258,7 @@ impl Engine {
         if self.cfg.public.mods_dir != c.public.mods_dir
             || self.cfg.public.game_dir != c.public.game_dir
         {
-            self.library = None
+            self.invalidate_library()
         }
         self.cfg = c;
         Ok(self.cfg.public.clone())

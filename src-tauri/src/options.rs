@@ -446,7 +446,7 @@ impl Engine {
         seed_exclusive_groups(&self.db)?;
         let mut gs: Vec<ExclusiveGroup> = self.db.all("exclusive_groups")?;
         gs.sort_by_key(|g| !g.is_builtin);
-        self.library = None;
+        self.invalidate_library();
         let ss = &self.lib()?.suites;
         for g in &mut gs {
             let live: Vec<_> = ss
@@ -519,7 +519,7 @@ impl Engine {
         if !p.dry_run {
             self.guard()?
         }
-        self.library = None;
+        self.invalidate_library();
         let mut pairs = vec![];
         let mut r = ExclusiveSelectResult {
             group_id: p.group_id,
@@ -584,7 +584,7 @@ impl Engine {
         if p.activate_now {
             self.guard()?
         }
-        self.library = None;
+        self.invalidate_library();
         let mut states = HashMap::new();
         for (g, k) in p.exclusive_selections {
             for (s, on) in self.choices(&g, k.as_deref())? {

@@ -265,7 +265,7 @@ impl Engine {
         let strategy = strategy.clone();
         let start = Instant::now();
         let job = base.map_or_else(id, |(key, _)| key.to_owned());
-        self.library = None;
+        self.invalidate_library();
         let mut items: Vec<StagingItem> = p
             .stage_ids
             .iter()
@@ -437,7 +437,7 @@ impl Engine {
         })?;
         report.installed_count = report.results.len() as _;
         report.backup_path = Some(txt(backup));
-        self.library = None;
+        self.invalidate_library();
         self.finish_bundle_stages(&report).map_err(|e| {
             AppError::with_details(
                 e.error,

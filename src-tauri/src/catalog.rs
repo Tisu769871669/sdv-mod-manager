@@ -334,7 +334,7 @@ impl Engine {
     pub fn set_suite_defer(&mut self, p: DeferSuiteRequest) -> AppResult<ModSuite> {
         self.suite(&p.suite_key)?;
         self.db.put("deferred_suites", &p.suite_key, &p.deferred)?;
-        self.library = None;
+        self.invalidate_library();
         self.suite(&p.suite_key)
     }
     pub fn get_update_queue(&mut self) -> AppResult<UpdateQueueResponse> {

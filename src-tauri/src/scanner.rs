@@ -553,6 +553,7 @@ impl Engine {
         let ms = (start.elapsed() - remote_time).as_millis() as u64;
         library.ms = ms;
         library.time = now();
+        self.local_glossary = None;
         self.library = Some(library);
         self.emit(
             "scan_progress",

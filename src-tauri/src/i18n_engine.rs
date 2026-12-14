@@ -1,40 +1,58 @@
 use super::*;
+
+const I18N_BATCH_SIZE: usize = 15;
+const I18N_BATCH_CHARS: usize = 4500;
+
 pub fn protect(s: &str) -> (String, Vec<String>) {
     let mut tokens = vec![];
-    let text =
-        re!(r"#\$b#|\$[a-zA-Z0-9_]+|%[a-zA-Z0-9_]+|\{\{.*?\}\}|\[LocalizedText[^\]]*\]|[\^#@]")
-            .replace_all(s, |c: &regex::Captures| {
-                let i = tokens.len();
-                tokens.push(c[0].to_string());
-                format!("__SDV{i}__")
-            });
+    let text = re!(r"\{\{[^}]*\}\}|\[LocalizedText[^\]]*\]|#\$[be]#|#\$[qrc1pdtfy]\b|\$[a-zA-Z0-9_]+|%[a-zA-Z0-9_]+|\{[0-9]+(?::[^{}]+)?\}|\\[nrt]|[\^#@]")
+        .replace_all(s, |c: &regex::Captures| {
+            let i = tokens.len();
+            tokens.push(c[0].to_string());
+            format!("__SDV{i}__")
+        });
     (text.into_owned(), tokens)
 }
-pub fn restore(mut text: String, tokens: &[String]) -> AppResult<String> {
-    for (i, t) in tokens.iter().enumerate() {
-        let k = format!("__SDV{i}__");
-        if text.matches(&k).count() != 1 {
-            return Err(AppError::invalid("翻译破坏控制符，取消写入"));
+
+pub fn restore(text: String, tokens: &[String]) -> AppResult<String> {
+    let broken = || AppError::invalid("翻译破坏控制符，取消写入");
+    let mut seen = vec![false; tokens.len()];
+    let mut restored = String::new();
+    let mut end = 0;
+    for m in re!(r"__SDV[0-9]+__").find_iter(&text) {
+        let index = &m.as_str()[5..m.len() - 2];
+        let i = index.parse::<usize>().map_err(|_| broken())?;
+        if i >= tokens.len() || seen[i] || i.to_string() != index {
+            return Err(broken());
         }
-        text = text.replace(&k, t)
+        seen[i] = true;
+        restored.push_str(&text[end..m.start()]);
+        restored.push_str(&tokens[i]);
+        end = m.end();
     }
-    if protect(&text).1 != tokens {
+    if seen.contains(&false) {
+        return Err(broken());
+    }
+    restored.push_str(&text[end..]);
+    // 允许格式参数和双花括号变量按中文语序移动，其他指令的相对顺序必须保留。
+    let mut actual = protect(&restored).1;
+    let mut expected = tokens.to_vec();
+    let fixed = |s: &&String| !s.starts_with('{');
+    if !actual
+        .iter()
+        .filter(fixed)
+        .eq(expected.iter().filter(fixed))
+    {
         return Err(AppError::invalid("控制符顺序发生变化"));
     }
-    Ok(text)
+    actual.sort_unstable();
+    expected.sort_unstable();
+    if actual != expected {
+        return Err(broken());
+    }
+    Ok(restored)
 }
-async fn request(
-    http: &reqwest::Client,
-    c: &config::Config,
-    engine: &str,
-    text: &str,
-) -> AppResult<String> {
-    let (masked, tokens) = protect(text);
-    let prompt = format!(
-        "将以下星露谷游戏文本翻译成简体中文，完整保留所有 __SDV数字__ 标记，仅返回译文。\n{masked}"
-    );
-    restore(send(http, c, engine, &prompt, &masked).await?, &tokens)
-}
+
 pub(super) async fn send(
     http: &reqwest::Client,
     c: &config::Config,
@@ -42,33 +60,75 @@ pub(super) async fn send(
     prompt: &str,
     masked: &str,
 ) -> AppResult<String> {
+    send_chat(http, c, engine, None, prompt, masked).await
+}
+
+pub(super) async fn send_chat(
+    http: &reqwest::Client,
+    c: &config::Config,
+    engine: &str,
+    system: Option<&str>,
+    user: &str,
+    masked: &str,
+) -> AppResult<String> {
     let p = &c.public;
-    let (req, key) = match engine {
-        "openai_compatible" => (
-            http.post(format!(
-                "{}/chat/completions",
-                p.llm_base_url.trim_end_matches('/')
-            ))
-            .bearer_auth(&c.llm_api_key)
-            .json(&json!({"model":p.llm_model,"messages":[{"role":"user","content":prompt}]})),
-            "/choices/0/message/content",
-        ),
-        "ollama" => (
-            http.post(format!(
-                "{}/api/generate",
-                p.ollama_base_url.trim_end_matches('/')
-            ))
-            .json(&json!({"model":p.ollama_model,"prompt":prompt,"stream":false})),
-            "/response",
-        ),
+    let system = system.filter(|s| !s.trim().is_empty());
+    let (response, key) = match engine {
+        "openai_compatible" => {
+            let mut messages = vec![];
+            if let Some(sys) = system {
+                messages.push(json!({"role":"system","content":sys}));
+            }
+            messages.push(json!({"role":"user","content":user}));
+            let mut body = json!({"model":p.llm_model,"messages":messages,"temperature":0.2});
+            let model = p.llm_model.to_ascii_lowercase();
+            let flash = ["deepseek-flash", "deepseek-v4-flash", "deepseek-v4.1-flash"]
+                .iter()
+                .any(|name| model.contains(name));
+            if flash {
+                body["thinking"] = json!({"type":"disabled"});
+            }
+            let url = format!("{}/chat/completions", p.llm_base_url.trim_end_matches('/'));
+            let post = |body: &Value| {
+                http.post(&url)
+                    .bearer_auth(&c.llm_api_key)
+                    .json(body)
+                    .send()
+            };
+            let mut response = post(&body).await?;
+            if flash && response.status() == reqwest::StatusCode::BAD_REQUEST {
+                if let Some(map) = body.as_object_mut() {
+                    map.remove("thinking");
+                }
+                response = post(&body).await?;
+            }
+            (response, "/choices/0/message/content")
+        }
+        "ollama" => {
+            let mut body = json!({"model":p.ollama_model,"prompt":user,"stream":false});
+            if let Some(sys) = system {
+                body["system"] = json!(sys);
+            }
+            let response = http
+                .post(format!(
+                    "{}/api/generate",
+                    p.ollama_base_url.trim_end_matches('/')
+                ))
+                .json(&body)
+                .send()
+                .await?;
+            (response, "/response")
+        }
         "mymemory" => (
             http.get("https://api.mymemory.translated.net/get")
-                .query(&[("q", masked), ("langpair", "en|zh-CN")]),
+                .query(&[("q", masked), ("langpair", "en|zh-CN")])
+                .send()
+                .await?,
             "/responseData/translatedText",
         ),
         _ => return Err(invalid()),
     };
-    let v: Value = req.send().await?.error_for_status()?.json().await?;
+    let v: Value = response.error_for_status()?.json().await?;
     if engine == "mymemory"
         && (v["quotaFinished"] == true
             || v.get("responseStatus")
@@ -128,7 +188,7 @@ impl Engine {
             r.size_bytes += f.metadata()?.len()
         }
         self.db.put("vault_snapshots", &r.snapshot_id, &r)?;
-        self.library = None;
+        self.invalidate_library();
         Ok(r)
     }
     pub fn list_vault_snapshots(&self) -> AppResult<Vec<VaultSnapshotSummary>> {
@@ -260,7 +320,8 @@ impl Engine {
         let job = id();
         let tmp = tempfile::tempdir_in(self.mods())?;
         let mut old = vec![];
-        for (i, (path, value)) in changes.iter().enumerate() {
+        // 先完成全部备份，再逐文件原子替换。任务记录失败也要回滚。
+        for (i, path) in changes.keys().enumerate() {
             let backup = tmp.path().join(i.to_string());
             let exists = path.is_file();
             if exists {
@@ -268,41 +329,100 @@ impl Engine {
             }
             fs::create_dir_all(path.parent().ok_or_else(invalid)?)?;
             old.push((path, backup, exists));
-            if let Err(e) = write_json(path, value) {
-                for (p, b, had) in old.into_iter().rev() {
-                    if had {
-                        fs::copy(b, p)?;
-                    } else if p.exists() {
-                        fs::remove_file(p)?
-                    }
-                }
-                return Err(e);
-            }
         }
-        self.record(&job, "translate", changes.len(), start, None)?;
-        self.library = None;
+        let mut written = 0;
+        let result = changes
+            .iter()
+            .try_for_each(|(path, value)| {
+                write_json(path, value)?;
+                written += 1;
+                Ok(())
+            })
+            .and_then(|()| self.record(&job, "translate", changes.len(), start, None));
+        if let Err(error) = result {
+            for (path, backup, existed) in old.into_iter().take(written).rev() {
+                if existed {
+                    fs::rename(backup, path)?;
+                } else {
+                    fs::remove_file(path)?;
+                }
+            }
+            return Err(error);
+        }
+        self.invalidate_library();
         ok()
     }
     pub fn update_i18n_entry(&mut self, p: UpdateI18nEntryRequest) -> AppResult<SimpleOk> {
         self.edit_entries(vec![p])
     }
+    fn translate_component_batch(
+        &mut self,
+        engine: &str,
+        name: &str,
+        component: &str,
+        batch: &[&I18nEntryDiff],
+        same_mod: &[(String, String)],
+    ) -> AppResult<Vec<String>> {
+        let mut query = format!("{name}\n{component}");
+        let mut rows = vec![];
+        let mut tokens = vec![];
+        for (i, e) in batch.iter().enumerate() {
+            query.push_str(&format!("\n{}\n{}", e.key, e.en_value));
+            let (masked, marks) = protect(&e.en_value);
+            rows.push(json!({"id":i.to_string(),"key":e.key,"text":masked}));
+            tokens.push(marks);
+        }
+        let terms = self.matched_terms(&query, same_mod)?;
+        let system = sdv_glossary::system_prompt_i18n(name, component, &terms);
+        let translate = |prompt: &str, rows: &[Value]| -> AppResult<HashMap<String, String>> {
+            let input = serde_json::to_string(rows)?;
+            let output = block(send_chat(
+                &self.http,
+                &self.cfg,
+                engine,
+                Some(prompt),
+                &input,
+                "",
+            ))?;
+            let ids = rows
+                .iter()
+                .filter_map(|r| r["id"].as_str())
+                .collect::<Vec<_>>();
+            Ok(summaries::parse_translations(&output, &ids))
+        };
+        let mut results = translate(&system, &rows)?;
+        let mut translated = Vec::with_capacity(rows.len());
+        for (i, (mut row, marks)) in rows.into_iter().zip(tokens).enumerate() {
+            if let Some(zh) = results
+                .remove(&i.to_string())
+                .and_then(|zh| restore(zh, &marks).ok())
+            {
+                translated.push(zh);
+                continue;
+            }
+            row["id"] = json!("0");
+            let strict=format!("{system}\n只返回这一项，id 必须为字符串 0。逐一核对标记，每个 __SDV数字__ 必须原样出现且仅出现一次。");
+            let zh = translate(&strict, &[row])?
+                .remove("0")
+                .and_then(|zh| restore(zh, &marks).ok())
+                .ok_or_else(|| {
+                    AppError::invalid(format!(
+                        "词条 {} 重试后仍缺少有效译文，取消写入",
+                        batch[i].key
+                    ))
+                })?;
+            translated.push(zh);
+        }
+        Ok(translated)
+    }
+
     pub fn translate_i18n(&mut self, p: TranslateI18nRequest) -> AppResult<TranslateI18nResponse> {
         if !p.dry_run {
             self.guard()?
         }
-        let engine = if p.engine == "auto" {
-            if !self.cfg.public.llm_model.is_empty() {
-                "openai_compatible"
-            } else if !self.cfg.public.ollama_model.is_empty() {
-                "ollama"
-            } else {
-                "mymemory"
-            }
-        } else {
-            &p.engine
-        };
+        let engine = self.resolve_engine(&p.engine)?;
         let mut r = TranslateI18nResponse {
-            engine_used: engine.into(),
+            engine_used: engine.clone(),
             dry_run: p.dry_run,
             job_id: id(),
             ..Default::default()
@@ -312,25 +432,72 @@ impl Engine {
             "refresh_changed" => "changed_en",
             _ => return Err(invalid()),
         };
-        'outer: for suite_key in p.suite_keys {
-            for c in self
-                .get_i18n_diff(SuiteKeyPayload { suite_key })?
-                .components
-            {
-                for e in c.entries.into_iter().filter(|x| x.status == status) {
-                    if r.translated_count >= p.max_keys {
-                        break 'outer;
+        for suite_key in p.suite_keys {
+            if r.translated_count >= p.max_keys {
+                break;
+            }
+            let diff = self.get_i18n_diff(SuiteKeyPayload { suite_key })?;
+            for c in diff.components {
+                let remaining = (p.max_keys - r.translated_count) as usize;
+                if remaining == 0 {
+                    break;
+                }
+                let pending = c
+                    .entries
+                    .iter()
+                    .filter(|e| e.status == status)
+                    .take(remaining)
+                    .collect::<Vec<_>>();
+                if pending.is_empty() {
+                    continue;
+                }
+                let memory = engine == "mymemory";
+                let same_mod = if memory {
+                    vec![]
+                } else {
+                    sdv_glossary::same_mod_terms(&c.entries)
+                };
+                let mut rest = pending.as_slice();
+                while !rest.is_empty() {
+                    let mut size = 1;
+                    let mut chars = rest[0].en_value.chars().count();
+                    if !memory {
+                        for e in rest.iter().take(I18N_BATCH_SIZE).skip(1) {
+                            chars += e.en_value.chars().count();
+                            if chars > I18N_BATCH_CHARS {
+                                break;
+                            }
+                            size += 1;
+                        }
                     }
-                    let new_zh = block(request(&self.http, &self.cfg, engine, &e.en_value))?;
-                    r.items.push(TranslatedPreviewItem {
-                        unique_id: c.unique_id.clone(),
-                        file: c.zh_file.clone(),
-                        key: e.key,
-                        en_value: e.en_value,
-                        old_zh: e.zh_value,
-                        new_zh,
-                    });
-                    r.translated_count += 1;
+                    let batch;
+                    (batch, rest) = rest.split_at(size);
+                    let translations = if memory {
+                        let (masked, tokens) = protect(&batch[0].en_value);
+                        vec![restore(
+                            block(send(&self.http, &self.cfg, &engine, "", &masked))?,
+                            &tokens,
+                        )?]
+                    } else {
+                        self.translate_component_batch(
+                            &engine,
+                            &diff.display_name,
+                            &c.component_name,
+                            batch,
+                            &same_mod,
+                        )?
+                    };
+                    for (e, new_zh) in batch.iter().zip(translations) {
+                        r.items.push(TranslatedPreviewItem {
+                            unique_id: c.unique_id.clone(),
+                            file: c.zh_file.clone(),
+                            key: e.key.clone(),
+                            en_value: e.en_value.clone(),
+                            old_zh: e.zh_value.clone(),
+                            new_zh,
+                        });
+                    }
+                    r.translated_count = r.items.len() as u64;
                     self.emit(
                         "translate_progress",
                         &r.job_id,
@@ -338,7 +505,7 @@ impl Engine {
                         p.max_keys as _,
                         "翻译词条",
                         None,
-                    )
+                    );
                 }
             }
         }

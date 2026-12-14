@@ -36,6 +36,7 @@ mod options;
 mod preview;
 mod profiles;
 mod scanner;
+mod sdv_glossary;
 mod smapi_client;
 mod smapi_log;
 mod staging;
@@ -124,6 +125,7 @@ struct Engine {
     http: nexus_client::Client,
     app: Option<tauri::AppHandle>,
     library: Option<scanner::Library>,
+    local_glossary: Option<Vec<(String, String)>>,
 }
 impl Engine {
     fn open(root: PathBuf, cfg: config::Config, logs: PathBuf) -> AppResult<Self> {
@@ -153,8 +155,13 @@ impl Engine {
             logs,
             app: None,
             library: None,
+            local_glossary: None,
             game_running: ops::running,
         })
+    }
+    fn invalidate_library(&mut self) {
+        self.library = None;
+        self.local_glossary = None;
     }
     fn mods(&self) -> &Path {
         Path::new(&self.cfg.public.mods_dir)

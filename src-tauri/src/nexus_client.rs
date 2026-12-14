@@ -463,11 +463,11 @@ impl Engine {
             t.latest_version = Some(r.0);
             t.latest_file_name = r.1.and_then(|x| x.rsplit('/').next().map(String::from))
         }
-        self.library = None;
+        self.invalidate_library();
         Ok(self.upsert(t)?.0)
     }
     pub fn delete_pairing(&mut self, p: PairingIdPayload) -> AppResult<SimpleOk> {
-        self.library = None;
+        self.invalidate_library();
         self.db
             .del("translation_pairings", &p.pairing_id.to_string())
     }
@@ -479,7 +479,7 @@ impl Engine {
         p: ImportPairingsRequest,
     ) -> AppResult<ImportPairingsResponse> {
         let ps: Vec<TranslationPairing> = serde_json::from_str(&p.json_content)?;
-        self.library = None;
+        self.invalidate_library();
         self.db.transaction(|| {
             let mut r = ImportPairingsResponse::default();
             for t in ps {

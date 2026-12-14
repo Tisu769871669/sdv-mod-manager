@@ -150,7 +150,7 @@ impl Engine {
                 fs::remove_file(path)?
             }
         }
-        self.library = None;
+        self.invalidate_library();
         self.avatar(&s)
     }
     pub fn sync_nexus_thumbnails(
@@ -191,7 +191,7 @@ impl Engine {
                 }
             }
         }
-        self.library = None;
+        self.invalidate_library();
         if p.download_local_cache {
             let (downloaded, failed) = self.cache_thumbnails(urls, Some(&r.job_id))?;
             r.downloaded_files = downloaded;
@@ -325,7 +325,7 @@ impl Engine {
             atomic(&self.backup_config(&c)?, &fs::read(&path)?)?
         }
         write_json(&path, &v)?;
-        self.library = None;
+        self.invalidate_library();
         self.record(&id(), "save_config", 1, start, None)?;
         self.config_file(&c)
     }
@@ -338,7 +338,7 @@ impl Engine {
             &checked(self.mods(), &format!("{}/config.json", c.rel_path))?,
             &bytes,
         )?;
-        self.library = None;
+        self.invalidate_library();
         self.config_file(&c)
     }
 }
