@@ -1,0 +1,942 @@
+// SDV Mod Manager — M0 共享 IPC TypeScript 类型定义
+// 严格对齐 docs/IPC_CONTRACT.md 与 src-tauri/src/models.rs（全 snake_case）
+
+export interface AppErrorPayload {
+  error: string;
+  message: string;
+  details?: unknown;
+}
+
+export interface SimpleOk {
+  ok: boolean;
+  message?: string | null;
+}
+
+export type EnabledState = "enabled" | "disabled" | "partial";
+
+export type PriorityTier = "framework" | "expansion" | "normal" | "cosmetic";
+
+export type LocalizationMode =
+  | "builtin_i18n"
+  | "overlay_translation"
+  | "standalone_translation_mod"
+  | "direct_content_cn"
+  | "native_cn"
+  | "untranslated";
+
+export type DualTrackStatus =
+  | "up_to_date"
+  | "both_updatable_synced"
+  | "translation_lagging"
+  | "translation_only_update"
+  | "base_only_update"
+  | "direct_cn_warning"
+  | "untracked";
+
+export type TranslationKind =
+  | "nexus_overlay"
+  | "standalone_mod"
+  | "github_overlay"
+  | "custom_url";
+
+export type SourceType = "nexus" | "github" | "moddrop" | "curseforge" | "custom";
+
+export type StagingRole =
+  | "base_update"
+  | "standalone_translation"
+  | "overlay_translation"
+  | "mixed_bundle"
+  | "new_mod"
+  | "unknown";
+
+export type I18nStrategy = "merge_missing" | "prefer_vault" | "keep_new";
+
+export type AppEventType =
+  | "scan_progress"
+  | "discover_progress"
+  | "download_progress"
+  | "staging_updated"
+  | "install_progress"
+  | "translate_progress"
+  | "nxm_received"
+  | "profile_switched"
+  | "smapi_launch_update"
+  | "game_status_changed";
+
+export interface AppEvent {
+  event_type: AppEventType;
+  job_id?: string | null;
+  current: number;
+  total: number;
+  message: string;
+  data?: unknown;
+  timestamp: string;
+}
+
+// ── A. Health, Overview & Environment ────────────────────────────────────
+
+export interface HealthStatus {
+  status: string;
+  version: string;
+  platform: string;
+  portable_data_dir: string;
+  game_running: boolean;
+  active_profile_id: string | null;
+  active_profile_name: string | null;
+}
+
+export interface StardropDriftInfo {
+  detected: boolean;
+  stardrop_path: string | null;
+  active_path: string | null;
+}
+
+export interface OverviewCounts {
+  total_manifests: number;
+  total_suites: number;
+  enabled_suites: number;
+  disabled_suites: number;
+  partial_suites: number;
+  base_updatable: number;
+  both_updatable_synced: number;
+  translation_lagging: number;
+  translation_only_update: number;
+  direct_cn_warning: number;
+  github_auto_updatable: number;
+  paired_translations: number;
+  overlay_unpaired: number;
+  deferred_count: number;
+  staged_archives: number;
+  missing_deps_count: number;
+  duplicate_ids_count: number;
+  smapi_error_count: number;
+  smapi_warning_count: number;
+  trash_count: number;
+}
+
+export interface CategoryNode {
+  name: string;
+  total: number;
+  enabled: number;
+  disabled: number;
+  updatable: number;
+  issues: number;
+  disk_bytes: number;
+}
+
+export interface OverviewResponse {
+  game_dir: string;
+  mods_dir: string;
+  saves_dir: string;
+  smapi_log_path: string | null;
+  portable_data_dir: string;
+  game_version: string | null;
+  smapi_installed_version: string | null;
+  smapi_latest_version: string | null;
+  smapi_update_url: string | null;
+  smapi_update_available: boolean;
+  last_scan_at: string | null;
+  last_scan_ms: number | null;
+  last_check_at: string | null;
+  game_running: boolean;
+  nxm_registered: boolean;
+  nexus_account_mode: "free" | "premium";
+  active_profile_id: string | null;
+  active_profile_name: string | null;
+  stardrop_path_mismatch: StardropDriftInfo;
+  counts: OverviewCounts;
+  categories: CategoryNode[];
+}
+
+export interface ScanRequest {
+  check_remote: boolean;
+  check_paired_translations: boolean;
+  check_smapi: boolean;
+}
+
+export interface ScanResponse {
+  job_id: string;
+  scan_ms: number;
+  overview: OverviewResponse;
+}
+
+export interface DetectedPaths {
+  game_dir: string | null;
+  mods_dir: string | null;
+  saves_dir: string | null;
+  smapi_log_dir: string | null;
+  seven_zip_path: string | null;
+  game_version: string | null;
+  smapi_version: string | null;
+  stardrop_path_mismatch: StardropDriftInfo;
+}
+
+// ── B. Module 1: Mod Assets, Toggle, Tags, Move, Uninstall ───────────────
+
+export interface DependencyRef {
+  unique_id: string;
+  minimum_version: string | null;
+  is_required: boolean;
+  is_content_pack_for: boolean;
+  resolved_suite_key: string | null;
+  status: "ok" | "missing" | "disabled" | "outdated";
+}
+
+export interface ModComponent {
+  unique_id: string;
+  name: string;
+  author: string;
+  installed_version: string;
+  minimum_api_version: string | null;
+  rel_path: string;
+  folder_name: string;
+  category: string;
+  enabled: boolean;
+  disk_bytes: number;
+  raw_update_keys: string[];
+  normalized_update_keys: string[];
+  is_subordinate: boolean;
+  has_config: boolean;
+  has_i18n_default: boolean;
+  has_i18n_zh: boolean;
+  zh_files: string[];
+  zh_newer_than_manifest: boolean;
+  cjk_in_content_or_manifest: boolean;
+  dependencies: DependencyRef[];
+}
+
+export interface TranslationPairing {
+  id: number;
+  suite_key: string;
+  translation_kind: TranslationKind;
+  source_type: SourceType;
+  source_id: string;
+  translation_unique_id: string | null;
+  translation_name: string;
+  translation_url: string;
+  installed_version: string | null;
+  latest_version: string | null;
+  latest_file_id: number | null;
+  latest_file_name: string | null;
+  updated_at: string | null;
+  endorsements: number;
+  verified_by_user: boolean;
+  notes: string;
+}
+
+export interface ModSuite {
+  suite_key: string;
+  display_name: string;
+  category: string;
+  primary_unique_id: string;
+  author: string;
+  installed_version: string;
+  latest_version: string | null;
+  enabled_state: EnabledState;
+  enabled_count: number;
+  component_count: number;
+  disk_bytes: number;
+  last_load_ms: number | null;
+  tags: string[];
+  has_base_update: boolean;
+  update_source: string | null;
+  nexus_mod_id: string | null;
+  github_repo: string | null;
+  base_url: string | null;
+  base_direct_file_url: string | null;
+  auto_downloadable: boolean;
+  priority_tier: PriorityTier;
+  localization_mode: LocalizationMode;
+  dual_track_status: DualTrackStatus;
+  direct_cn_risk: boolean;
+  deferred_until_translation: boolean;
+  smapi_status: string;
+  smapi_message: string | null;
+  missing_dep_count: number;
+  smapi_log_error_count: number;
+  smapi_log_warning_count: number;
+  missing_zh_keys: number;
+  changed_en_keys: number;
+  components: ModComponent[];
+  translation_pairings: TranslationPairing[];
+}
+
+export interface SuiteQuery {
+  search?: string | null;
+  category?: string | null;
+  enabled_filter?: "all" | "enabled" | "disabled" | "partial" | null;
+  dual_track_status?: DualTrackStatus | null;
+  localization_mode?: LocalizationMode | null;
+  priority_tier?: PriorityTier | null;
+  tag?: string | null;
+  has_issues_only?: boolean | null;
+  updatable_only?: boolean | null;
+  has_pairing?: boolean | null;
+  sort?: "name" | "priority" | "status" | "category" | "size" | "load_time" | null;
+}
+
+export interface SuiteListResponse {
+  items: ModSuite[];
+  total: number;
+}
+
+export interface SuiteKeyPayload {
+  suite_key: string;
+}
+
+export interface DependentSummary {
+  suite_key: string;
+  display_name: string;
+  unique_id: string;
+  category: string;
+  enabled: boolean;
+  via_dependency_id: string;
+}
+
+export interface ModSuiteDetail {
+  suite: ModSuite;
+  dependents: DependentSummary[];
+  smapi_log_entries: SmapiLogEntry[];
+}
+
+export interface DisableImpactRequest {
+  target_type: "suite" | "component" | "category";
+  targets: string[];
+}
+
+export interface DisableImpactResponse {
+  target_component_count: number;
+  affected_dependents: DependentSummary[];
+}
+
+export interface ToggleModsRequest {
+  target_type: "suite" | "component" | "category";
+  targets: string[];
+  enable: boolean;
+  cascade_dependents: boolean;
+  dry_run: boolean;
+}
+
+export interface ToggleModsResult {
+  job_id: string | null;
+  changed_count: number;
+  skipped_count: number;
+  affected_dependents: DependentSummary[];
+  renamed_paths: Array<{ from: string; to: string }>;
+}
+
+export interface TagCount {
+  tag: string;
+  count: number;
+}
+
+export interface SetTagsRequest {
+  suite_key: string;
+  tags: string[];
+}
+
+export interface CreateCategoryRequest {
+  name: string;
+}
+
+export interface MoveCategoryRequest {
+  suite_key: string;
+  target_category: string;
+}
+
+export interface UninstallRequest {
+  suite_keys: string[];
+  include_orphan_translations: boolean;
+}
+
+export interface TrashEntry {
+  trash_id: string;
+  job_id: string;
+  suite_key: string;
+  display_name: string;
+  original_category: string;
+  original_paths: string[];
+  size_bytes: number;
+  deleted_at: string;
+}
+
+export interface TrashIdPayload {
+  trash_id: string;
+}
+
+export interface PathPayload {
+  path: string;
+}
+
+// ── C. Module 2: Dependency Graph & SMAPI Log Doctor ─────────────────────
+
+export interface DepGraphNode {
+  id: string;
+  suite_key: string | null;
+  display_name: string;
+  category: string | null;
+  enabled: boolean;
+  installed: boolean;
+  version: string | null;
+  priority_tier: PriorityTier | null;
+  nexus_url: string | null;
+  in_degree: number;
+  out_degree: number;
+}
+
+export interface DepGraphEdge {
+  from_id: string;
+  to_id: string;
+  is_required: boolean;
+  is_content_pack_for: boolean;
+  minimum_version: string | null;
+  status: "ok" | "missing" | "disabled" | "outdated";
+}
+
+export interface DependencyIssue {
+  issue_type:
+    | "missing_required"
+    | "disabled_required"
+    | "outdated_dep"
+    | "duplicate_unique_id"
+    | "broken_manifest"
+    | "unmet_minimum_api"
+    | "orphan_translation";
+  severity: "error" | "warning";
+  suite_key: string | null;
+  unique_id: string;
+  mod_name: string;
+  target_id: string | null;
+  message: string;
+  suggested_url: string | null;
+}
+
+export interface DependencyGraphResponse {
+  nodes: DepGraphNode[];
+  edges: DepGraphEdge[];
+  issues: DependencyIssue[];
+}
+
+export interface SmapiLogFileSummary {
+  filename: string;
+  path: string;
+  modified_at: string;
+  size_bytes: number;
+  is_latest: boolean;
+}
+
+export interface SmapiLogRequest {
+  log_path?: string | null;
+}
+
+export interface SmapiLogEntry {
+  line_number: number;
+  timestamp: string | null;
+  level: "error" | "warn" | "alert";
+  source: string;
+  message: string;
+  matched_suite_key: string | null;
+  matched_suite_name: string | null;
+  zh_hint: string | null;
+}
+
+export interface SmapiSkippedMod {
+  name: string;
+  reason: string;
+  matched_suite_key: string | null;
+  zh_hint: string | null;
+}
+
+export interface SmapiLoadTiming {
+  mod_name: string;
+  load_ms: number;
+  matched_suite_key: string | null;
+  category: string | null;
+}
+
+export interface SmapiLogReport {
+  log_path: string;
+  modified_at: string | null;
+  game_version: string | null;
+  smapi_version: string | null;
+  loaded_mod_count: number;
+  content_pack_count: number;
+  total_load_ms: number | null;
+  errors: SmapiLogEntry[];
+  warnings: SmapiLogEntry[];
+  skipped_mods: SmapiSkippedMod[];
+  load_times_top: SmapiLoadTiming[];
+}
+
+// ── D. Module 3: Profiles, Saves & Launcher ──────────────────────────────
+
+export interface ModProfile {
+  id: string;
+  name: string;
+  description: string;
+  color: string;
+  bound_save_folder: string | null;
+  enabled_count: number;
+  disabled_count: number;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CreateProfileRequest {
+  name: string;
+  description: string;
+  color?: string | null;
+  bound_save_folder?: string | null;
+  clone_from_profile_id?: string | null;
+}
+
+export interface UpdateProfileRequest {
+  profile_id: string;
+  name?: string | null;
+  description?: string | null;
+  color?: string | null;
+  bound_save_folder?: string | null;
+  recapture_current_state?: boolean;
+}
+
+export interface ProfileIdPayload {
+  profile_id: string;
+}
+
+export interface SwitchProfileRequest {
+  profile_id: string;
+  dry_run?: boolean;
+}
+
+export interface ProfileSwitchReport {
+  profile_id: string;
+  profile_name: string;
+  job_id: string | null;
+  enabled_count: number;
+  disabled_count: number;
+  unchanged_count: number;
+  missing_components: string[];
+}
+
+export interface SaveGameInfo {
+  folder_name: string;
+  path: string;
+  farm_name: string;
+  farmer_name: string;
+  days_played: number | null;
+  game_version: string | null;
+  size_bytes: number;
+  last_played_at: string;
+  backup_count: number;
+  bound_profile_ids: string[];
+}
+
+export interface BackupSaveRequest {
+  save_folder: string;
+  label?: string | null;
+}
+
+export interface OptionalSaveFolderPayload {
+  save_folder?: string | null;
+}
+
+export interface SaveBackupRecord {
+  backup_id: string;
+  save_folder: string;
+  farm_name: string;
+  label: string;
+  archive_path: string;
+  size_bytes: number;
+  created_at: string;
+}
+
+export interface SaveBackupIdPayload {
+  backup_id: string;
+}
+
+export interface LaunchGameRequest {
+  backup_bound_save: boolean;
+  save_folder_override?: string | null;
+  extra_args?: string | null;
+}
+
+export interface LaunchGameResult {
+  launched: boolean;
+  pid: number | null;
+  backup_created: SaveBackupRecord | null;
+  warning: string | null;
+}
+
+// ── E. Module 5: Dual-Track Updates, Staging, i18n Workshop & Vault ──────
+
+export interface DeferSuiteRequest {
+  suite_key: string;
+  deferred: boolean;
+}
+
+export interface QueueTranslationLink {
+  pairing_id: number;
+  name: string;
+  source_type: SourceType;
+  source_id: string;
+  installed_version: string | null;
+  latest_version: string | null;
+  file_id: number | null;
+  url: string;
+  direct_file_url: string | null;
+}
+
+export interface QueueItem {
+  suite_key: string;
+  display_name: string;
+  category: string;
+  priority_tier: PriorityTier;
+  installed_version: string;
+  latest_version: string | null;
+  dual_track_status: DualTrackStatus;
+  direct_cn_risk: boolean;
+  deferred_until_translation: boolean;
+  auto_download_via: "github" | "nexus_premium" | "nxm_manual" | null;
+  nexus_mod_id: string | null;
+  base_file_id: number | null;
+  base_url: string | null;
+  base_direct_file_url: string | null;
+  translation_links: QueueTranslationLink[];
+}
+
+export interface QueueGroup {
+  priority_tier: PriorityTier;
+  items: QueueItem[];
+}
+
+export interface UpdateQueueResponse {
+  items: QueueItem[];
+  total: number;
+  groups: QueueGroup[];
+}
+
+export interface PairingCandidate {
+  source_type: SourceType;
+  source_id: string;
+  translation_kind: TranslationKind;
+  name: string;
+  version: string | null;
+  author: string;
+  summary: string;
+  endorsements: number;
+  updated_at: string | null;
+  url: string;
+  match_reason: string;
+  confidence: number;
+}
+
+export interface DiscoverPairingsResponse {
+  suite_key: string;
+  candidates: PairingCandidate[];
+}
+
+export interface BatchDiscoverRequest {
+  suite_keys?: string[] | null;
+  only_unpaired_overlay: boolean;
+  limit: number;
+}
+
+export interface BatchDiscoverItem {
+  suite_key: string;
+  display_name: string;
+  top_candidate: PairingCandidate | null;
+  candidates_count: number;
+}
+
+export interface BatchDiscoverResponse {
+  job_id: string;
+  processed: number;
+  discovered: number;
+  items: BatchDiscoverItem[];
+}
+
+export interface SavePairingRequest {
+  suite_key: string;
+  translation_kind: TranslationKind;
+  source_type: SourceType;
+  source_id: string;
+  translation_unique_id?: string | null;
+  translation_name: string;
+  translation_url: string;
+  installed_version?: string | null;
+  notes?: string | null;
+}
+
+export interface PairingIdPayload {
+  pairing_id: number;
+}
+
+export interface ImportPairingsRequest {
+  json_content: string;
+}
+
+export interface ImportPairingsResponse {
+  imported: number;
+  updated: number;
+}
+
+export interface AutoGithubDownloadRequest {
+  suite_keys?: string[] | null;
+  auto_stage: boolean;
+}
+
+export interface NexusDownloadTarget {
+  nexus_mod_id: string;
+  file_id: number;
+  role: "base" | "translation";
+  suite_key: string;
+}
+
+export interface NexusPremiumDownloadRequest {
+  items: NexusDownloadTarget[];
+}
+
+export interface DownloadBatchResult {
+  job_id: string;
+  succeeded: number;
+  failed: number;
+  staged_items: StagingItem[];
+  errors: string[];
+}
+
+export interface NxmIngestRequest {
+  nxm_url: string;
+}
+
+export interface NxmStatus {
+  registered: boolean;
+  command: string | null;
+  message: string;
+}
+
+export interface StagingItem {
+  stage_id: string;
+  filename: string;
+  source_path: string;
+  size_bytes: number;
+  role: StagingRole;
+  order_index: number;
+  matched_suite_key: string | null;
+  matched_suite_name: string | null;
+  target_category: string | null;
+  detected_version: string | null;
+  manifests_found: string[];
+  zh_files_found: string[];
+  nested_flattened: boolean;
+  direct_cn_warning: boolean;
+  target_dirs: string[];
+  status: "ready" | "needs_review" | "installed" | "error";
+  conflict_note: string | null;
+}
+
+export interface StagingListResponse {
+  watch_dir: string;
+  watch_enabled: boolean;
+  items: StagingItem[];
+}
+
+export interface StagePathsRequest {
+  paths: string[];
+  default_category?: string | null;
+}
+
+export interface ScanFolderRequest {
+  folder?: string | null;
+  days: number;
+}
+
+export interface UpdateStagingRequest {
+  stage_id: string;
+  role?: StagingRole | null;
+  matched_suite_key?: string | null;
+  target_category?: string | null;
+}
+
+export interface StageIdPayload {
+  stage_id: string;
+}
+
+export interface ApplyStagingRequest {
+  stage_ids: string[];
+  dry_run: boolean;
+  allow_direct_cn_overwrite: boolean;
+  i18n_strategy: I18nStrategy;
+}
+
+export interface InstallActionResult {
+  stage_id: string;
+  filename: string;
+  role: StagingRole;
+  target_dirs: string[];
+  status: "installed" | "dry_run" | "blocked" | "error";
+  preserved_configs: number;
+  merged_i18n_keys: number;
+  message: string;
+}
+
+export interface InstallJobReport {
+  job_id: string;
+  dry_run: boolean;
+  installed_count: number;
+  blocked_count: number;
+  error_count: number;
+  backup_path: string | null;
+  results: InstallActionResult[];
+}
+
+export interface VaultSnapshotRequest {
+  label: string;
+}
+
+export interface VaultSnapshotSummary {
+  snapshot_id: string;
+  label: string;
+  source: "manager_vault" | "sdvmodtool_legacy";
+  mod_count: number;
+  file_count: number;
+  size_bytes: number;
+  created_at: string;
+  path: string;
+}
+
+export interface I18nEntryDiff {
+  key: string;
+  en_value: string;
+  zh_value: string | null;
+  status: "translated" | "missing" | "changed_en";
+}
+
+export interface I18nComponentDiff {
+  unique_id: string;
+  component_name: string;
+  rel_path: string;
+  file: string;
+  zh_file: string;
+  missing_keys: number;
+  changed_en_keys: number;
+  preserved_keys: number;
+  total_keys: number;
+  coverage_pct: number;
+  entries: I18nEntryDiff[];
+}
+
+export interface I18nDiffResponse {
+  suite_key: string;
+  display_name: string;
+  components: I18nComponentDiff[];
+}
+
+export interface UpdateI18nEntryRequest {
+  unique_id: string;
+  file: string;
+  key: string;
+  value: string;
+}
+
+export interface TranslateI18nRequest {
+  suite_keys: string[];
+  engine: "auto" | "openai_compatible" | "ollama" | "mymemory";
+  mode: "fill_missing" | "refresh_changed";
+  dry_run: boolean;
+  max_keys: number;
+}
+
+export interface TranslatedPreviewItem {
+  unique_id: string;
+  file: string;
+  key: string;
+  en_value: string;
+  old_zh: string | null;
+  new_zh: string;
+}
+
+export interface TranslateI18nResponse {
+  job_id: string;
+  dry_run: boolean;
+  engine_used: string;
+  translated_count: number;
+  items: TranslatedPreviewItem[];
+}
+
+export interface JobRecord {
+  job_id: string;
+  job_type:
+    | "install"
+    | "toggle"
+    | "move_category"
+    | "uninstall"
+    | "restore_trash"
+    | "switch_profile"
+    | "translate"
+    | "rollback";
+  summary: string;
+  affected_count: number;
+  status: "completed" | "partial" | "rolled_back" | "failed";
+  can_rollback: boolean;
+  duration_ms: number;
+  created_at: string;
+  details_json: string | null;
+}
+
+export interface JobIdPayload {
+  job_id: string;
+}
+
+export interface JobReport {
+  job_id: string;
+  status: string;
+  affected_count: number;
+  message: string;
+  orphan_translations?: ModSuite[];
+}
+
+// ── F. Portable Settings ─────────────────────────────────────────────────
+
+export interface SettingsPublic {
+  game_dir: string;
+  mods_dir: string;
+  saves_dir: string;
+  downloads_dir: string;
+  watch_downloads: boolean;
+  seven_zip_path: string;
+  has_nexus_api_key: boolean;
+  nexus_account_mode: "free" | "premium";
+  has_github_token: boolean;
+  llm_base_url: string;
+  llm_model: string;
+  has_llm_api_key: boolean;
+  ollama_base_url: string;
+  ollama_model: string;
+  default_i18n_strategy: I18nStrategy;
+  preserve_config_json: boolean;
+  auto_backup_save_on_launch: boolean;
+  launch_args: string;
+  default_new_mod_category: string;
+}
+
+export interface UpdateSettingsRequest {
+  game_dir?: string | null;
+  mods_dir?: string | null;
+  saves_dir?: string | null;
+  downloads_dir?: string | null;
+  watch_downloads?: boolean | null;
+  seven_zip_path?: string | null;
+  nexus_api_key?: string | null;
+  github_token?: string | null;
+  llm_base_url?: string | null;
+  llm_model?: string | null;
+  llm_api_key?: string | null;
+  ollama_base_url?: string | null;
+  ollama_model?: string | null;
+  default_i18n_strategy?: I18nStrategy | null;
+  preserve_config_json?: boolean | null;
+  auto_backup_save_on_launch?: boolean | null;
+  launch_args?: string | null;
+  default_new_mod_category?: string | null;
+}

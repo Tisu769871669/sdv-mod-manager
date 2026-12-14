@@ -1,0 +1,1015 @@
+//! SDV Mod Manager — M0 共享 IPC Serde 数据模型
+//! 严格与 docs/IPC_CONTRACT.md 及 src/lib/ipc-types.ts 1:1 保持 snake_case 一致。
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SimpleOk {
+    pub ok: bool,
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppEvent {
+    pub event_type: String,
+    pub job_id: Option<String>,
+    pub current: u64,
+    pub total: u64,
+    pub message: String,
+    pub data: Option<serde_json::Value>,
+    pub timestamp: String,
+}
+
+// ── A. Health, Overview & Environment ────────────────────────────────────
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HealthStatus {
+    pub status: String,
+    pub version: String,
+    pub platform: String,
+    pub portable_data_dir: String,
+    pub game_running: bool,
+    pub active_profile_id: Option<String>,
+    pub active_profile_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct StardropDriftInfo {
+    pub detected: bool,
+    pub stardrop_path: Option<String>,
+    pub active_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct OverviewCounts {
+    pub total_manifests: u64,
+    pub total_suites: u64,
+    pub enabled_suites: u64,
+    pub disabled_suites: u64,
+    pub partial_suites: u64,
+    pub base_updatable: u64,
+    pub both_updatable_synced: u64,
+    pub translation_lagging: u64,
+    pub translation_only_update: u64,
+    pub direct_cn_warning: u64,
+    pub github_auto_updatable: u64,
+    pub paired_translations: u64,
+    pub overlay_unpaired: u64,
+    pub deferred_count: u64,
+    pub staged_archives: u64,
+    pub missing_deps_count: u64,
+    pub duplicate_ids_count: u64,
+    pub smapi_error_count: u64,
+    pub smapi_warning_count: u64,
+    pub trash_count: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CategoryNode {
+    pub name: String,
+    pub total: u64,
+    pub enabled: u64,
+    pub disabled: u64,
+    pub updatable: u64,
+    pub issues: u64,
+    pub disk_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OverviewResponse {
+    pub game_dir: String,
+    pub mods_dir: String,
+    pub saves_dir: String,
+    pub smapi_log_path: Option<String>,
+    pub portable_data_dir: String,
+    pub game_version: Option<String>,
+    pub smapi_installed_version: Option<String>,
+    pub smapi_latest_version: Option<String>,
+    pub smapi_update_url: Option<String>,
+    pub smapi_update_available: bool,
+    pub last_scan_at: Option<String>,
+    pub last_scan_ms: Option<u64>,
+    pub last_check_at: Option<String>,
+    pub game_running: bool,
+    pub nxm_registered: bool,
+    pub nexus_account_mode: String,
+    pub active_profile_id: Option<String>,
+    pub active_profile_name: Option<String>,
+    pub stardrop_path_mismatch: StardropDriftInfo,
+    pub counts: OverviewCounts,
+    pub categories: Vec<CategoryNode>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ScanRequest {
+    #[serde(default)]
+    pub check_remote: bool,
+    #[serde(default)]
+    pub check_paired_translations: bool,
+    #[serde(default)]
+    pub check_smapi: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScanResponse {
+    pub job_id: String,
+    pub scan_ms: u64,
+    pub overview: OverviewResponse,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DetectedPaths {
+    pub game_dir: Option<String>,
+    pub mods_dir: Option<String>,
+    pub saves_dir: Option<String>,
+    pub smapi_log_dir: Option<String>,
+    pub seven_zip_path: Option<String>,
+    pub game_version: Option<String>,
+    pub smapi_version: Option<String>,
+    pub stardrop_path_mismatch: StardropDriftInfo,
+}
+
+// ── B. Module 1: Mod Assets, Toggle, Tags, Move, Uninstall ───────────────
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DependencyRef {
+    pub unique_id: String,
+    pub minimum_version: Option<String>,
+    pub is_required: bool,
+    pub is_content_pack_for: bool,
+    pub resolved_suite_key: Option<String>,
+    pub status: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModComponent {
+    pub unique_id: String,
+    pub name: String,
+    pub author: String,
+    pub installed_version: String,
+    pub minimum_api_version: Option<String>,
+    pub rel_path: String,
+    pub folder_name: String,
+    pub category: String,
+    pub enabled: bool,
+    pub disk_bytes: u64,
+    pub raw_update_keys: Vec<String>,
+    pub normalized_update_keys: Vec<String>,
+    pub is_subordinate: bool,
+    pub has_config: bool,
+    pub has_i18n_default: bool,
+    pub has_i18n_zh: bool,
+    pub zh_files: Vec<String>,
+    pub zh_newer_than_manifest: bool,
+    pub cjk_in_content_or_manifest: bool,
+    pub dependencies: Vec<DependencyRef>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TranslationPairing {
+    pub id: i64,
+    pub suite_key: String,
+    pub translation_kind: String,
+    pub source_type: String,
+    pub source_id: String,
+    pub translation_unique_id: Option<String>,
+    pub translation_name: String,
+    pub translation_url: String,
+    pub installed_version: Option<String>,
+    pub latest_version: Option<String>,
+    pub latest_file_id: Option<i64>,
+    pub latest_file_name: Option<String>,
+    pub updated_at: Option<String>,
+    pub endorsements: i64,
+    pub verified_by_user: bool,
+    pub notes: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModSuite {
+    pub suite_key: String,
+    pub display_name: String,
+    pub category: String,
+    pub primary_unique_id: String,
+    pub author: String,
+    pub installed_version: String,
+    pub latest_version: Option<String>,
+    pub enabled_state: String,
+    pub enabled_count: u64,
+    pub component_count: u64,
+    pub disk_bytes: u64,
+    pub last_load_ms: Option<u64>,
+    pub tags: Vec<String>,
+    pub has_base_update: bool,
+    pub update_source: Option<String>,
+    pub nexus_mod_id: Option<String>,
+    pub github_repo: Option<String>,
+    pub base_url: Option<String>,
+    pub base_direct_file_url: Option<String>,
+    pub auto_downloadable: bool,
+    pub priority_tier: String,
+    pub localization_mode: String,
+    pub dual_track_status: String,
+    pub direct_cn_risk: bool,
+    pub deferred_until_translation: bool,
+    pub smapi_status: String,
+    pub smapi_message: Option<String>,
+    pub missing_dep_count: u64,
+    pub smapi_log_error_count: u64,
+    pub smapi_log_warning_count: u64,
+    pub missing_zh_keys: u64,
+    pub changed_en_keys: u64,
+    pub components: Vec<ModComponent>,
+    pub translation_pairings: Vec<TranslationPairing>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SuiteQuery {
+    pub search: Option<String>,
+    pub category: Option<String>,
+    pub enabled_filter: Option<String>,
+    pub dual_track_status: Option<String>,
+    pub localization_mode: Option<String>,
+    pub priority_tier: Option<String>,
+    pub tag: Option<String>,
+    pub has_issues_only: Option<bool>,
+    pub updatable_only: Option<bool>,
+    pub has_pairing: Option<bool>,
+    pub sort: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SuiteListResponse {
+    pub items: Vec<ModSuite>,
+    pub total: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SuiteKeyPayload {
+    pub suite_key: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DependentSummary {
+    pub suite_key: String,
+    pub display_name: String,
+    pub unique_id: String,
+    pub category: String,
+    pub enabled: bool,
+    pub via_dependency_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModSuiteDetail {
+    pub suite: ModSuite,
+    pub dependents: Vec<DependentSummary>,
+    pub smapi_log_entries: Vec<SmapiLogEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DisableImpactRequest {
+    pub target_type: String,
+    pub targets: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DisableImpactResponse {
+    pub target_component_count: u64,
+    pub affected_dependents: Vec<DependentSummary>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToggleModsRequest {
+    pub target_type: String,
+    pub targets: Vec<String>,
+    pub enable: bool,
+    #[serde(default)]
+    pub cascade_dependents: bool,
+    #[serde(default)]
+    pub dry_run: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RenamedPathPair {
+    pub from: String,
+    pub to: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToggleModsResult {
+    pub job_id: Option<String>,
+    pub changed_count: u64,
+    pub skipped_count: u64,
+    pub affected_dependents: Vec<DependentSummary>,
+    pub renamed_paths: Vec<RenamedPathPair>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TagCount {
+    pub tag: String,
+    pub count: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SetTagsRequest {
+    pub suite_key: String,
+    pub tags: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateCategoryRequest {
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MoveCategoryRequest {
+    pub suite_key: String,
+    pub target_category: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UninstallRequest {
+    pub suite_keys: Vec<String>,
+    #[serde(default)]
+    pub include_orphan_translations: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TrashEntry {
+    pub trash_id: String,
+    pub job_id: String,
+    pub suite_key: String,
+    pub display_name: String,
+    pub original_category: String,
+    pub original_paths: Vec<String>,
+    pub size_bytes: u64,
+    pub deleted_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TrashIdPayload {
+    pub trash_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PathPayload {
+    pub path: String,
+}
+
+// ── C. Module 2: Dependency Graph & SMAPI Log Doctor ─────────────────────
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DepGraphNode {
+    pub id: String,
+    pub suite_key: Option<String>,
+    pub display_name: String,
+    pub category: Option<String>,
+    pub enabled: bool,
+    pub installed: bool,
+    pub version: Option<String>,
+    pub priority_tier: Option<String>,
+    pub nexus_url: Option<String>,
+    pub in_degree: u64,
+    pub out_degree: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DepGraphEdge {
+    pub from_id: String,
+    pub to_id: String,
+    pub is_required: bool,
+    pub is_content_pack_for: bool,
+    pub minimum_version: Option<String>,
+    pub status: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DependencyIssue {
+    pub issue_type: String,
+    pub severity: String,
+    pub suite_key: Option<String>,
+    pub unique_id: String,
+    pub mod_name: String,
+    pub target_id: Option<String>,
+    pub message: String,
+    pub suggested_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DependencyGraphResponse {
+    pub nodes: Vec<DepGraphNode>,
+    pub edges: Vec<DepGraphEdge>,
+    pub issues: Vec<DependencyIssue>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SmapiLogFileSummary {
+    pub filename: String,
+    pub path: String,
+    pub modified_at: String,
+    pub size_bytes: u64,
+    pub is_latest: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SmapiLogRequest {
+    pub log_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SmapiLogEntry {
+    pub line_number: u64,
+    pub timestamp: Option<String>,
+    pub level: String,
+    pub source: String,
+    pub message: String,
+    pub matched_suite_key: Option<String>,
+    pub matched_suite_name: Option<String>,
+    pub zh_hint: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SmapiSkippedMod {
+    pub name: String,
+    pub reason: String,
+    pub matched_suite_key: Option<String>,
+    pub zh_hint: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SmapiLoadTiming {
+    pub mod_name: String,
+    pub load_ms: u64,
+    pub matched_suite_key: Option<String>,
+    pub category: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SmapiLogReport {
+    pub log_path: String,
+    pub modified_at: Option<String>,
+    pub game_version: Option<String>,
+    pub smapi_version: Option<String>,
+    pub loaded_mod_count: u64,
+    pub content_pack_count: u64,
+    pub total_load_ms: Option<u64>,
+    pub errors: Vec<SmapiLogEntry>,
+    pub warnings: Vec<SmapiLogEntry>,
+    pub skipped_mods: Vec<SmapiSkippedMod>,
+    pub load_times_top: Vec<SmapiLoadTiming>,
+}
+
+// ── D. Module 3: Profiles, Saves & Launcher ──────────────────────────────
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModProfile {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub color: String,
+    pub bound_save_folder: Option<String>,
+    pub enabled_count: u64,
+    pub disabled_count: u64,
+    pub is_active: bool,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateProfileRequest {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    pub color: Option<String>,
+    pub bound_save_folder: Option<String>,
+    pub clone_from_profile_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateProfileRequest {
+    pub profile_id: String,
+    pub name: Option<String>,
+    pub description: Option<String>,
+    pub color: Option<String>,
+    pub bound_save_folder: Option<String>,
+    #[serde(default)]
+    pub recapture_current_state: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProfileIdPayload {
+    pub profile_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SwitchProfileRequest {
+    pub profile_id: String,
+    #[serde(default)]
+    pub dry_run: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProfileSwitchReport {
+    pub profile_id: String,
+    pub profile_name: String,
+    pub job_id: Option<String>,
+    pub enabled_count: u64,
+    pub disabled_count: u64,
+    pub unchanged_count: u64,
+    pub missing_components: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SaveGameInfo {
+    pub folder_name: String,
+    pub path: String,
+    pub farm_name: String,
+    pub farmer_name: String,
+    pub days_played: Option<u64>,
+    pub game_version: Option<String>,
+    pub size_bytes: u64,
+    pub last_played_at: String,
+    pub backup_count: u64,
+    pub bound_profile_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BackupSaveRequest {
+    pub save_folder: String,
+    pub label: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct OptionalSaveFolderPayload {
+    pub save_folder: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SaveBackupRecord {
+    pub backup_id: String,
+    pub save_folder: String,
+    pub farm_name: String,
+    pub label: String,
+    pub archive_path: String,
+    pub size_bytes: u64,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SaveBackupIdPayload {
+    pub backup_id: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct LaunchGameRequest {
+    #[serde(default)]
+    pub backup_bound_save: bool,
+    pub save_folder_override: Option<String>,
+    pub extra_args: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LaunchGameResult {
+    pub launched: bool,
+    pub pid: Option<u32>,
+    pub backup_created: Option<SaveBackupRecord>,
+    pub warning: Option<String>,
+}
+
+// ── E. Module 5: Dual-Track Updates, Staging, i18n Workshop & Vault ──────
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeferSuiteRequest {
+    pub suite_key: String,
+    pub deferred: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QueueTranslationLink {
+    pub pairing_id: i64,
+    pub name: String,
+    pub source_type: String,
+    pub source_id: String,
+    pub installed_version: Option<String>,
+    pub latest_version: Option<String>,
+    pub file_id: Option<i64>,
+    pub url: String,
+    pub direct_file_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QueueItem {
+    pub suite_key: String,
+    pub display_name: String,
+    pub category: String,
+    pub priority_tier: String,
+    pub installed_version: String,
+    pub latest_version: Option<String>,
+    pub dual_track_status: String,
+    pub direct_cn_risk: bool,
+    pub deferred_until_translation: bool,
+    pub auto_download_via: Option<String>,
+    pub nexus_mod_id: Option<String>,
+    pub base_file_id: Option<i64>,
+    pub base_url: Option<String>,
+    pub base_direct_file_url: Option<String>,
+    pub translation_links: Vec<QueueTranslationLink>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QueueGroup {
+    pub priority_tier: String,
+    pub items: Vec<QueueItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateQueueResponse {
+    pub items: Vec<QueueItem>,
+    pub total: u64,
+    pub groups: Vec<QueueGroup>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PairingCandidate {
+    pub source_type: String,
+    pub source_id: String,
+    pub translation_kind: String,
+    pub name: String,
+    pub version: Option<String>,
+    pub author: String,
+    pub summary: String,
+    pub endorsements: i64,
+    pub updated_at: Option<String>,
+    pub url: String,
+    pub match_reason: String,
+    pub confidence: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiscoverPairingsResponse {
+    pub suite_key: String,
+    pub candidates: Vec<PairingCandidate>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct BatchDiscoverRequest {
+    pub suite_keys: Option<Vec<String>>,
+    #[serde(default = "default_true")]
+    pub only_unpaired_overlay: bool,
+    #[serde(default = "default_limit")]
+    pub limit: u64,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_limit() -> u64 {
+    20
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BatchDiscoverItem {
+    pub suite_key: String,
+    pub display_name: String,
+    pub top_candidate: Option<PairingCandidate>,
+    pub candidates_count: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BatchDiscoverResponse {
+    pub job_id: String,
+    pub processed: u64,
+    pub discovered: u64,
+    pub items: Vec<BatchDiscoverItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SavePairingRequest {
+    pub suite_key: String,
+    pub translation_kind: String,
+    pub source_type: String,
+    pub source_id: String,
+    pub translation_unique_id: Option<String>,
+    pub translation_name: String,
+    pub translation_url: String,
+    pub installed_version: Option<String>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PairingIdPayload {
+    pub pairing_id: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ImportPairingsRequest {
+    pub json_content: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ImportPairingsResponse {
+    pub imported: u64,
+    pub updated: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AutoGithubDownloadRequest {
+    pub suite_keys: Option<Vec<String>>,
+    #[serde(default = "default_true")]
+    pub auto_stage: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NexusDownloadTarget {
+    pub nexus_mod_id: String,
+    pub file_id: i64,
+    pub role: String,
+    pub suite_key: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NexusPremiumDownloadRequest {
+    pub items: Vec<NexusDownloadTarget>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DownloadBatchResult {
+    pub job_id: String,
+    pub succeeded: u64,
+    pub failed: u64,
+    pub staged_items: Vec<StagingItem>,
+    pub errors: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NxmIngestRequest {
+    pub nxm_url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NxmStatus {
+    pub registered: bool,
+    pub command: Option<String>,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StagingItem {
+    pub stage_id: String,
+    pub filename: String,
+    pub source_path: String,
+    pub size_bytes: u64,
+    pub role: String,
+    pub order_index: i64,
+    pub matched_suite_key: Option<String>,
+    pub matched_suite_name: Option<String>,
+    pub target_category: Option<String>,
+    pub detected_version: Option<String>,
+    pub manifests_found: Vec<String>,
+    pub zh_files_found: Vec<String>,
+    pub nested_flattened: bool,
+    pub direct_cn_warning: bool,
+    pub target_dirs: Vec<String>,
+    pub status: String,
+    pub conflict_note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StagingListResponse {
+    pub watch_dir: String,
+    pub watch_enabled: bool,
+    pub items: Vec<StagingItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StagePathsRequest {
+    pub paths: Vec<String>,
+    pub default_category: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ScanFolderRequest {
+    pub folder: Option<String>,
+    #[serde(default = "default_days")]
+    pub days: u64,
+}
+
+fn default_days() -> u64 {
+    7
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateStagingRequest {
+    pub stage_id: String,
+    pub role: Option<String>,
+    pub matched_suite_key: Option<String>,
+    pub target_category: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StageIdPayload {
+    pub stage_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApplyStagingRequest {
+    pub stage_ids: Vec<String>,
+    #[serde(default)]
+    pub dry_run: bool,
+    #[serde(default)]
+    pub allow_direct_cn_overwrite: bool,
+    #[serde(default = "default_i18n_strategy")]
+    pub i18n_strategy: String,
+}
+
+fn default_i18n_strategy() -> String {
+    "merge_missing".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InstallActionResult {
+    pub stage_id: String,
+    pub filename: String,
+    pub role: String,
+    pub target_dirs: Vec<String>,
+    pub status: String,
+    pub preserved_configs: u64,
+    pub merged_i18n_keys: u64,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InstallJobReport {
+    pub job_id: String,
+    pub dry_run: bool,
+    pub installed_count: u64,
+    pub blocked_count: u64,
+    pub error_count: u64,
+    pub backup_path: Option<String>,
+    pub results: Vec<InstallActionResult>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VaultSnapshotRequest {
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VaultSnapshotSummary {
+    pub snapshot_id: String,
+    pub label: String,
+    pub source: String,
+    pub mod_count: u64,
+    pub file_count: u64,
+    pub size_bytes: u64,
+    pub created_at: String,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct I18nEntryDiff {
+    pub key: String,
+    pub en_value: String,
+    pub zh_value: Option<String>,
+    pub status: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct I18nComponentDiff {
+    pub unique_id: String,
+    pub component_name: String,
+    pub rel_path: String,
+    pub file: String,
+    pub zh_file: String,
+    pub missing_keys: u64,
+    pub changed_en_keys: u64,
+    pub preserved_keys: u64,
+    pub total_keys: u64,
+    pub coverage_pct: f64,
+    pub entries: Vec<I18nEntryDiff>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct I18nDiffResponse {
+    pub suite_key: String,
+    pub display_name: String,
+    pub components: Vec<I18nComponentDiff>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateI18nEntryRequest {
+    pub unique_id: String,
+    pub file: String,
+    pub key: String,
+    pub value: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TranslateI18nRequest {
+    pub suite_keys: Vec<String>,
+    pub engine: String,
+    pub mode: String,
+    #[serde(default = "default_true")]
+    pub dry_run: bool,
+    #[serde(default = "default_max_keys")]
+    pub max_keys: u64,
+}
+
+fn default_max_keys() -> u64 {
+    200
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TranslatedPreviewItem {
+    pub unique_id: String,
+    pub file: String,
+    pub key: String,
+    pub en_value: String,
+    pub old_zh: Option<String>,
+    pub new_zh: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TranslateI18nResponse {
+    pub job_id: String,
+    pub dry_run: bool,
+    pub engine_used: String,
+    pub translated_count: u64,
+    pub items: Vec<TranslatedPreviewItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JobRecord {
+    pub job_id: String,
+    pub job_type: String,
+    pub summary: String,
+    pub affected_count: u64,
+    pub status: String,
+    pub can_rollback: bool,
+    pub duration_ms: u64,
+    pub created_at: String,
+    pub details_json: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JobIdPayload {
+    pub job_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JobReport {
+    pub job_id: String,
+    pub status: String,
+    pub affected_count: u64,
+    pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub orphan_translations: Option<Vec<ModSuite>>,
+}
+
+// ── F. Portable Settings ─────────────────────────────────────────────────
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SettingsPublic {
+    pub game_dir: String,
+    pub mods_dir: String,
+    pub saves_dir: String,
+    pub downloads_dir: String,
+    pub watch_downloads: bool,
+    pub seven_zip_path: String,
+    pub has_nexus_api_key: bool,
+    pub nexus_account_mode: String,
+    pub has_github_token: bool,
+    pub llm_base_url: String,
+    pub llm_model: String,
+    pub has_llm_api_key: bool,
+    pub ollama_base_url: String,
+    pub ollama_model: String,
+    pub default_i18n_strategy: String,
+    pub preserve_config_json: bool,
+    pub auto_backup_save_on_launch: bool,
+    pub launch_args: String,
+    pub default_new_mod_category: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct UpdateSettingsRequest {
+    pub game_dir: Option<String>,
+    pub mods_dir: Option<String>,
+    pub saves_dir: Option<String>,
+    pub downloads_dir: Option<String>,
+    pub watch_downloads: Option<bool>,
+    pub seven_zip_path: Option<String>,
+    pub nexus_api_key: Option<String>,
+    pub github_token: Option<String>,
+    pub llm_base_url: Option<String>,
+    pub llm_model: Option<String>,
+    pub llm_api_key: Option<String>,
+    pub ollama_base_url: Option<String>,
+    pub ollama_model: Option<String>,
+    pub default_i18n_strategy: Option<String>,
+    pub preserve_config_json: Option<bool>,
+    pub auto_backup_save_on_launch: Option<bool>,
+    pub launch_args: Option<String>,
+    pub default_new_mod_category: Option<String>,
+}

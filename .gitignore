@@ -1,0 +1,22 @@
+# Node / Frontend
+node_modules/
+dist/
+*.tsbuildinfo
+
+# Rust / Tauri
+src-tauri/target/
+**/*.rs.bk
+
+# Portable runtime data & build outputs
+data/
+dist-portable/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.log

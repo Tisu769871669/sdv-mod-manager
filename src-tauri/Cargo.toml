@@ -1,0 +1,50 @@
+[package]
+name = "sdv-mod-manager"
+version = "1.0.0"
+description = "High-performance portable Rust + Tauri v2 Stardew Valley Mod Manager"
+authors = ["Tisu769871669"]
+edition = "2021"
+
+[lib]
+name = "sdv_mod_manager_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[features]
+custom-protocol = ["tauri/custom-protocol"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-opener = "2"
+tauri-plugin-single-instance = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+reqwest = { version = "0.13", default-features = false, features = ["native-tls", "json", "stream", "gzip", "http2", "query", "system-proxy"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
+rayon = "1"
+jwalk = "0.9"
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs", "bzip2-rs", "zstd"] }
+sevenz-rust2 = "0.28"
+sysinfo = "0.40"
+chrono = { version = "0.4", features = ["serde"] }
+regex = "1"
+uuid = { version = "1", features = ["v4"] }
+thiserror = "2"
+dirs = "7"
+sha2 = "0.11"
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.56"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true

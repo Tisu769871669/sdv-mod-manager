@@ -1,0 +1,145 @@
+# SDV Mod Manager — 前后端共享 Tauri v2 IPC 契约 (M0)
+
+本文档是 `src-tauri/`（Rust 后端）与 `src/`（React/TypeScript 前端）之间的**唯一契约真相源**。
+所有 TypeScript 类型定义在 `src/lib/ipc-types.ts`，Rust Serde 结构定义在 `src-tauri/src/models.rs`，两边必须 1:1 严格一致。
+
+---
+
+## 1. 调用与序列化规范（零坑约定）
+
+1. **命令参数统一包装**：
+   - 无参数命令：`invoke<R>("command_name")`
+   - 有参数命令：统一采用单参数 `payload`，Rust 侧签名固定为 `pub async fn cmd(state: State<'_, AppState>, payload: SomeRequest) -> AppResult<SomeResponse>`（或同步 `pub fn`），前端固定调用 `invoke<R>("command_name", { payload })`。
+   - **禁止使用多位置参数**，彻底规避 Tauri camelCase / snake_case 参数名自动转换踩坑。
+2. **字段命名统一 `snake_case`**：
+   - 所有 Request / Response / Event 结构体字段在 Rust 与 TypeScript 中均使用 `snake_case`。
+3. **统一结构化错误（`AppError`）**：
+   - Rust 命令返回 `Result<T, AppError>`，`AppError` 序列化为 JSON 对象：
+     ```json
+     {
+       "error": "GAME_RUNNING",
+       "message": "检测到星露谷物语或 SMAPI 正在运行，已阻止修改 Mods 目录。",
+       "details": null
+     }
+     ```
+   - 标准错误码：
+     - `GAME_RUNNING`：星露谷或 SMAPI 运行中，拒绝修改 `Mods/` 或恢复存档
+     - `NOT_FOUND`：目标 Suite / Pairing / Profile / Stage / Job / Trash 不存在
+     - `INVALID_INPUT`：参数校验失败或路径非法
+     - `PATH_TRAVERSAL`：归档含非法路径穿越或符号链接逃逸
+     - `DIRECT_CN_GUARD`：高危直改 `content.json` 汉化被保护拦截（需用户勾选允许覆盖）
+     - `NEXUS_KEY_REQUIRED` / `NEXUS_DENIED` / `PREMIUM_REQUIRED`：Nexus API 权限限制
+     - `UNSUPPORTED_PLATFORM`：非 Windows 平台调用注册表等 Windows 专属操作
+     - `ARCHIVE_ERROR` / `NETWORK_ERROR` / `IO_ERROR` / `DB_ERROR` / `INTERNAL_ERROR`
+4. **时间格式**：所有时间戳均为 ISO-8601 UTC 字符串（如 `"2026-12-14T09:00:00Z"`）；前端统一按**北京时间（Asia/Shanghai, UTC+8）**展示。
+
+---
+
+## 2. Tauri 实时事件规范
+
+- **事件通道名**：`"app_event"`（前端通过 `@tauri-apps/api/event` 的 `listen<AppEvent>("app_event", ...)` 订阅）。
+- **Payload 结构 (`AppEvent`)**：
+  ```json
+  {
+    "event_type": "scan_progress",
+    "job_id": "job_xxx",
+    "current": 120,
+    "total": 445,
+    "message": "正在并发解析 manifest 与依赖图...",
+    "data": null,
+    "timestamp": "2026-12-14T09:15:00Z"
+  }
+  ```
+- **`event_type` 枚举**：
+  `"scan_progress" | "discover_progress" | "download_progress" | "staging_updated" | "install_progress" | "translate_progress" | "nxm_received" | "profile_switched" | "smapi_launch_update" | "game_status_changed"`
+
+- **原生文件拖拽**：
+  - 使用 Tauri v2 窗口拖拽事件 `getCurrentWebview().onDragDropEvent(...)`，收到本地压缩包路径数组（`.zip` / `.7z` / `.rar`）后直接调用 `stage_archive_paths({ payload: { paths, default_category } })`。
+
+---
+
+## 3. 全量 Tauri Commands 清单（共 45 个）
+
+### A. 健康状态、总览与环境探测（4 个）
+| Command | Request (`payload`) | Response | 说明 |
+| :--- | :--- | :--- | :--- |
+| `get_health` | *(无)* | `HealthStatus` | 健康检查、便携数据目录、游戏运行状态、当前激活 Profile |
+| `get_overview` | *(无)* | `OverviewResponse` | 仪表盘总览：路径、版本、上次扫描毫秒耗时、各类统计数、中文分类目录汇总、Stardrop 漂移提醒 |
+| `scan_mods` | `ScanRequest` | `ScanResponse` | Rust 多线程并发扫描 `Mods/`（含 `.` 禁用目录），构建 Suite + 依赖图 + 汉化态；可选触发远程 SMAPI/Nexus/GitHub 检查 |
+| `detect_game_paths` | *(无)* | `DetectedPaths` | 自动探测 Steam / Stardew Valley / Mods / Saves / SMAPI 日志 / 7-Zip / Stardrop 漂移 |
+
+### B. 模块 1：全量 Mod 资产管理（13 个）
+| Command | Request (`payload`) | Response | 说明 |
+| :--- | :--- | :--- | :--- |
+| `list_suites` | `SuiteQuery` | `SuiteListResponse` | 多维筛选（搜索/分类/启停态/双轨态/汉化态/梯队/标签/仅问题/仅可更新/排序）返回 Suite 列表 |
+| `get_suite_detail` | `SuiteKeyPayload` | `ModSuiteDetail` | 获取单个 Suite 完整详情（全部组件、依赖、被依赖、SMAPI 日志命中项、标签、汉化配对、i18n 摘要） |
+| `preview_disable_impact` | `DisableImpactRequest` | `DisableImpactResponse` | 只读预览：禁用指定 Suite/组件/分类时，将连带失效的所有当前已启用下游 Mod |
+| `toggle_mods` | `ToggleModsRequest` | `ToggleModsResult` | 执行 `.` 前缀原地启用/禁用（支持按 `suite`/`component`/`category`、可选级联禁用下游，记录可回滚事务） |
+| `list_all_tags` | *(无)* | `TagCount[]` | 获取全库自定义标签及计数 |
+| `set_suite_tags` | `SetTagsRequest` | `string[]` | 覆盖设置某 Suite 的自定义标签列表 |
+| `create_category_folder` | `CreateCategoryRequest` | `CategoryNode` | 在 `Mods/` 顶层新建中文分类文件夹 |
+| `move_suite_category` | `MoveCategoryRequest` | `ModSuite` | 将某 Suite 的组件原子移动到目标中文分类目录下（保留启停 `.` 状态，记录事务） |
+| `uninstall_suites` | `UninstallRequest` | `JobReport` | 软卸载：移入 `./data/trash/<job_id>/` + 检测并报告孤儿独立汉化 Mod，可一键还原 |
+| `list_trash` | *(无)* | `TrashEntry[]` | 列出回收站中的已卸载记录 |
+| `restore_trash` | `TrashIdPayload` | `JobReport` | 从回收站原样还原至原分类目录 |
+| `purge_trash` | `TrashIdPayload` | `SimpleOk` | 永久清空某条回收站记录释放磁盘空间 |
+| `open_path_in_explorer` | `PathPayload` | `SimpleOk` | 用 Windows 资源管理器打开指定 Mod 目录 / `Mods/` / `./data/` / 日志目录 |
+
+### C. 模块 2：依赖图谱与 SMAPI 日志医生（3 个）
+| Command | Request (`payload`) | Response | 说明 |
+| :--- | :--- | :--- | :--- |
+| `get_dependency_graph` | *(无)* | `DependencyGraphResponse` | 返回全量依赖节点、边，以及缺失前置、版本过低、重复 UniqueID、损坏 manifest、SMAPI 版本不足、孤儿汉化清单 |
+| `list_smapi_logs` | *(无)* | `SmapiLogFileSummary[]` | 列出 `%AppData%\StardewValley\ErrorLogs` 下可用日志（最新与历史） |
+| `parse_smapi_log` | `SmapiLogRequest` | `SmapiLogReport` | 解析指定或最新 `SMAPI-latest.txt`：红字报错、黄字警告、跳过 Mod、加载耗时 Top 20，并全部反查映射 `suite_key` |
+
+### D. 模块 3：预设方案（Profiles）、存档保护与一键启动（10 个）
+| Command | Request (`payload`) | Response | 说明 |
+| :--- | :--- | :--- | :--- |
+| `list_profiles` | *(无)* | `ModProfile[]` | 列出全部 Mod 组合预设 |
+| `create_profile` | `CreateProfileRequest` | `ModProfile` | 新建预设（默认快照当前全部组件启停态，或克隆现有预设，可选绑定存档） |
+| `update_profile` | `UpdateProfileRequest` | `ModProfile` | 修改预设名称/备注/绑定存档，或重新捕获当前 `Mods/` 启停态覆盖该预设 |
+| `delete_profile` | `ProfileIdPayload` | `SimpleOk` | 删除预设（不删除任何 Mod 文件） |
+| `switch_profile` | `SwitchProfileRequest` | `ProfileSwitchReport` | 计算最小差分并原地切换 `.` 前缀启停态，记录可回滚事务 |
+| `list_saves` | *(无)* | `SaveGameInfo[]` | 扫描 `%AppData%\StardewValley\Saves\` 获取全部星露谷存档（农场名、角色名、时间、体积、已绑定预设） |
+| `backup_save` | `BackupSaveRequest` | `SaveBackupRecord` | 打包备份指定存档到 `./data/save_backups/` |
+| `list_save_backups` | `OptionalSaveFolderPayload` | `SaveBackupRecord[]` | 列出指定或全部存档的历史备份 |
+| `restore_save_backup` | `SaveBackupIdPayload` | `SimpleOk` | 还原存档备份（先自动备份当前存档，游戏运行中拒绝） |
+| `launch_game` | `LaunchGameRequest` | `LaunchGameResult` | 一键启动 `StardewModdingAPI.exe`（可选先自动备份绑定存档 + 后台追踪 `SMAPI-latest.txt` 推送加载结果事件） |
+
+### E. 模块 5：双轨更新、`nxm://`、暂存安装、汉化工坊与时光机（13 个）
+| Command | Request (`payload`) | Response | 说明 |
+| :--- | :--- | :--- | :--- |
+| `set_suite_defer` | `DeferSuiteRequest` | `ModSuite` | 标记/取消「暂缓更新本体等汉化」 |
+| `get_update_queue` | *(无)* | `UpdateQueueResponse` | 按 `framework → expansion → normal → cosmetic` 分组输出待更新队列与双轨直达链接 |
+| `list_pairings` | *(无)* | `TranslationPairing[]` | 列出所有已绑定独立/覆盖汉化配对 |
+| `discover_pairings` | `SuiteKeyPayload` | `DiscoverPairingsResponse` | 为单个 Suite 自动发现 Nexus 中文汉化候选（关键词 + 反向依赖 + 本地独立汉化） |
+| `discover_pairings_batch` | `BatchDiscoverRequest` | `BatchDiscoverResponse` | 批量为未配对覆盖汉化 Mod 自动发现候选 |
+| `save_pairing` | `SavePairingRequest` | `TranslationPairing` | 新增或更新双轨汉化配对并即时拉取最新版本与主文件 ID |
+| `delete_pairing` | `PairingIdPayload` | `SimpleOk` | 删除汉化配对 |
+| `export_pairings` | *(无)* | `string` | 导出配对库 JSON |
+| `import_pairings` | `ImportPairingsRequest` | `ImportPairingsResponse` | 导入配对库 JSON |
+| `download_auto_github` | `AutoGithubDownloadRequest` | `DownloadBatchResult` | 并发自动下载 GitHub Release zip 资产至暂存区 |
+| `download_nexus_premium` | `NexusPremiumDownloadRequest` | `DownloadBatchResult` | Nexus Premium 批量直链下载至暂存区（非 Premium 返回 `PREMIUM_REQUIRED`） |
+| `ingest_nxm_url` | `NxmIngestRequest` | `StagingItem` | 解析官方 `nxm://` 链接并后台下载到暂存区 |
+| `register_nxm_protocol` / `unregister_nxm_protocol` | *(无)* | `NxmStatus` | Windows `HKCU\Software\Classes\nxm` 便携注册/卸载 |
+| `list_staging` | *(无)* | `StagingListResponse` | 列出暂存区所有待安装归档（含识别角色、目标分类、嵌套拆平预览、直改风险） |
+| `stage_archive_paths` | `StagePathsRequest` | `StagingItem[]` | **原生桌面入口**：直接导入拖拽或文件弹窗选中的 `.zip/.7z/.rar` 路径 |
+| `scan_downloads_folder` | `ScanFolderRequest` | `StagingItem[]` | 扫描下载目录导入近期压缩包 |
+| `update_staging_item` | `UpdateStagingRequest` | `StagingItem` | 手动修正暂存项角色、匹配 Suite、新 Mod 目标中文分类或启用态 |
+| `remove_staging_item` | `StageIdPayload` | `SimpleOk` | 移除暂存项 |
+| `apply_staging` | `ApplyStagingRequest` | `InstallJobReport` | 事务安装（支持更新与全新安装：自动拆平、Vault 备份、`base→standalone_zh→overlay_zh`、保 `config.json`、三路合并 `i18n/zh.json`） |
+| `create_vault_snapshot` | `VaultSnapshotRequest` | `VaultSnapshotSummary` | 打命名里程碑 Vault 快照 |
+| `list_vault_snapshots` | *(无)* | `VaultSnapshotSummary[]` | 列出所有 Vault 快照（含只读识别历史 `SDVModTool/vault/`） |
+| `get_i18n_diff` | `SuiteKeyPayload` | `I18nDiffResponse` | 获取 Suite 的 `default.json` vs `zh*.json` 词条覆盖与缺键明细 |
+| `update_i18n_entry` | `UpdateI18nEntryRequest` | `SimpleOk` | 在汉化工坊内手动编辑单条中文译文并写回 `i18n/zh.json` |
+| `translate_i18n` | `TranslateI18nRequest` | `TranslateI18nResponse` | 控制符保护增量翻译（支持 `dry_run` 预览与写回） |
+| `list_jobs` | *(无)* | `JobRecord[]` | 列出安装、启停、移动、卸载、切预设、回滚等全部历史事务 |
+| `rollback_job` | `JobIdPayload` | `JobReport` | 按事务 ID 一键完整回滚 |
+
+### F. 便携设置（2 个）
+| Command | Request (`payload`) | Response | 说明 |
+| :--- | :--- | :--- | :--- |
+| `get_settings` | *(无)* | `SettingsPublic` | 读取便携 `./data/settings.json`（仅返回 `has_*` 布尔值，绝不回传明文 Key） |
+| `update_settings` | `UpdateSettingsRequest` | `SettingsPublic` | 保存配置（`nexus_api_key` 非空时自动校验 Premium；`null` 保持不变；`""` 清除） |
+
+*(注：共 52 个注册命令，均在 `src/lib/ipc-types.ts` 与 `src-tauri/src/models.rs` 中有完整强类型定义。)*

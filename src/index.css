@@ -1,0 +1,227 @@
+@import "tailwindcss";
+
+/* ───────────── Warm Botanical Studio · 设计令牌 ───────────── */
+@theme {
+  --font-sans: "Inter", "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei UI", "Microsoft YaHei",
+    "Noto Sans SC", "Source Han Sans SC", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Mono", "SF Mono", Consolas, "Liberation Mono", ui-monospace, monospace;
+
+  /* 画布与表面 */
+  --color-canvas: #faf7f2;
+  --color-surface: #ffffff;
+  --color-linen: #f3ede2;
+  --color-linen-deep: #ebe3d5;
+  --color-line: #e7e0d4;
+  --color-line-strong: #d8cfbf;
+
+  /* 墨色 */
+  --color-ink: #2b2620;
+  --color-ink-soft: #5c5448;
+  --color-ink-mute: #8b8273;
+  --color-ink-faint: #b3aa9b;
+
+  /* 深松林绿 */
+  --color-pine: #2f6b4f;
+  --color-pine-hover: #24553e;
+  --color-pine-soft: #e7f0ea;
+  --color-pine-line: #c3d9cb;
+
+  /* 收获琥珀金 */
+  --color-amber: #c98324;
+  --color-amber-ink: #8f5a12;
+  --color-amber-soft: #fbf0de;
+  --color-amber-line: #efd4a8;
+
+  /* 陶土红 */
+  --color-clay: #c94a38;
+  --color-clay-ink: #9c3424;
+  --color-clay-soft: #fae9e5;
+  --color-clay-line: #f0c4bb;
+
+  /* 雾蓝 */
+  --color-mist: #2e6699;
+  --color-mist-soft: #e6eef6;
+  --color-mist-line: #bdd0e4;
+
+  /* 葡萄紫（中文原生 / 混合包等次要语义） */
+  --color-plum: #7a4f8c;
+  --color-plum-soft: #f2eaf5;
+  --color-plum-line: #dccbe4;
+
+  --shadow-card: 0 1px 0 rgba(84, 66, 38, 0.04), 0 1px 3px rgba(84, 66, 38, 0.06);
+  --shadow-raised: 0 2px 4px rgba(84, 66, 38, 0.05), 0 10px 28px -6px rgba(84, 66, 38, 0.14);
+  --shadow-drawer: -12px 0 40px -8px rgba(60, 46, 26, 0.18);
+
+  --radius-card: 14px;
+
+  --animate-fade-in: fade-in 160ms ease-out;
+  --animate-slide-in: slide-in 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  --animate-pop-in: pop-in 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  --animate-toast-in: toast-in 240ms cubic-bezier(0.2, 0.8, 0.2, 1);
+
+  @keyframes fade-in {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+  @keyframes slide-in {
+    from {
+      transform: translateX(32px);
+      opacity: 0;
+    }
+    to {
+      transform: translateX(0);
+      opacity: 1;
+    }
+  }
+  @keyframes pop-in {
+    from {
+      transform: translateY(6px) scale(0.98);
+      opacity: 0;
+    }
+    to {
+      transform: translateY(0) scale(1);
+      opacity: 1;
+    }
+  }
+  @keyframes toast-in {
+    from {
+      transform: translateY(10px);
+      opacity: 0;
+    }
+    to {
+      transform: translateY(0);
+      opacity: 1;
+    }
+  }
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  body {
+    @apply bg-canvas text-ink font-sans antialiased;
+    font-size: 14px;
+    line-height: 1.5;
+    font-feature-settings: "cv11", "ss01";
+    text-rendering: optimizeLegibility;
+  }
+
+  ::selection {
+    background: color-mix(in srgb, var(--color-pine) 18%, transparent);
+  }
+
+  :focus-visible {
+    outline: 2px solid color-mix(in srgb, var(--color-pine) 55%, transparent);
+    outline-offset: 2px;
+    border-radius: 6px;
+  }
+
+  button {
+    cursor: pointer;
+  }
+  button:disabled {
+    cursor: not-allowed;
+  }
+
+  input,
+  select,
+  textarea {
+    font: inherit;
+  }
+}
+
+@layer components {
+  .num {
+    font-variant-numeric: tabular-nums;
+    font-family: var(--font-mono);
+    letter-spacing: -0.01em;
+  }
+
+  .card {
+    background: var(--color-surface);
+    border: 1px solid var(--color-line);
+    border-radius: var(--radius-card);
+    box-shadow: var(--shadow-card);
+  }
+
+  .field {
+    @apply h-9 w-full rounded-lg border border-line bg-surface px-3 text-[13px] text-ink placeholder:text-ink-faint transition-colors;
+  }
+  .field:hover {
+    border-color: var(--color-line-strong);
+  }
+  .field:focus {
+    outline: none;
+    border-color: var(--color-pine);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-pine) 14%, transparent);
+  }
+  select.field {
+    @apply pr-8;
+    appearance: none;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%238b8273' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 10px center;
+  }
+
+  .label {
+    @apply mb-1.5 block text-[12px] font-medium text-ink-soft;
+  }
+
+  /* 高密度列表行：屏幕外跳过渲染，445 Mod 列表滚动丝滑 */
+  .row-cv {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 84px;
+  }
+
+  .scroll-thin {
+    scrollbar-width: thin;
+    scrollbar-color: var(--color-line-strong) transparent;
+  }
+  .scroll-thin::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  .scroll-thin::-webkit-scrollbar-thumb {
+    background: var(--color-line-strong);
+    border-radius: 999px;
+    border: 3px solid var(--color-canvas);
+  }
+
+  /* 轻纹理：羊皮纸噪点（纯 CSS，无位图） */
+  .paper {
+    background-image:
+      radial-gradient(circle at 12% 8%, rgba(201, 131, 36, 0.05), transparent 38%),
+      radial-gradient(circle at 92% 0%, rgba(47, 107, 79, 0.06), transparent 42%);
+  }
+
+  .stripe-progress {
+    background-image: linear-gradient(
+      -45deg,
+      rgba(255, 255, 255, 0.28) 25%,
+      transparent 25%,
+      transparent 50%,
+      rgba(255, 255, 255, 0.28) 50%,
+      rgba(255, 255, 255, 0.28) 75%,
+      transparent 75%,
+      transparent
+    );
+    background-size: 14px 14px;
+    animation: stripe 900ms linear infinite;
+  }
+  @keyframes stripe {
+    from {
+      background-position: 0 0;
+    }
+    to {
+      background-position: 14px 0;
+    }
+  }
+}

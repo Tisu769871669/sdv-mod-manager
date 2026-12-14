@@ -1,0 +1,237 @@
+{
+  "description": "Anonymized real-world edge-case fixture derived from Stardew Valley 1.6.15 / SMAPI 4.5.2 (445 manifests) covering dirty UpdateKeys, multi-manifest suites, overlay Chinese translations, standalone Chinese translation mods, and direct-CJK content.json mods.",
+  "game_version": "1.6.15",
+  "smapi_version": "4.5.2",
+  "mods": [
+    {
+      "rel_path": "[1]前置/ContentPatcher",
+      "manifest": {
+        "Name": "Content Patcher",
+        "Author": "Pathoschild",
+        "Version": "2.8.0",
+        "UniqueID": "Pathoschild.ContentPatcher",
+        "MinimumApiVersion": "4.0.0",
+        "UpdateKeys": ["Nexus:1915"]
+      },
+      "has_config": true,
+      "i18n_default": {"config.debug.name": "Enable Debug Mode"},
+      "i18n_zh": {"config.debug.name": "启用调试模式"},
+      "zh_newer": false
+    },
+    {
+      "rel_path": "[1]前置/SpaceCore",
+      "manifest": {
+        "Name": "SpaceCore",
+        "Author": "spacechase0",
+        "Version": "1.28.0",
+        "UniqueID": "spacechase0.SpaceCore",
+        "UpdateKeys": ["Nexus:1348", "GitHub:spacechase0/StardewValleyMods"]
+      },
+      "has_config": true,
+      "i18n_default": {"menu.title": "SpaceCore Settings"},
+      "i18n_zh": {"menu.title": "SpaceCore 设置"},
+      "zh_newer": false
+    },
+    {
+      "rel_path": "[1]SVE/Stardew Valley Expanded/Stardew Valley Expanded Code",
+      "manifest": {
+        "Name": "Stardew Valley Expanded",
+        "Author": "FlashShifter",
+        "Version": "1.15.11",
+        "UniqueID": "FlashShifter.SVECode",
+        "UpdateKeys": ["Nexus:???"]
+      },
+      "has_config": false,
+      "i18n_default": {"sve.code.welcome": "Welcome to {{location}}!"},
+      "i18n_zh": {"sve.code.welcome": "欢迎来到{{location}}！"},
+      "zh_newer": true
+    },
+    {
+      "rel_path": "[1]SVE/Stardew Valley Expanded/[CP] Stardew Valley Expanded",
+      "manifest": {
+        "Name": "Stardew Valley Expanded",
+        "Author": "FlashShifter",
+        "Version": "1.15.11",
+        "UniqueID": "FlashShifter.StardewValleyExpandedCP",
+        "UpdateKeys": ["Nexus:???"],
+        "ContentPackFor": {"UniqueID": "Pathoschild.ContentPatcher"}
+      },
+      "has_config": true,
+      "i18n_default": {
+        "dialogue.olivia.01": "Hello @, welcome to Pelican Town!$h",
+        "dialogue.olivia.02": "Have you visited the Junimo Woods yet?#$b#It is lovely."
+      },
+      "i18n_zh": {
+        "dialogue.olivia.01": "你好 @，欢迎来到鹈鹕镇！$h"
+      },
+      "zh_newer": true
+    },
+    {
+      "rel_path": "[1]SVE/Stardew Valley Expanded/[FTM] Stardew Valley Expanded",
+      "manifest": {
+        "Name": "Stardew Valley Expanded - FTM",
+        "Author": "FlashShifter",
+        "Version": "1.15.11",
+        "UniqueID": "FlashShifter.SVE-FTM",
+        "UpdateKeys": ["Nexus:???"]
+      },
+      "has_config": false,
+      "zh_newer": false
+    },
+    {
+      "rel_path": "[1]里村/Ridgeside Village/[CP] Ridgeside Village",
+      "manifest": {
+        "Name": "Ridgeside Village (Content Patcher)",
+        "Author": "Rafseazz",
+        "Version": "2.5.17",
+        "UniqueID": "Rafseazz.RSVCP",
+        "UpdateKeys": ["Nexus:7286"]
+      },
+      "has_config": true,
+      "i18n_default": {"rsv.cablecar": "Take the cable car to %farm"},
+      "i18n_zh": {"rsv.cablecar": "乘坐缆车前往 %farm"},
+      "zh_newer": true
+    },
+    {
+      "rel_path": "[1]里村/Ridgeside Village/RidgesideVillage",
+      "manifest": {
+        "Name": "Ridgeside Village (SMAPI)",
+        "Author": "Rafseazz",
+        "Version": "2.5.17",
+        "UniqueID": "Rafseazz.RidgesideVillage",
+        "UpdateKeys": ["Nexus:-1"]
+      },
+      "has_config": true,
+      "i18n_default": {"rsv.ui.ok": "OK"},
+      "i18n_zh": {"rsv.ui.ok": "确定"},
+      "zh_newer": true
+    },
+    {
+      "rel_path": "[1]东斯卡普/East Scarp/EastScarp",
+      "manifest": {
+        "Name": "East Scarp (SMAPI)",
+        "Author": "atravita",
+        "Version": "2.4.22",
+        "UniqueID": "atravita.EastScarp",
+        "UpdateKeys": ["-1"]
+      },
+      "has_config": false,
+      "zh_newer": false
+    },
+    {
+      "rel_path": "[1]东斯卡普/East Scarp/[CP] East Scarp",
+      "manifest": {
+        "Name": "East Scarp",
+        "Author": "LemurKat",
+        "Version": "2.4.22",
+        "UniqueID": "LemurKat.EastScarpe.CP",
+        "UpdateKeys": ["Nexus:????"]
+      },
+      "has_config": true,
+      "i18n_default": {"es.sign": "East Scarp"},
+      "i18n_zh": {"es.sign": "东斯卡普"},
+      "zh_newer": false
+    },
+    {
+      "rel_path": "[1]东斯卡普/DestroyableBushes",
+      "manifest": {
+        "Name": "Destroyable Bushes",
+        "Author": "Esca",
+        "Version": "1.5.2",
+        "UniqueID": "Esca.DestroyableBushes",
+        "UpdateKeys": ["Nexus:6304", "GitHub:Esca-MMC/DestroyableBushes", "ModDrop:798245"]
+      },
+      "has_config": true,
+      "zh_newer": false
+    },
+    {
+      "rel_path": "[1]阳莓村/[1]NPC/野面粉/CAULDRON/Cauldron",
+      "manifest": {
+        "Name": "Atelier Cauldron",
+        "Author": "Wildflour",
+        "Version": "2.2.1",
+        "UniqueID": "Atelier.Cauldron",
+        "UpdateKeys": ["Nexus:22926"]
+      },
+      "has_config": true,
+      "zh_newer": false
+    },
+    {
+      "rel_path": "[1]阳莓村/[1]NPC/野面粉/CAULDRON/Chinese translation-Cauldron",
+      "manifest": {
+        "Name": "[CP] Atelier Cauldron Chinese Translation Pack",
+        "Author": "Translator",
+        "Version": "2.0",
+        "UniqueID": "wildflour.AtelierChinese.CP",
+        "UpdateKeys": ["Nexus:???"],
+        "Dependencies": [{"UniqueID": "Atelier.Cauldron", "IsRequired": true}]
+      },
+      "has_config": false,
+      "content_json": {"Format": "2.0.0", "Changes": [{"Action": "EditData", "Entries": {"Item1": "魔法坩埚"}}]},
+      "zh_newer": false
+    },
+    {
+      "rel_path": "[1]功能性/PolyamorySweet/[CP] Polyamory Sweet",
+      "manifest": {
+        "Name": "多角恋甜蜜",
+        "Author": "ApryllForever",
+        "Version": "1.5.1",
+        "UniqueID": "ApryllForever.CPPolyamorySweet",
+        "UpdateKeys": ["Nexus: 20599"]
+      },
+      "has_config": true,
+      "zh_newer": false
+    },
+    {
+      "rel_path": "[1]功能性/PolyamorySweet/PolyamorySweetBed",
+      "manifest": {
+        "Name": "多角恋甜蜜的床",
+        "Author": "ApryllForever",
+        "Version": "1.5.1",
+        "UniqueID": "ApryllForever.PolyamorySweetBed",
+        "UpdateKeys": ["Nexus: 20599"]
+      },
+      "has_config": false,
+      "zh_newer": false
+    },
+    {
+      "rel_path": "[1]东斯卡普/[1]NPC/Sword & Sorcery/[CP] Sword & Sorcery",
+      "manifest": {
+        "Name": "Sword & Sorcery [CP]",
+        "Author": "DestyNova",
+        "Version": "2.1.0",
+        "UniqueID": "DN.SnS",
+        "UpdateKeys": ["Nexus:12369"]
+      },
+      "has_config": true,
+      "content_json": {"Format": "2.0.0", "Changes": [{"Action": "EditData", "Entries": {"Quest1": "剑与魔法任务"}}]},
+      "zh_newer": false
+    },
+    {
+      "rel_path": "[1]HXW/Furniture/[CP] H&W Forest Cafe Furniture",
+      "manifest": {
+        "Name": "[CP] H&W Forest Cafe Furniture",
+        "Author": "HxW",
+        "Version": "1.0.2",
+        "UniqueID": "HXW.ForestCafeFurni",
+        "UpdateKeys": ["35049"]
+      },
+      "has_config": false,
+      "i18n_default": {"chair": "Forest Chair"},
+      "i18n_zh": {"chair": "森林座椅"},
+      "zh_newer": true
+    },
+    {
+      "rel_path": "[1]功能性/InputMethodFix",
+      "manifest": {
+        "Name": "输入法修复（Input Method Fix）",
+        "Author": "Cyrilly",
+        "Version": "1.0.0",
+        "UniqueID": "Cyrilly.InputMethodFix",
+        "UpdateKeys": ["Nexus:35313", "GitHub:Cyrillya/InputMethodFix"]
+      },
+      "has_config": false,
+      "zh_newer": false
+    }
+  ]
+}
