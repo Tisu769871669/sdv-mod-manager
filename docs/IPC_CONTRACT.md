@@ -58,7 +58,7 @@
 
 ---
 
-## 3. 全量 Tauri Commands 清单（共 45 个）
+## 3. 全量 Tauri Commands 清单（共 71 个：M0 59 个 + M0.1 12 个）
 
 ### A. 健康状态、总览与环境探测（4 个）
 | Command | Request (`payload`) | Response | 说明 |
@@ -142,4 +142,20 @@
 | `get_settings` | *(无)* | `SettingsPublic` | 读取便携 `./data/settings.json`（仅返回 `has_*` 布尔值，绝不回传明文 Key） |
 | `update_settings` | `UpdateSettingsRequest` | `SettingsPublic` | 保存配置（`nexus_api_key` 非空时自动校验 Premium；`null` 保持不变；`""` 清除） |
 
-*(注：共 52 个注册命令，均在 `src/lib/ipc-types.ts` 与 `src-tauri/src/models.rs` 中有完整强类型定义。)*
+### G. M0.1 扩展：互斥单选组与建档向导、Mod 封面头像、模组 `config.json` 配置中心（12 个）
+| Command | Request (`payload`) | Response | 说明 |
+| :--- | :--- | :--- | :--- |
+| `list_exclusive_groups` | *(无)* | `ExclusiveGroup[]` | 列出全部互斥单选组（内置默认「农场地图」组，并实时计算当前启用项与多选冲突） |
+| `save_exclusive_group` | `SaveExclusiveGroupRequest` | `ExclusiveGroup` | 新建或更新互斥单选组名称、图标、允许原版默认及成员列表 |
+| `delete_exclusive_group` | `ExclusiveGroupIdPayload` | `SimpleOk` | 删除互斥单选组（不删除任何 Mod 文件） |
+| `select_exclusive_option` | `SelectExclusiveOptionRequest` | `ExclusiveSelectResult` | 组内严格 N 选 1（或全禁回原版），原子切换 `.` 前缀并记录可回滚事务 |
+| `suggest_exclusive_candidates` | `SuggestExclusiveRequest` | `ExclusiveCandidate[]` | 智能启发式识别适合加入农场地图/美化/立绘/建筑互斥组的候选 Mod |
+| `create_playthrough_profile` | `CreatePlaythroughRequest` | `PlaythroughCreateResult` | 新建存档/游玩方案向导：将全部互斥组单选结果写入新 Profile 并可选立即切换 |
+| `get_avatar_batch` | `SuiteKeysPayload` | `Record<string, string>` | 批量返回本地自定义头像/Mod 目录预览图/本地缓存 Nexus 缩略图 Data URL |
+| `set_suite_avatar` | `SetSuiteAvatarRequest` | `AvatarResult` | 导入自定义本地图片至便携 `./data/thumbnails/` 或清除自定义恢复自动 |
+| `sync_nexus_thumbnails` | `SyncThumbnailsRequest` | `SyncThumbnailsResult` | 免 Key 批量拉取 Nexus GraphQL v2 `thumbnailUrl` 并可选并发缓存到本地 |
+| `get_mod_configs` | `SuiteKeyPayload` | `SuiteConfigsResponse` | 读取 Suite 下各组件 `config.json` 并从 `i18n/zh.json` 自动匹配 GMCM 中文标签 |
+| `save_mod_config` | `SaveModConfigRequest` | `ModConfigFile` | 修改前自动备份至 `./data/backups/configs/`，原子写回格式化 JSON 并记事务 |
+| `restore_mod_config_backup` | `UniqueIdPayload` | `ModConfigFile` | 一键恢复该组件修改前的 `config.json` 备份 |
+
+*(总计 71 个注册命令，均在 `src/lib/ipc-types.ts`、`src/lib/tauri-bridge.ts`、`src-tauri/src/models.rs` 与 `src-tauri/src/lib.rs` 中 1:1 强类型对齐。)*
