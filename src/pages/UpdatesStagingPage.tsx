@@ -12,6 +12,7 @@ import {
   HardDriveDownload,
   Layers,
   Link2,
+  MessageSquareText,
   PackageCheck,
   PackageOpen,
   RefreshCw,
@@ -28,6 +29,7 @@ import { errorCode } from "../lib/errors";
 import { DUAL_TRACK, I18N_STRATEGY, PRIORITY, STAGE_ROLE, STAGE_STATUS, TIER_ORDER } from "../lib/labels";
 import { Modal, ModalIcon, useConfirm, useToast } from "../components/overlays";
 import { ModAvatar } from "../components/ModAvatar";
+import { QueueChangelogPanel } from "../components/ChangelogPanel";
 import {
   Badge,
   Button,
@@ -245,25 +247,38 @@ function QueueRow({ item: i, onOpen, onDefer }: { item: QueueItem; onOpen: () =>
             {i.translation_links.map((t) => {
               const lag = !!t.latest_version && t.latest_version !== t.installed_version;
               return (
-                <div key={t.pairing_id} className="flex flex-wrap items-center gap-2 text-[12px]">
-                  <span className="text-ink-faint">└ 汉化</span>
-                  <SourcePill source={t.source_type} />
-                  <span className="truncate text-ink-soft">{t.name}</span>
-                  <VersionJump from={t.installed_version} to={t.latest_version} tone="amber" />
-                  {!lag && <span className="text-[11px] text-amber-ink">（汉化尚未跟进）</span>}
-                  <button
-                    type="button"
-                    onClick={() => openExternalUrl(t.direct_file_url ?? t.url)}
-                    className="inline-flex items-center gap-1 rounded-md border border-mist-line bg-mist-soft px-1.5 py-px text-[11px] font-medium text-mist"
-                  >
-                    <ExternalLink className="size-3" />
-                    {t.direct_file_url ? "汉化直达文件" : "汉化页面"}
-                  </button>
+                <div key={t.pairing_id}>
+                  <div className="flex flex-wrap items-center gap-2 text-[12px]">
+                    <span className="text-ink-faint">└ 汉化</span>
+                    <SourcePill source={t.source_type} />
+                    <span className="truncate text-ink-soft">{t.name}</span>
+                    <VersionJump from={t.installed_version} to={t.latest_version} tone="amber" />
+                    {!lag && <span className="text-[11px] text-amber-ink">（汉化尚未跟进）</span>}
+                    <button
+                      type="button"
+                      onClick={() => openExternalUrl(t.direct_file_url ?? t.url)}
+                      className="inline-flex items-center gap-1 rounded-md border border-mist-line bg-mist-soft px-1.5 py-px text-[11px] font-medium text-mist"
+                    >
+                      <ExternalLink className="size-3" />
+                      {t.direct_file_url ? "汉化直达文件" : "汉化页面"}
+                    </button>
+                  </div>
+                  {t.changelog_note?.trim() && (
+                    <p
+                      className="mt-0.5 ml-[42px] flex w-fit max-w-[calc(100%-42px)] items-center gap-1 rounded-md bg-pine-soft/70 px-1.5 py-0.5 text-[11.5px] text-pine"
+                      title={t.changelog_note}
+                      data-testid="translation-changelog-note"
+                    >
+                      <MessageSquareText className="size-3 shrink-0" />
+                      <span className="line-clamp-1">{t.changelog_note}</span>
+                    </p>
+                  )}
                 </div>
               );
             })}
           </div>
         )}
+        {i.latest_version && i.latest_version !== i.installed_version && <QueueChangelogPanel key={`${i.suite_key}@${i.latest_version}`} item={i} />}
       </div>
       <label className="flex shrink-0 items-center gap-1.5 pt-1 text-[11.5px] text-ink-mute" title="本体更新但汉化未跟进时暂缓">
         暂缓

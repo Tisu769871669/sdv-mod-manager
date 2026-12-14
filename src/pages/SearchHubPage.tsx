@@ -32,6 +32,7 @@ import { useDebounced } from "../lib/hooks";
 import { cx, formatBeijingDate, formatBytes, formatNumber, formatRelative } from "../lib/format";
 import { Modal, ModalIcon, useToast } from "../components/overlays";
 import { useModActions } from "../components/DisableImpactModal";
+import { SummaryLine } from "../components/SummaryTools";
 import { ModAvatar } from "../components/ModAvatar";
 import { Badge, Button, Checkbox, Chip, EmptyState, ErrorState, LoadingBlock, Spinner, SubTabs, Toggle, ViewHeader } from "../components/ui";
 
@@ -127,7 +128,7 @@ function LocalSearch({ query, setQuery, onGoOnline }: { query: string; setQuery:
             autoFocus
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="搜本地已安装 Mod：名称 / N 网尾号 / UniqueID / 作者 / 分类 / 标签 / 我的笔记"
+            placeholder="搜本地已安装 Mod：名称 / 中文简介 / N 网尾号 / UniqueID / 作者 / 分类 / 标签 / 我的笔记"
             aria-label="本地 Mod 检索"
             spellCheck={false}
             className="field h-12 pr-24 pl-11 text-[15px]"
@@ -231,6 +232,7 @@ function LocalCard({
           <span className="num shrink-0">v{s.installed_version}</span>
           <span className="truncate">· {s.author}</span>
         </div>
+        <SummaryLine text={s.summary_zh} />
       </div>
       <div className="flex shrink-0 items-center gap-1.5">
         <Button size="xs" variant="secondary" icon={<Info className="size-3" />} onClick={onOpen}>

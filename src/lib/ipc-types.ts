@@ -261,6 +261,8 @@ export interface ModSuite {
   translation_pairings: TranslationPairing[];
   thumbnail_url: string | null;
   has_local_avatar: boolean;
+  /** V1.2: 1 行中文功能简介（原版中文 / 机翻 / 手动编辑），未汉化时为空 */
+  summary_zh?: string | null;
 }
 
 export interface SuiteQuery {
@@ -592,6 +594,8 @@ export interface QueueTranslationLink {
   file_id: number | null;
   url: string;
   direct_file_url: string | null;
+  /** V1.2: 汉化包对应本次本体更新的配套说明（如“汉化已适配 1.15.12”） */
+  changelog_note?: string | null;
 }
 
 export interface QueueItem {
@@ -610,6 +614,11 @@ export interface QueueItem {
   base_url: string | null;
   base_direct_file_url: string | null;
   translation_links: QueueTranslationLink[];
+  /** V1.2: 已缓存的本次更新日志（按版本分组，新 → 旧） */
+  changelog_entries?: ChangelogVersionBlock[];
+  /** V1.2: 已缓存的中文译文（多行，每行一条要点） */
+  changelog_zh?: string | null;
+  changelog_source?: "nexus_graphql" | "github_release" | "nexus_rest" | string | null;
 }
 
 export interface QueueGroup {
@@ -1179,6 +1188,9 @@ export interface SuiteGuideResponse {
   user_note: string;
   beginner_tips: string[];
   hotkeys: ModHotkeyItem[];
+  /** V1.2: 中文功能简介及其来源 */
+  summary_zh?: string | null;
+  summary_zh_source?: "manifest_cn" | "translated" | "user" | string | null;
 }
 
 export interface SaveSuiteNoteRequest {
@@ -1308,4 +1320,70 @@ export interface InstallNexusBundleResponse {
   install_report: InstallJobReport | null;
   pairing_saved: boolean;
   nxm_urls_to_open: string[];
+}
+
+// ── M. V1.2 Batch Summary Sync, Chinese Translation & Update Changelogs ───
+export interface SyncSummariesRequest {
+  suite_keys?: string[] | null;
+  force?: boolean;
+  include_thumbnails?: boolean;
+}
+
+export interface SyncSummariesResult {
+  job_id: string;
+  total_targets: number;
+  fetched_count: number;
+  skipped_cached: number;
+  failed: number;
+}
+
+export interface TranslateSummariesRequest {
+  suite_keys?: string[] | null;
+  engine?: "auto" | "openai_compatible" | "ollama" | "mymemory" | string;
+  force?: boolean;
+  limit?: number | null;
+}
+
+export interface TranslateSummariesResult {
+  job_id: string;
+  engine_used: string;
+  translated_count: number;
+  skipped_already_cn: number;
+  remaining_untranslated: number;
+  failed: number;
+  errors: string[];
+}
+
+export interface SaveSuiteSummaryZhRequest {
+  suite_key: string;
+  summary_zh: string;
+}
+
+export interface ChangelogVersionBlock {
+  version: string;
+  uploaded_at: string | null;
+  bullets: string[];
+  raw_text: string;
+}
+
+export interface FetchChangelogRequest {
+  suite_key: string;
+  force_refresh?: boolean;
+}
+
+export interface SuiteChangelogResponse {
+  suite_key: string;
+  display_name: string;
+  installed_version: string;
+  latest_version: string | null;
+  source: "nexus_graphql" | "github_release" | "nexus_rest" | string | null;
+  entries: ChangelogVersionBlock[];
+  summary_zh: string | null;
+  fetched_at: string | null;
+}
+
+export interface TranslateChangelogRequest {
+  suite_key: string;
+  engine?: "auto" | "openai_compatible" | "ollama" | "mymemory" | string;
+  force?: boolean;
 }

@@ -139,8 +139,33 @@ import type {
   UpdateStagingRequest,
   VaultSnapshotRequest,
   VaultSnapshotSummary,
+  ChangelogVersionBlock,
+  FetchChangelogRequest,
+  SaveSuiteSummaryZhRequest,
+  SuiteChangelogResponse,
+  SyncSummariesRequest,
+  SyncSummariesResult,
+  TranslateChangelogRequest,
+  TranslateSummariesRequest,
+  TranslateSummariesResult,
 } from "./ipc-types";
-import { buildFillerSuites, CORE_SUITES, GUIDE_SEEDS, I18N_POOL, NEXUS_CATALOG, type CompSeed, type NexusCatalogSeed, type SuiteSeed } from "./mock-seed";
+import {
+  buildFillerSuites,
+  CHANGELOG_NOTES,
+  CHANGELOG_POOL,
+  CHANGELOG_SEEDS,
+  CORE_SUITES,
+  GUIDE_SEEDS,
+  I18N_POOL,
+  mockNativeCnSummary,
+  mockTranslateSummary,
+  NEXUS_CATALOG,
+  SUMMARY_ZH_SEEDS,
+  type CompSeed,
+  type NexusCatalogSeed,
+  type SuiteSeed,
+  type SummaryZhSource,
+} from "./mock-seed";
 import { buildingSvg, configFor, farmMapSvg, fashionSvg, iconSvg, NPC_LOOK, portraitSheetSvg, sceneSvg, toFields, uiSpriteSvg } from "./mock-extras";
 
 // ─────────────────────────── helpers ───────────────────────────
@@ -250,6 +275,17 @@ interface State {
   nexusSummaries: Map<string, string>;
   /** V1.1：素材预览 asset_id → 生成参数 */
   assets: Map<string, AssetSpec>;
+  /** V1.2：中文功能简介来源（文本本体存于 ModSuite.summary_zh） */
+  summaryZhSource: Map<string, SummaryZhSource>;
+  /** V1.2：已拉取的更新日志缓存 */
+  changelogs: Map<string, ChangelogCache>;
+}
+
+interface ChangelogCache {
+  source: SuiteChangelogResponse["source"];
+  entries: ChangelogVersionBlock[];
+  zh: string | null;
+  fetched_at: string;
 }
 
 interface AssetSpec {
@@ -366,6 +402,7 @@ function suiteFromSeed(seed: SuiteSeed, key: string): ModSuite {
     translation_pairings: [],
     thumbnail_url: null,
     has_local_avatar: false,
+    summary_zh: null,
   };
 }
 
@@ -571,7 +608,26 @@ function createState(): State {
     notes: new Map(),
     nexusSummaries: new Map(),
     assets: new Map(),
+    summaryZhSource: new Map(),
+    changelogs: new Map(),
   };
+
+  // V1.2：中文功能简介（预置机翻 / 手动 / 原版中文；原生中文 Mod 自动识别为 manifest_cn）
+  for (const s of suites) {
+    const seed = SUMMARY_ZH_SEEDS[s.display_name];
+    if (seed) {
+      s.summary_zh = seed.zh;
+      st.summaryZhSource.set(s.suite_key, seed.source);
+    } else if (s.localization_mode === "native_cn") {
+      s.summary_zh = mockNativeCnSummary(s.display_name, s.category);
+      st.summaryZhSource.set(s.suite_key, "manifest_cn");
+    }
+  }
+  // V1.2：SVE / Content Patcher 预置已缓存的更新日志
+  for (const name of Object.keys(CHANGELOG_SEEDS)) {
+    const s = suites.find((x) => x.display_name === name);
+    if (s) st.changelogs.set(s.suite_key, buildChangelog(s));
+  }
 
   // 封面：核心 Mod 已有 Nexus 缩略图 URL（演示用 SVG data URL），部分已缓存到本地
   suites.forEach((s, i) => {
@@ -649,7 +705,26 @@ function seedJobs(st: State) {
     if (undo) st.undo.set(job_id, { undo });
   };
   const sve = st.suites.find((s) => s.display_name === "Stardew Valley Expanded")!;
-  push({ job_type: "install", summary: "事务安装 3 项：SVE 1.15.11 + 汉化补丁 + Grandpa's Farm", affected_count: 3, status: "completed", can_rollback: true, duration_ms: 8420, created_at: iso(60 * 24 * 4 + 310), details_json: JSON.stringify({ backup: `${DATA_DIR}\\backups\\job_sve_1_15_11.zip` }) }, () => {
+  push({ job_type: "install", summary: "事务安装 3 项：SVE 1.15.11 + 汉化补丁 + Grandpa's Farm", affected_count: 3, status: "completed", can_rollback: true, duration_ms: 8420, created_at: iso(60 * 24 * 4 + 310), details_json: JSON.stringify({
+    backup: `${DATA_DIR}\\backups\\job_sve_1_15_11.zip`,
+    changelogs: [
+      {
+        suite_key: sve.suite_key, display_name: sve.display_name, from_version: "1.15.10", to_version: "1.15.11",
+        bullets: [
+          "Added 4 new heart events for Sophia and Victor.",
+          "Fixed Highlands cave lighting at night.",
+          "Fixed a Joja route softlock in the abandoned JojaMart.",
+          "Updated for Stardew Valley 1.6.14.",
+        ],
+        summary_zh: "- 为 Sophia 与 Victor 新增 4 段心事件\n- 修复高地洞穴夜间光照\n- 修复废弃 Joja 超市中 Joja 路线卡关的问题\n- 适配星露谷 1.6.14",
+      },
+      {
+        suite_key: st.suites.find((s) => s.display_name === "Grandpa's Farm")?.suite_key ?? "nexus:grandpa", display_name: "Grandpa's Farm", from_version: "1.3.3", to_version: "1.3.4",
+        bullets: ["Fixed greenhouse warp position.", "Fixed a missing tile near the river."],
+        summary_zh: null,
+      },
+    ],
+  }) }, () => {
     sve.installed_version = "1.15.10";
   });
   push({ job_type: "switch_profile", summary: "切换预设「全量扩展 · 主存档」：+86 启用 / -3 禁用", affected_count: 89, status: "completed", can_rollback: true, duration_ms: 412, created_at: iso(60 * 26 + 5), details_json: null }, () => undefined);
@@ -1331,7 +1406,100 @@ function enabledBindingOwners(raw: RawHotkey[]): Map<string, Map<string, string>
   return m;
 }
 
+// ─────────────────────────── V1.2 · 简介汉化 / 更新日志 ───────────────────────────
+
+interface InstallChangelogRecord {
+  suite_key: string;
+  display_name: string;
+  from_version: string;
+  to_version: string;
+  bullets: string[];
+  summary_zh: string | null;
+}
+
+const CHANGELOG_ZH = new Map<string, string>([
+  ...Object.values(CHANGELOG_SEEDS).flatMap((c) => c.entries.flatMap((e) => e.bullets)),
+  ...CHANGELOG_POOL,
+]);
+
+const ENGINE_NAME: Record<string, string> = {
+  openai_compatible: "OpenAI 兼容 API",
+  ollama: "本地 Ollama",
+  mymemory: "MyMemory 免费接口",
+};
+
+function resolveEngine(state: State, engine: string | undefined): string {
+  const e = engine && engine !== "auto" ? engine : state.settings.has_llm_api_key ? "openai_compatible" : "mymemory";
+  if (!(e in ENGINE_NAME)) fail("INVALID_INPUT", `未知翻译引擎：${e}`);
+  if (e === "openai_compatible" && !state.settings.has_llm_api_key)
+    fail("INVALID_INPUT", "尚未配置 OpenAI 兼容 API Key，请先在「便携设置 → 机翻引擎」中填写，或改用本地 Ollama / MyMemory");
+  return e;
+}
+
+function engineUsedLabel(state: State, engine: string): string {
+  if (engine === "openai_compatible") return `openai_compatible:${state.settings.llm_model}`;
+  if (engine === "ollama") return `ollama:${state.settings.ollama_model}`;
+  return engine;
+}
+
+function changelogSource(s: ModSuite): SuiteChangelogResponse["source"] {
+  return s.nexus_mod_id ? "nexus_graphql" : s.github_repo ? "github_release" : null;
+}
+
+function changelogBlock(version: string, uploaded_at: string | null, bullets: string[]): ChangelogVersionBlock {
+  return { version, uploaded_at, bullets, raw_text: bullets.map((b) => `- ${b}`).join("\n") };
+}
+
+function buildChangelog(s: ModSuite): ChangelogCache {
+  const seed = CHANGELOG_SEEDS[s.display_name];
+  if (seed) {
+    const entries = seed.entries.map((e) => changelogBlock(e.version, iso(e.daysAgo * 1440), e.bullets.map((b) => b[0])));
+    return { source: seed.source, entries, zh: seed.translated ? translateChangelogEntries(entries) : null, fetched_at: iso(35) };
+  }
+  const h = hash(s.suite_key);
+  const source = changelogSource(s);
+  // 部分作者从不填写更新说明 → 演示空状态
+  if (!source || s.display_name === "Sunberry Village" || h % 5 === 0) return { source, entries: [], zh: null, fetched_at: iso() };
+  const n = 2 + (h % 3);
+  const bullets = [...new Set(Array.from({ length: n }, (_, i) => CHANGELOG_POOL[(h + i * 3) % CHANGELOG_POOL.length][0]))];
+  return { source, entries: [changelogBlock(s.latest_version ?? s.installed_version, iso(1440 * (1 + (h % 20))), bullets)], zh: null, fetched_at: iso() };
+}
+
+/** 多版本时每段以「v版本」小标题开头，其余为「- 要点」行 */
+function translateChangelogEntries(entries: ChangelogVersionBlock[]): string | null {
+  if (entries.length === 0) return null;
+  const multi = entries.length > 1;
+  return entries
+    .flatMap((e) => [...(multi ? [`v${e.version}`] : []), ...e.bullets.map((b) => `- ${CHANGELOG_ZH.get(b) ?? `【机翻】${b}`}`)])
+    .join("\n");
+}
+
+function changelogResponse(s: ModSuite, c: ChangelogCache): SuiteChangelogResponse {
+  return {
+    suite_key: s.suite_key, display_name: s.display_name, installed_version: s.installed_version, latest_version: s.latest_version,
+    source: c.source, entries: c.entries, summary_zh: c.zh, fetched_at: c.fetched_at,
+  };
+}
+
+function changelogRecord(state: State, s: ModSuite, from: string, to: string): InstallChangelogRecord {
+  const c = state.changelogs.get(s.suite_key) ?? buildChangelog(s);
+  return { suite_key: s.suite_key, display_name: s.display_name, from_version: from, to_version: to, bullets: c.entries.flatMap((e) => e.bullets), summary_zh: c.zh };
+}
+
+function englishNexusSummary(s: ModSuite): string {
+  const what: Record<string, string> = {
+    "[1]前置": "A framework that other mods build on",
+    "[1]美化": "Retextures parts of the game with a fresh, cohesive art style",
+    "[1]功能性": "Quality-of-life tweaks that make everyday farm life smoother",
+    "[2]农场地图": "A custom map replacement for your farm or farm buildings",
+    "[2]NPC扩充": "Adds new villagers with their own dialogue, events and heart scenes",
+    "[3]家具装饰": "A set of cohesive new furniture and decorations sold in shops",
+  };
+  return `${s.display_name} by ${s.author}. ${what[s.category] ?? "Adds new content to Stardew Valley"}. Current version ${s.latest_version ?? s.installed_version}, compatible with Stardew Valley 1.6 and SMAPI 4.x.`;
+}
+
 function genericDescription(s: ModSuite): string {
+  if (s.localization_mode === "native_cn") return mockNativeCnSummary(s.display_name, s.category);
   const what: Record<string, string> = {
     "[1]前置": "A framework mod that other mods depend on.",
     "[1]美化": "Retextures parts of the game with a fresh, cohesive art style.",
@@ -1475,6 +1643,7 @@ const handlers: Record<string, Handler> = {
           (nexusId !== null && x.nexus_mod_id === nexusId) ||
           (state.notes.get(x.suite_key) ?? GUIDE_SEEDS[x.primary_unique_id]?.note ?? "").toLowerCase().includes(s) ||
           x.display_name.toLowerCase().includes(s) ||
+          (x.summary_zh ?? "").toLowerCase().includes(s) ||
           x.author.toLowerCase().includes(s) ||
           x.category.toLowerCase().includes(s) ||
           x.tags.some((t) => t.toLowerCase().includes(s)) ||
@@ -1901,7 +2070,11 @@ const handlers: Record<string, Handler> = {
           pairing_id: tp.id, name: tp.translation_name, source_type: tp.source_type, source_id: tp.source_id, installed_version: tp.installed_version,
           latest_version: tp.latest_version, file_id: tp.latest_file_id, url: tp.translation_url,
           direct_file_url: tp.latest_file_id && tp.source_type === "nexus" ? `${tp.translation_url}?tab=files&file_id=${tp.latest_file_id}` : null,
+          changelog_note: tp.latest_version && tp.latest_version !== tp.installed_version ? CHANGELOG_NOTES[tp.translation_name] ?? null : null,
         })),
+        changelog_entries: state.changelogs.get(s.suite_key)?.entries ?? [],
+        changelog_zh: state.changelogs.get(s.suite_key)?.zh ?? null,
+        changelog_source: state.changelogs.get(s.suite_key)?.source ?? null,
       }));
     const tiers = ["framework", "expansion", "normal", "cosmetic"] as const;
     const groups: QueueGroup[] = tiers.map((t) => ({ priority_tier: t, items: items.filter((i) => i.priority_tier === t) })).filter((g) => g.items.length > 0);
@@ -2164,6 +2337,7 @@ const handlers: Record<string, Handler> = {
     const job_id = newId("job");
     const results: InstallActionResult[] = [];
     const undos: (() => void)[] = [];
+    const changelogs: InstallChangelogRecord[] = [];
     for (let i = 0; i < items.length; i++) {
       const it = items[i];
       emit("install_progress", i, items.length, `${p.dry_run ? "预演" : "安装"} ${it.filename}`, job_id);
@@ -2191,6 +2365,7 @@ const handlers: Record<string, Handler> = {
       if (!p.dry_run) {
         if (it.role === "base_update" && s && it.detected_version) {
           const prev = s.installed_version;
+          changelogs.push(changelogRecord(state, s, prev, it.detected_version));
           s.installed_version = it.detected_version;
           s.components.forEach((c) => (c.installed_version = it.detected_version!));
           undos.push(() => {
@@ -2251,7 +2426,7 @@ const handlers: Record<string, Handler> = {
       state.jobs.unshift({
         job_id, job_type: "install", summary: `事务安装 ${installed} 项：${results.filter((r) => r.status === "installed").map((r) => r.filename).slice(0, 2).join("、")}${installed > 2 ? " 等" : ""}`,
         affected_count: installed, status: report.blocked_count + report.error_count > 0 ? "partial" : "completed", can_rollback: true,
-        duration_ms: 240 * items.length, created_at: iso(), details_json: JSON.stringify({ backup_path: report.backup_path, i18n_strategy: p.i18n_strategy }),
+        duration_ms: 240 * items.length, created_at: iso(), details_json: JSON.stringify({ backup_path: report.backup_path, i18n_strategy: p.i18n_strategy, changelogs }),
       });
       state.undo.set(job_id, { undo: () => undos.reverse().forEach((u) => u()) });
       refreshAll(state);
@@ -2643,9 +2818,7 @@ const handlers: Record<string, Handler> = {
     if (p.fetch_remote_summary && !summary) {
       if (!s.nexus_mod_id) fail("NOT_FOUND", "该 Mod 没有 Nexus 编号，无法拉取简介");
       await sleep(420);
-      summary = `【Nexus #${s.nexus_mod_id}】${s.display_name} 由 ${s.author} 制作。${
-        previewKind(s) === "portrait" ? "为镇上居民重绘立绘，画风统一" : s.category.includes("功能") ? "为日常操作提供便利的小工具" : "为星露谷增添新的内容与视觉体验"
-      }。当前版本 ${s.latest_version ?? s.installed_version}，兼容星露谷 1.6 与 SMAPI 4.x。`;
+      summary = englishNexusSummary(s);
       state.nexusSummaries.set(s.suite_key, summary);
     }
     const raw = scanHotkeys(state);
@@ -2661,6 +2834,7 @@ const handlers: Record<string, Handler> = {
       manifest_description: seed?.desc ?? genericDescription(s), nexus_summary: summary,
       readme_filename: seed?.readme?.file ?? null, readme_excerpt: seed?.readme?.text ?? null,
       user_note: state.notes.get(s.suite_key) ?? seed?.note ?? "", beginner_tips: beginnerTips(s, mine), hotkeys,
+      summary_zh: s.summary_zh ?? null, summary_zh_source: s.summary_zh ? state.summaryZhSource.get(s.suite_key) ?? "translated" : null,
     };
   },
   save_suite_note: async (p: SaveSuiteNoteRequest): Promise<SimpleOk> => {
@@ -2833,6 +3007,117 @@ const handlers: Record<string, Handler> = {
   },
 
   // F
+  // M. V1.2 批量简介同步 / 中文简介翻译 / 更新日志
+  sync_suite_summaries: async (p: SyncSummariesRequest): Promise<SyncSummariesResult> => {
+    const state = st();
+    const targets = state.suites.filter((s) => s.nexus_mod_id && (!p.suite_keys?.length || p.suite_keys.includes(s.suite_key)));
+    const job_id = newId("summary");
+    let fetched = 0;
+    let skipped = 0;
+    let failed = 0;
+    for (let i = 0; i < targets.length; i++) {
+      const s = targets[i];
+      const seedText = GUIDE_SEEDS[s.primary_unique_id]?.nexus ?? null;
+      const cached = state.nexusSummaries.has(s.suite_key) || !!seedText;
+      if (cached && !p.force) skipped++;
+      else if (hash(s.suite_key) % 29 === 0) failed++;
+      else {
+        state.nexusSummaries.set(s.suite_key, seedText ?? englishNexusSummary(s));
+        fetched++;
+      }
+      if (p.include_thumbnails && !s.thumbnail_url && hash(s.suite_key) % 29 !== 0) s.thumbnail_url = sceneSvg(s.suite_key);
+      if (i % 40 === 0) {
+        emit("download_progress", i, targets.length, "批量拉取 Nexus 简介与封面（GraphQL v2）…", job_id);
+        await sleep(60);
+      }
+    }
+    emit("download_progress", targets.length, targets.length, `简介同步完成：新增 ${fetched} 条，跳过已缓存 ${skipped} 条`, job_id);
+    refreshAll(state);
+    return { job_id, total_targets: targets.length, fetched_count: fetched, skipped_cached: skipped, failed };
+  },
+  translate_suite_summaries: async (p: TranslateSummariesRequest): Promise<TranslateSummariesResult> => {
+    const state = st();
+    const engine = resolveEngine(state, p.engine);
+    const scope = state.suites.filter((s) => !p.suite_keys?.length || p.suite_keys.includes(s.suite_key));
+    const job_id = newId("tr");
+    let skippedCn = 0;
+    const pending: ModSuite[] = [];
+    for (const s of scope) {
+      const src = state.summaryZhSource.get(s.suite_key);
+      if (src === "manifest_cn" || (s.summary_zh && !p.force)) skippedCn++;
+      else pending.push(s);
+    }
+    const limit = p.limit && p.limit > 0 ? p.limit : pending.length;
+    const batch = pending.slice(0, limit);
+    const errors: string[] = [];
+    let translated = 0;
+    const started = Date.now();
+    for (let i = 0; i < batch.length; i++) {
+      const s = batch[i];
+      if (engine === "mymemory" && hash(s.suite_key) % 31 === 0) {
+        errors.push(`${s.display_name}：MyMemory 返回 429（免费额度限流），稍后重试`);
+      } else {
+        s.summary_zh = mockTranslateSummary(s.display_name, s.category);
+        state.summaryZhSource.set(s.suite_key, "translated");
+        translated++;
+      }
+      if (i % 10 === 0) {
+        emit("translate_progress", i, batch.length, `批量汉化 Mod 简介（${ENGINE_NAME[engine]}）…`, job_id);
+        await sleep(engine === "mymemory" ? 45 : 25);
+      }
+    }
+    if (batch.length === 1) await sleep(engine === "ollama" ? 600 : 360);
+    emit("translate_progress", batch.length, batch.length, `简介汉化完成：${translated} 条`, job_id);
+    if (translated > 0)
+      recordJob({ job_type: "translate", summary: `批量汉化 Mod 中文简介 ${translated} 条（${ENGINE_NAME[engine]}）`, affected_count: translated, can_rollback: false, duration_ms: Date.now() - started });
+    return {
+      job_id, engine_used: engineUsedLabel(state, engine), translated_count: translated, skipped_already_cn: skippedCn,
+      remaining_untranslated: pending.length - translated, failed: errors.length, errors,
+    };
+  },
+  save_suite_summary_zh: async (p: SaveSuiteSummaryZhRequest): Promise<SimpleOk> => {
+    const state = st();
+    const s = findSuite(p.suite_key);
+    const text = p.summary_zh.trim();
+    if (text.length > 600) fail("INVALID_INPUT", "中文简介最多 600 字");
+    await sleep(60);
+    if (text) {
+      s.summary_zh = text;
+      state.summaryZhSource.set(s.suite_key, "user");
+    } else {
+      s.summary_zh = null;
+      state.summaryZhSource.delete(s.suite_key);
+    }
+    return { ok: true, message: text ? `已保存「${s.display_name}」的中文简介` : "已清空中文简介" };
+  },
+  fetch_suite_changelog: async (p: FetchChangelogRequest): Promise<SuiteChangelogResponse> => {
+    const state = st();
+    const s = findSuite(p.suite_key);
+    let c = state.changelogs.get(s.suite_key);
+    if (!c || p.force_refresh) {
+      if (!changelogSource(s)) fail("NOT_FOUND", "该 Mod 没有 Nexus / GitHub 更新源，无法拉取更新内容");
+      await sleep(380);
+      c = buildChangelog(s);
+      state.changelogs.set(s.suite_key, c);
+    }
+    return changelogResponse(s, c);
+  },
+  translate_suite_changelog: async (p: TranslateChangelogRequest): Promise<SuiteChangelogResponse> => {
+    const state = st();
+    const s = findSuite(p.suite_key);
+    let c = state.changelogs.get(s.suite_key);
+    if (!c) {
+      c = buildChangelog(s);
+      state.changelogs.set(s.suite_key, c);
+    }
+    if (c.entries.length > 0 && (!c.zh || p.force)) {
+      resolveEngine(state, p.engine);
+      await sleep(520);
+      c.zh = translateChangelogEntries(c.entries);
+    }
+    return changelogResponse(s, c);
+  },
+
   get_settings: (): SettingsPublic => clone(st().settings),
   update_settings: async (p: UpdateSettingsRequest): Promise<SettingsPublic> => {
     const s = st().settings;
