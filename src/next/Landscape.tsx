@@ -40,7 +40,7 @@ export function Landscape({ season, phase, dark, className }: { season: Season; 
             ))
           : null;
   return (
-    <svg viewBox="0 0 600 240" preserveAspectRatio="xMidYMax slice" className={className} aria-hidden>
+    <svg viewBox="0 0 600 240" preserveAspectRatio="xMidYMid slice" className={className} aria-hidden>
       <defs>
         <linearGradient id="la-sky" x1="0" y1="0" x2="0" y2="1">
           <stop offset="0" stopColor={phase === "day" ? "var(--n-sky-2)" : SKY[phase][0]} />
@@ -50,14 +50,14 @@ export function Landscape({ season, phase, dark, className }: { season: Season; 
       <rect width="600" height="240" fill="url(#la-sky)" />
       {night ? (
         <>
-          <circle cx="470" cy="56" r="20" fill="#f7ecc8" />
-          <circle cx="480" cy="50" r="18" fill={SKY.night[0]} />
+          <circle cx="470" cy="76" r="20" fill="#f7ecc8" />
+          <circle cx="480" cy="70" r="18" fill={SKY.night[0]} />
           {Array.from({ length: 18 }, (_, i) => (
             <circle key={i} cx={(i * 131) % 600} cy={10 + ((i * 47) % 100)} r={i % 4 === 0 ? 1.6 : 1} fill="#fff8dd" opacity={0.8} />
           ))}
         </>
       ) : (
-        <circle cx="468" cy={phase === "day" ? 60 : 112} r="26" fill={phase === "day" ? "#fff6dc" : "#ffd8a0"} opacity={0.95} />
+        <circle cx="468" cy={phase === "day" ? 76 : 112} r="26" fill={phase === "day" ? "#fff6dc" : "#ffd8a0"} opacity={0.95} />
       )}
       {/* 远山 */}
       <path d="M0 150 Q 90 108 180 140 T 360 128 T 600 132 V240 H0Z" fill="var(--n-hill-1)" opacity={0.9} />

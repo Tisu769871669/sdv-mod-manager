@@ -120,7 +120,7 @@ export default function HomePage() {
         </div>
       </section>
 
-      <div className="mt-5 grid gap-5 xl:grid-cols-[minmax(0,1fr)_320px]">
+      <div className="mt-5 grid items-start gap-5 xl:grid-cols-[minmax(0,1fr)_320px]">
         {/* ── 需要处理：紧凑编号清单 ── */}
         <section aria-labelledby="todo-h" className="overflow-hidden rounded-[var(--n-radius-lg)] border border-n-line bg-n-surface shadow-[var(--n-shadow-1)]">
           <header className="flex items-baseline gap-2 px-5 pt-3.5 pb-2.5">
