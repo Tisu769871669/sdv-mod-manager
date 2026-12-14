@@ -319,7 +319,7 @@ export default function LibraryPage() {
       <section className="flex min-w-0 flex-1 flex-col">
         <div className="flex shrink-0 items-center gap-2 border-b border-line bg-surface/70 px-4 py-2.5">
           <div ref={searchRef} className="w-[320px] min-w-[180px] flex-1 lg:flex-none">
-            <SearchBox value={search} onChange={setSearch} placeholder="搜索名称 / UniqueID / 作者 / 目录 / 标签  (Ctrl+F)" />
+            <SearchBox value={search} onChange={setSearch} placeholder="搜名称、N 网尾号（如 3753）、UniqueID、作者、标签或笔记…  (Ctrl+F)" />
           </div>
           <label className="flex items-center gap-1.5 text-[12px] text-ink-mute">
             <ArrowDownUp className="size-3.5" />

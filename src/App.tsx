@@ -12,6 +12,7 @@ import { LoadingBlock } from "./components/ui";
 import LibraryPage from "./pages/LibraryPage";
 
 const OverviewPage = lazy(() => import("./pages/OverviewPage"));
+const SearchHubPage = lazy(() => import("./pages/SearchHubPage"));
 const DiagnosticsPage = lazy(() => import("./pages/DiagnosticsPage"));
 const UpdatesStagingPage = lazy(() => import("./pages/UpdatesStagingPage"));
 const WorkshopPage = lazy(() => import("./pages/WorkshopPage"));
@@ -22,6 +23,7 @@ const SettingsPage = lazy(() => import("./pages/SettingsPage"));
 const PAGES: Record<ViewId, () => ReactNode> = {
   overview: () => <OverviewPage />,
   library: () => <LibraryPage />,
+  search: () => <SearchHubPage />,
   diagnostics: () => <DiagnosticsPage />,
   updates: () => <UpdatesStagingPage />,
   workshop: () => <WorkshopPage />,

@@ -9,6 +9,7 @@ import {
   Languages,
   LayoutDashboard,
   Link2,
+  Search,
   Settings,
   Stethoscope,
   UsersRound,
@@ -34,6 +35,7 @@ export function NavRail() {
   const items: NavItem[] = [
     { id: "overview", label: "总览", icon: <LayoutDashboard className="size-[18px]" /> },
     { id: "library", label: "Mod 资产库", icon: <Boxes className="size-[18px]" />, badge: c?.total_suites, tone: "stone" },
+    { id: "search", label: "搜索与发现", icon: <Search className="size-[18px]" />, hint: "本地检索 + N 网在线搜装" },
     {
       id: "diagnostics",
       label: "依赖与日志医生",

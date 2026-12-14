@@ -1208,3 +1208,99 @@ export interface GlobalHotkeysResponse {
   items: GlobalHotkeyEntry[];
   conflicts: HotkeyConflictGroup[];
 }
+
+// ── L. V1.1.1 Online Nexus Search & Bundled Base+Translation Install ──────
+export interface NexusSearchRequest {
+  query: string;
+  sort?: "endorsements" | "downloads" | "updated" | null;
+  page?: number | null;
+  page_size?: number | null;
+}
+
+export interface NexusSearchResultItem {
+  mod_id: string;
+  name: string;
+  summary: string;
+  version: string | null;
+  author: string;
+  endorsements: number;
+  downloads: number;
+  updated_at: string | null;
+  thumbnail_url: string | null;
+  picture_url: string | null;
+  url: string;
+  installed_suite_key: string | null;
+  installed_version: string | null;
+}
+
+export interface NexusSearchResponse {
+  query: string;
+  is_id_lookup: boolean;
+  total_count: number;
+  page: number;
+  page_size: number;
+  items: NexusSearchResultItem[];
+}
+
+export interface NexusModIdPayload {
+  mod_id: string;
+}
+
+export interface NexusFileOption {
+  file_id: number;
+  name: string;
+  version: string | null;
+  category: string;
+  size_kb: number | null;
+  uploaded_at: string | null;
+  direct_file_url: string;
+  is_recommended: boolean;
+}
+
+export interface NexusTranslationOption {
+  mod_id: string;
+  name: string;
+  version: string | null;
+  author: string;
+  summary: string;
+  endorsements: number;
+  updated_at: string | null;
+  url: string;
+  match_reason: string;
+  confidence: number;
+  recommended_file_id: number | null;
+  recommended_file_name: string | null;
+  direct_file_url: string | null;
+}
+
+export interface NexusModBundleResponse {
+  mod_info: NexusSearchResultItem;
+  files: NexusFileOption[];
+  recommended_file_id: number | null;
+  chinese_translations: NexusTranslationOption[];
+  nexus_account_mode: "free" | "premium" | string;
+  nxm_registered: boolean;
+}
+
+export interface InstallNexusBundleRequest {
+  base_mod_id: string;
+  base_file_id: number;
+  base_name: string;
+  translation_mod_id?: string | null;
+  translation_file_id?: number | null;
+  translation_name?: string | null;
+  translation_kind?: "nexus_overlay" | "standalone_mod" | string | null;
+  target_category: string;
+  auto_install: boolean;
+  auto_save_pairing: boolean;
+  i18n_strategy?: I18nStrategy | null;
+}
+
+export interface InstallNexusBundleResponse {
+  mode: "premium_auto" | "free_nxm_guided" | string;
+  message: string;
+  staged_items: StagingItem[];
+  install_report: InstallJobReport | null;
+  pairing_saved: boolean;
+  nxm_urls_to_open: string[];
+}

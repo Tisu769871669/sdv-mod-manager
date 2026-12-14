@@ -10,6 +10,12 @@ import type {
   ExclusiveComparisonResponse,
   ExclusiveGroup,
   GlobalHotkeysResponse,
+  InstallNexusBundleRequest,
+  InstallNexusBundleResponse,
+  NexusModBundleResponse,
+  NexusModIdPayload,
+  NexusSearchRequest,
+  NexusSearchResponse,
   PreviewAssetsRequest,
   ReadPreviewImagesRequest,
   SaveSuiteNoteRequest,
@@ -241,7 +247,7 @@ export async function pickDirectory(title = "选择目录"): Promise<string | nu
   return typeof selected === "string" ? selected : null;
 }
 
-// ── Typed API Facade (52 + 12 + 6 = 70 Commands matching docs/IPC_CONTRACT.md + M0.1 + V1.1) ──
+// ── Typed API Facade (Commands matching docs/IPC_CONTRACT.md · M0.1 · V1.1 · V1.1.1) ──
 
 export const api = {
   // A. Health & Overview
@@ -372,4 +378,10 @@ export const api = {
   getSuiteGuide: (payload: SuiteGuideRequest) => invokeCommand<SuiteGuideResponse>("get_suite_guide", payload),
   saveSuiteNote: (payload: SaveSuiteNoteRequest) => invokeCommand<SimpleOk>("save_suite_note", payload),
   listAllHotkeys: () => invokeCommand<GlobalHotkeysResponse>("list_all_hotkeys"),
+
+  // L. V1.1.1 Online Nexus Search & Bundled Base+Translation Install
+  searchNexusMods: (payload: NexusSearchRequest) => invokeCommand<NexusSearchResponse>("search_nexus_mods", payload),
+  getNexusModBundle: (payload: NexusModIdPayload) => invokeCommand<NexusModBundleResponse>("get_nexus_mod_bundle", payload),
+  installNexusBundle: (payload: InstallNexusBundleRequest) =>
+    invokeCommand<InstallNexusBundleResponse>("install_nexus_bundle", payload),
 };

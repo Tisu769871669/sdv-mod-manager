@@ -663,3 +663,115 @@ export const GUIDE_SEEDS: Record<string, GuideSeed> = {
     tips: ["农场地图需在新建存档时选择「标准农场」位置；已有存档更换会导致建筑错位"],
   },
 };
+
+// ─────────────────────────── V1.1.1 · N 网在线检索目录（Mock） ───────────────────────────
+
+export interface NexusTransSeed {
+  id: string;
+  name: string;
+  author: string;
+  ver: string;
+  kind: "nexus_overlay" | "standalone_mod";
+  summary: string;
+  endorse: number;
+  conf: number;
+  reason: string;
+  fileId: number;
+  fileName: string;
+  days: number;
+}
+
+export interface NexusCatalogSeed {
+  id: string;
+  name: string;
+  author: string;
+  ver: string;
+  summary: string;
+  /** 中文检索别名（模拟 Rust 端本地中文关键词映射） */
+  zh: string;
+  endorse: number;
+  downloads: number;
+  days: number;
+  noThumb?: boolean;
+  mainFileId: number;
+  mainKb: number;
+  extraFiles?: { name: string; cat: "OPTIONAL" | "MISCELLANEOUS" | "OLD_VERSION"; ver: string; kb: number }[];
+  trans?: NexusTransSeed[];
+}
+
+export const NEXUS_CATALOG: NexusCatalogSeed[] = [
+  {
+    id: "1063", name: "Automate", author: "Pathoschild", ver: "2.3.3", zh: "自动化 机器 箱子 自动收获",
+    summary: "Place a chest next to machines (like a furnace, cheese press, bee house, etc), and the machines will automatically pull raw items from the chest and push processed items into it.",
+    endorse: 128400, downloads: 4_210_300, days: 6, mainFileId: 132201, mainKb: 690,
+    extraFiles: [{ name: "Automate 2.3.2", cat: "OLD_VERSION", ver: "2.3.2", kb: 688 }],
+    trans: [
+      { id: "17702", name: "Automate 自动化 简体中文汉化", author: "星露谷汉化组", ver: "2.3.3-zh.1", kind: "nexus_overlay", summary: "完整汉化 i18n/zh.json（含 GMCM 配置菜单与机器名称）", endorse: 2140, conf: 0.94, reason: "nexus_search_cn", fileId: 132240, fileName: "Automate_zh_2.3.3.zip", days: 4 },
+      { id: "18110", name: "[CP] Automate Chinese", author: "Translator", ver: "2.2.0", kind: "standalone_mod", summary: "Chinese translation (reverse dependency)", endorse: 180, conf: 0.66, reason: "reverse_dependency_cn", fileId: 120880, fileName: "Automate Chinese-18110-2-2-0.zip", days: 220 },
+    ],
+  },
+  {
+    id: "3753", name: "Stardew Valley Expanded", author: "FlashShifter", ver: "1.15.12", zh: "星露谷扩展 SVE 扩展 大型扩展 新NPC",
+    summary: "A fan-made expansion for Stardew Valley featuring 27 new NPCs, 60+ new locations, 250+ new events, and much more.",
+    endorse: 412300, downloads: 9_880_400, days: 12, mainFileId: 132010, mainKb: 196_220,
+    extraFiles: [
+      { name: "SVE Optional - Fish & Forage", cat: "OPTIONAL", ver: "1.15.12", kb: 2_400 },
+      { name: "Stardew Valley Expanded 1.15.11", cat: "OLD_VERSION", ver: "1.15.11", kb: 195_800 },
+    ],
+    trans: [
+      { id: "21800", name: "SVE 星露谷扩展 简体中文汉化", author: "鹈鹕镇翻译社", ver: "1.15.12-zh.1", kind: "nexus_overlay", summary: "全 27 位 NPC 对话、事件与物品描述完整汉化；同步 1.15.12", endorse: 8920, conf: 0.97, reason: "nexus_search_cn", fileId: 132050, fileName: "SVE_zh_1.15.12.zip", days: 9 },
+      { id: "19900", name: "SVE Chinese (Legacy)", author: "SDV-CN", ver: "1.14.0", kind: "nexus_overlay", summary: "旧版 SVE 汉化，未适配 1.15", endorse: 1420, conf: 0.58, reason: "name_match_cn", fileId: 109900, fileName: "SVE_zh_1.14.zip", days: 410 },
+    ],
+  },
+  {
+    id: "541", name: "Lookup Anything", author: "Pathoschild", ver: "1.47.0", zh: "查看 查询 信息 礼物喜好",
+    summary: "See live info about whatever's under your cursor when you press F1. Learn a villager's favourite gifts, when a crop will be ready, how long a fence will last, why your farm animals are unhappy, and more.",
+    endorse: 156000, downloads: 5_102_000, days: 3, mainFileId: 131560, mainKb: 1_780,
+  },
+  {
+    id: "1915", name: "Content Patcher", author: "Pathoschild", ver: "2.8.1", zh: "内容补丁 前置 CP",
+    summary: "Loads content packs which change the game's images and data without replacing XNB files.",
+    endorse: 201000, downloads: 8_900_000, days: 14, mainFileId: 131544, mainKb: 2_860,
+  },
+  {
+    id: "19508", name: "Cornucopia - More Crops", author: "Cornucopia Team", ver: "2.1.3", zh: "作物 更多作物 种田",
+    summary: "Adds over 100 new crops, fruit trees and artisan goods in a vanilla-friendly style.",
+    endorse: 23100, downloads: 610_000, days: 30, mainFileId: 128800, mainKb: 24_080,
+    trans: [{ id: "20311", name: "Cornucopia 更多作物 汉化", author: "Yuki", ver: "2.1.3", kind: "nexus_overlay", summary: "全部作物与工匠物品名称、描述汉化", endorse: 640, conf: 0.9, reason: "nexus_search_cn", fileId: 128866, fileName: "Cornucopia_zh_2.1.3.zip", days: 26 }],
+  },
+  {
+    id: "21414", name: "Ferngill Simple Economy", author: "paulsteele", ver: "1.9.3", zh: "经济 物价 市场",
+    summary: "Adds a dynamic economy: prices of items change based on supply and demand.",
+    endorse: 9800, downloads: 260_000, days: 40, mainFileId: 127700, mainKb: 980,
+  },
+  {
+    id: "1531", name: "Immersive Farm 2 Remastered", author: "Zhuria", ver: "3.2.0", zh: "农场地图 沉浸式 大农场",
+    summary: "A large, immersive farm map with lots of space for farming, foraging and decorating.",
+    endorse: 31000, downloads: 1_020_000, days: 120, mainFileId: 118800, mainKb: 22_400,
+  },
+  {
+    id: "9969", name: "Fashion Sense", author: "PeacefulEnd", ver: "6.7.2", zh: "时装 换装 发型 穿搭",
+    summary: "A framework for adding custom hairstyles, accessories, hats, shirts, pants, sleeves and shoes.",
+    endorse: 41000, downloads: 1_550_000, days: 21, mainFileId: 130020, mainKb: 1_980,
+  },
+  {
+    id: "26012", name: "Farm Automation Helper", author: "Moonslime", ver: "0.9.1", zh: "自动化 农场 助手", noThumb: true,
+    summary: "Adds a handful of automation-friendly machines that work great with Automate.",
+    endorse: 310, downloads: 8_200, days: 2, mainFileId: 133002, mainKb: 420,
+  },
+  {
+    id: "23001", name: "Automate Compatibility Pack", author: "Shockah", ver: "1.2.0", zh: "自动化 兼容",
+    summary: "Makes machines from popular expansions compatible with Automate.",
+    endorse: 1820, downloads: 61_000, days: 55, mainFileId: 125501, mainKb: 120,
+  },
+  {
+    id: "4697", name: "Vintage Interface v2", author: "Lunastre", ver: "2.3.0", zh: "UI 界面 美化 复古",
+    summary: "A vintage brown recolor of the game's interface.",
+    endorse: 27000, downloads: 900_000, days: 300, mainFileId: 101010, mainKb: 6_800,
+  },
+  {
+    id: "5098", name: "Generic Mod Config Menu", author: "spacechase0", ver: "1.15.1", zh: "配置菜单 GMCM 设置",
+    summary: "Adds an in-game UI to edit other mods' config options (for mods which support it).",
+    endorse: 98000, downloads: 4_700_000, days: 18, mainFileId: 128870, mainKb: 640,
+  },
+];

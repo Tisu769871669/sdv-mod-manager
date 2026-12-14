@@ -12,6 +12,15 @@ import type {
   ExclusiveCompareMember,
   ExclusiveGroup,
   GlobalHotkeyEntry,
+  InstallNexusBundleRequest,
+  InstallNexusBundleResponse,
+  NexusFileOption,
+  NexusModBundleResponse,
+  NexusModIdPayload,
+  NexusSearchRequest,
+  NexusSearchResponse,
+  NexusSearchResultItem,
+  NexusTranslationOption,
   GlobalHotkeysResponse,
   HotkeyConflictGroup,
   ModHotkeyItem,
@@ -131,7 +140,7 @@ import type {
   VaultSnapshotRequest,
   VaultSnapshotSummary,
 } from "./ipc-types";
-import { buildFillerSuites, CORE_SUITES, GUIDE_SEEDS, I18N_POOL, type CompSeed, type SuiteSeed } from "./mock-seed";
+import { buildFillerSuites, CORE_SUITES, GUIDE_SEEDS, I18N_POOL, NEXUS_CATALOG, type CompSeed, type NexusCatalogSeed, type SuiteSeed } from "./mock-seed";
 import { buildingSvg, configFor, farmMapSvg, fashionSvg, iconSvg, NPC_LOOK, portraitSheetSvg, sceneSvg, toFields, uiSpriteSvg } from "./mock-extras";
 
 // ─────────────────────────── helpers ───────────────────────────
@@ -1336,6 +1345,65 @@ function beginnerTips(s: ModSuite, hotkeys: RawHotkey[]): string[] {
   return [...new Set(tips)].slice(0, 6);
 }
 
+// ─────────────────────────── V1.1.1 · N 网在线检索 & 本体 + 汉化联动安装 ───────────────────────────
+
+/** 解析 N 网尾号：3753 / Nexus:3753 / https://www.nexusmods.com/stardewvalley/mods/3753?tab=files */
+function parseNexusId(q: string): string | null {
+  const t = q.trim();
+  const m = /^(?:nexus:)?\s*(\d{1,7})$/i.exec(t) ?? /nexusmods\.com\/stardewvalley\/mods\/(\d+)/i.exec(t);
+  return m ? m[1] : null;
+}
+
+const NEXUS_BASE = "https://www.nexusmods.com/stardewvalley/mods";
+
+function nexusItem(state: State, c: NexusCatalogSeed): NexusSearchResultItem {
+  const local = state.suites.find((x) => x.nexus_mod_id === c.id && x.components.length > 0);
+  return {
+    mod_id: c.id, name: c.name, summary: c.summary, version: c.ver, author: c.author, endorsements: c.endorse, downloads: c.downloads,
+    updated_at: iso(60 * 24 * c.days), thumbnail_url: c.noThumb ? null : sceneSvg(`nexus:${c.id}`), picture_url: c.noThumb ? null : sceneSvg(`nexus:${c.id}`, c.name),
+    url: `${NEXUS_BASE}/${c.id}`, installed_suite_key: local?.suite_key ?? null, installed_version: local?.installed_version ?? null,
+  };
+}
+
+/** 未收录在目录里的已安装 Mod 也能按尾号查到（模拟 GraphQL v2 按 ID 查询） */
+function catalogFor(state: State, id: string): NexusCatalogSeed | null {
+  const c = NEXUS_CATALOG.find((x) => x.id === id);
+  if (c) return c;
+  const s = state.suites.find((x) => x.nexus_mod_id === id);
+  if (!s) return null;
+  const h = hash(id);
+  return {
+    id, name: s.display_name, author: s.author, ver: s.latest_version ?? s.installed_version, zh: "", summary: genericDescription(s),
+    endorse: 200 + (h % 40000), downloads: 5000 + (h % 900000), days: h % 200, mainFileId: 100000 + (h % 30000), mainKb: Math.max(20, Math.round(s.disk_bytes / 1024 / 3)),
+  };
+}
+
+function directFileUrl(modId: string, fileId: number): string {
+  return `${NEXUS_BASE}/${modId}?tab=files&file_id=${fileId}&nmm=1`;
+}
+
+function bundleFiles(c: NexusCatalogSeed): NexusFileOption[] {
+  const main: NexusFileOption = {
+    file_id: c.mainFileId, name: `${c.name} ${c.ver}`, version: c.ver, category: "MAIN", size_kb: c.mainKb,
+    uploaded_at: iso(60 * 24 * c.days), direct_file_url: directFileUrl(c.id, c.mainFileId), is_recommended: true,
+  };
+  const extra = (c.extraFiles ?? []).map((f, i) => ({
+    file_id: c.mainFileId - 17 - i * 31, name: f.name, version: f.ver, category: f.cat, size_kb: f.kb,
+    uploaded_at: iso(60 * 24 * (c.days + 20 + i * 40)), direct_file_url: directFileUrl(c.id, c.mainFileId - 17 - i * 31), is_recommended: false,
+  }));
+  return [main, ...extra];
+}
+
+function bundleTranslations(c: NexusCatalogSeed): NexusTranslationOption[] {
+  return (c.trans ?? [])
+    .map((t) => ({
+      mod_id: t.id, name: t.name, version: t.ver, author: t.author, summary: t.summary, endorsements: t.endorse, updated_at: iso(60 * 24 * t.days),
+      url: `${NEXUS_BASE}/${t.id}`, match_reason: t.reason, confidence: t.conf, recommended_file_id: t.fileId, recommended_file_name: t.fileName,
+      direct_file_url: directFileUrl(t.id, t.fileId),
+    }))
+    .sort((a, b) => b.confidence - a.confidence);
+}
+
 // ─────────────────────────── command handlers ───────────────────────────
 
 type Handler = (payload: never) => unknown | Promise<unknown>;
@@ -1381,11 +1449,16 @@ const handlers: Record<string, Handler> = {
 
   // B
   list_suites: (q: SuiteQuery): SuiteListResponse => {
-    let xs = st().suites;
+    const state = st();
+    let xs = state.suites;
     const s = q.search?.trim().toLowerCase();
+    // N 网尾号：纯数字 / Nexus:3753 / 完整 Nexus 链接 → 精确匹配 nexus_mod_id
+    const nexusId = s ? parseNexusId(s) : null;
     if (s)
       xs = xs.filter(
         (x) =>
+          (nexusId !== null && x.nexus_mod_id === nexusId) ||
+          (state.notes.get(x.suite_key) ?? GUIDE_SEEDS[x.primary_unique_id]?.note ?? "").toLowerCase().includes(s) ||
           x.display_name.toLowerCase().includes(s) ||
           x.author.toLowerCase().includes(s) ||
           x.category.toLowerCase().includes(s) ||
@@ -2600,6 +2673,147 @@ const handlers: Record<string, Handler> = {
       })
       .sort((a, b) => a.display_binding.localeCompare(b.display_binding));
     return { total_hotkeys: items.length, enabled_hotkeys: items.filter((i) => i.enabled).length, conflict_count: conflicts.length, items, conflicts };
+  },
+
+  // L. V1.1.1 N 网在线检索 & 本体 + 适配汉化联动安装
+  search_nexus_mods: async (p: NexusSearchRequest): Promise<NexusSearchResponse> => {
+    const state = st();
+    const query = p.query.trim();
+    if (!query) fail("INVALID_INPUT", "请输入关键词、N 网尾号或 Nexus 链接");
+    await sleep(260);
+    const page = Math.max(1, p.page ?? 1);
+    const page_size = Math.min(50, Math.max(1, p.page_size ?? 10));
+    const id = parseNexusId(query);
+    let found: NexusCatalogSeed[];
+    if (id) {
+      const c = catalogFor(state, id);
+      found = c ? [c] : [];
+    } else {
+      const tokens = query.toLowerCase().split(/\s+/).filter(Boolean);
+      found = NEXUS_CATALOG.filter((c) => {
+        const hay = `${c.name} ${c.summary} ${c.author} ${c.zh}`.toLowerCase();
+        return tokens.every((t) => hay.includes(t));
+      });
+    }
+    const sort = p.sort ?? "endorsements";
+    found = [...found].sort((a, b) => (sort === "downloads" ? b.downloads - a.downloads : sort === "updated" ? a.days - b.days : b.endorse - a.endorse));
+    const items = found.slice((page - 1) * page_size, page * page_size).map((c) => nexusItem(state, c));
+    return { query, is_id_lookup: !!id, total_count: found.length, page, page_size, items };
+  },
+  get_nexus_mod_bundle: async (p: NexusModIdPayload): Promise<NexusModBundleResponse> => {
+    const state = st();
+    const id = parseNexusId(p.mod_id);
+    const c = id ? catalogFor(state, id) : null;
+    if (!c) fail("NOT_FOUND", `N 网上未找到 Mod #${p.mod_id}`);
+    await sleep(320);
+    const files = bundleFiles(c);
+    return {
+      mod_info: nexusItem(state, c), files, recommended_file_id: files.find((f) => f.is_recommended)?.file_id ?? null,
+      chinese_translations: bundleTranslations(c), nexus_account_mode: state.settings.nexus_account_mode, nxm_registered: state.nxmRegistered,
+    };
+  },
+  install_nexus_bundle: async (p: InstallNexusBundleRequest): Promise<InstallNexusBundleResponse> => {
+    const state = st();
+    const c = catalogFor(state, p.base_mod_id);
+    if (!c) fail("NOT_FOUND", `N 网上未找到 Mod #${p.base_mod_id}`);
+    if (!p.target_category.trim()) fail("INVALID_INPUT", "请选择目标中文分类目录");
+    const file = bundleFiles(c).find((f) => f.file_id === p.base_file_id);
+    if (!file) fail("INVALID_INPUT", "所选本体文件不存在");
+    const tr = p.translation_mod_id ? bundleTranslations(c).find((t) => t.mod_id === p.translation_mod_id) ?? null : null;
+    if (p.translation_mod_id && !tr) fail("INVALID_INPUT", "所选汉化不在候选列表中");
+    const trFileId = p.translation_file_id ?? tr?.recommended_file_id ?? null;
+    const existing = state.suites.find((x) => x.nexus_mod_id === c.id);
+
+    const pair = async (suiteKey: string): Promise<boolean> => {
+      if (!p.auto_save_pairing || !tr) return false;
+      await handlers.save_pairing({
+        suite_key: suiteKey, translation_kind: (p.translation_kind === "standalone_mod" ? "standalone_mod" : "nexus_overlay"), source_type: "nexus",
+        source_id: tr.mod_id, translation_name: p.translation_name || tr.name, translation_url: tr.url, installed_version: tr.version, notes: "由「搜索与发现」联动安装自动配对",
+      } as never);
+      return true;
+    };
+
+    if (state.settings.nexus_account_mode !== "premium") {
+      // 免费账号：N 网不允许 API 直链下载 → 打开官方文件页，由 nxm:// 接管
+      const urls = [file.direct_file_url, ...(tr && trFileId ? [directFileUrl(tr.mod_id, trFileId)] : [])];
+      const pairing_saved = existing ? await pair(existing.suite_key) : false;
+      await sleep(120);
+      return {
+        mode: "free_nxm_guided",
+        message: `当前为 Nexus 免费账号：已记住目标分类「${p.target_category}」，将打开 ${urls.length} 个官方文件页；点 Slow Download 后由 nxm:// 自动拉入暂存台${state.nxmRegistered ? "" : "（尚未注册 nxm:// 协议）"}`,
+        staged_items: [], install_report: null, pairing_saved, nxm_urls_to_open: urls,
+      };
+    }
+
+    guardGame();
+    const job = newId("dl");
+    const total = tr ? 2 : 1;
+    emit("download_progress", 0, total, `Nexus Premium 直链下载：${c.name}`, job);
+    await sleep(320);
+    const slug = c.name.replace(/[^\w .&'-]/g, "").trim();
+    const baseItem = mkStage({
+      filename: `${slug}-${c.id}-${(file.version ?? "1.0.0").replace(/\./g, "-")}.zip`, source_path: `${DATA_DIR}\\staging\\nexus\\${file.file_id}.zip`,
+      size_bytes: (file.size_kb ?? 1000) * 1024, role: existing ? "base_update" : "new_mod",
+      matched_suite_key: existing?.suite_key ?? null, matched_suite_name: existing?.display_name ?? null,
+      target_category: existing?.category ?? p.target_category, detected_version: file.version,
+      manifests_found: existing ? existing.components.map((x) => x.unique_id) : [`${c.author.replace(/\W/g, "")}.${c.name.replace(/\W/g, "")}`],
+      zh_files_found: [], nested_flattened: hash(c.id) % 2 === 0, direct_cn_warning: false,
+      target_dirs: existing ? existing.components.map((x) => x.rel_path) : [`${p.target_category}/${slug}`], status: "ready", conflict_note: null,
+    });
+    const staged = [baseItem];
+    if (tr) {
+      emit("download_progress", 1, total, `下载适配汉化：${tr.name}`, job);
+      await sleep(240);
+      staged.push(mkStage({
+        filename: tr.recommended_file_name ?? `${tr.name}.zip`, source_path: `${DATA_DIR}\\staging\\nexus\\${trFileId}.zip`, size_bytes: 400_000 + (hash(tr.mod_id) % 3_000_000),
+        role: p.translation_kind === "standalone_mod" ? "standalone_translation" : "overlay_translation",
+        matched_suite_key: existing?.suite_key ?? null, matched_suite_name: existing?.display_name ?? c.name, target_category: existing?.category ?? p.target_category,
+        detected_version: tr.version, manifests_found: [], zh_files_found: ["i18n/zh.json"], nested_flattened: false, direct_cn_warning: false,
+        target_dirs: existing ? existing.components.map((x) => x.rel_path) : [`${p.target_category}/${slug}`], status: "ready", conflict_note: null,
+      }));
+    }
+    state.staging.push(...staged);
+    reorderStaging(state);
+    emit("download_progress", total, total, `已下载 ${staged.length} 个归档到暂存台`, job);
+
+    let install_report: InstallJobReport | null = null;
+    let suiteKey = existing?.suite_key ?? null;
+    if (p.auto_install) {
+      // 汉化包需挂到本体：本体为新 Mod 时先装本体，再把汉化匹配到新 Suite
+      install_report = (await handlers.apply_staging({ stage_ids: [baseItem.stage_id], dry_run: false, allow_direct_cn_overwrite: false, i18n_strategy: p.i18n_strategy ?? state.settings.default_i18n_strategy } as never)) as InstallJobReport;
+      if (!existing) {
+        const ns = [...state.suites].reverse().find((x) => x.category === p.target_category && x.display_name.startsWith(slug.split(" ")[0]));
+        if (ns) {
+          ns.nexus_mod_id = c.id;
+          ns.display_name = c.name;
+          suiteKey = ns.suite_key;
+        }
+      }
+      if (staged[1]) {
+        const ti = staged[1];
+        if (suiteKey) {
+          const ss = state.suites.find((x) => x.suite_key === suiteKey)!;
+          ti.matched_suite_key = ss.suite_key;
+          ti.matched_suite_name = ss.display_name;
+          ti.target_dirs = ss.components.map((x) => x.rel_path);
+        }
+        const r2 = (await handlers.apply_staging({ stage_ids: [ti.stage_id], dry_run: false, allow_direct_cn_overwrite: false, i18n_strategy: p.i18n_strategy ?? state.settings.default_i18n_strategy } as never)) as InstallJobReport;
+        install_report = {
+          ...install_report, installed_count: install_report.installed_count + r2.installed_count, blocked_count: install_report.blocked_count + r2.blocked_count,
+          error_count: install_report.error_count + r2.error_count, results: [...install_report.results, ...r2.results],
+        };
+      }
+      refreshAll(state);
+    }
+    const pairing_saved = suiteKey ? await pair(suiteKey) : false;
+    const ok = install_report ? install_report.installed_count : 0;
+    return {
+      mode: "premium_auto",
+      message: p.auto_install
+        ? `已下载并解压安装 ${ok} 个归档到「${existing?.category ?? p.target_category}」${pairing_saved ? "，并写入双轨汉化配对" : ""}`
+        : `已下载 ${staged.length} 个归档到暂存台，等待手动确认安装`,
+      staged_items: clone(staged), install_report, pairing_saved, nxm_urls_to_open: [],
+    };
   },
 
   // F
