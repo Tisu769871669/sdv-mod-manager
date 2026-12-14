@@ -3,13 +3,13 @@
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SimpleOk {
     pub ok: bool,
     pub message: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AppEvent {
     pub event_type: String,
     pub job_id: Option<String>,
@@ -22,7 +22,7 @@ pub struct AppEvent {
 
 // ── A. Health, Overview & Environment ────────────────────────────────────
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct HealthStatus {
     pub status: String,
     pub version: String,
@@ -64,7 +64,7 @@ pub struct OverviewCounts {
     pub trash_count: u64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CategoryNode {
     pub name: String,
     pub total: u64,
@@ -75,7 +75,7 @@ pub struct CategoryNode {
     pub disk_bytes: u64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct OverviewResponse {
     pub game_dir: String,
     pub mods_dir: String,
@@ -110,7 +110,7 @@ pub struct ScanRequest {
     pub check_smapi: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ScanResponse {
     pub job_id: String,
     pub scan_ms: u64,
@@ -131,7 +131,7 @@ pub struct DetectedPaths {
 
 // ── B. Module 1: Mod Assets, Toggle, Tags, Move, Uninstall ───────────────
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DependencyRef {
     pub unique_id: String,
     pub minimum_version: Option<String>,
@@ -141,7 +141,7 @@ pub struct DependencyRef {
     pub status: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ModComponent {
     pub unique_id: String,
     pub name: String,
@@ -165,7 +165,7 @@ pub struct ModComponent {
     pub dependencies: Vec<DependencyRef>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TranslationPairing {
     pub id: i64,
     pub suite_key: String,
@@ -185,8 +185,12 @@ pub struct TranslationPairing {
     pub notes: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ModSuite {
+    #[serde(default)]
+    pub thumbnail_url: Option<String>,
+    #[serde(default)]
+    pub has_local_avatar: bool,
     pub suite_key: String,
     pub display_name: String,
     pub category: String,
@@ -238,18 +242,18 @@ pub struct SuiteQuery {
     pub sort: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SuiteListResponse {
     pub items: Vec<ModSuite>,
     pub total: u64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SuiteKeyPayload {
     pub suite_key: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DependentSummary {
     pub suite_key: String,
     pub display_name: String,
@@ -259,26 +263,26 @@ pub struct DependentSummary {
     pub via_dependency_id: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ModSuiteDetail {
     pub suite: ModSuite,
     pub dependents: Vec<DependentSummary>,
     pub smapi_log_entries: Vec<SmapiLogEntry>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DisableImpactRequest {
     pub target_type: String,
     pub targets: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DisableImpactResponse {
     pub target_component_count: u64,
     pub affected_dependents: Vec<DependentSummary>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ToggleModsRequest {
     pub target_type: String,
     pub targets: Vec<String>,
@@ -289,13 +293,13 @@ pub struct ToggleModsRequest {
     pub dry_run: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RenamedPathPair {
     pub from: String,
     pub to: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ToggleModsResult {
     pub job_id: Option<String>,
     pub changed_count: u64,
@@ -304,37 +308,37 @@ pub struct ToggleModsResult {
     pub renamed_paths: Vec<RenamedPathPair>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TagCount {
     pub tag: String,
     pub count: u64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SetTagsRequest {
     pub suite_key: String,
     pub tags: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CreateCategoryRequest {
     pub name: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct MoveCategoryRequest {
     pub suite_key: String,
     pub target_category: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct UninstallRequest {
     pub suite_keys: Vec<String>,
     #[serde(default)]
     pub include_orphan_translations: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TrashEntry {
     pub trash_id: String,
     pub job_id: String,
@@ -346,19 +350,19 @@ pub struct TrashEntry {
     pub deleted_at: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TrashIdPayload {
     pub trash_id: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PathPayload {
     pub path: String,
 }
 
 // ── C. Module 2: Dependency Graph & SMAPI Log Doctor ─────────────────────
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DepGraphNode {
     pub id: String,
     pub suite_key: Option<String>,
@@ -373,7 +377,7 @@ pub struct DepGraphNode {
     pub out_degree: u64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DepGraphEdge {
     pub from_id: String,
     pub to_id: String,
@@ -383,7 +387,7 @@ pub struct DepGraphEdge {
     pub status: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DependencyIssue {
     pub issue_type: String,
     pub severity: String,
@@ -395,14 +399,14 @@ pub struct DependencyIssue {
     pub suggested_url: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DependencyGraphResponse {
     pub nodes: Vec<DepGraphNode>,
     pub edges: Vec<DepGraphEdge>,
     pub issues: Vec<DependencyIssue>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SmapiLogFileSummary {
     pub filename: String,
     pub path: String,
@@ -416,7 +420,7 @@ pub struct SmapiLogRequest {
     pub log_path: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SmapiLogEntry {
     pub line_number: u64,
     pub timestamp: Option<String>,
@@ -428,7 +432,7 @@ pub struct SmapiLogEntry {
     pub zh_hint: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SmapiSkippedMod {
     pub name: String,
     pub reason: String,
@@ -436,7 +440,7 @@ pub struct SmapiSkippedMod {
     pub zh_hint: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SmapiLoadTiming {
     pub mod_name: String,
     pub load_ms: u64,
@@ -444,7 +448,7 @@ pub struct SmapiLoadTiming {
     pub category: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SmapiLogReport {
     pub log_path: String,
     pub modified_at: Option<String>,
@@ -461,7 +465,7 @@ pub struct SmapiLogReport {
 
 // ── D. Module 3: Profiles, Saves & Launcher ──────────────────────────────
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ModProfile {
     pub id: String,
     pub name: String,
@@ -475,7 +479,7 @@ pub struct ModProfile {
     pub updated_at: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CreateProfileRequest {
     pub name: String,
     #[serde(default)]
@@ -485,7 +489,7 @@ pub struct CreateProfileRequest {
     pub clone_from_profile_id: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct UpdateProfileRequest {
     pub profile_id: String,
     pub name: Option<String>,
@@ -496,19 +500,19 @@ pub struct UpdateProfileRequest {
     pub recapture_current_state: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ProfileIdPayload {
     pub profile_id: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SwitchProfileRequest {
     pub profile_id: String,
     #[serde(default)]
     pub dry_run: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ProfileSwitchReport {
     pub profile_id: String,
     pub profile_name: String,
@@ -519,7 +523,7 @@ pub struct ProfileSwitchReport {
     pub missing_components: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SaveGameInfo {
     pub folder_name: String,
     pub path: String,
@@ -533,7 +537,7 @@ pub struct SaveGameInfo {
     pub bound_profile_ids: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct BackupSaveRequest {
     pub save_folder: String,
     pub label: Option<String>,
@@ -544,7 +548,7 @@ pub struct OptionalSaveFolderPayload {
     pub save_folder: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SaveBackupRecord {
     pub backup_id: String,
     pub save_folder: String,
@@ -555,7 +559,7 @@ pub struct SaveBackupRecord {
     pub created_at: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SaveBackupIdPayload {
     pub backup_id: String,
 }
@@ -568,7 +572,7 @@ pub struct LaunchGameRequest {
     pub extra_args: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct LaunchGameResult {
     pub launched: bool,
     pub pid: Option<u32>,
@@ -578,13 +582,13 @@ pub struct LaunchGameResult {
 
 // ── E. Module 5: Dual-Track Updates, Staging, i18n Workshop & Vault ──────
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DeferSuiteRequest {
     pub suite_key: String,
     pub deferred: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct QueueTranslationLink {
     pub pairing_id: i64,
     pub name: String,
@@ -597,7 +601,7 @@ pub struct QueueTranslationLink {
     pub direct_file_url: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct QueueItem {
     pub suite_key: String,
     pub display_name: String,
@@ -616,20 +620,20 @@ pub struct QueueItem {
     pub translation_links: Vec<QueueTranslationLink>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct QueueGroup {
     pub priority_tier: String,
     pub items: Vec<QueueItem>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct UpdateQueueResponse {
     pub items: Vec<QueueItem>,
     pub total: u64,
     pub groups: Vec<QueueGroup>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PairingCandidate {
     pub source_type: String,
     pub source_id: String,
@@ -645,7 +649,7 @@ pub struct PairingCandidate {
     pub confidence: f64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DiscoverPairingsResponse {
     pub suite_key: String,
     pub candidates: Vec<PairingCandidate>,
@@ -668,7 +672,7 @@ fn default_limit() -> u64 {
     20
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct BatchDiscoverItem {
     pub suite_key: String,
     pub display_name: String,
@@ -676,7 +680,7 @@ pub struct BatchDiscoverItem {
     pub candidates_count: u64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct BatchDiscoverResponse {
     pub job_id: String,
     pub processed: u64,
@@ -684,7 +688,7 @@ pub struct BatchDiscoverResponse {
     pub items: Vec<BatchDiscoverItem>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SavePairingRequest {
     pub suite_key: String,
     pub translation_kind: String,
@@ -697,17 +701,17 @@ pub struct SavePairingRequest {
     pub notes: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PairingIdPayload {
     pub pairing_id: i64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ImportPairingsRequest {
     pub json_content: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ImportPairingsResponse {
     pub imported: u64,
     pub updated: u64,
@@ -720,7 +724,7 @@ pub struct AutoGithubDownloadRequest {
     pub auto_stage: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct NexusDownloadTarget {
     pub nexus_mod_id: String,
     pub file_id: i64,
@@ -728,12 +732,12 @@ pub struct NexusDownloadTarget {
     pub suite_key: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct NexusPremiumDownloadRequest {
     pub items: Vec<NexusDownloadTarget>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DownloadBatchResult {
     pub job_id: String,
     pub succeeded: u64,
@@ -742,19 +746,19 @@ pub struct DownloadBatchResult {
     pub errors: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct NxmIngestRequest {
     pub nxm_url: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct NxmStatus {
     pub registered: bool,
     pub command: Option<String>,
     pub message: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct StagingItem {
     pub stage_id: String,
     pub filename: String,
@@ -775,14 +779,14 @@ pub struct StagingItem {
     pub conflict_note: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct StagingListResponse {
     pub watch_dir: String,
     pub watch_enabled: bool,
     pub items: Vec<StagingItem>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct StagePathsRequest {
     pub paths: Vec<String>,
     pub default_category: Option<String>,
@@ -799,7 +803,7 @@ fn default_days() -> u64 {
     7
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct UpdateStagingRequest {
     pub stage_id: String,
     pub role: Option<String>,
@@ -807,12 +811,12 @@ pub struct UpdateStagingRequest {
     pub target_category: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct StageIdPayload {
     pub stage_id: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ApplyStagingRequest {
     pub stage_ids: Vec<String>,
     #[serde(default)]
@@ -827,7 +831,7 @@ fn default_i18n_strategy() -> String {
     "merge_missing".to_string()
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct InstallActionResult {
     pub stage_id: String,
     pub filename: String,
@@ -839,7 +843,7 @@ pub struct InstallActionResult {
     pub message: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct InstallJobReport {
     pub job_id: String,
     pub dry_run: bool,
@@ -850,12 +854,12 @@ pub struct InstallJobReport {
     pub results: Vec<InstallActionResult>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct VaultSnapshotRequest {
     pub label: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct VaultSnapshotSummary {
     pub snapshot_id: String,
     pub label: String,
@@ -867,7 +871,7 @@ pub struct VaultSnapshotSummary {
     pub path: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct I18nEntryDiff {
     pub key: String,
     pub en_value: String,
@@ -875,7 +879,7 @@ pub struct I18nEntryDiff {
     pub status: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct I18nComponentDiff {
     pub unique_id: String,
     pub component_name: String,
@@ -890,14 +894,14 @@ pub struct I18nComponentDiff {
     pub entries: Vec<I18nEntryDiff>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct I18nDiffResponse {
     pub suite_key: String,
     pub display_name: String,
     pub components: Vec<I18nComponentDiff>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct UpdateI18nEntryRequest {
     pub unique_id: String,
     pub file: String,
@@ -905,7 +909,7 @@ pub struct UpdateI18nEntryRequest {
     pub value: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TranslateI18nRequest {
     pub suite_keys: Vec<String>,
     pub engine: String,
@@ -920,7 +924,7 @@ fn default_max_keys() -> u64 {
     200
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TranslatedPreviewItem {
     pub unique_id: String,
     pub file: String,
@@ -930,7 +934,7 @@ pub struct TranslatedPreviewItem {
     pub new_zh: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TranslateI18nResponse {
     pub job_id: String,
     pub dry_run: bool,
@@ -939,7 +943,7 @@ pub struct TranslateI18nResponse {
     pub items: Vec<TranslatedPreviewItem>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct JobRecord {
     pub job_id: String,
     pub job_type: String,
@@ -952,12 +956,12 @@ pub struct JobRecord {
     pub details_json: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct JobIdPayload {
     pub job_id: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct JobReport {
     pub job_id: String,
     pub status: String,
@@ -969,7 +973,7 @@ pub struct JobReport {
 
 // ── F. Portable Settings ─────────────────────────────────────────────────
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SettingsPublic {
     pub game_dir: String,
     pub mods_dir: String,
@@ -1012,4 +1016,143 @@ pub struct UpdateSettingsRequest {
     pub auto_backup_save_on_launch: Option<bool>,
     pub launch_args: Option<String>,
     pub default_new_mod_category: Option<String>,
+}
+
+fn default_group_icon() -> String {
+    "layers".into()
+}
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ExclusiveGroup {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub icon: String,
+    pub allow_none: bool,
+    pub is_builtin: bool,
+    pub member_suite_keys: Vec<String>,
+    pub active_suite_key: Option<String>,
+    pub conflict_suite_keys: Vec<String>,
+}
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SaveExclusiveGroupRequest {
+    pub id: Option<String>,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default = "default_group_icon")]
+    pub icon: String,
+    #[serde(default = "default_true")]
+    pub allow_none: bool,
+    pub member_suite_keys: Vec<String>,
+}
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ExclusiveGroupIdPayload {
+    pub group_id: String,
+}
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SelectExclusiveOptionRequest {
+    pub group_id: String,
+    pub selected_suite_key: Option<String>,
+    #[serde(default)]
+    pub dry_run: bool,
+}
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ExclusiveSelectResult {
+    pub group_id: String,
+    pub selected_suite_key: Option<String>,
+    pub job_id: Option<String>,
+    pub enabled_suite_keys: Vec<String>,
+    pub disabled_suite_keys: Vec<String>,
+}
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SuggestExclusiveRequest {
+    pub preset_kind: String,
+}
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ExclusiveCandidate {
+    pub suite_key: String,
+    pub display_name: String,
+    pub category: String,
+    pub reason: String,
+    pub confidence: f64,
+}
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CreatePlaythroughRequest {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    pub color: Option<String>,
+    pub bound_save_folder: Option<String>,
+    pub clone_from_profile_id: Option<String>,
+    pub exclusive_selections: std::collections::HashMap<String, Option<String>>,
+    #[serde(default = "default_true")]
+    pub activate_now: bool,
+}
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PlaythroughCreateResult {
+    pub profile: ModProfile,
+    pub switch_report: Option<ProfileSwitchReport>,
+}
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SuiteKeysPayload {
+    pub suite_keys: Vec<String>,
+}
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SetSuiteAvatarRequest {
+    pub suite_key: String,
+    pub source_path: Option<String>,
+}
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AvatarResult {
+    pub suite_key: String,
+    pub data_url: Option<String>,
+    pub source: String,
+}
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SyncThumbnailsRequest {
+    pub suite_keys: Option<Vec<String>>,
+    #[serde(default = "default_true")]
+    pub download_local_cache: bool,
+}
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SyncThumbnailsResult {
+    pub job_id: String,
+    pub fetched_urls: u64,
+    pub downloaded_files: u64,
+    pub failed: u64,
+}
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ConfigFieldItem {
+    pub key: String,
+    pub value: serde_json::Value,
+    pub value_type: String,
+    pub label_zh: Option<String>,
+    pub desc_zh: Option<String>,
+}
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ModConfigFile {
+    pub unique_id: String,
+    pub component_name: String,
+    pub rel_path: String,
+    pub config_path: String,
+    pub exists: bool,
+    pub has_backup: bool,
+    pub raw_json: String,
+    pub fields: Vec<ConfigFieldItem>,
+}
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SuiteConfigsResponse {
+    pub suite_key: String,
+    pub display_name: String,
+    pub configs: Vec<ModConfigFile>,
+}
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SaveModConfigRequest {
+    pub unique_id: String,
+    pub entries: Option<std::collections::HashMap<String, serde_json::Value>>,
+    pub raw_json: Option<String>,
+}
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct UniqueIdPayload {
+    pub unique_id: String,
 }

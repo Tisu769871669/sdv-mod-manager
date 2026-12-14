@@ -1,0 +1,553 @@
+use super::*;
+use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
+
+#[derive(Default)]
+pub struct Library {
+    pub suites: Vec<ModSuite>,
+    pub graph: DependencyGraphResponse,
+    pub log: Option<SmapiLogReport>,
+    pub categories: Vec<String>,
+    pub ms: u64,
+    pub time: String,
+    pub versions: (Option<String>, Option<String>),
+}
+pub fn known(uid: &str) -> Option<&'static str> {
+    Some(match uid.to_ascii_lowercase().as_str() {
+        "flashshifter.stardewvalleyexpandedcp"
+        | "flashshifter.svecode"
+        | "flashshifter.sve-ftm" => "3753",
+        "lemurkat.eastscarpe.cp" | "lemurkat.eastscarpnpcs.cp" => "5787",
+        "rafseazz.rsvcp" => "7286",
+        "skellady.sbvcp" => "11111",
+        "atelier.cauldron" => "22926",
+        "pathoschild.contentpatcher" => "1915",
+        "spacechase0.spacecore" => "1348",
+        _ => return None,
+    })
+}
+pub fn normalize(keys: &[String], uid: &str, fallback: Option<&str>) -> (Vec<String>, bool) {
+    let mut out = vec![];
+    let mut sub = false;
+    for raw in keys {
+        let k = raw.trim();
+        let val = re!(r"(?i)^nexus\s*:\s*").replace(k, "");
+        let s = if matches!(val.to_lowercase().as_str(), "-1" | "" | "null" | "none")
+            || val.trim_matches('?').is_empty()
+        {
+            sub = true;
+            continue;
+        } else if val.bytes().all(|b| b.is_ascii_digit()) {
+            format!("Nexus:{val}")
+        } else if k.contains(':') && val == k {
+            k.into()
+        } else {
+            continue;
+        };
+        if !out.contains(&s) {
+            out.push(s)
+        }
+    }
+    if !out.iter().any(|k| k.starts_with("Nexus:")) {
+        if let Some(n) = known(uid).or(fallback) {
+            out.push(format!("Nexus:{n}"))
+        }
+    }
+    sub &= out.is_empty();
+    (out, sub)
+}
+fn source<'a>(c: &'a ModComponent, kind: &str) -> Option<&'a str> {
+    c.normalized_update_keys
+        .iter()
+        .filter_map(|k| k.split_once(':'))
+        .find(|(t, _)| t.eq_ignore_ascii_case(kind))
+        .map(|(_, s)| s.trim())
+}
+pub fn standalone(c: &ModComponent) -> bool {
+    let s = format!("{} {}", c.name, c.unique_id);
+    re!(r"(?i)汉化|translation").is_match(&c.name)
+        || (!c.dependencies.is_empty() && nexus_client::chinese(&s))
+}
+fn cjk(s: &str) -> bool {
+    re!("[一-鿿]").is_match(s)
+}
+fn tier(c: &ModComponent) -> String {
+    let framework=re!(r"(?i)\.(ContentPatcher|SpaceCore|FarmTypeManager|FTM|AlternativeTextures|AT|FashionSense|FS|GMCM|GenericModConfigMenu|JsonAssets|MailFrameworkMod)$").is_match(&c.unique_id);
+    if c.category.contains("前置") || framework {
+        "framework"
+    } else if re!("(?i)SVE|东斯卡普|里村|阳莓村|大型拓展").is_match(&c.category) {
+        "expansion"
+    } else if re!("(?i)美化|FS|Sprite|HXW|PIF").is_match(&c.category) {
+        "cosmetic"
+    } else {
+        "normal"
+    }
+    .into()
+}
+
+pub fn field<'a>(v: &'a Value, k: &str) -> &'a Value {
+    v.as_object()
+        .and_then(|o| o.iter().find(|(s, _)| s.eq_ignore_ascii_case(k)))
+        .map(|(_, x)| x)
+        .unwrap_or(&Value::Null)
+}
+fn string(v: &Value, k: &str) -> Option<String> {
+    field(v, k)
+        .as_str()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+}
+pub fn manifest(path: &Path) -> AppResult<ModComponent> {
+    let v = jsonc::read(path)?;
+    let uid = string(&v, "UniqueID").ok_or_else(|| AppError::invalid("缺少 UniqueID"))?;
+    let keys = field(&v, "UpdateKeys");
+    let raw = match keys {
+        Value::Array(a) => a.as_slice(),
+        Value::Null => &[],
+        v => std::slice::from_ref(v),
+    };
+    let mut dependencies = vec![];
+    for (k, pack) in [("Dependencies", false), ("ContentPackFor", true)] {
+        let d = field(&v, k);
+        for x in d
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or(std::slice::from_ref(d))
+        {
+            if let Some(unique_id) = string(x, "UniqueID") {
+                dependencies.push(DependencyRef {
+                    unique_id,
+                    minimum_version: string(x, "MinimumVersion"),
+                    is_required: pack || field(x, "IsRequired").as_bool().unwrap_or(true),
+                    is_content_pack_for: pack,
+                    ..Default::default()
+                })
+            }
+        }
+    }
+    let name = string(&v, "Name").unwrap_or_else(|| uid.clone());
+    Ok(ModComponent {
+        unique_id: uid,
+        author: string(&v, "Author").unwrap_or_default(),
+        installed_version: string(&v, "Version").unwrap_or_else(|| "0".into()),
+        minimum_api_version: string(&v, "MinimumApiVersion"),
+        cjk_in_content_or_manifest: cjk(&name)
+            || cjk(&string(&v, "Description").unwrap_or_default()),
+        name,
+        raw_update_keys: raw
+            .iter()
+            .map(|x| {
+                x.as_str()
+                    .map(String::from)
+                    .unwrap_or_else(|| x.to_string())
+            })
+            .collect(),
+        dependencies,
+        ..Default::default()
+    })
+}
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct Cached {
+    c: ModComponent,
+    missing: u64,
+}
+struct FileInfo {
+    path: PathBuf,
+    mtime: u128,
+    size: u64,
+}
+fn parse_one(root: &Path, dir: &Path, files: &[&FileInfo]) -> AppResult<Cached> {
+    let rel = txt(dir.strip_prefix(root).map_err(|_| invalid())?).replace('\\', "/");
+    let mut c = manifest(&dir.join("manifest.json"))?;
+    c.folder_name = txt(dir.file_name().ok_or_else(invalid)?);
+    c.enabled = !c.folder_name.starts_with('.');
+    c.category = rel.split_once('/').map(|x| x.0).unwrap_or("未分类").into();
+    c.rel_path = rel;
+    let time = files
+        .iter()
+        .find(|f| f.path.ends_with("manifest.json"))
+        .map_or(0, |f| f.mtime);
+    let mut zh = HashSet::new();
+    for f in files {
+        let r = txt(f.path.strip_prefix(dir).map_err(|_| invalid())?).replace('\\', "/");
+        match r.to_ascii_lowercase().as_str() {
+            "content.json" => {
+                c.cjk_in_content_or_manifest |= cjk(&String::from_utf8_lossy(&fs::read(&f.path)?))
+            }
+            "config.json" => c.has_config = true,
+            "i18n/default.json" => c.has_i18n_default = true,
+            x if x.starts_with("i18n/zh") && x.ends_with(".json") => {
+                c.has_i18n_zh = true;
+                c.zh_files.push(r);
+                c.zh_newer_than_manifest |= f.mtime > time + 3_600_000_000_000;
+                if let Ok(Value::Object(m)) = jsonc::read(&f.path) {
+                    zh.extend(m.into_iter().map(|p| p.0));
+                }
+            }
+            _ => {}
+        }
+    }
+    let missing = if let Ok(Value::Object(m)) = jsonc::read(dir.join("i18n/default.json")) {
+        m.keys().filter(|k| !zh.contains(*k)).count() as u64
+    } else {
+        0
+    };
+    Ok(Cached { c, missing })
+}
+
+fn rank(c: &ModComponent) -> (bool, bool, usize, String) {
+    (
+        source(c, "nexus").is_none(),
+        c.is_subordinate,
+        c.name.len(),
+        c.unique_id.clone(),
+    )
+}
+fn group(mut mods: Vec<Cached>) -> Vec<ModSuite> {
+    mods.sort_by_cached_key(|x| rank(&x.c));
+    let mut parents: HashMap<&str, Vec<&ModComponent>> = HashMap::new();
+    let mut groups = BTreeMap::<String, Vec<&Cached>>::new();
+    let base_ids: HashSet<_> = mods
+        .iter()
+        .filter(|x| !standalone(&x.c))
+        .filter_map(|x| source(&x.c, "nexus"))
+        .collect();
+    for x in &mods {
+        let c = &x.c;
+        let mut main = c;
+        if !standalone(c) {
+            if let Some((dir, _)) = c.rel_path.rsplit_once('/').filter(|(d, _)| d.contains('/')) {
+                let siblings = parents.entry(dir).or_default();
+                if source(c, "nexus").is_none() {
+                    if let Some(m) = siblings.iter().find(|m| {
+                        c.is_subordinate
+                            || (!c.author.is_empty()
+                                && m.author.eq_ignore_ascii_case(&c.author)
+                                && c.installed_version == m.installed_version)
+                            || c.unique_id.starts_with(&format!("{}.", m.unique_id))
+                    }) {
+                        main = m
+                    }
+                }
+                siblings.push(main)
+            }
+        }
+        let key = source(main, "nexus")
+            .filter(|n| !standalone(c) || !base_ids.contains(n))
+            .map(|n| format!("nexus:{n}"))
+            .unwrap_or_else(|| format!("uid:{}", main.unique_id));
+        groups.entry(key).or_default().push(x);
+    }
+    groups
+        .into_iter()
+        .map(|(suite_key, xs)| {
+            let cs: Vec<_> = xs.iter().map(|x| x.c.clone()).collect();
+            let c = &cs[0];
+            let nexus = source(c, "nexus");
+            let repo = cs.iter().find_map(|x| source(x, "github"));
+            let direct: Vec<_> = cs
+                .iter()
+                .filter(|x| x.cjk_in_content_or_manifest && !x.has_i18n_zh)
+                .collect();
+            let native = !direct.is_empty()
+                && direct.iter().all(|x| {
+                    cjk(&x.author)
+                        || re!(r"^[一-鿿]+（[a-zA-Z ]+）$").is_match(&x.name)
+                        || (cjk(&x.name)
+                            && x.normalized_update_keys.is_empty()
+                            && !re!("[a-zA-Z]").is_match(&x.name))
+                });
+            let mode = if standalone(c) {
+                "standalone_translation_mod"
+            } else if !direct.is_empty() && !native {
+                "direct_content_cn"
+            } else if cs.iter().any(|x| x.zh_newer_than_manifest) {
+                "overlay_translation"
+            } else if cs.iter().any(|x| x.has_i18n_zh) {
+                "builtin_i18n"
+            } else if native {
+                "native_cn"
+            } else {
+                "untranslated"
+            };
+            let n = cs.iter().filter(|x| x.enabled).count();
+            ModSuite {
+                suite_key,
+                display_name: c.name.clone(),
+                primary_unique_id: c.unique_id.clone(),
+                category: c.category.clone(),
+                author: c.author.clone(),
+                installed_version: c.installed_version.clone(),
+                enabled_count: n as u64,
+                component_count: cs.len() as u64,
+                enabled_state: if n == 0 {
+                    "disabled"
+                } else if n == cs.len() {
+                    "enabled"
+                } else {
+                    "partial"
+                }
+                .into(),
+                disk_bytes: cs.iter().map(|c| c.disk_bytes).sum(),
+                priority_tier: tier(c),
+                localization_mode: mode.into(),
+                direct_cn_risk: mode == "direct_content_cn",
+                nexus_mod_id: nexus.map(String::from),
+                github_repo: repo.map(String::from),
+                update_source: nexus
+                    .map(|_| "nexus".into())
+                    .or_else(|| repo.map(|_| "github".into())),
+                base_url: nexus
+                    .map(nexus_client::page)
+                    .or_else(|| repo.map(|r| format!("https://github.com/{r}/releases/latest"))),
+                missing_zh_keys: xs.iter().map(|x| x.missing).sum(),
+                components: cs,
+                smapi_status: "unknown".into(),
+                ..Default::default()
+            }
+        })
+        .collect()
+}
+
+impl Engine {
+    fn local(&self, job: &str) -> AppResult<(Vec<Cached>, Vec<DependencyIssue>, Vec<String>)> {
+        let root = self.mods();
+        if !root.is_absolute() || !root.is_dir() {
+            return Err(AppError::not_found("请在设置中指定 Mods 目录"));
+        }
+        let mut categories = vec![];
+        let mut paths = vec![];
+        for e in jwalk::WalkDir::new(root)
+            .skip_hidden(false)
+            .follow_links(false)
+            .process_read_dir(|_, _, _, entries| {
+                entries.retain(|r| {
+                    r.as_ref().map_or(true, |e| {
+                        !e.file_type.is_symlink()
+                            && (!e.file_type.is_dir()
+                                || (!e.file_name.to_string_lossy().starts_with(".sdv-mm-")
+                                    && e.path().symlink_metadata().is_ok_and(|m| !link(&m))))
+                            && (!e.file_type.is_dir()
+                                || !matches!(
+                                    e.file_name.to_string_lossy().to_ascii_lowercase().as_str(),
+                                    ".git"
+                                        | ".cache"
+                                        | ".vscode"
+                                        | ".idea"
+                                        | "__macosx"
+                                        | ".sdv-mm"
+                                ))
+                    })
+                })
+            })
+        {
+            let e = e.map_err(|e| AppError::new("IO_ERROR", e.to_string()))?;
+            if e.file_type.is_file() {
+                paths.push(e.path())
+            } else if e.depth == 1
+                && e.file_type.is_dir()
+                && !e.file_name.to_string_lossy().starts_with('.')
+                && !e.path().join("manifest.json").is_file()
+            {
+                categories.push(txt(&e.file_name))
+            }
+        }
+        let files: Vec<_> = paths
+            .into_par_iter()
+            .map(|path| -> AppResult<_> {
+                let m = path.symlink_metadata()?;
+                if link(&m) {
+                    return Err(unsafe_path());
+                }
+                Ok(FileInfo {
+                    path,
+                    size: m.len(),
+                    mtime: m
+                        .modified()?
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_nanos(),
+                })
+            })
+            .collect::<AppResult<_>>()?;
+        let mut dirs: HashMap<&Path, (u64, Vec<&FileInfo>)> = files
+            .iter()
+            .filter(|f| {
+                f.path
+                    .file_name()
+                    .is_some_and(|n| n.eq_ignore_ascii_case("manifest.json"))
+            })
+            .filter_map(|f| f.path.parent())
+            .filter(|&p| p != root)
+            .map(|p| (p, (0, vec![])))
+            .collect();
+        for f in &files {
+            for d in f.path.ancestors().skip(1).take_while(|d| *d != root) {
+                if let Some((size, paths)) = dirs.get_mut(d) {
+                    *size += f.size;
+                    if f.path
+                        .extension()
+                        .is_some_and(|n| n.eq_ignore_ascii_case("json"))
+                        && (f.path.parent() == Some(d)
+                            || f.path.parent() == Some(d.join("i18n").as_path()))
+                    {
+                        paths.push(f)
+                    }
+                    break;
+                }
+            }
+        }
+        let n = dirs.len();
+        self.emit("scan_progress", job, 0, n, "正在解析组件和依赖", None);
+        let mut q = self
+            .db
+            .0
+            .prepare("SELECT body FROM fingerprints WHERE path=? AND mtime=? AND size=?")?;
+        use rusqlite::OptionalExtension;
+        let mut jobs = vec![];
+        for (dir, (bytes, mut inputs)) in dirs {
+            inputs.sort_by_key(|f| &f.path);
+            let fingerprint = inputs
+                .iter()
+                .map(|f| format!("{}:{}:{}", txt(&f.path), f.mtime, f.size))
+                .collect::<Vec<_>>()
+                .join("|");
+            let cached: Option<String> = q
+                .query_row(
+                    rusqlite::params![txt(dir), fingerprint, bytes as i64],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            jobs.push((dir, inputs, bytes, fingerprint, cached))
+        }
+        let out: Vec<_> = jobs
+            .into_par_iter()
+            .map(|(dir, files, size, stamp, hit)| {
+                let dirty = hit.is_none();
+                let item = match hit {
+                    Some(v) => serde_json::from_str::<Cached>(&v).map_err(Into::into),
+                    None => parse_one(root, dir, &files),
+                };
+                (dir, size, stamp, dirty, item)
+            })
+            .collect();
+        let mut mods = vec![];
+        let mut issues = vec![];
+        self.db.transaction(|| {
+            let mut put = self
+                .db
+                .0
+                .prepare("INSERT OR REPLACE INTO fingerprints VALUES (?,?,?,?)")?;
+            for (dir, size, stamp, dirty, item) in out {
+                match item {
+                    Ok(mut x) => {
+                        if dirty {
+                            put.execute(rusqlite::params![
+                                txt(dir),
+                                stamp,
+                                size as i64,
+                                serde_json::to_string(&x)?
+                            ])?;
+                        }
+                        x.c.disk_bytes = size;
+                        mods.push(x)
+                    }
+                    Err(e) => issues.push(DependencyIssue {
+                        issue_type: "broken_manifest".into(),
+                        severity: "error".into(),
+                        mod_name: txt(dir),
+                        message: e.to_string(),
+                        ..Default::default()
+                    }),
+                }
+            }
+            Ok(())
+        })?;
+        mods.sort_by(|a, b| a.c.rel_path.cmp(&b.c.rel_path));
+        Ok((mods, issues, categories))
+    }
+    pub fn refresh(&mut self, p: ScanRequest, job: &str) -> AppResult<()> {
+        let start = Instant::now();
+        let (mut mods, issues, categories) = self.local(job)?;
+        let versions = config::versions(&self.cfg.public.game_dir, &self.logs);
+        let n = mods.len() + issues.len();
+        for x in &mut mods {
+            let c = &mut x.c;
+            let remote = self.remote(&c.unique_id)?;
+            (c.normalized_update_keys, c.is_subordinate) =
+                normalize(&c.raw_update_keys, &c.unique_id, remote.nexus.as_deref())
+        }
+        let mut remote_time = std::time::Duration::ZERO;
+        if p.check_remote || p.check_smapi || p.check_paired_translations {
+            let t = Instant::now();
+            self.check_updates(&p, mods.iter_mut().map(|x| &mut x.c).collect(), &versions)?;
+            remote_time = t.elapsed()
+        }
+        let mut suites = group(mods);
+        self.decorate(&mut suites)?;
+        let graph = deps::build(&mut suites, issues, versions.1.as_deref());
+        let log = smapi_log::parse(&self.logs.join("SMAPI-latest.txt"), &suites).ok();
+        if let Some(l) = &log {
+            for s in &mut suites {
+                let key = Some(&s.suite_key);
+                s.smapi_log_error_count = l
+                    .errors
+                    .iter()
+                    .filter(|x| x.matched_suite_key.as_ref() == key)
+                    .count() as _;
+                s.smapi_log_warning_count = l
+                    .warnings
+                    .iter()
+                    .filter(|x| x.matched_suite_key.as_ref() == key)
+                    .count() as _;
+                s.last_load_ms = l
+                    .load_times_top
+                    .iter()
+                    .find(|x| x.matched_suite_key.as_ref() == key)
+                    .map(|x| x.load_ms)
+            }
+        }
+        let ms = (start.elapsed() - remote_time).as_millis() as u64;
+        self.library = Some(Library {
+            suites,
+            graph,
+            log,
+            categories,
+            ms,
+            time: now(),
+            versions,
+        });
+        self.emit(
+            "scan_progress",
+            job,
+            n,
+            n,
+            "扫描完成",
+            Some(json!({"scan_ms":ms})),
+        );
+        Ok(())
+    }
+    pub fn lib(&mut self) -> AppResult<&Library> {
+        if self.library.is_none() {
+            self.refresh(Default::default(), &id())?
+        }
+        self.library.as_ref().ok_or_else(invalid)
+    }
+    pub fn suite(&mut self, key: &str) -> AppResult<ModSuite> {
+        self.lib()?
+            .suites
+            .iter()
+            .find(|s| s.suite_key == key)
+            .cloned()
+            .ok_or_else(|| AppError::not_found(key))
+    }
+    pub fn scan_mods(&mut self, p: ScanRequest) -> AppResult<ScanResponse> {
+        let job_id = id();
+        self.refresh(p, &job_id)?;
+        Ok(ScanResponse {
+            job_id,
+            scan_ms: self.lib()?.ms,
+            overview: self.get_overview()?,
+        })
+    }
+}
