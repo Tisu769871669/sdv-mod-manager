@@ -6,16 +6,7 @@ pub async fn release(
     token: &str,
     repo: &str,
 ) -> AppResult<(String, Option<String>)> {
-    if !re!(r"^[\w.-]+/[\w.-]+$").is_match(repo) {
-        return Err(invalid());
-    }
-    let mut q = h.get(format!(
-        "https://api.github.com/repos/{repo}/releases/latest"
-    ));
-    if !token.is_empty() {
-        q = q.bearer_auth(token)
-    }
-    let v: Value = q.send().await?.error_for_status()?.json().await?;
+    let v = releases(h, token, repo, "/latest").await?;
     let ver = v["tag_name"]
         .as_str()
         .ok_or_else(invalid)?
@@ -29,6 +20,23 @@ pub async fn release(
         .filter(|s| s.starts_with("https://github.com/") && s.to_lowercase().ends_with(".zip"))
         .collect();
     Ok((ver, (assets.len() == 1).then(|| assets[0].to_owned())))
+}
+pub(super) async fn releases(
+    h: &reqwest::Client,
+    token: &str,
+    repo: &str,
+    suffix: &str,
+) -> AppResult<Value> {
+    if !re!(r"^[\w.-]+/[\w.-]+$").is_match(repo) {
+        return Err(invalid());
+    }
+    let mut q = h.get(format!(
+        "https://api.github.com/repos/{repo}/releases{suffix}"
+    ));
+    if !token.is_empty() {
+        q = q.bearer_auth(token)
+    }
+    Ok(q.send().await?.error_for_status()?.json().await?)
 }
 pub async fn download(h: &reqwest::Client, url: &str, root: &Path) -> AppResult<PathBuf> {
     if !url.starts_with("https://") {

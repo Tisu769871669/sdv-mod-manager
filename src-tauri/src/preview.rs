@@ -232,7 +232,7 @@ fn natural(path: &str) -> String {
 }
 
 impl Engine {
-    fn cached_nexus(&self, s: &ModSuite) -> AppResult<Value> {
+    pub(super) fn cached_nexus(&self, s: &ModSuite) -> AppResult<Value> {
         if let Some(n) = &s.nexus_mod_id {
             if let Some(v) = self.db.get("remote", &format!("nexus:{n}"))? {
                 return Ok(v);
@@ -713,8 +713,7 @@ impl Engine {
         ok()
     }
 
-    pub fn get_suite_guide(&mut self, p: SuiteGuideRequest) -> AppResult<SuiteGuideResponse> {
-        let s = self.suite(&p.suite_key)?;
+    pub(super) fn manifest_description(&self, s: &ModSuite) -> AppResult<String> {
         let primary = s
             .components
             .iter()
@@ -724,17 +723,21 @@ impl Engine {
             self.mods(),
             &format!("{}/manifest.json", primary.rel_path),
         )?)?;
-        let manifest_description = clean(
+        Ok(clean(
             scanner::field(&manifest, "Description")
                 .as_str()
                 .unwrap_or_default(),
-        );
+        ))
+    }
+    pub fn get_suite_guide(&mut self, p: SuiteGuideRequest) -> AppResult<SuiteGuideResponse> {
+        let s = self.suite(&p.suite_key)?;
+        let manifest_description = self.manifest_description(&s)?;
         let mut meta = self.cached_nexus(&s)?;
         if p.fetch_remote_summary && meta["summary"].as_str().is_none_or(|v| v.trim().is_empty()) {
             if let Some(n) = &s.nexus_mod_id {
                 // 联网失败时仍展示本地指南。
                 if let Ok(node) = block(nexus_client::summary(&self.http, n)) {
-                    meta = node;
+                    nexus_client::merge_metadata(&mut meta, &node);
                     self.db.put("remote", &format!("nexus:{n}"), &meta)?;
                 }
             }
@@ -755,7 +758,13 @@ impl Engine {
             .unwrap_or_default();
         let hotkeys = self.guide_keys(&s)?;
         let beginner_tips = tips(&s, hotkeys.len());
+        let summary_zh_source = self
+            .saved_summary(&s.suite_key)?
+            .map(|x| x.source)
+            .or_else(|| s.summary_zh.as_ref().map(|_| "manifest_cn".into()));
         Ok(SuiteGuideResponse {
+            summary_zh: s.summary_zh,
+            summary_zh_source,
             suite_key: s.suite_key,
             display_name: s.display_name,
             author: s.author,

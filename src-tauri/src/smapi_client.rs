@@ -80,7 +80,7 @@ impl Engine {
         p: &ScanRequest,
         mut cs: Vec<&mut ModComponent>,
         v: &(Option<String>, Option<String>),
-    ) -> AppResult<()> {
+    ) -> AppResult<HashMap<String, Value>> {
         let h = &self.http;
         let token = &self.cfg.github_token;
         if p.check_smapi {
@@ -192,6 +192,7 @@ impl Engine {
                 self.db.put("translation_pairings", &t.id.to_string(), t)?
             }
             self.db.put("meta", "checked", &now())
-        })
+        })?;
+        Ok(meta)
     }
 }

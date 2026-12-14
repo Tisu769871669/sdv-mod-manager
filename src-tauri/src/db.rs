@@ -12,6 +12,8 @@ impl Db {
             "translation_pairings",
             "suite_tags",
             "suite_notes",
+            "suite_summaries_zh",
+            "suite_changelogs",
             "pending_nexus_intents",
             "nexus_bundle_stages",
             "deferred_suites",

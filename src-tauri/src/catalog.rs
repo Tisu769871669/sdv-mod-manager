@@ -57,6 +57,9 @@ impl Engine {
         let snapshots = self.db.all::<VaultSnapshotSummary>("vault_snapshots")?;
         for s in ss {
             let k = &s.suite_key;
+            if let Some(row) = self.saved_summary(k)? {
+                s.summary_zh = Some(row.summary_zh)
+            }
             s.tags = self.db.get("suite_tags", k)?.unwrap_or_default();
             s.deferred_until_translation = self.db.get("deferred_suites", k)?.unwrap_or(false);
             s.translation_pairings = ps.iter().filter(|p| &p.suite_key == k).cloned().collect();
@@ -221,6 +224,18 @@ impl Engine {
         } else {
             self.db.suite_notes()?
         };
+        let mut summaries = HashMap::new();
+        if !query.is_empty() {
+            let mut stmt=self.db.0.prepare(
+                "SELECT id,json_extract(body,'$.summary') FROM remote WHERE json_type(body,'$.summary')='text'"
+            )?;
+            for row in
+                stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+            {
+                let (key, summary) = row?;
+                summaries.insert(key, summary);
+            }
+        }
         let contains = |s: &str| s.to_lowercase().contains(&query);
         let search = |s: &ModSuite| {
             query.is_empty()
@@ -242,6 +257,12 @@ impl Engine {
                         .iter()
                         .any(|x| contains(x))
                 })
+                || s.summary_zh.as_deref().is_some_and(contains)
+                || s.nexus_mod_id
+                    .as_ref()
+                    .and_then(|n| summaries.get(&format!("nexus:{n}")))
+                    .or_else(|| summaries.get(&s.primary_unique_id))
+                    .is_some_and(|text| contains(text))
                 || s.tags.iter().any(|t| contains(t))
                 || s.translation_pairings
                     .iter()
@@ -339,7 +360,14 @@ impl Engine {
                 } else {
                     None
                 };
+                let (changelog_entries, changelog_zh, changelog_source) = self
+                    .cached_changelog(s)?
+                    .map(|log| (log.entries, log.summary_zh, log.source))
+                    .unwrap_or_default();
                 group.items.push(QueueItem {
+                    changelog_entries,
+                    changelog_zh,
+                    changelog_source,
                     suite_key: s.suite_key.clone(),
                     display_name: s.display_name.clone(),
                     category: s.category.clone(),
@@ -357,21 +385,32 @@ impl Engine {
                     translation_links: s
                         .translation_pairings
                         .iter()
-                        .map(|t| QueueTranslationLink {
-                            pairing_id: t.id,
-                            name: t.translation_name.clone(),
-                            source_type: t.source_type.clone(),
-                            source_id: t.source_id.clone(),
-                            installed_version: t.installed_version.clone(),
-                            latest_version: t.latest_version.clone(),
-                            file_id: t.latest_file_id,
-                            url: t.translation_url.clone(),
-                            direct_file_url: t
-                                .latest_file_id
-                                .filter(|_| t.source_type == "nexus")
-                                .map(|f| nexus_client::direct(&t.source_id, f)),
+                        .map(|t| {
+                            Ok(QueueTranslationLink {
+                                changelog_note: if t.source_type == "nexus" {
+                                    self.db
+                                        .get::<Value>("remote", &format!("nexus:{}", t.source_id))?
+                                        .and_then(|v| {
+                                            v["changelog_note"].as_str().map(String::from)
+                                        })
+                                } else {
+                                    None
+                                },
+                                pairing_id: t.id,
+                                name: t.translation_name.clone(),
+                                source_type: t.source_type.clone(),
+                                source_id: t.source_id.clone(),
+                                installed_version: t.installed_version.clone(),
+                                latest_version: t.latest_version.clone(),
+                                file_id: t.latest_file_id,
+                                url: t.translation_url.clone(),
+                                direct_file_url: t
+                                    .latest_file_id
+                                    .filter(|_| t.source_type == "nexus")
+                                    .map(|f| nexus_client::direct(&t.source_id, f)),
+                            })
                         })
-                        .collect(),
+                        .collect::<AppResult<_>>()?,
                 })
             }
             groups.push(group)

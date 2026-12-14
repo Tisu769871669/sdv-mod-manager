@@ -193,35 +193,49 @@ impl Engine {
         }
         self.library = None;
         if p.download_local_cache {
-            let h = &self.http;
-            let total = urls.len();
-            let mut results = stream::iter(urls.into_iter().map(|(n, url)| async move {
-                let mut resp = h.get(url).send().await?.error_for_status()?;
-                let mut b = vec![];
-                while let Some(chunk) = resp.chunk().await? {
-                    if b.len() + chunk.len() > MAX as usize {
-                        return Err(invalid());
-                    }
-                    b.extend_from_slice(&chunk)
-                }
-                let ext = mime(&b)?;
-                Ok::<_, AppError>((format!("nexus_{n}.{ext}"), b))
-            }))
-            .buffer_unordered(6);
-            let mut i = 0;
-            while let Some(result) = block(results.next()) {
-                i += 1;
-                match result {
-                    Ok((name, b)) => {
-                        atomic(&self.thumb_file(&name)?, &b)?;
-                        r.downloaded_files += 1
-                    }
-                    Err(_) => r.failed += 1,
-                }
-                self.emit("download_progress", &r.job_id, i, total, "缓存封面", None)
-            }
+            let (downloaded, failed) = self.cache_thumbnails(urls, Some(&r.job_id))?;
+            r.downloaded_files = downloaded;
+            r.failed += failed;
         }
         Ok(r)
+    }
+    pub(super) fn cache_thumbnails(
+        &self,
+        urls: Vec<(String, String)>,
+        job: Option<&str>,
+    ) -> AppResult<(u64, u64)> {
+        let (mut downloaded, mut failed) = (0, 0);
+        let h = &self.http;
+        let total = urls.len();
+        let mut results = stream::iter(urls.into_iter().map(|(n, url)| async move {
+            let mut resp = h.get(url).send().await?.error_for_status()?;
+            let mut b = vec![];
+            while let Some(chunk) = resp.chunk().await? {
+                if b.len() + chunk.len() > MAX as usize {
+                    return Err(invalid());
+                }
+                b.extend_from_slice(&chunk)
+            }
+            let ext = mime(&b)?;
+            Ok::<_, AppError>((format!("nexus_{n}.{ext}"), b))
+        }))
+        .buffer_unordered(6);
+        let mut i = 0;
+        while let Some(result) = block(results.next()) {
+            i += 1;
+            match result {
+                Ok((name, b)) => match self.thumb_file(&name).and_then(|path| atomic(&path, &b)) {
+                    Ok(()) => downloaded += 1,
+                    Err(err) if job.is_some() => return Err(err),
+                    Err(_) => failed += 1,
+                },
+                Err(_) => failed += 1,
+            }
+            if let Some(job) = job {
+                self.emit("download_progress", job, i, total, "缓存封面", None)
+            }
+        }
+        Ok((downloaded, failed))
     }
     fn backup_config(&self, c: &ModComponent) -> AppResult<PathBuf> {
         checked(
