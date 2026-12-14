@@ -595,6 +595,418 @@ fn contract_registration() {
     }
 }
 
+fn cp(e: &Engine, rel: &str, changes: Value) -> Result {
+    let dir = e.mods().join(rel);
+    let name = rel.rsplit('/').next().unwrap_or_default();
+    file(
+        dir.join("manifest.json"),
+        json!({
+            "Name": name, "UniqueID": format!("test.{name}"),
+            "ContentPackFor": {"UniqueID":"Pathoschild.ContentPatcher"}
+        })
+        .to_string(),
+    )?;
+    file(
+        dir.join("content.json"),
+        json!({"Changes":changes}).to_string(),
+    )
+}
+
+fn expect_candidates(e: &mut Engine, kind: &str, expected: &[(&str, f64)]) -> Result {
+    let hits = candidates(e, kind)?;
+    let got: Vec<_> = hits
+        .iter()
+        .map(|hit| (hit.display_name.as_str(), hit.confidence))
+        .collect();
+    assert_eq!(got, expected, "{kind}");
+    Ok(())
+}
+
+#[test]
+fn exclusive_groups_seed_once_and_preserve_user_changes() -> Result {
+    let (_t, mut e) = sandbox()?;
+    let groups = e.list_exclusive_groups()?;
+    assert_eq!(groups.len(), 3);
+    for (id, name, icon) in [
+        ("farm_maps", "农场地图", "map"),
+        ("greenhouses", "温室地图", "home"),
+        ("ui_themes", "UI 美化", "palette"),
+    ] {
+        let g = groups.iter().find(|g| g.id == id).ok_or_else(invalid)?;
+        assert_eq!((g.name.as_str(), g.icon.as_str()), (name, icon));
+        assert!(g.allow_none && g.member_suite_keys.is_empty());
+        assert_eq!(g.is_builtin, id == "farm_maps");
+        let deleted = e.delete_exclusive_group(ExclusiveGroupIdPayload {
+            group_id: id.into(),
+        });
+        assert_eq!(deleted.is_err(), g.is_builtin);
+    }
+    assert_eq!(e.list_exclusive_groups()?.len(), 1);
+    let mut reopened = Engine::open(e.root.clone(), e.cfg.clone(), e.logs.clone())?;
+    assert_eq!(reopened.list_exclusive_groups()?.len(), 1);
+
+    // 模拟旧库中用户已创建同 ID 的分组。
+    e.save_exclusive_group(SaveExclusiveGroupRequest {
+        id: Some("greenhouses".into()),
+        name: "我的温室".into(),
+        ..Default::default()
+    })?;
+    e.db.del("meta", "seeded_extra_exclusive_groups")?;
+    let upgraded = e.list_exclusive_groups()?;
+    assert_eq!(upgraded.len(), 3);
+    assert!(upgraded
+        .iter()
+        .any(|g| g.id == "greenhouses" && g.name == "我的温室"));
+    Ok(())
+}
+
+#[test]
+fn exclusive_map_slots_and_actions() -> Result {
+    let (_t, mut e) = sandbox()?;
+    for (rel, action, target) in [
+        ("普通/Z Farm", "Load", "Maps/Farm"),
+        ("普通/A Farm", "LoAd", r"Maps\{{Farm}}"),
+        ("普通/B Farm", "Load", "maps/Farm_FourCorners"),
+        ("普通/Additional", "EditData", " Data/AdditionalFarms "),
+        ("普通/Multi", "EditMap", "Maps/Custom_IslandFarm"),
+        ("[1]农场地图/Farms", "Include", ""),
+        ("[1]农场地图/Greenhouse", "Load", "Maps/Greenhouse"),
+        ("[1]农场地图/FarmHouse", "Load", "Maps/FarmHouse"),
+        ("[1]农场地图/FarmCave", "Load", "Maps/FarmCave"),
+        ("[1]农场地图/Cellar", "Load", "Maps/Cellar"),
+        ("[1]农场地图/Junimo Glades", "EditData", "Data/Buildings"),
+        ("普通/Story", "EditData", "Data/Events/Farm"),
+        ("普通/Patch", "EditMap", "Maps/Farm"),
+        ("普通/Picture", "EditImage", "Maps/Greenhouse"),
+        ("[1]PIF/Indoor", "Load", "Maps/Farm"),
+        ("普通/Conflict", "Load", "Maps/Farm, Maps/FarmHouse2"),
+        ("普通/Unrelated", "Load", "Maps/FarmAnimals"),
+    ] {
+        cp(&e, rel, json!([{"Action":action,"Target":target}]))?;
+    }
+    cp(
+        &e,
+        "普通/Transport",
+        json!([
+            {"Action":"EditMap","Target":"Maps/Custom_MyFarm","MapTiles":[{}]},
+            {"Action":"EditMap","Target":"Maps/Custom_SummitFarm","AddWarps":["0 1 Farm 1 1"]}
+        ]),
+    )?;
+    expect_candidates(
+        &mut e,
+        "farm_map",
+        &[
+            ("A Farm", 0.95),
+            ("B Farm", 0.95),
+            ("Z Farm", 0.95),
+            ("Additional", 0.88),
+            ("Farms", 0.82),
+            ("Multi", 0.82),
+        ],
+    )?;
+    assert_eq!(
+        candidates(&mut e, "farm_map")?[0].reason,
+        "整图覆盖原版农场 (Maps/{{Farm}}，强互斥)"
+    );
+    expect_candidates(&mut e, "greenhouse", &[("Greenhouse", 0.95)])?;
+    expect_candidates(
+        &mut e,
+        "interior",
+        &[
+            ("Cellar", 0.95),
+            ("Conflict", 0.95),
+            ("FarmCave", 0.95),
+            ("FarmHouse", 0.95),
+        ],
+    )?;
+    assert!(candidates(&mut e, "unknown").is_err());
+    Ok(())
+}
+
+#[test]
+fn exclusive_rejects_dll_framework_translation_at_and_free_text() -> Result {
+    let (_t, mut e) = sandbox()?;
+    let all = json!([
+        {"Action":"Load","Target":"Maps/Farm, Maps/Greenhouse, Maps/FarmCave, Buildings/houses, Portraits/Leah, LooseSprites/Cursors, Maps/MenuTiles, Maps/Paths, Maps/spring_outdoorsTileSheet"},
+    ]);
+    for rel in [
+        "[1]前置/Framework",
+        "普通/Atelier Cauldron Chinese Translation Pack",
+        "普通/[AT] UI",
+        "普通/.(AT) Buildings",
+    ] {
+        cp(&e, rel, all.clone())?;
+    }
+    cp(
+        &e,
+        "普通/Farm 汉化",
+        json!([{"Action":"Load","Target":"Maps/Farm"}]),
+    )?;
+    for name in ["Farm Type Manager (FTM)", "UI Info Suite 2", "AT textures"] {
+        let rel = format!("普通/{name}");
+        cp(&e, &rel, all.clone())?;
+        let mut manifest = json!({"Name":name,"UniqueID":name,"Dependencies":[{"UniqueID":"Pathoschild.ContentPatcher"}]});
+        if name == "AT textures" {
+            manifest["ContentPackFor"] = json!({"UniqueID":"PeacefulEnd.AlternativeTextures"});
+        } else {
+            manifest["EntryDll"] = json!("utility.dll");
+        }
+        file(
+            e.mods().join(rel).join("manifest.json"),
+            manifest.to_string(),
+        )?;
+    }
+    cp(&e, "普通/Dialogue", json!([]))?;
+    file(
+        e.mods().join("普通/Dialogue/content.json"),
+        r#"{
+        // "Action":"Load","Target":"Maps/Farm"
+        "Changes":[{"Action":"EditData","Target":"Data/Events/Farm",
+            "Entries":{"1":"农场 Maps/Farm LooseSprites/Cursors Buildings/houses Portraits/Leah"},
+            "When":{"Target":"Maps/Greenhouse"}}],
+        "Other":[{"Action":"Load","Target":"Maps/Farm"}]
+    }"#,
+    )?;
+    for kind in PRESETS {
+        expect_candidates(&mut e, kind, &[])?;
+    }
+    Ok(())
+}
+
+#[test]
+fn exclusive_ui_recolor_portrait_and_building() -> Result {
+    let (_t, mut e) = sandbox()?;
+    for (rel, target) in [
+        ("普通/Menus", "LooseSprites/Cursors, LooseSprites/Billboard"),
+        (
+            "普通/Vanilla Tweaks",
+            "LooseSprites/Cursors, loosesprites/cursors",
+        ),
+        ("普通/Retro UI", "LooseSprites/Font_Chinese"),
+        ("普通/Interface", ""),
+        (
+            "普通/Scenery",
+            "Maps/summer_outdoorsTileSheet, TerrainFeatures/grass",
+        ),
+        ("普通/Autumn Recolour", "Maps/paths"),
+        ("普通/Earthy", ""),
+        (
+            "普通/Villagers",
+            "Portraits/Leah_winter, Portraits/Leah_beach, Portraits/Abigail, Portraits/Robin",
+        ),
+        ("普通/Farmer", "aedenthorn.FarmerPortraits/Portrait"),
+        (
+            "普通/Eli and Dylan",
+            "Portraits/Eli, Portraits/Dylan, Portraits/Leah_Custom",
+        ),
+        ("[1]里村/New NPC", "Portraits/Abigail"),
+        (
+            "[1]SVE/Jas Redraw",
+            "Portraits/Jas_spring, Portraits/Jas_makeup",
+        ),
+        ("普通/New faces", "Portraits/Alex,Portraits/Sam_FlowerDance"),
+        ("普通/A House", "Buildings/houses"),
+        ("普通/B Barn", "Maps/Barn"),
+        ("普通/C Barns", "Maps/Barn1, Maps/Barn2"),
+        ("普通/D Stables", "Buildings/Stable, Buildings/Well"),
+        ("普通/Mail", "Buildings/Mailbox"),
+        ("普通/Town Buildings", "Maps/{{season}}_town"),
+        ("普通/Other", "Maps/summer_town"),
+    ] {
+        cp(&e, rel, json!([{"action":"EditImage","target":target}]))?;
+    }
+    cp(
+        &e,
+        "[1]SVE/Romanceable Rasmodia",
+        json!([{"Action":"EditImage","Target":"LooseSprites/Cursors, LooseSprites/JunimoNote","ToArea":{"Width":32,"Height":32}}]),
+    )?;
+    expect_candidates(
+        &mut e,
+        "ui_theme",
+        &[("Menus", 0.95), ("Retro UI", 0.95), ("Interface", 0.82)],
+    )?;
+    expect_candidates(
+        &mut e,
+        "recolor",
+        &[
+            ("Autumn Recolour", 0.95),
+            ("Scenery", 0.95),
+            ("Earthy", 0.85),
+        ],
+    )?;
+    expect_candidates(
+        &mut e,
+        "portrait",
+        &[
+            ("Villagers", 0.95),
+            ("Farmer", 0.90),
+            ("Jas Redraw", 0.78),
+            ("New faces", 0.78),
+        ],
+    )?;
+    assert!(candidates(&mut e, "portrait")?[0]
+        .reason
+        .contains("命中 3 位"));
+    expect_candidates(
+        &mut e,
+        "building",
+        &[
+            ("A House", 0.95),
+            ("B Barn", 0.95),
+            ("C Barns", 0.95),
+            ("D Stables", 0.95),
+            ("Mail", 0.82),
+            ("Town Buildings", 0.82),
+        ],
+    )?;
+    Ok(())
+}
+
+#[test]
+fn exclusive_includes_are_local_one_level_and_bounded() -> Result {
+    let (_t, mut e) = sandbox()?;
+    let farm = r#"{"Changes":[{"Action":"Load","Target":"Maps/Farm"}]}"#;
+    cp(
+        &e,
+        "普通/Valid",
+        json!([{"Action":"Include","FromFile":r"missing.json, .\data\FarmData.json"}]),
+    )?;
+    file(
+        e.mods().join("普通/Valid/data/FarmData.json"),
+        r#"{"Changes":[/* 注释 */{"Action":"EditData","Target":"Data/AdditionalFarms"},]}"#,
+    )?;
+    cp(
+        &e,
+        "普通/Bounds",
+        json!([
+            {"Action":"Include","FromFile":"../outside.json, {{Season}}.json, parent.json, large.json"},
+            {"Action":"Include","FromFile":"{{Random: missing.json, child.json, other.json}}"}
+        ]),
+    )?;
+    file(e.mods().join("普通/outside.json"), farm)?;
+    let dir = e.mods().join("普通/Bounds");
+    file(dir.join("{{Season}}.json"), farm)?;
+    file(
+        dir.join("parent.json"),
+        r#"{"Changes":[{"Action":"Include","FromFile":"child.json"}]}"#,
+    )?;
+    file(dir.join("child.json"), farm)?;
+    file(
+        dir.join("large.json"),
+        format!("{farm}{}", " ".repeat(2 * 1024 * 1024)),
+    )?;
+    let changes: Vec<_> = (1..=13)
+        .map(|i| json!({"Action":"Include","FromFile":format!("{i}.json")}))
+        .collect();
+    cp(&e, "普通/Limit", json!(changes))?;
+    for i in 1..=13 {
+        let data = match i {
+            13 => r#"{"Changes":[{"Action":"Load","Target":"Portraits/Sam"}]}"#,
+            12 => r#"{"Changes":[{"Action":"Load","Target":"Maps/Greenhouse"}]}"#,
+            _ => "{}",
+        };
+        file(e.mods().join(format!("普通/Limit/{i}.json")), data)?;
+    }
+    expect_candidates(&mut e, "farm_map", &[("Valid", 0.88)])?;
+    expect_candidates(&mut e, "greenhouse", &[("Limit", 0.95)])?;
+    expect_candidates(&mut e, "portrait", &[])?;
+    Ok(())
+}
+
+fn mods_snapshot(mods: &Path) -> AppResult<BTreeMap<PathBuf, (u64, std::time::SystemTime)>> {
+    walkdir::WalkDir::new(mods)
+        .follow_links(false)
+        .into_iter()
+        .map(|r| {
+            let p = r.map_err(staging::archive)?.into_path();
+            let m = p.symlink_metadata()?;
+            Ok((p, (m.len(), m.modified()?)))
+        })
+        .collect()
+}
+
+const PRESETS: [&str; 7] = [
+    "farm_map",
+    "greenhouse",
+    "interior",
+    "ui_theme",
+    "recolor",
+    "portrait",
+    "building",
+];
+
+fn candidates(e: &mut Engine, kind: &str) -> AppResult<Vec<ExclusiveCandidate>> {
+    let results = e.suggest_exclusive_candidates(SuggestExclusiveRequest {
+        preset_kind: kind.into(),
+    })?;
+    assert!(results
+        .windows(2)
+        .all(|pair| pair[0].confidence > pair[1].confidence
+            || (pair[0].confidence == pair[1].confidence
+                && pair[0].display_name <= pair[1].display_name)));
+    Ok(results)
+}
+
+#[test]
+#[ignore = "仅在 TiSu 显式调用，只读核对七类互斥候选"]
+fn real_exclusive_read_only() -> Result {
+    let (_t, mut e) = sandbox()?;
+    let mods = Path::new(r"D:\steam\steamapps\common\Stardew Valley\Mods");
+    assert!(mods.is_dir() && !e.root.starts_with(mods));
+    let before = mods_snapshot(mods)?;
+    e.cfg.public.mods_dir = txt(mods);
+    let suites = &e.lib()?.suites;
+    println!(
+        "suites={} manifests={}",
+        suites.len(),
+        suites.iter().map(|s| s.components.len()).sum::<usize>()
+    );
+    let mut unexpected = vec![];
+    for kind in PRESETS {
+        let hits = candidates(&mut e, kind)?;
+        println!("{kind} ({})", hits.len());
+        for hit in hits {
+            println!(
+                "  {:.2} {} | {} | {}",
+                hit.confidence, hit.display_name, hit.category, hit.reason
+            );
+            let suite = e.suite(&hit.suite_key)?;
+            if suite.priority_tier == "framework"
+                || suite.localization_mode == "standalone_translation_mod"
+                || suite.components.iter().any(|c| {
+                    matches!(
+                        c.unique_id.to_ascii_lowercase().as_str(),
+                        "esca.farmtypemanager"
+                            | "flashshifter.stardewvalleyexpandedcp"
+                            | "rafseazz.rsvcp"
+                    ) || re!("(?i)atelier cauldron chinese translation").is_match(&c.name)
+                        || (kind == "ui_theme"
+                            && re!(
+                                "(?i)romanceable rasmodia|ui info suite|vanilla tweaks - farming"
+                            )
+                            .is_match(&c.name))
+                        || (kind == "farm_map"
+                            && re!("(?i)sunberry village|integrated minecarts").is_match(&c.name))
+                        || (kind == "building"
+                            && (re!(r"(?i)^\.*(?:\[AT\]|\(AT\))").is_match(&c.folder_name)
+                                || c.dependencies.iter().any(|d| {
+                                    d.is_content_pack_for
+                                        && d.unique_id
+                                            .eq_ignore_ascii_case("PeacefulEnd.AlternativeTextures")
+                                })))
+                })
+            {
+                unexpected.push((kind, hit.display_name));
+            }
+        }
+    }
+    let after = mods_snapshot(mods)?;
+    assert!(before == after);
+    println!("unchanged paths+size+mtime={}", after.len());
+    assert!(unexpected.is_empty(), "{unexpected:?}");
+    Ok(())
+}
+
 #[test]
 #[ignore = "仅在 TiSu 显式调用，只读扫描真实 Mods 和日志"]
 fn real_read_only() -> Result {
@@ -606,18 +1018,7 @@ fn real_read_only() -> Result {
     e.cfg.public.mods_dir = txt(&mods);
     e.cfg.public.game_dir = txt(game);
     assert!(mods.is_dir() && !e.root.starts_with(&mods));
-    let snapshot = || -> AppResult<BTreeMap<PathBuf, (u64, std::time::SystemTime)>> {
-        walkdir::WalkDir::new(&mods)
-            .follow_links(false)
-            .into_iter()
-            .map(|r| {
-                let p = r.map_err(staging::archive)?.into_path();
-                let m = p.symlink_metadata()?;
-                Ok((p, (m.len(), m.modified()?)))
-            })
-            .collect()
-    };
-    let before = snapshot()?;
+    let before = mods_snapshot(&mods)?;
     for phase in ["cold", "warm"] {
         let r = e.scan_mods(Default::default())?;
         let l = e.lib()?;
@@ -645,7 +1046,7 @@ fn real_read_only() -> Result {
             .ends_with('.'));
         println!("{phase} ms={} manifests={} suites={} broken={} disabled={} loaded={} packs={} errors={} warnings={} skipped={} load_ms={:?} timings={} game={:?} api={:?}",r.scan_ms,r.overview.counts.total_manifests,l.suites.len(),l.graph.issues.iter().filter(|i|i.issue_type=="broken_manifest").count(),r.overview.counts.disabled_suites,log.loaded_mod_count,log.content_pack_count,log.errors.len(),log.warnings.len(),log.skipped_mods.len(),log.total_load_ms,log.load_times_top.len(),l.versions.0,l.versions.1);
     }
-    let after = snapshot()?;
+    let after = mods_snapshot(&mods)?;
     assert!(before == after);
     println!("unchanged paths+size+mtime={}", after.len());
     Ok(())

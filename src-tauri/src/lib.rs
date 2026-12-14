@@ -136,23 +136,7 @@ impl Engine {
             fs::create_dir_all(checked(&root, sub)?)?
         }
         let db = db::Db::open(&root)?;
-        if db
-            .get::<ExclusiveGroup>("exclusive_groups", "farm_maps")?
-            .is_none()
-        {
-            db.put(
-                "exclusive_groups",
-                "farm_maps",
-                &ExclusiveGroup {
-                    id: "farm_maps".into(),
-                    name: "农场地图".into(),
-                    icon: "map".into(),
-                    allow_none: true,
-                    is_builtin: true,
-                    ..Default::default()
-                },
-            )?;
-        }
+        options::seed_exclusive_groups(&db)?;
         let http = reqwest::Client::builder()
             .user_agent("SDV-Mod-Manager/1.0")
             .timeout(std::time::Duration::from_secs(90))
