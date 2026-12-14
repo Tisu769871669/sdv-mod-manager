@@ -81,7 +81,7 @@ const Ctx = createContext<AppCtx | null>(null);
 
 export function AppProvider({ children }: { children: ReactNode }) {
   const toast = useToast();
-  const [view, setView] = useState<ViewId>("library");
+  const [view, setView] = useState<ViewId>("overview");
   const [intent, setIntent] = useState<AppCtx["intent"]>(null);
   const nonce = useRef(0);
   const [health, setHealth] = useState<HealthStatus | null>(null);

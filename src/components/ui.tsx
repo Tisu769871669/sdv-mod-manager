@@ -10,23 +10,22 @@ type Variant = "primary" | "secondary" | "ghost" | "danger" | "danger-ghost" | "
 type Size = "xs" | "sm" | "md" | "lg";
 
 const VARIANT: Record<Variant, string> = {
-  primary:
-    "bg-pine text-white hover:bg-pine-hover shadow-[0_1px_0_rgba(0,0,0,0.08),inset_0_1px_0_rgba(255,255,255,0.12)] disabled:bg-pine/45",
+  primary: "bg-pine text-n-on-accent hover:bg-pine-hover shadow-card disabled:opacity-50",
   secondary:
     "bg-surface text-ink border border-line hover:border-line-strong hover:bg-linen/60 shadow-card disabled:text-ink-faint",
   ghost: "text-ink-soft hover:bg-linen hover:text-ink disabled:text-ink-faint",
   "danger-ghost": "text-clay hover:bg-clay-soft hover:text-clay-ink disabled:text-ink-faint",
-  danger: "bg-clay text-white hover:bg-clay-ink shadow-[inset_0_1px_0_rgba(255,255,255,0.12)] disabled:bg-clay/45",
-  amber: "bg-amber text-white hover:bg-amber-ink disabled:bg-amber/45",
-  mist: "bg-mist text-white hover:bg-[#24527c] disabled:bg-mist/45",
-  soft: "bg-pine-soft text-pine border border-pine-line hover:bg-[#d9e9df] disabled:text-ink-faint disabled:bg-linen",
+  danger: "bg-clay text-n-on-danger hover:brightness-95 shadow-card disabled:opacity-50",
+  amber: "bg-amber text-n-on-warn hover:brightness-95 disabled:opacity-50",
+  mist: "bg-mist text-n-on-info hover:brightness-95 disabled:opacity-50",
+  soft: "bg-pine-soft text-pine border border-pine-line hover:brightness-[0.97] disabled:text-ink-faint disabled:bg-linen",
 };
 
 const SIZE: Record<Size, string> = {
-  xs: "h-7 px-2 text-[12px] gap-1 rounded-md",
-  sm: "h-8 px-2.5 text-[12.5px] gap-1.5 rounded-lg",
-  md: "h-9 px-3.5 text-[13px] gap-2 rounded-lg",
-  lg: "h-11 px-5 text-[14px] gap-2 rounded-xl font-semibold",
+  xs: "h-7 px-2.5 text-[12.5px] gap-1 rounded-lg",
+  sm: "h-8 px-3 text-[13px] gap-1.5 rounded-[10px]",
+  md: "h-10 px-4 text-[14px] gap-2 rounded-[12px]",
+  lg: "h-12 px-5 text-[15px] gap-2 rounded-[14px] font-semibold",
 };
 
 export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
@@ -48,7 +47,7 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
       disabled={disabled || loading}
       aria-busy={loading || undefined}
       className={cx(
-        "inline-flex shrink-0 items-center justify-center font-medium whitespace-nowrap transition-all duration-150 select-none active:translate-y-px disabled:active:translate-y-0",
+        "inline-flex shrink-0 items-center justify-center font-semibold whitespace-nowrap transition-all duration-150 select-none active:translate-y-px disabled:active:translate-y-0",
         VARIANT[variant],
         SIZE[size],
         className,
@@ -75,8 +74,8 @@ export function IconButton({
       aria-label={label}
       title={label}
       className={cx(
-        "inline-flex shrink-0 items-center justify-center rounded-lg text-ink-mute transition-colors hover:bg-linen hover:text-ink disabled:opacity-40",
-        size === "sm" ? "size-7" : "size-8",
+        "inline-flex shrink-0 items-center justify-center rounded-[10px] text-ink-mute transition-colors hover:bg-linen hover:text-ink disabled:opacity-40",
+        size === "sm" ? "size-8" : "size-9",
         className,
       )}
       {...rest}
@@ -136,8 +135,8 @@ export function Badge({
     <span
       title={title}
       className={cx(
-        "inline-flex max-w-full shrink-0 items-center gap-1 rounded-md border font-medium whitespace-nowrap",
-        size === "xs" ? "h-[18px] px-1.5 text-[10.5px]" : "h-[22px] px-2 text-[12px]",
+        "inline-flex max-w-full shrink-0 items-center gap-1 rounded-full border font-medium whitespace-nowrap",
+        size === "xs" ? "h-[20px] px-2 text-[11.5px]" : "h-[24px] px-2.5 text-[12.5px]",
         TONE_BADGE[tone],
         className,
       )}
@@ -198,22 +197,18 @@ export function ViewHeader({
   children?: ReactNode;
 }) {
   return (
-    <div className="shrink-0 border-b border-line bg-surface/70 px-5 pt-3.5 pb-0 backdrop-blur">
-      <div className="flex items-center justify-between gap-4 pb-3">
+    <div className="shrink-0 px-6 pt-1 pb-3">
+      <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-2">
         <div className="flex min-w-0 items-center gap-3">
-          {icon && (
-            <div className="flex size-9 shrink-0 items-center justify-center rounded-xl border border-pine-line bg-pine-soft text-pine">
-              {icon}
-            </div>
-          )}
+          {icon && <div className="flex size-10 shrink-0 items-center justify-center rounded-[13px] bg-n-season-soft text-n-season-ink">{icon}</div>}
           <div className="min-w-0">
-            <h1 className="truncate text-[17px] leading-tight font-semibold tracking-tight text-ink">{title}</h1>
-            {description && <p className="mt-0.5 truncate text-[12px] text-ink-mute">{description}</p>}
+            <h1 className="truncate text-[24px] leading-tight font-bold tracking-tight text-ink">{title}</h1>
+            {description && <p className="mt-0.5 line-clamp-2 text-[13px] text-ink-mute">{description}</p>}
           </div>
         </div>
         {actions && <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">{actions}</div>}
       </div>
-      {children}
+      {children && <div className="mt-4">{children}</div>}
     </div>
   );
 }
@@ -229,7 +224,7 @@ export function SubTabs<T extends string>({
   items: { value: T; label: ReactNode; icon?: ReactNode; count?: number; alert?: boolean }[];
 }) {
   return (
-    <div role="tablist" className="-mb-px flex items-center gap-1">
+    <div role="tablist" className="scroll-thin flex max-w-full items-center gap-1 overflow-x-auto rounded-[14px] bg-n-sunk p-1 [width:fit-content]">
       {items.map((it) => {
         const active = it.value === value;
         return (
@@ -240,8 +235,8 @@ export function SubTabs<T extends string>({
             aria-selected={active}
             onClick={() => onChange(it.value)}
             className={cx(
-              "inline-flex h-9 items-center gap-1.5 border-b-2 px-3 text-[13px] font-medium transition-colors",
-              active ? "border-pine text-ink" : "border-transparent text-ink-mute hover:text-ink",
+              "inline-flex h-9 shrink-0 items-center gap-1.5 rounded-[10px] px-3.5 text-[13.5px] font-medium whitespace-nowrap transition-colors",
+              active ? "bg-surface text-ink shadow-card" : "text-ink-mute hover:text-ink",
             )}
           >
             {it.icon}
@@ -249,8 +244,8 @@ export function SubTabs<T extends string>({
             {it.count !== undefined && (
               <span
                 className={cx(
-                  "num rounded-full px-1.5 text-[10.5px] leading-[17px]",
-                  it.alert ? "bg-clay text-white" : active ? "bg-pine-soft text-pine" : "bg-linen text-ink-mute",
+                  "num rounded-full px-1.5 text-[11.5px] leading-[18px]",
+                  it.alert ? "bg-clay text-n-on-danger font-semibold" : active ? "bg-pine-soft text-pine" : "bg-linen text-ink-mute",
                 )}
               >
                 {it.count}
@@ -437,8 +432,8 @@ export function Toggle({
   const on = partial ? "bg-amber" : tone === "amber" ? "bg-amber" : "bg-pine";
   const dims =
     size === "sm"
-      ? { w: "h-[18px] w-8", k: "size-3.5", t: "translate-x-[14px]", h: "translate-x-[7px]" }
-      : { w: "h-5 w-9", k: "size-4", t: "translate-x-4", h: "translate-x-2" };
+      ? { w: "h-5 w-9", k: "size-4", t: "translate-x-4", h: "translate-x-2" }
+      : { w: "h-6 w-11", k: "size-5", t: "translate-x-5", h: "translate-x-2.5" };
   return (
     <button
       type="button"
@@ -454,7 +449,7 @@ export function Toggle({
       className={cx(
         "relative inline-flex shrink-0 items-center rounded-full p-0.5 transition-colors duration-200 disabled:opacity-50",
         dims.w,
-        checked || partial ? on : "bg-line-strong",
+        checked || partial ? on : "bg-line-strong/80",
       )}
     >
       <span
@@ -486,7 +481,7 @@ export function Segmented<T extends string>({
   size?: "sm" | "md";
 }) {
   return (
-    <div role="tablist" className={cx("inline-flex items-center gap-0.5 rounded-lg bg-linen p-0.5", className)}>
+    <div role="tablist" className={cx("inline-flex items-center gap-0.5 rounded-[12px] bg-linen p-1", className)}>
       {items.map((it) => {
         const active = it.value === value;
         return (
@@ -498,7 +493,7 @@ export function Segmented<T extends string>({
             onClick={() => onChange(it.value)}
             className={cx(
               "inline-flex items-center gap-1.5 rounded-md font-medium transition-all",
-              size === "sm" ? "h-6 px-2 text-[11.5px]" : "h-7 px-3 text-[12.5px]",
+              size === "sm" ? "h-7 px-2.5 text-[12.5px] rounded-lg" : "h-8 px-3 text-[13px] rounded-[9px]",
               active ? "bg-surface text-ink shadow-card" : "text-ink-mute hover:text-ink",
             )}
           >
@@ -541,10 +536,10 @@ export function VersionJump({
 }
 
 const SOURCE_STYLE: Record<string, { label: string; cls: string }> = {
-  nexus: { label: "Nexus", cls: "bg-[#fdf0e6] text-[#b4581a] border-[#f3cfb2]" },
-  github: { label: "GitHub", cls: "bg-[#eef0f3] text-[#2b3137] border-[#d5d9df]" },
-  moddrop: { label: "ModDrop", cls: "bg-[#e9f3f8] text-[#22708f] border-[#bfdbe8]" },
-  curseforge: { label: "CurseForge", cls: "bg-[#fbeee9] text-[#c04a1b] border-[#f0cbbd]" },
+  nexus: { label: "N 网", cls: "bg-amber-soft text-amber-ink border-amber-line" },
+  github: { label: "GitHub", cls: "bg-linen text-ink-soft border-line" },
+  moddrop: { label: "ModDrop", cls: "bg-mist-soft text-mist border-mist-line" },
+  curseforge: { label: "CurseForge", cls: "bg-clay-soft text-clay-ink border-clay-line" },
   custom: { label: "自定义", cls: "bg-linen text-ink-soft border-line" },
 };
 
@@ -555,7 +550,7 @@ export function SourcePill({ source, className }: { source: string | null | unde
   return (
     <span
       className={cx(
-        "inline-flex h-[18px] shrink-0 items-center rounded border px-1.5 text-[10.5px] font-semibold tracking-wide",
+        "inline-flex h-[20px] shrink-0 items-center rounded-full border px-2 text-[11.5px] font-semibold",
         s.cls,
         className,
       )}
@@ -664,7 +659,7 @@ export function Checkbox({
 
 export function Kbd({ children }: { children: ReactNode }) {
   return (
-    <kbd className="num inline-flex h-5 items-center rounded border border-line bg-surface px-1.5 text-[10.5px] text-ink-mute shadow-card">
+    <kbd className="num inline-flex h-5 items-center rounded-[5px] border border-line-strong bg-surface px-1.5 text-[11px] font-semibold text-ink-mute">
       {children}
     </kbd>
   );
@@ -685,7 +680,7 @@ export function Chip({
     <span
       title={title}
       className={cx(
-        "inline-flex h-[18px] shrink-0 items-center gap-1 rounded bg-linen px-1.5 text-[10.5px] text-ink-mute",
+        "inline-flex h-[20px] shrink-0 items-center gap-1 rounded-full bg-linen px-2 text-[11.5px] text-ink-mute",
         mono && "num",
         className,
       )}

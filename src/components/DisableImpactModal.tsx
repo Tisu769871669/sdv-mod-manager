@@ -1,10 +1,10 @@
 import { createContext, useCallback, useContext, useRef, useState, type ReactNode } from "react";
-import { ArrowRight, GitBranch, PowerOff, Trash2 } from "lucide-react";
+import { ArrowRight, GitBranch, PowerOff } from "lucide-react";
 import type { DependentSummary, DisableImpactRequest, ModSuite } from "../lib/ipc-types";
 import { api } from "../lib/tauri-bridge";
 import { useApp } from "../lib/app-context";
 import { Modal, ModalIcon, useConfirm, useToast } from "./overlays";
-import { Badge, Button, Checkbox } from "./ui";
+import { Button, Checkbox } from "./ui";
 
 type TargetType = DisableImpactRequest["target_type"];
 
@@ -71,16 +71,27 @@ export function ModActionsProvider({ children }: { children: ReactNode }) {
           cascade_dependents: cascade,
           dry_run: false,
         });
+        const undo = async () => {
+          try {
+            if (res.job_id) await api.rollbackJob({ job_id: res.job_id });
+            else await api.toggleMods({ target_type: args.target_type, targets: args.targets, enable: !args.enable, cascade_dependents: false, dry_run: false });
+            toast.success("已撤销", `${args.label} 恢复为${args.enable ? "停用" : "启用"}`);
+            bump();
+          } catch (e) {
+            toast.error("撤销没成功", e);
+          }
+        };
         toast.push({
           tone: "success",
-          title: `${args.enable ? "已启用" : "已禁用"}：${args.label}`,
-          message: `原地重命名 ${res.changed_count} 个组件目录（${args.enable ? "移除" : "添加"} . 前缀）${res.skipped_count ? `，跳过 ${res.skipped_count} 个已处于目标状态` : ""}${cascade ? `，含下游 ${res.affected_dependents.length} 个` : ""}`,
-          action: res.job_id ? { label: "查看事务", onClick: () => navigate("history", { tab: "jobs" }) } : undefined,
+          title: `${args.enable ? "已启用" : "已停用"}：${args.label}`,
+          message: cascade ? `连同依赖它的 ${res.affected_dependents.length} 个模组一起停用了` : res.skipped_count ? `${res.skipped_count} 个本来就是这个状态` : undefined,
+          action: { label: "撤销", onClick: () => void undo() },
+          duration: 7000,
         });
         bump();
         return true;
       } catch (e) {
-        toast.error(`${args.enable ? "启用" : "禁用"}失败：${args.label}`, e);
+        toast.error(`${args.enable ? "启用" : "停用"}没成功：${args.label}`, e);
         return false;
       } finally {
         mark(args.targets, false);
@@ -92,42 +103,35 @@ export function ModActionsProvider({ children }: { children: ReactNode }) {
   const uninstall = useCallback(
     async (suites: Pick<ModSuite, "suite_key" | "display_name">[]) => {
       if (suites.length === 0) return false;
-      const ok = await confirm({
-        title: `软卸载 ${suites.length} 个 Mod 到回收站？`,
-        tone: "danger",
-        confirmText: "移入回收站",
-        message: (
-          <div className="space-y-2">
-            <p>以下 Suite 的全部组件目录将移入便携 <code className="num rounded bg-linen px-1">./data/trash/</code>，可在「时光机与回收站」一键原样还原。</p>
-            <ul className="scroll-thin max-h-40 space-y-1 overflow-y-auto rounded-lg border border-line bg-canvas p-2 text-[12.5px]">
-              {suites.map((s) => (
-                <li key={s.suite_key} className="flex items-center gap-2">
-                  <Trash2 className="size-3.5 text-clay" />
-                  {s.display_name}
-                </li>
-              ))}
-            </ul>
-          </div>
-        ),
-      });
-      if (!ok) return false;
       try {
         const keys = suites.map((s) => s.suite_key);
         const rep = await api.uninstallSuites({ suite_keys: keys, include_orphan_translations: false });
         const orphans = rep.orphan_translations ?? [];
+        const undo = async () => {
+          try {
+            const trash = await api.listTrash();
+            const mine = trash.filter((t) => t.job_id === rep.job_id || keys.includes(t.suite_key));
+            for (const t of mine) await api.restoreTrash({ trash_id: t.trash_id });
+            toast.success("已撤销卸载", `${mine.length} 个模组已放回原处`);
+            bump();
+          } catch (e) {
+            toast.error("撤销没成功", e);
+          }
+        };
         toast.push({
           tone: "success",
-          title: `已软卸载 ${rep.affected_count} 个 Suite`,
-          message: rep.message,
-          action: { label: "打开回收站", onClick: () => navigate("history", { tab: "trash" }) },
+          title: suites.length === 1 ? `已卸载：${suites[0].display_name}` : `已卸载 ${rep.affected_count} 个模组`,
+          message: "放进了回收站，随时能在「后悔药」里找回",
+          action: { label: "撤销", onClick: () => void undo() },
+          duration: 9000,
         });
         bump();
         if (orphans.length > 0) {
           const also = await confirm({
-            title: `检测到 ${orphans.length} 个孤儿独立汉化 Mod`,
+            title: `还有 ${orphans.length} 个汉化包没用了`,
             message: (
               <div className="space-y-2">
-                <p>本体已卸载，以下独立汉化 Mod 将无法加载（SMAPI 会跳过）。是否一并移入回收站？</p>
+                <p>它们翻译的模组已经卸载，留着也不会生效。要一起放进回收站吗？</p>
                 <ul className="space-y-1 rounded-lg border border-plum-line bg-plum-soft/50 p-2 text-[12.5px] text-plum">
                   {orphans.map((o) => (
                     <li key={o.suite_key}>· {o.display_name}</li>
@@ -140,13 +144,13 @@ export function ModActionsProvider({ children }: { children: ReactNode }) {
           });
           if (also) {
             await api.uninstallSuites({ suite_keys: orphans.map((o) => o.suite_key), include_orphan_translations: false });
-            toast.success(`已一并卸载 ${orphans.length} 个孤儿汉化`);
+            toast.success(`已一起卸载 ${orphans.length} 个汉化包`);
             bump();
           }
         }
         return true;
       } catch (e) {
-        toast.error("软卸载失败", e);
+        toast.error("卸载没成功", e);
         return false;
       }
     },
@@ -167,7 +171,7 @@ export function useModActions(): ModActions {
   return c;
 }
 
-const TARGET_LABEL: Record<TargetType, string> = { suite: "Mod 套件", component: "组件", category: "分类目录" };
+const TARGET_LABEL: Record<TargetType, string> = { suite: "模组", component: "组件", category: "分类" };
 
 function DisableImpactModal({ state }: { state: ImpactState | null }) {
   const [ack, setAck] = useState(false);
@@ -191,26 +195,26 @@ function DisableImpactModal({ state }: { state: ImpactState | null }) {
           <GitBranch className="size-4" />
         </ModalIcon>
       }
-      title={`禁用将影响 ${n} 个下游已启用 Mod`}
-      subtitle={`目标${TARGET_LABEL[state.args.target_type]}：${state.args.label}（${state.targetCount} 个组件）`}
+      title={`有 ${n} 个模组依赖「${state.args.label}」`}
+      subtitle={`停用这个${TARGET_LABEL[state.args.target_type]}后，它们也没法正常工作`}
       footer={
         <>
           <Button variant="ghost" onClick={() => close("cancel")}>
             取消
           </Button>
           <Button variant="secondary" icon={<PowerOff className="size-4" />} onClick={() => close("target_only")}>
-            仅禁用目标
+            只停用这一个
           </Button>
           <Button variant="amber" icon={<GitBranch className="size-4" />} disabled={!ack} onClick={() => close("cascade")}>
-            连同下游 {n} 个一起禁用
+            连同这 {n} 个一起停用
           </Button>
         </>
       }
     >
       <div className="space-y-3">
         <p className="text-[13px] leading-relaxed text-ink-soft">
-          以下 Mod 把目标列为<b className="text-ink">必需前置</b>。若仅禁用目标，它们会在下次启动时被 SMAPI 跳过并产生红字报错；
-          选择级联禁用可保持日志干净（全部操作均记录事务，可一键回滚）。
+          下面这些模组<b className="text-ink">必须</b>有它才能运行。只停用它的话，这些模组进游戏后会失效并报错；
+          一起停用能保持干净。两种做法都能在「后悔药」里撤销。
         </p>
         <div className="scroll-thin max-h-[46vh] space-y-3 overflow-y-auto rounded-xl border border-line bg-canvas p-3">
           {[...byCat.entries()].map(([cat, list]) => (
@@ -230,13 +234,9 @@ function DisableImpactModal({ state }: { state: ImpactState | null }) {
                     >
                       {d.display_name}
                     </button>
-                    <span className="num hidden truncate text-[11px] text-ink-faint md:inline">{d.unique_id}</span>
                     <span className="ml-auto flex shrink-0 items-center gap-1 text-[11px] text-ink-mute">
-                      依赖
+                      需要它
                       <ArrowRight className="size-3" />
-                      <Badge size="xs" tone="amber">
-                        {d.via_dependency_id}
-                      </Badge>
                     </span>
                   </li>
                 ))}
@@ -245,7 +245,7 @@ function DisableImpactModal({ state }: { state: ImpactState | null }) {
           ))}
         </div>
         <div className="rounded-lg border border-amber-line bg-amber-soft/60 px-3 py-2">
-          <Checkbox checked={ack} onChange={setAck} label={<span className="text-[12.5px] text-amber-ink">我已确认要连同上述 {n} 个下游 Mod 一起禁用</span>} />
+          <Checkbox checked={ack} onChange={setAck} label={<span className="text-[12.5px] text-amber-ink">我确认要把这 {n} 个模组也一起停用</span>} />
         </div>
       </div>
     </Modal>

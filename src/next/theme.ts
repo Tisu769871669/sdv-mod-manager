@@ -1,19 +1,17 @@
-// 外观偏好：设计方向 / 深浅色（跟随系统或手动）/ 季节主题。持久化到 localStorage，并同步到 <html> data-* 属性。
-import { useEffect, useSyncExternalStore } from "react";
+// 外观偏好：深浅色（跟随系统或手动）/ 季节主题。持久化到 localStorage，并同步到 <html> data-* 属性。
+import { useSyncExternalStore } from "react";
 
-export type Direction = "a" | "b";
 export type ModePref = "system" | "light" | "dark";
 export type Season = "spring" | "summer" | "autumn" | "winter";
 export type SeasonPref = Season | "auto";
 
 export interface Appearance {
-  direction: Direction;
   mode: ModePref;
   season: SeasonPref;
 }
 
 const KEY = "sdv.appearance.v1";
-const DEFAULTS: Appearance = { direction: "a", mode: "system", season: "auto" };
+const DEFAULTS: Appearance = { mode: "system", season: "auto" };
 
 function read(): Appearance {
   try {
@@ -45,7 +43,7 @@ export function resolvedSeason(a: Appearance = state): Season {
 
 function apply() {
   const el = document.documentElement;
-  el.dataset.dir = state.direction;
+  el.dataset.dir = "a";
   el.dataset.mode = resolvedMode();
   el.dataset.season = resolvedSeason();
   const meta = document.querySelector('meta[name="color-scheme"]');
@@ -75,7 +73,7 @@ export function initAppearance(overrides?: Partial<Appearance>) {
 let snapshotKey = "";
 let snapshot = { ...state, resolvedMode: resolvedMode(), resolvedSeason: resolvedSeason() };
 function getSnapshot() {
-  const k = `${state.direction}|${state.mode}|${state.season}|${resolvedMode()}|${resolvedSeason()}`;
+  const k = `${state.mode}|${state.season}|${resolvedMode()}|${resolvedSeason()}`;
   if (k !== snapshotKey) {
     snapshotKey = k;
     snapshot = { ...state, resolvedMode: resolvedMode(), resolvedSeason: resolvedSeason() };
@@ -103,6 +101,19 @@ export function usePrefersReducedMotion(): boolean {
     },
     () => !!q?.matches,
   );
-  useEffect(() => undefined, []);
   return v;
+}
+
+/** 当前北京时间的小时（玩家在国内，全应用统一按北京时间显示） */
+export function beijingHour(d = new Date()): number {
+  return Number(new Intl.DateTimeFormat("en-US", { hour: "numeric", hourCycle: "h23", timeZone: "Asia/Shanghai" }).format(d));
+}
+
+export type DayPhase = "dawn" | "day" | "dusk" | "night";
+export function dayPhase(h = beijingHour()): DayPhase {
+  return h >= 5 && h < 8 ? "dawn" : h >= 8 && h < 17 ? "day" : h >= 17 && h < 19 ? "dusk" : "night";
+}
+
+export function greeting(h = beijingHour()): string {
+  return h < 5 ? "夜深了" : h < 11 ? "早上好" : h < 13 ? "中午好" : h < 18 ? "下午好" : "晚上好";
 }

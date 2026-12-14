@@ -57,7 +57,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   const push = useCallback<ToastApi["push"]>(
     ({ tone = "info", title, message, duration, action }) => {
       const id = ++seq.current;
-      const d = duration ?? (tone === "error" ? 7000 : 4200);
+      const d = duration ?? (tone === "error" ? 8000 : action ? 6500 : 4200);
       setItems((xs) => [...xs.slice(-3), { id, tone, title, message, action }]);
       if (d > 0) window.setTimeout(() => dismiss(id), d);
     },
@@ -79,7 +79,12 @@ export function ToastProvider({ children }: { children: ReactNode }) {
             <span>
               {errorMessage(err)}
               {hint && <span className="mt-0.5 block text-ink-mute">{hint}</span>}
-              {code && <code className="num mt-1 inline-block rounded bg-linen px-1 text-[10.5px] text-ink-mute">{code}</code>}
+              {code && (
+                <details className="mt-1 text-[11.5px] text-ink-mute">
+                  <summary className="cursor-pointer select-none">查看详情</summary>
+                  <code className="num">{code}</code>
+                </details>
+              )}
             </span>
           ),
         });
@@ -94,28 +99,29 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     <ToastCtx.Provider value={api}>
       {children}
       {createPortal(
-        <div className="pointer-events-none fixed right-4 bottom-10 z-[90] flex w-[360px] flex-col gap-2" aria-live="polite">
+        <div className="pointer-events-none fixed right-5 bottom-12 z-[90] flex w-[380px] max-w-[calc(100vw-40px)] flex-col gap-2" aria-live="polite">
           {items.map((t) => (
             <div
               key={t.id}
               role="status"
-              className="pointer-events-auto relative flex animate-toast-in items-start gap-3 overflow-hidden rounded-xl border border-line bg-surface py-3 pr-3 pl-4 shadow-raised"
+              className="pointer-events-auto relative flex animate-toast-in items-start gap-3 overflow-hidden rounded-[16px] border border-line bg-n-raised py-3.5 pr-3 pl-4 shadow-raised"
             >
               <span className={cx("absolute inset-y-0 left-0 w-1", TOAST_STYLE[t.tone].bar)} />
               <div className="mt-px">{TOAST_STYLE[t.tone].icon}</div>
               <div className="min-w-0 flex-1">
-                <p className="text-[13px] font-semibold text-ink">{t.title}</p>
-                {t.message && <div className="mt-0.5 text-[12px] break-words text-ink-soft">{t.message}</div>}
+                <p className="text-[14px] font-semibold text-ink">{t.title}</p>
+                {t.message && <div className="mt-0.5 text-[12.5px] break-words text-ink-soft">{t.message}</div>}
                 {t.action && (
                   <button
                     type="button"
-                    className="mt-1.5 text-[12px] font-semibold text-pine hover:underline"
+                    data-toast-action=""
+                    className="mt-2 rounded-lg bg-pine-soft px-2.5 py-1 text-[12.5px] font-semibold text-pine hover:brightness-95"
                     onClick={() => {
                       t.action?.onClick();
                       dismiss(t.id);
                     }}
                   >
-                    {t.action.label} →
+                    {t.action.label}
                   </button>
                 )}
               </div>
@@ -169,10 +175,45 @@ export function Modal({
 }) {
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
+  const dialogRef = useRef<HTMLDivElement>(null);
+  // 可访问性：打开时把焦点移入弹窗，Tab 在弹窗内循环，关闭后焦点回到触发按钮
+  useEffect(() => {
+    if (!open) return;
+    const prev = document.activeElement as HTMLElement | null;
+    const t = window.setTimeout(() => {
+      const el = dialogRef.current;
+      if (!el || el.contains(document.activeElement)) return;
+      const first = el.querySelector<HTMLElement>("[autofocus], input:not([disabled]), select, textarea, [data-autofocus]") ??
+        el.querySelector<HTMLElement>("button:not([disabled]):not([aria-label='关闭'])");
+      first?.focus();
+    }, 30);
+    const trap = (e: KeyboardEvent) => {
+      const el = dialogRef.current;
+      if (e.key !== "Tab" || !el || modalStack[modalStack.length - 1] !== tokenRef.current) return;
+      const f = [...el.querySelectorAll<HTMLElement>("a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex='-1'])")].filter((x) => x.offsetParent !== null);
+      if (f.length === 0) return;
+      const i = f.indexOf(document.activeElement as HTMLElement);
+      if (e.shiftKey && (i <= 0)) {
+        e.preventDefault();
+        f[f.length - 1].focus();
+      } else if (!e.shiftKey && i === f.length - 1) {
+        e.preventDefault();
+        f[0].focus();
+      }
+    };
+    window.addEventListener("keydown", trap);
+    return () => {
+      window.clearTimeout(t);
+      window.removeEventListener("keydown", trap);
+      prev?.focus?.();
+    };
+  }, [open]);
+  const tokenRef = useRef<object | null>(null);
   useEffect(() => {
     if (!open) return;
     // 叠加弹窗（如对比弹窗内再开灯箱）时，Esc 只关闭最上层
     const token = {};
+    tokenRef.current = token;
     modalStack.push(token);
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape" && modalStack[modalStack.length - 1] === token) {
@@ -191,30 +232,32 @@ export function Modal({
   if (!open) return null;
   return createPortal(
     <div className="fixed inset-0 z-[75] flex items-center justify-center p-6">
-      <div className="absolute inset-0 animate-fade-in bg-[#2b2620]/30 backdrop-blur-[2px]" onClick={onClose} />
+      <div className="absolute inset-0 animate-fade-in bg-[#1b140c]/40 backdrop-blur-[2px]" onClick={onClose} />
       <div
         role="dialog"
         aria-modal="true"
+        aria-label={typeof title === "string" ? title : undefined}
+        ref={dialogRef}
         className={cx(
-          "relative flex max-h-[86vh] w-full animate-pop-in flex-col overflow-hidden rounded-2xl border bg-surface shadow-raised",
+          "relative flex max-h-[88vh] w-full animate-pop-in flex-col overflow-hidden rounded-[var(--n-radius-lg)] border bg-surface shadow-raised",
           tone === "danger" ? "border-clay-line" : tone === "warning" ? "border-amber-line" : "border-line",
           width,
         )}
       >
-        <div className="flex items-start justify-between gap-3 border-b border-line px-5 py-3.5">
+        <div className="flex items-start justify-between gap-3 border-b border-line px-6 py-4">
           <div className="flex min-w-0 items-center gap-2.5">
             {icon}
             <div className="min-w-0">
-              <h2 className="text-[15px] font-semibold text-ink">{title}</h2>
-              {subtitle && <p className="mt-0.5 text-[12px] text-ink-mute">{subtitle}</p>}
+              <h2 className="text-[17px] font-bold text-ink">{title}</h2>
+              {subtitle && <p className="mt-0.5 text-[13px] text-ink-mute">{subtitle}</p>}
             </div>
           </div>
-          <button type="button" aria-label="关闭" onClick={onClose} className="rounded-md p-1 text-ink-mute hover:bg-linen hover:text-ink">
+          <button type="button" aria-label="关闭" onClick={onClose} className="rounded-lg p-1.5 text-ink-mute hover:bg-linen hover:text-ink">
             <X className="size-4" />
           </button>
         </div>
-        <div className="scroll-thin flex-1 overflow-y-auto px-5 py-4">{children}</div>
-        {footer && <div className="flex items-center justify-end gap-2 border-t border-line bg-canvas/60 px-5 py-3">{footer}</div>}
+        <div className="scroll-thin flex-1 overflow-y-auto px-6 py-5">{children}</div>
+        {footer && <div className="flex flex-wrap items-center justify-end gap-2 border-t border-line bg-canvas/60 px-6 py-3.5">{footer}</div>}
       </div>
     </div>,
     document.body,
@@ -345,11 +388,11 @@ export function Drawer({
 
   if (!open) return null;
   return createPortal(
-    <div className="fixed inset-x-0 top-[52px] bottom-7 z-[60] flex justify-end">
-      <div className="absolute inset-0 animate-fade-in bg-[#2b2620]/15" onClick={onClose} />
+    <div className="fixed inset-0 z-[60] flex justify-end">
+      <div className="absolute inset-0 animate-fade-in bg-[#1b140c]/25" onClick={onClose} />
       <aside
         className={cx(
-          "relative flex h-full max-w-[94vw] animate-slide-in flex-col border-l border-line bg-canvas shadow-drawer",
+          "relative flex h-full max-w-[94vw] animate-slide-in flex-col rounded-l-[var(--n-radius-lg)] border-l border-line bg-canvas shadow-drawer",
           width,
         )}
       >
@@ -397,7 +440,7 @@ export function Popover({
     <div
       ref={ref}
       className={cx(
-        "absolute z-[65] animate-pop-in overflow-hidden rounded-xl border border-line bg-surface shadow-raised",
+        "absolute z-[65] animate-pop-in overflow-hidden rounded-[16px] border border-line bg-n-raised shadow-raised",
         anchorClass,
         className,
       )}

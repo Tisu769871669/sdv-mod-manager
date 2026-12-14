@@ -17,6 +17,8 @@ export interface Todo {
   detail: string;
   action: string;
   go: [ViewId, NavIntent?];
+  /** 外部链接（如 SMAPI 下载页），优先于 go */
+  url?: string | null;
 }
 
 export type PlayStatus = "loading" | "ready" | "attention" | "blocked";
@@ -24,7 +26,7 @@ export type PlayStatus = "loading" | "ready" | "attention" | "blocked";
 export function useHomeModel() {
   const { overview: o, profiles, gameRunning, health } = useApp();
   return useMemo(() => {
-    if (!o) return { status: "loading" as PlayStatus, todos: [] as Todo[], fixCount: 0, o: null, active: null, health };
+    if (!o) return { status: "loading" as PlayStatus, todos: [] as Todo[], fixCount: 0, blockers: [] as string[], o: null, active: null, health };
     const c = o.counts;
     const todos: Todo[] = [];
     const blockers: string[] = [];
@@ -51,6 +53,13 @@ export function useHomeModel() {
         detail: "同一个模组有两份，游戏只会加载其中一份",
         action: "去处理", go: ["diagnostics", { tab: "deps" }],
       });
+    if (blockers.length)
+      todos.unshift({
+        id: "blocked", kind: "fix", count: blockers.length,
+        title: blockers.join("；"),
+        detail: "先在设置里确认游戏文件夹，或安装 SMAPI",
+        action: "去设置", go: ["settings"],
+      });
     if (o.stardrop_path_mismatch.detected)
       todos.push({
         id: "drift", kind: "fix", count: 1,
@@ -71,7 +80,7 @@ export function useHomeModel() {
         id: "smapi", kind: "update", count: 1,
         title: `SMAPI 可升级到 ${o.smapi_latest_version}`,
         detail: `当前 ${o.smapi_installed_version ?? "未知"}，升级前建议先备份存档`,
-        action: "查看", go: ["overview"],
+        action: "去下载", go: ["overview"], url: o.smapi_update_url,
       });
     if (c.staged_archives > 0)
       todos.push({
@@ -92,6 +101,11 @@ export function useHomeModel() {
     const active = profiles.find((p) => p.is_active) ?? null;
     return { status, todos, fixCount, blockers, o, active, health };
   }, [o, profiles, gameRunning, health]);
+}
+
+/** 统一口径：「已启用的模组」= 全部启用 + 部分启用（与列表、首页、启动按钮一致） */
+export function enabledSuites(c: { enabled_suites: number; partial_suites: number }) {
+  return c.enabled_suites + c.partial_suites;
 }
 
 export function useAllSuites() {
@@ -151,7 +165,7 @@ export function useLaunch() {
   const [backupPref, setBackupPref] = useState<boolean | null>(null);
   const backupOn = backupPref ?? settings?.auto_backup_save_on_launch ?? true;
   const c = overview?.counts;
-  const enabled = c ? c.enabled_suites + c.partial_suites : 0;
+  const enabled = c ? enabledSuites(c) : 0;
   const start = useCallback(async () => {
     setLaunching(true);
     setLaunch({ phase: "starting", message: "正在启动游戏…", current: 0, total: enabled, errors: 0, warnings: 0 });

@@ -185,7 +185,17 @@ export function Skeleton({ className }: { className?: string }) {
   return <span aria-hidden className={cx("block animate-pulse rounded-md bg-n-sunk", className)} />;
 }
 
-export function greeting(d = new Date()) {
-  const h = d.getHours();
-  return h < 5 ? "夜深了" : h < 11 ? "早上好" : h < 14 ? "中午好" : h < 18 ? "下午好" : "晚上好";
+/** 页面级骨架屏（懒加载页面时显示） */
+export function PageSkeleton() {
+  return (
+    <div className="space-y-5 px-6 py-2" aria-busy="true" aria-label="正在加载">
+      <Skeleton className="h-8 w-48" />
+      <Skeleton className="h-10 w-80" />
+      <div className="grid gap-3 lg:grid-cols-2">
+        {[0, 1, 2, 3].map((i) => (
+          <Skeleton key={i} className="h-28 rounded-[var(--n-radius)]" />
+        ))}
+      </div>
+    </div>
+  );
 }

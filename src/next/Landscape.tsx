@@ -1,7 +1,15 @@
-// 方向 A · 原创田园风景插画（纯矢量；颜色随季节 / 深浅色令牌变化）
-import type { Season } from "../theme";
+// 原创田园风景插画（纯矢量）：季节决定配色与点缀，北京时间决定清晨/白天/傍晚/夜晚，深色模式整体压暗
+import type { DayPhase, Season } from "./theme";
 
-export function Landscape({ season, dark, className }: { season: Season; dark: boolean; className?: string }) {
+const SKY: Record<Exclude<DayPhase, "day">, [string, string]> = {
+  dawn: ["#cfe0ef", "#fde3c8"],
+  dusk: ["#e98f6a", "#f6c48e"],
+  night: ["#1f2547", "#4a4470"],
+};
+
+export function Landscape({ season, phase, dark, className }: { season: Season; phase: DayPhase; dark: boolean; className?: string }) {
+  const night = phase === "night";
+  const lit = night || phase === "dusk";
   const deco =
     season === "spring"
       ? Array.from({ length: 9 }, (_, i) => (
@@ -35,21 +43,21 @@ export function Landscape({ season, dark, className }: { season: Season; dark: b
     <svg viewBox="0 0 600 240" preserveAspectRatio="xMidYMax slice" className={className} aria-hidden>
       <defs>
         <linearGradient id="la-sky" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0" stopColor="var(--n-sky-2)" />
-          <stop offset="1" stopColor="var(--n-sky-1)" />
+          <stop offset="0" stopColor={phase === "day" ? "var(--n-sky-2)" : SKY[phase][0]} />
+          <stop offset="1" stopColor={phase === "day" ? "var(--n-sky-1)" : SKY[phase][1]} />
         </linearGradient>
       </defs>
       <rect width="600" height="240" fill="url(#la-sky)" />
-      {dark ? (
+      {night ? (
         <>
           <circle cx="470" cy="56" r="20" fill="#f7ecc8" />
-          <circle cx="480" cy="50" r="18" fill="var(--n-sky-2)" />
+          <circle cx="480" cy="50" r="18" fill={SKY.night[0]} />
           {Array.from({ length: 18 }, (_, i) => (
             <circle key={i} cx={(i * 131) % 600} cy={10 + ((i * 47) % 100)} r={i % 4 === 0 ? 1.6 : 1} fill="#fff8dd" opacity={0.8} />
           ))}
         </>
       ) : (
-        <circle cx="468" cy="60" r="26" fill="#fff6dc" opacity={0.95} />
+        <circle cx="468" cy={phase === "day" ? 60 : 112} r="26" fill={phase === "day" ? "#fff6dc" : "#ffd8a0"} opacity={0.95} />
       )}
       {/* 远山 */}
       <path d="M0 150 Q 90 108 180 140 T 360 128 T 600 132 V240 H0Z" fill="var(--n-hill-1)" opacity={0.9} />
@@ -58,8 +66,8 @@ export function Landscape({ season, dark, className }: { season: Season; dark: b
         <path d="M0 40 L30 14 L60 40 Z" fill="var(--n-wood)" />
         <rect x="6" y="38" width="48" height="34" rx="2" fill={dark ? "#3a2c21" : "#f3e2c4"} />
         <rect x="24" y="50" width="12" height="22" rx="1.5" fill="var(--n-wood)" />
-        <rect x="10" y="46" width="9" height="9" rx="1.5" fill={dark ? "#ffd27a" : "#a9c9d9"} />
-        <rect x="41" y="46" width="9" height="9" rx="1.5" fill={dark ? "#ffd27a" : "#a9c9d9"} />
+        <rect x="10" y="46" width="9" height="9" rx="1.5" fill={lit ? "#ffd27a" : "#a9c9d9"} />
+        <rect x="41" y="46" width="9" height="9" rx="1.5" fill={lit ? "#ffd27a" : "#a9c9d9"} />
         <rect x="44" y="18" width="7" height="14" fill="var(--n-wood)" />
       </g>
       {/* 近丘 */}
@@ -77,6 +85,7 @@ export function Landscape({ season, dark, className }: { season: Season; dark: b
         <path key={i} d={`M${40 + i * 22} 232 Q ${150 + i * 30} 214 ${260 + i * 40} 222`} stroke="var(--n-hill-2)" strokeWidth={2} fill="none" opacity={0.6} />
       ))}
       {deco}
+      {dark && <rect width="600" height="240" fill="#0d0a07" opacity={0.38} />}
     </svg>
   );
 }
