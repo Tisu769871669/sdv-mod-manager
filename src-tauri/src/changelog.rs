@@ -60,7 +60,7 @@ pub(super) fn latest_note(rows: &[Value]) -> Option<String> {
     (!bullets.is_empty()).then(|| bullets.join("\n"))
 }
 fn newer(v: &str, installed: &str) -> bool {
-    let valid = |s: &str| re!(r"^[vV]?\d+(?:\.\d+){0,3}(?:[-+][\w.-]+)?$").is_match(s);
+    let valid = |s: &str| re!(r"^\s*[vV]?\d+(?:\.\d+){0,3}(?:[a-zA-Z\s+-][\w.+ -]*)?$").is_match(s);
     valid(v) && valid(installed) && deps::newer(v, installed)
 }
 fn entry(version: &str, date: &Value, bullets: Vec<String>) -> Option<ChangelogVersionBlock> {

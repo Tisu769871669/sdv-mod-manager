@@ -2384,6 +2384,7 @@ fn queue_only_includes_base_download_when_base_is_outdated() -> Result {
             &smapi_client::Remote {
                 version: Some(version.into()),
                 file: Some(123),
+                file_version: Some(version.into()),
                 ..Default::default()
             },
         )?;

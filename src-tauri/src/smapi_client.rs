@@ -9,6 +9,9 @@ pub struct Remote {
     pub status: Option<String>,
     pub message: Option<String>,
     pub file: Option<i64>,
+    pub file_version: Option<String>,
+    #[serde(default)]
+    pub files_checked: bool,
     pub asset: Option<String>,
 }
 fn decode(row: &Value) -> Remote {
@@ -159,17 +162,25 @@ impl Engine {
         self.db.transaction(|| {
             for (k, mut r) in remotes {
                 if let Some(m) = r.nexus.as_ref().and_then(|n| meta.get(n)) {
-                    r.file = m["file"]["fileId"]
-                        .as_i64()
-                        .or_else(|| m["file"]["fileId"].as_str()?.parse().ok());
+                    if let Some(files) = m["files"].as_array() {
+                        r.files_checked = true;
+                        let installed = cs
+                            .iter()
+                            .find(|c| c.unique_id == k)
+                            .map(|c| c.installed_version.as_str());
+                        let file = nexus_client::newest_file(files, installed);
+                        r.file = file.and_then(|f| nexus_client::int(&f["fileId"]));
+                        r.file_version = file.and_then(|f| f["version"].as_str()).map(String::from);
+                        r.version = r.file_version.clone();
+                    }
                     if let Some(url) = nexus_client::thumb(m) {
                         self.db
                             .put("thumbnails", r.nexus.as_deref().unwrap_or_default(), &url)?
                     }
-                    if let Some(v) = m["version"]
-                        .as_str()
-                        .filter(|v| r.version.as_deref().is_none_or(|old| deps::newer(v, old)))
-                    {
+                    if let Some(v) = m["version"].as_str().filter(|v| {
+                        !r.files_checked
+                            && r.version.as_deref().is_none_or(|old| deps::newer(v, old))
+                    }) {
                         r.version = Some(v.into())
                     }
                 }

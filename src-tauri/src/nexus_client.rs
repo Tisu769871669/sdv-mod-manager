@@ -207,6 +207,28 @@ pub async fn metadata(
     http.cache_metadata(&rows)?;
     Ok(rows)
 }
+pub(super) fn newest_file<'a>(rows: &'a [Value], installed: Option<&str>) -> Option<&'a Value> {
+    rows.iter()
+        .filter(|x| {
+            changelog::relevant(x)
+                && int(&x["fileId"]).is_some()
+                && x["version"].as_str().is_some_and(|v| {
+                    v.trim()
+                        .trim_start_matches(['v', 'V'])
+                        .starts_with(|c: char| c.is_ascii_digit())
+                        && installed.is_none_or(|old| deps::newer(v, old))
+                })
+        })
+        .max_by(|a, b| {
+            let (x, y) = (
+                a["version"].as_str().unwrap_or_default(),
+                b["version"].as_str().unwrap_or_default(),
+            );
+            deps::newer(x, y)
+                .cmp(&deps::newer(y, x))
+                .then_with(|| int(&a["fileId"]).cmp(&int(&b["fileId"])))
+        })
+}
 async fn metadata_chunk(
     http: &reqwest::Client,
     batch: &[String],
@@ -236,7 +258,7 @@ async fn metadata_chunk(
                 .filter(|f| changelog::relevant(f))
                 .cloned()
                 .collect();
-            if let Some(file) = active.iter().max_by_key(|x| int(&x["fileId"])) {
+            if let Some(file) = newest_file(&active, None) {
                 m["file"] = file.clone();
             }
             m["files"] = Value::Array(active);
@@ -726,6 +748,8 @@ impl Engine {
             t.latest_version = Some(r.0);
             t.latest_file_name = r.1.and_then(|x| x.rsplit('/').next().map(String::from))
         }
+        let suite = self.suite(&t.suite_key)?;
+        catalog::infer_version(&mut t, &suite);
         self.invalidate_library();
         Ok(self.upsert(t)?.0)
     }
@@ -741,7 +765,12 @@ impl Engine {
         &mut self,
         p: ImportPairingsRequest,
     ) -> AppResult<ImportPairingsResponse> {
-        let ps: Vec<TranslationPairing> = serde_json::from_str(&p.json_content)?;
+        let mut ps: Vec<TranslationPairing> = serde_json::from_str(&p.json_content)?;
+        for t in &mut ps {
+            if let Ok(s) = self.suite(&t.suite_key) {
+                catalog::infer_version(t, &s);
+            }
+        }
         self.invalidate_library();
         self.db.transaction(|| {
             let mut r = ImportPairingsResponse::default();

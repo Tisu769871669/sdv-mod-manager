@@ -1,9 +1,29 @@
 use super::*;
 pub const TIERS: [&str; 4] = ["framework", "expansion", "normal", "cosmetic"];
 fn paired_update(s: &ModSuite) -> bool {
-    s.translation_pairings.iter().any(has_translation_update)
+    s.translation_pairings
+        .iter()
+        .any(|p| has_translation_update(s, p))
 }
-fn has_translation_update(p: &TranslationPairing) -> bool {
+pub(super) fn covered(s: &ModSuite) -> bool {
+    s.missing_zh_keys == 0 && s.components.iter().any(|c| c.has_i18n_zh)
+}
+const ESTIMATE: &str = "根据本地中文词典完整覆盖推定已装版本";
+pub(super) fn infer_version(t: &mut TranslationPairing, s: &ModSuite) {
+    if t.installed_version.is_none() && t.latest_version.is_some() && covered(s) {
+        t.installed_version = t.latest_version.clone();
+        if !t.notes.contains(ESTIMATE) {
+            t.notes = format!("{}\n{ESTIMATE}", t.notes).trim().to_owned();
+        }
+    }
+}
+fn has_translation_update(s: &ModSuite, p: &TranslationPairing) -> bool {
+    if p.installed_version.is_none() {
+        return p.latest_version.is_some() && !covered(s);
+    }
+    if p.notes.contains(ESTIMATE) && !covered(s) {
+        return p.latest_version.is_some();
+    }
     p.latest_version.as_deref().is_some_and(|v| {
         p.installed_version
             .as_deref()
@@ -26,7 +46,7 @@ pub fn status(s: &ModSuite) -> &'static str {
             return "direct_cn_warning";
         }
         let synced = s.translation_pairings.iter().any(|t| {
-            has_translation_update(t)
+            has_translation_update(s, t)
                 && s.latest_version
                     .as_deref()
                     .zip(t.latest_version.as_deref())
@@ -67,18 +87,35 @@ impl Engine {
             s.smapi_status = r.status.unwrap_or_else(|| "unknown".into());
             s.smapi_message = r.message;
             s.github_repo = s.github_repo.take().or(r.github);
+            let mut installed = s.installed_version.as_str();
+            if let Some(id) = &s.nexus_mod_id {
+                let key = format!("Nexus:{id}");
+                for c in &s.components {
+                    if c.normalized_update_keys.contains(&key)
+                        && deps::newer(&c.installed_version, installed)
+                    {
+                        installed = &c.installed_version
+                    }
+                }
+            }
+            let file = r.file.filter(|_| {
+                r.file_version
+                    .as_deref()
+                    .is_some_and(|v| deps::newer(v, installed))
+            });
             s.latest_version = r.version;
             s.has_base_update = s
                 .latest_version
                 .as_deref()
-                .is_some_and(|v| deps::newer(v, &s.installed_version));
+                .is_some_and(|v| deps::newer(v, installed))
+                && (!r.files_checked || file.is_some() || r.asset.is_some());
             s.auto_downloadable =
                 !s.deferred_until_translation && s.has_base_update && r.asset.is_some();
             if s.auto_downloadable {
                 s.update_source = Some("github".into())
             }
             if let Some(n) = &s.nexus_mod_id {
-                s.base_direct_file_url = r.file.map(|f| nexus_client::direct(n, f));
+                s.base_direct_file_url = file.map(|f| nexus_client::direct(n, f));
                 s.thumbnail_url = self.db.get("thumbnails", n)?
             }
             s.has_local_avatar = self.avatar_path(s)?.is_some();
@@ -367,7 +404,9 @@ impl Engine {
                     .unwrap_or_default();
                 let (base_file_id, base_direct_file_url) = if s.has_base_update {
                     (
-                        self.remote(&s.primary_unique_id)?.file,
+                        self.remote(&s.primary_unique_id)?
+                            .file
+                            .filter(|_| s.base_direct_file_url.is_some()),
                         s.base_direct_file_url.clone(),
                     )
                 } else {
@@ -409,7 +448,9 @@ impl Engine {
                                 name: t.translation_name.clone(),
                                 source_type: t.source_type.clone(),
                                 source_id: t.source_id.clone(),
-                                installed_version: t.installed_version.clone(),
+                                installed_version: t.installed_version.clone().or_else(|| {
+                                    covered(s).then(|| t.latest_version.clone()).flatten()
+                                }),
                                 latest_version: t.latest_version.clone(),
                                 file_id: t.latest_file_id,
                                 url: t.translation_url.clone(),

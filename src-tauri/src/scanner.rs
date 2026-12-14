@@ -185,6 +185,7 @@ fn parse_manifest(v: &Value) -> AppResult<ModComponent> {
 }
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct Cached {
+    code: bool,
     c: ModComponent,
     description: String,
     missing: u64,
@@ -233,14 +234,18 @@ fn parse_one(root: &Path, dir: &Path, files: &[&FileInfo]) -> AppResult<Cached> 
         0
     };
     Ok(Cached {
+        code: string(&v, "EntryDll").is_some(),
         c,
         missing,
         description,
     })
 }
 
-fn rank(c: &ModComponent) -> (bool, bool, usize, String) {
+fn rank(x: &Cached) -> (bool, bool, bool, bool, usize, String) {
+    let c = &x.c;
     (
+        !x.code,
+        c.dependencies.iter().any(|d| d.is_content_pack_for),
         source(c, "nexus").is_none(),
         c.is_subordinate,
         c.name.len(),
@@ -248,7 +253,7 @@ fn rank(c: &ModComponent) -> (bool, bool, usize, String) {
     )
 }
 fn group(mut mods: Vec<Cached>) -> Vec<ModSuite> {
-    mods.sort_by_cached_key(|x| rank(&x.c));
+    mods.sort_by_cached_key(rank);
     let mut parents: HashMap<&str, Vec<&ModComponent>> = HashMap::new();
     let mut groups = BTreeMap::<String, Vec<&Cached>>::new();
     let base_ids: HashSet<_> = mods
@@ -435,7 +440,8 @@ impl Engine {
                         .extension()
                         .is_some_and(|n| n.eq_ignore_ascii_case("json"))
                         && (f.path.parent() == Some(d)
-                            || f.path.parent() == Some(d.join("i18n").as_path()))
+                            || f.path.parent() == Some(d.join("i18n").as_path())
+                            || f.path.parent() == Some(d.join("i18n/zh").as_path()))
                     {
                         paths.push(f)
                     }
@@ -459,7 +465,7 @@ impl Engine {
                 .collect::<Vec<_>>()
                 .join("|");
             // 指纹缓存新增简介，旧记录需重新解析一次。
-            let fingerprint = format!("v3|{fingerprint}");
+            let fingerprint = format!("v4|{fingerprint}");
             let cached: Option<String> = q
                 .query_row(
                     rusqlite::params![txt(dir), fingerprint, bytes as i64],

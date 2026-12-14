@@ -552,7 +552,11 @@ impl Engine {
                 .into();
                 t.translation_name = p.translation_name.clone().unwrap_or(t.translation_name);
                 t.translation_url = page(n);
-                t.installed_version = item.detected_version;
+                t.installed_version = if standalone {
+                    item.detected_version
+                } else {
+                    None
+                };
                 t.translation_unique_id = if standalone {
                     action
                         .target_dirs

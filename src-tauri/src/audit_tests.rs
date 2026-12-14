@@ -306,3 +306,102 @@ fn download_survives_slow_body_over_total_timeout() -> Result {
         Ok(())
     })
 }
+
+#[test]
+fn version_compare_matrix() {
+    for (a, b, newer) in [
+        ("1.5.5b", "1.5.4", true),
+        ("1.5.4", "1.5.4b", false),
+        ("1.2.3+5", "1.2.2", true),
+        ("1.2.3+5", "1.2.3", false),
+        ("1.2.3", "1.2.3+5", false),
+        ("1.0.0-beta.10", "1.0.0-beta.9", true),
+        ("1.0.0", "1.0.0-rc.1", true),
+        (" 1.2 ", "1.2.0", false),
+        ("1.2.0", " 1.2 ", false),
+        ("v2", "1.9.9", true),
+        ("2.0 hotfix", "1.9.9", true),
+    ] {
+        assert_eq!(deps::newer(a, b), newer, "{a} > {b}")
+    }
+}
+#[test]
+fn base_file_must_be_newer_than_installed() -> Result {
+    let files = [
+        json!({"fileId":10,"version":"2.0","category":"MAIN"}),
+        json!({"fileId":12,"version":"1.0","category":"MAIN"}),
+        json!({"fileId":14,"version":"3.0","category":"OPTIONAL"}),
+    ];
+    assert_eq!(
+        nexus_client::newest_file(&files, Some("1.5")).unwrap()["fileId"],
+        10
+    );
+    assert!(nexus_client::newest_file(&files, Some("2.0")).is_none());
+    let (_t, mut e) = sandbox()?;
+    sample_suite(&e)?;
+    e.db.put(
+        "remote",
+        "Example.SVE",
+        &json!({"version":"3","file":12,"file_version":"1.0","files_checked":true}),
+    )?;
+    assert!(!e.suite("nexus:3753")?.has_base_update);
+    assert_eq!(e.get_update_queue()?.total, 0);
+    Ok(())
+}
+#[test]
+fn suite_primary_prefers_code_component_over_short_named_pack() -> Result {
+    let (_t, mut e) = sandbox()?;
+    file(
+        e.mods().join("分类/BL/manifest.json"),
+        r#"{"Name":"Bus Locations","UniqueID":"BL","EntryDll":"BL.dll","Version":"2.0","UpdateKeys":["Nexus:1"]}"#,
+    )?;
+    let child = e.mods().join("分类/BL/Desert/manifest.json");
+    for v in ["1.0", "3.0"] {
+        file(&child,json!({"Name":"Desert","UniqueID":"BL.D","ContentPackFor":{"UniqueID":"BL"},"Version":v,"UpdateKeys":["Nexus:1"]}).to_string())?;
+        e.db.put(
+            "remote",
+            "BL",
+            &json!({"version":if v=="1.0" {"2.0"} else {"2.5"}}),
+        )?;
+        e.invalidate_library();
+        let s = e.suite("nexus:1")?;
+        assert_eq!(s.primary_unique_id, "BL");
+        assert_eq!(s.installed_version, "2.0");
+        assert!(!s.has_base_update);
+    }
+    Ok(())
+}
+#[test]
+fn pairing_without_installed_version_not_flagged_when_fully_translated() -> Result {
+    let (_t, mut e) = setup()?;
+    let dir = e.mods().join("分类/A/i18n");
+    file(dir.join("default.json"), r#"{"k":"x"}"#)?;
+    file(dir.join("zh.json"), r#"{"k":"中"}"#)?;
+    let mut pair = e.save_pairing(SavePairingRequest {
+        suite_key: "uid:A".into(),
+        source_type: "manual".into(),
+        ..Default::default()
+    })?;
+    pair.latest_version = Some("2".into());
+    e.upsert(pair.clone())?;
+    e.invalidate_library();
+    assert_ne!(
+        e.suite("uid:A")?.dual_track_status,
+        "translation_only_update"
+    );
+    assert_eq!(e.get_update_queue()?.total, 0);
+    e.import_pairings(ImportPairingsRequest {
+        json_content: json!([pair]).to_string(),
+    })?;
+    assert_eq!(
+        e.list_pairings()?[0].installed_version.as_deref(),
+        Some("2")
+    );
+    file(dir.join("zh.json"), "{}")?;
+    e.invalidate_library();
+    assert_eq!(
+        e.suite("uid:A")?.dual_track_status,
+        "translation_only_update"
+    );
+    Ok(())
+}

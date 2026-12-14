@@ -1,18 +1,38 @@
 use super::*;
 pub fn newer(a: &str, b: &str) -> bool {
-    fn numeric(s: &str) -> ([u64; 4], bool, String) {
-        let mut ns = [0; 4];
-        let mut parts = s.trim_start_matches(['v', 'V']).splitn(2, '-');
-        for (slot, x) in ns
-            .iter_mut()
-            .zip(parts.next().unwrap_or_default().split('.'))
-        {
-            *slot = x.parse().unwrap_or(0)
-        }
-        let pre = parts.next().unwrap_or_default();
-        (ns, pre.is_empty(), pre.to_lowercase())
+    #[derive(PartialEq, Eq, PartialOrd, Ord)]
+    enum Part {
+        Number(u64),
+        Word(String),
     }
-    numeric(a) > numeric(b)
+    fn parse(s: &str) -> ([u64; 4], bool, Vec<Part>) {
+        let s = s
+            .trim()
+            .trim_start_matches(['v', 'V'])
+            .split('+')
+            .next()
+            .unwrap_or_default()
+            .trim();
+        let (main, pre) = s.split_once('-').unwrap_or((s, ""));
+        let mut nums = [0; 4];
+        let mut suffix = vec![];
+        for (slot, part) in nums.iter_mut().zip(main.split('.')) {
+            let n = part.bytes().take_while(u8::is_ascii_digit).count();
+            *slot = part[..n].parse().unwrap_or_default();
+            let rest = part[n..].trim();
+            if !rest.is_empty() {
+                suffix.push(Part::Word(rest.to_lowercase()))
+            }
+        }
+        // 连写的修订后缀（如 4b）不能把 4 判为更新；显式的 -rc 则低于正式版。
+        suffix.extend(pre.split('.').filter(|x| !x.is_empty()).map(|x| {
+            x.parse()
+                .map(Part::Number)
+                .unwrap_or_else(|_| Part::Word(x.to_lowercase()))
+        }));
+        (nums, pre.is_empty(), suffix)
+    }
+    parse(a) > parse(b)
 }
 fn suggest(uid: &str) -> Option<String> {
     Some(
