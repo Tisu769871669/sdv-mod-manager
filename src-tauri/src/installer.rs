@@ -529,31 +529,29 @@ impl Engine {
             }
             u.changelogs = Some(snapshots);
         }
-        self.execute(&moves, || {
-            self.db.transaction(|| {
-                for i in &u.stages {
-                    let mut done = i.clone();
-                    done.status = "installed".into();
-                    self.db.put("staging_items", &i.stage_id, &done)?
+        self.execute_install(&moves, Some(tmp), &u.install.clone(), || {
+            for i in &u.stages {
+                let mut done = i.clone();
+                done.status = "installed".into();
+                self.db.put("staging_items", &i.stage_id, &done)?
+            }
+            self.commit_bundle_pairings(&report, &mut u)?;
+            if let Some((key, original)) = base {
+                let mut previous: Undo = self.db.need("undo", key)?;
+                if previous.install_root != u.install_root {
+                    return Err(invalid());
                 }
-                self.commit_bundle_pairings(&report, &mut u)?;
-                if let Some((key, original)) = base {
-                    let mut previous: Undo = self.db.need("undo", key)?;
-                    if previous.install_root != u.install_root {
-                        return Err(invalid());
+                for (rel, backup) in u.install.drain(..) {
+                    if !previous.installed_ids.contains_key(&rel) {
+                        previous.install.push((rel, backup));
                     }
-                    for (rel, backup) in u.install.drain(..) {
-                        if !previous.installed_ids.contains_key(&rel) {
-                            previous.install.push((rel, backup));
-                        }
-                    }
-                    previous.installed_ids.extend(u.installed_ids.drain());
-                    previous.bundle_pairings.append(&mut u.bundle_pairings);
-                    previous.stages.push(original.clone());
-                    u = previous;
                 }
-                self.record(&job, "install", u.install.len(), start, Some(&u))
-            })
+                previous.installed_ids.extend(u.installed_ids.drain());
+                previous.bundle_pairings.append(&mut u.bundle_pairings);
+                previous.stages.push(original.clone());
+                u = previous;
+            }
+            self.record(&job, "install", u.install.len(), start, Some(&u))
         })?;
         report.installed_count = report.results.len() as _;
         report.backup_path = Some(txt(backup));

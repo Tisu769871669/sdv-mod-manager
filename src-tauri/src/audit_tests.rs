@@ -544,3 +544,34 @@ fn scan_succeeds_when_remote_check_fails() -> Result {
     );
     Ok(())
 }
+
+#[test]
+fn startup_recovers_interrupted_install() -> Result {
+    for count in 0..=2 {
+        let (_t, e) = setup()?;
+        let dst = e.mods().join("分类/A");
+        let tmp = e.mods().join(".sdv-mm-x");
+        file(
+            tmp.join("new0/manifest.json"),
+            r#"{"UniqueID":"A","Version":"2"}"#,
+        )?;
+        let moves = [
+            (dst.clone(), tmp.join("old0")),
+            (tmp.join("new0"), dst.clone()),
+        ];
+        let job = e.journal(&moves, &tmp, &[])?;
+        for (a, b) in moves.iter().take(count) {
+            fs::rename(a, b)?;
+        }
+        let args = (e.root.clone(), e.cfg.clone(), e.logs.clone());
+        drop(e);
+        let reopened = Engine::open(args.0, args.1, args.2)?;
+        assert_eq!(jsonc::read(dst.join("manifest.json"))?["Version"], "1.0");
+        assert_eq!(
+            reopened.db.need::<JobRecord>("jobs", &job.job_id)?.status,
+            "failed"
+        );
+        assert!(!tmp.exists());
+    }
+    Ok(())
+}

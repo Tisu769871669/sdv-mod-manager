@@ -1,0 +1,156 @@
+use super::*;
+use serde::{Deserialize, Serialize};
+
+#[derive(Serialize, Deserialize)]
+struct Pending {
+    mods: PathBuf,
+    temp: String,
+    moves: Vec<(String, String)>,
+    backups: Vec<String>,
+}
+
+impl Engine {
+    pub(super) fn journal(
+        &self,
+        moves: &[(PathBuf, PathBuf)],
+        temp: &Path,
+        install: &[(String, Option<PathBuf>)],
+    ) -> AppResult<JobRecord> {
+        let relative = |p: &Path| -> AppResult<String> {
+            Ok(txt(p
+                .strip_prefix(self.mods())
+                .map_err(|_| unsafe_path())?))
+        };
+        let plan = Pending {
+            mods: self.mods().into(),
+            temp: relative(temp)?,
+            moves: moves
+                .iter()
+                .map(|(a, b)| Ok((relative(a)?, relative(b)?)))
+                .collect::<AppResult<_>>()?,
+            backups: install
+                .iter()
+                .filter_map(|(_, p)| p.as_ref())
+                .filter_map(|p| p.strip_prefix(&self.root).ok().map(txt))
+                .collect(),
+        };
+        // 组合安装的第二步不能覆盖第一步已提交的撤销记录。
+        let job = JobRecord {
+            job_id: id(),
+            job_type: "install".into(),
+            status: "pending".into(),
+            created_at: now(),
+            summary: "正在切换组件目录".into(),
+            details_json: Some(serde_json::to_string(&plan)?),
+            ..Default::default()
+        };
+        self.db.put("jobs", &job.job_id, &job)?;
+        Ok(job)
+    }
+
+    pub(super) fn execute_install<T>(
+        &self,
+        moves: &[(PathBuf, PathBuf)],
+        temp: Option<tempfile::TempDir>,
+        install: &[(String, Option<PathBuf>)],
+        commit: impl FnOnce() -> AppResult<T>,
+    ) -> AppResult<T> {
+        let Some(temp) = temp else {
+            return self.execute(moves, || self.db.transaction(commit));
+        };
+        self.guard()?;
+        let job = self.journal(moves, temp.path(), install)?;
+        let dir = temp.keep();
+        let result = self.execute(moves, || {
+            self.db.transaction(|| {
+                let value = commit()?;
+                self.db.del("jobs", &job.job_id)?;
+                Ok(value)
+            })
+        });
+        if result.is_ok() {
+            // 已提交后清理失败不能把安装误报成未提交。启动时会单独报告残留目录。
+            let _ = fs::remove_dir_all(dir);
+        } else if let Err(e) = self.recover_one(job) {
+            return Err(AppError::with_details(
+                "IO_ERROR",
+                "安装中断，自动恢复未完成，请保留临时目录和备份",
+                json!({"reason":e.message,"original":result.as_ref().err()}),
+            ));
+        }
+        result
+    }
+
+    fn recover_one(&self, mut job: JobRecord) -> AppResult<()> {
+        let plan: Pending = serde_json::from_str(job.details_json.as_deref().ok_or_else(invalid)?)?;
+        if plan.mods != self.mods() || !leaf(&plan.temp)?.starts_with(".sdv-mm-") {
+            return Err(unsafe_path());
+        }
+        let temp = checked(self.mods(), &plan.temp)?;
+        if !temp.is_dir() {
+            return Err(AppError::not_found(&plan.temp));
+        }
+        let mut paths = vec![];
+        for (from, to) in &plan.moves {
+            let a = checked(self.mods(), from)?;
+            let b = checked(self.mods(), to)?;
+            if (a.parent() == Some(&temp)) == (b.parent() == Some(&temp)) || a == temp || b == temp
+            {
+                return Err(unsafe_path());
+            }
+            paths.push((a, b));
+        }
+        // 未执行的 new→dst 仍有源目录。只反转源消失、目标存在的步骤，可重复恢复。
+        for (a, b) in paths.iter().rev() {
+            if !a.try_exists()? {
+                if !b.is_dir() {
+                    return Err(AppError::invalid("缺少中断事务的源和目标目录"));
+                }
+                fs::rename(b, a)?;
+            } else if b.parent() == Some(&temp) && b.try_exists()? {
+                return Err(AppError::invalid("目标已由其他程序重建，保留原目录待核对"));
+            }
+        }
+        job.status = "failed".into();
+        job.summary = "安装或回滚中断，已恢复原目录".into();
+        self.db.put("jobs", &job.job_id, &job)?;
+        fs::remove_dir_all(temp)?;
+        Ok(())
+    }
+    pub(super) fn recover_installs(&self) -> AppResult<()> {
+        for mut job in self
+            .list_jobs()?
+            .into_iter()
+            .filter(|j| j.status == "pending" && j.job_type == "install")
+        {
+            if let Err(error) = self.recover_one(job.clone()) {
+                job.summary = format!("中断事务待恢复，保留备份和临时目录。{}", error.message);
+                self.db.put("jobs", &job.job_id, &job)?;
+            }
+        }
+        if !self.mods().is_absolute() {
+            return Ok(());
+        }
+        if let Ok(entries) = fs::read_dir(self.mods()) {
+            for e in entries.flatten().filter(|e| {
+                txt(e.file_name()).starts_with(".sdv-mm-")
+                    && e.file_type().is_ok_and(|t| t.is_dir())
+            }) {
+                let name = txt(e.file_name());
+                let key = format!("residue-{name}");
+                if self.db.get::<JobRecord>("jobs", &key)?.is_none() {
+                    let job = JobRecord {
+                        job_id: key.clone(),
+                        job_type: "install".into(),
+                        status: "failed".into(),
+                        created_at: now(),
+                        summary: format!("发现未清理的安装目录 {name}，请核对备份"),
+                        ..Default::default()
+                    };
+                    self.db.put("jobs", &key, &job)?;
+                }
+            }
+        }
+        Ok(())
+    }
+}

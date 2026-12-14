@@ -35,6 +35,7 @@ mod ops;
 mod options;
 mod preview;
 mod profiles;
+mod recovery;
 mod scanner;
 mod sdv_glossary;
 mod smapi_client;
@@ -150,7 +151,7 @@ impl Engine {
             .user_agent("SDV-Mod-Manager/1.0")
             .timeout(std::time::Duration::from_secs(90))
             .build()?;
-        Ok(Self {
+        let engine = Self {
             downloads: github_client::download_client(std::time::Duration::from_secs(60))?,
             http: nexus_client::Client::new(http, &root),
             root,
@@ -163,7 +164,9 @@ impl Engine {
             #[cfg(test)]
             events: Mutex::default(),
             game_running: ops::running,
-        })
+        };
+        engine.recover_installs()?;
+        Ok(engine)
     }
     fn invalidate_library(&mut self) {
         self.library = None;
