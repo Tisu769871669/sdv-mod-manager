@@ -1076,3 +1076,135 @@ export interface SaveModConfigRequest {
 export interface UniqueIdPayload {
   unique_id: string;
 }
+
+// ── J. V1.1 Aesthetic Asset Preview & Side-by-Side Style Comparison ───────
+export interface PreviewAssetsRequest {
+  suite_key: string;
+  max_items?: number | null;
+}
+
+export interface PreviewAssetGroup {
+  name: string;
+  count: number;
+}
+
+export interface PreviewAssetItem {
+  asset_id: string;
+  rel_path: string;
+  label: string;
+  group: string;
+  width: number;
+  height: number;
+  is_portrait_sheet: boolean;
+  is_pixel_art: boolean;
+  size_bytes: number;
+}
+
+export interface SuitePreviewResponse {
+  suite_key: string;
+  display_name: string;
+  preview_kind: "portrait" | "building_at" | "fashion_sense" | "ui_sprite" | "map_cover" | "mixed" | string;
+  cover_url: string | null;
+  local_cover_data_url: string | null;
+  total_png_count: number;
+  groups: PreviewAssetGroup[];
+  items: PreviewAssetItem[];
+}
+
+export interface ReadPreviewImagesRequest {
+  suite_key: string;
+  asset_ids: string[];
+}
+
+export interface CompareSampleTile {
+  subject: string;
+  asset_id: string;
+  data_url: string;
+  width: number;
+  height: number;
+  is_portrait_sheet: boolean;
+  is_pixel_art: boolean;
+}
+
+export interface ExclusiveCompareMember {
+  suite_key: string;
+  display_name: string;
+  category: string;
+  enabled: boolean;
+  cover_url: string | null;
+  local_cover_data_url: string | null;
+  total_png_count: number;
+  samples: CompareSampleTile[];
+}
+
+export interface ExclusiveComparisonResponse {
+  group_id: string;
+  group_name: string;
+  compare_mode: "portrait_matrix" | "cover_cards" | string;
+  shared_subjects: string[];
+  members: ExclusiveCompareMember[];
+}
+
+// ── K. V1.1 Beginner Guide, Personal Notes & Global Hotkey Radar ──────────
+export interface SuiteGuideRequest {
+  suite_key: string;
+  fetch_remote_summary?: boolean;
+}
+
+export interface ModHotkeyItem {
+  unique_id: string;
+  component_name: string;
+  config_key: string;
+  binding: string;
+  normalized_binding: string;
+  label_zh: string | null;
+  is_unbound: boolean;
+  conflict_with: string[];
+}
+
+export interface SuiteGuideResponse {
+  suite_key: string;
+  display_name: string;
+  author: string;
+  installed_version: string;
+  manifest_description: string;
+  nexus_summary: string | null;
+  readme_filename: string | null;
+  readme_excerpt: string | null;
+  user_note: string;
+  beginner_tips: string[];
+  hotkeys: ModHotkeyItem[];
+}
+
+export interface SaveSuiteNoteRequest {
+  suite_key: string;
+  note: string;
+}
+
+export interface GlobalHotkeyEntry {
+  suite_key: string;
+  display_name: string;
+  category: string;
+  enabled: boolean;
+  unique_id: string;
+  component_name: string;
+  config_key: string;
+  binding: string;
+  normalized_binding: string;
+  label_zh: string | null;
+  has_conflict: boolean;
+}
+
+export interface HotkeyConflictGroup {
+  normalized_binding: string;
+  display_binding: string;
+  entries: GlobalHotkeyEntry[];
+}
+
+export interface GlobalHotkeysResponse {
+  total_hotkeys: number;
+  enabled_hotkeys: number;
+  conflict_count: number;
+  items: GlobalHotkeyEntry[];
+  conflicts: HotkeyConflictGroup[];
+}

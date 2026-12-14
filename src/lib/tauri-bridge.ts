@@ -7,7 +7,15 @@ import type {
   AvatarResult,
   CreatePlaythroughRequest,
   ExclusiveCandidate,
+  ExclusiveComparisonResponse,
   ExclusiveGroup,
+  GlobalHotkeysResponse,
+  PreviewAssetsRequest,
+  ReadPreviewImagesRequest,
+  SaveSuiteNoteRequest,
+  SuiteGuideRequest,
+  SuiteGuideResponse,
+  SuitePreviewResponse,
   ExclusiveGroupIdPayload,
   ExclusiveSelectResult,
   ModConfigFile,
@@ -233,7 +241,7 @@ export async function pickDirectory(title = "选择目录"): Promise<string | nu
   return typeof selected === "string" ? selected : null;
 }
 
-// ── Typed API Facade (52 + 12 = 64 Commands matching docs/IPC_CONTRACT.md + M0.1) ──
+// ── Typed API Facade (52 + 12 + 6 = 70 Commands matching docs/IPC_CONTRACT.md + M0.1 + V1.1) ──
 
 export const api = {
   // A. Health & Overview
@@ -351,4 +359,17 @@ export const api = {
   saveModConfig: (payload: SaveModConfigRequest) => invokeCommand<ModConfigFile>("save_mod_config", payload),
   restoreModConfigBackup: (payload: UniqueIdPayload) =>
     invokeCommand<ModConfigFile>("restore_mod_config_backup", payload),
+
+  // J. V1.1 Aesthetic Asset Preview & Side-by-Side Style Comparison
+  listSuitePreviewAssets: (payload: PreviewAssetsRequest) =>
+    invokeCommand<SuitePreviewResponse>("list_suite_preview_assets", payload),
+  readPreviewImages: (payload: ReadPreviewImagesRequest) =>
+    invokeCommand<Record<string, string>>("read_preview_images", payload),
+  getExclusiveComparison: (payload: ExclusiveGroupIdPayload) =>
+    invokeCommand<ExclusiveComparisonResponse>("get_exclusive_comparison", payload),
+
+  // K. V1.1 Beginner Guide, Personal Notes & Global Hotkey Radar
+  getSuiteGuide: (payload: SuiteGuideRequest) => invokeCommand<SuiteGuideResponse>("get_suite_guide", payload),
+  saveSuiteNote: (payload: SaveSuiteNoteRequest) => invokeCommand<SimpleOk>("save_suite_note", payload),
+  listAllHotkeys: () => invokeCommand<GlobalHotkeysResponse>("list_all_hotkeys"),
 };

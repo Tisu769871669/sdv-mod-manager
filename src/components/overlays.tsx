@@ -144,6 +144,8 @@ export function useToast(): ToastApi {
 
 /* ══════════════════════════ Modal ══════════════════════════ */
 
+const modalStack: object[] = [];
+
 export function Modal({
   open,
   onClose,
@@ -169,14 +171,21 @@ export function Modal({
   closeRef.current = onClose;
   useEffect(() => {
     if (!open) return;
+    // 叠加弹窗（如对比弹窗内再开灯箱）时，Esc 只关闭最上层
+    const token = {};
+    modalStack.push(token);
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
+      if (e.key === "Escape" && modalStack[modalStack.length - 1] === token) {
         e.stopPropagation();
         closeRef.current();
       }
     };
     window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
+    return () => {
+      window.removeEventListener("keydown", onKey, true);
+      const i = modalStack.indexOf(token);
+      if (i >= 0) modalStack.splice(i, 1);
+    };
   }, [open]);
 
   if (!open) return null;

@@ -1,10 +1,11 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   Archive,
   Check,
   ChevronDown,
   CloudDownload,
   Gamepad2,
+  Keyboard,
   Leaf,
   LoaderCircle,
   Play,
@@ -19,10 +20,11 @@ import { useApp } from "../lib/app-context";
 import { cx, formatMs, formatNumber } from "../lib/format";
 import { Popover, useToast } from "./overlays";
 import { ProfileSwitchDialog } from "./ProfileSwitchDialog";
+import { HotkeyDirectoryModal } from "./HotkeyDirectoryModal";
 import { Toggle } from "./ui";
 
 export function CommandBar() {
-  const { overview, profiles, gameRunning, launch, setLaunch, settings, navigate, bump, lastScanMs, setLastScanMs, isNative } = useApp();
+  const { overview, profiles, gameRunning, launch, setLaunch, settings, navigate, bump, lastScanMs, setLastScanMs, isNative, version } = useApp();
   const toast = useToast();
   const [profileOpen, setProfileOpen] = useState(false);
   const [launchOpen, setLaunchOpen] = useState(false);
@@ -31,6 +33,20 @@ export function CommandBar() {
   const [checking, setChecking] = useState(false);
   const [launching, setLaunching] = useState(false);
   const [backupBeforeLaunch, setBackupBeforeLaunch] = useState<boolean | null>(null);
+  const [hotkeysOpen, setHotkeysOpen] = useState(false);
+  const [hotkeyConflicts, setHotkeyConflicts] = useState(0);
+
+  // 快捷键冲突徽标：数据变更（启用 / 禁用 / 改配置）后静默刷新
+  useEffect(() => {
+    let alive = true;
+    api
+      .listAllHotkeys()
+      .then((r) => alive && setHotkeyConflicts(r.conflict_count))
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [version]);
 
   const active = profiles.find((p) => p.is_active) ?? null;
   const c = overview?.counts;
@@ -178,6 +194,21 @@ export function CommandBar() {
       <div className="flex shrink-0 items-center gap-1.5">
         <button
           type="button"
+          onClick={() => setHotkeysOpen(true)}
+          className="relative flex h-9 items-center gap-1.5 rounded-lg border border-line bg-surface px-2.5 text-[12.5px] font-medium text-ink shadow-card transition-colors hover:border-line-strong hover:bg-linen/60"
+          title={hotkeyConflicts > 0 ? `快捷键速查 · ${hotkeyConflicts} 组按键冲突` : "全局快捷键速查 & 冲突雷达"}
+          aria-label="快捷键速查"
+        >
+          <Keyboard className="size-4 text-ink-soft" />
+          <span className="hidden md:inline">快捷键</span>
+          {hotkeyConflicts > 0 && (
+            <span className="num rounded bg-clay px-1 text-[10.5px] font-semibold text-white" data-testid="hotkey-conflict-badge">
+              {hotkeyConflicts}
+            </span>
+          )}
+        </button>
+        <button
+          type="button"
           onClick={() => scan(false)}
           disabled={scanning}
           className="flex h-9 items-center gap-1.5 rounded-lg border border-line bg-surface px-2.5 text-[12.5px] font-medium text-ink shadow-card transition-colors hover:border-line-strong hover:bg-linen/60 disabled:opacity-70"
@@ -304,6 +335,7 @@ export function CommandBar() {
       </div>
 
       <ProfileSwitchDialog profile={switchTarget} onClose={() => setSwitchTarget(null)} />
+      <HotkeyDirectoryModal open={hotkeysOpen} onClose={() => setHotkeysOpen(false)} onLoaded={(r) => setHotkeyConflicts(r.conflict_count)} />
     </header>
   );
 }

@@ -17,6 +17,8 @@ export interface NavIntent {
   suiteKey?: string;
 }
 
+export type DrawerTab = "guide" | "preview" | "config" | "components" | "deps" | "pairing" | "log";
+
 export interface ActiveTask {
   key: string;
   type: AppEvent["event_type"];
@@ -55,7 +57,10 @@ interface AppCtx {
   bump: () => void;
 
   drawerSuite: string | null;
-  openSuite: (suiteKey: string) => void;
+  /** 打开详情抽屉；可选直接定位到某个页签（如 "config" 模组配置） */
+  openSuite: (suiteKey: string, tab?: DrawerTab) => void;
+  /** 最近一次「打开到指定页签」的意图（nonce 保证同一 Mod 重复跳转也会生效） */
+  drawerTabIntent: { tab: DrawerTab; nonce: number } | null;
   closeSuite: () => void;
 
   tasks: ActiveTask[];
@@ -84,6 +89,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [coreError, setCoreError] = useState<unknown>(null);
   const [version, setVersion] = useState(0);
   const [drawerSuite, setDrawerSuite] = useState<string | null>(null);
+  const [drawerTabIntent, setDrawerTabIntent] = useState<AppCtx["drawerTabIntent"]>(null);
+  const drawerNonce = useRef(0);
+  const openSuite = useCallback((suiteKey: string, tab?: DrawerTab) => {
+    drawerNonce.current += 1;
+    setDrawerTabIntent(tab ? { tab, nonce: drawerNonce.current } : null);
+    setDrawerSuite(suiteKey);
+  }, []);
   const [tasks, setTasks] = useState<ActiveTask[]>([]);
   const [lastEvent, setLastEvent] = useState<AppEvent | null>(null);
   const [gameRunning, setGameRunning] = useState(false);
@@ -234,7 +246,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       version,
       bump,
       drawerSuite,
-      openSuite: setDrawerSuite,
+      openSuite,
+      drawerTabIntent,
       closeSuite: () => setDrawerSuite(null),
       tasks,
       lastEvent,
@@ -247,7 +260,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setRailCollapsed,
       isNative: isTauriRuntime(),
     }),
-    [view, intent, navigate, health, overview, profiles, settings, coreError, refreshCore, version, bump, drawerSuite, tasks, lastEvent, gameRunning, launch, setLaunch, lastScanMs, railCollapsed],
+    [view, intent, navigate, health, overview, profiles, settings, coreError, refreshCore, version, bump, drawerSuite, openSuite, drawerTabIntent, tasks, lastEvent, gameRunning, launch, setLaunch, lastScanMs, railCollapsed],
   );
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;

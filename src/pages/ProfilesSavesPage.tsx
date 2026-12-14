@@ -9,6 +9,7 @@ import {
   ChevronDown,
   ChevronRight,
   CircleAlert,
+  Columns2,
   Copy,
   Home,
   Layers,
@@ -32,6 +33,7 @@ import { cx, formatBeijing, formatBytes, formatNumber, formatRelative } from "..
 import { Modal, ModalIcon, useConfirm, useToast } from "../components/overlays";
 import { ProfileSwitchDialog } from "../components/ProfileSwitchDialog";
 import { ModAvatar } from "../components/ModAvatar";
+import { StyleCompareModal } from "../components/StyleCompareModal";
 import {
   Badge,
   Button,
@@ -392,6 +394,7 @@ function ExclusiveTab({
   const [busy, setBusy] = useState<string | null>(null);
   const [editing, setEditing] = useState<ExclusiveGroup | "new" | null>(null);
   const [suggestOpen, setSuggestOpen] = useState(false);
+  const [comparing, setComparing] = useState<ExclusiveGroup | null>(null);
 
   const select = async (g: ExclusiveGroup, key: string | null) => {
     if (gameRunning) {
@@ -450,6 +453,11 @@ function ExclusiveTab({
                 </h3>
                 <p className="truncate text-[11.5px] text-ink-mute">{g.description}</p>
               </div>
+              {g.member_suite_keys.length >= 2 && (
+                <Button size="xs" variant="mist" icon={<Columns2 className="size-3" />} onClick={() => setComparing(g)}>
+                  画风并排对比
+                </Button>
+              )}
               <Button size="xs" variant="secondary" icon={<Plus className="size-3" />} onClick={() => setEditing(g)}>
                 管理组成员
               </Button>
@@ -507,6 +515,7 @@ function ExclusiveTab({
         <GroupEditModal group={editing === "new" ? null : editing} allSuites={allSuites} onClose={() => setEditing(null)} onSaved={reload} />
       )}
       {suggestOpen && <SuggestModal groups={groups} onClose={() => setSuggestOpen(false)} onSaved={reload} />}
+      {comparing && <StyleCompareModal group={comparing} onClose={() => setComparing(null)} />}
     </div>
   );
 }
