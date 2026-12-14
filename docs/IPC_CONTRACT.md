@@ -58,7 +58,7 @@
 
 ---
 
-## 3. 全量 Tauri Commands 清单（共 80 个：M0 59 + M0.1 12 + V1.1 9）
+## 3. 全量 Tauri Commands 清单（共 85 个：M0 59 + M0.1 12 + V1.1 9 + V1.2 5）
 
 ### A. 健康状态、总览与环境探测（4 个）
 | Command | Request (`payload`) | Response | 说明 |
@@ -173,4 +173,13 @@
 | `get_nexus_mod_bundle` | `NexusModIdPayload` | `NexusModBundleResponse` | 拉取 N 网 Mod 文件列表（推荐主文件）并自动联动检索适配中文汉化 Mod 及其最新文件 |
 | `install_nexus_bundle` | `InstallNexusBundleRequest` | `InstallNexusBundleResponse` | Premium 一键并发下载并按本体→汉化同事务解压进所选中文分类+绑定配对；Free 合规持久化目标分类并返回官方直达页经 `nxm://` 接管 |
 
-*(总计 80 个注册命令，均在 `src/lib/ipc-types.ts`、`src/lib/tauri-bridge.ts`、`src-tauri/src/models.rs` 与 `src-tauri/src/lib.rs` 中 1:1 强类型对齐。)*
+### I. V1.2 扩展：批量拉取与汉化 Mod 简介 + 三源更新内容标注（5 个）
+| Command | Request (`payload`) | Response | 说明 |
+| :--- | :--- | :--- | :--- |
+| `sync_suite_summaries` | `SyncSummariesRequest` | `SyncSummariesResult` | 免 API Key 批量拉取全库 Nexus 简介与封面图并缓存至 SQLite |
+| `translate_suite_summaries` | `TranslateSummariesRequest` | `TranslateSummariesResult` | 单条/批量可断点续翻汉化英文 Mod 简介（自动跳过原版中文、复用 LLM/Ollama/MyMemory 并纳入本地中文检索） |
+| `save_suite_summary_zh` | `SaveSuiteSummaryZhRequest` | `SimpleOk` | 手动编辑或清除指定 Suite 的中文简介 |
+| `fetch_suite_changelog` | `FetchChangelogRequest` | `SuiteChangelogResponse` | 三源聚合更新内容（Nexus GraphQL `changelogText`/`description` + GitHub Releases + 有 Key 时补查 `changelogs.json`），清洗 BBCode 后缓存 |
+| `translate_suite_changelog` | `TranslateChangelogRequest` | `SuiteChangelogResponse` | 将更新日志条目一键译为中文并按版本缓存 |
+
+*(总计 85 个注册命令，均在 `src/lib/ipc-types.ts`、`src/lib/tauri-bridge.ts`、`src-tauri/src/models.rs` 与 `src-tauri/src/lib.rs` 中 1:1 强类型对齐。)*
