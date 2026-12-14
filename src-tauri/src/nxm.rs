@@ -89,12 +89,7 @@ impl Engine {
             &url,
             &self.root.join("staging"),
         ))?;
-        let key = self
-            .list_pairings()?
-            .into_iter()
-            .find(|p| p.source_type == "nexus" && p.source_id == n)
-            .map(|t| t.suite_key);
-        let item = self.stage(&file, None, key)?;
+        let item = self.stage_nxm_download(&n, f, &file)?;
         self.emit(
             "nxm_received",
             &item.stage_id,
@@ -104,5 +99,22 @@ impl Engine {
             Some(json!(item)),
         );
         Ok(item)
+    }
+    pub(super) fn stage_nxm_download(
+        &mut self,
+        n: &str,
+        f: i64,
+        file: &Path,
+    ) -> AppResult<StagingItem> {
+        let intent_id = format!("{n}:{f}");
+        if let Some(intent) = self.db.get("pending_nexus_intents", &intent_id)? {
+            return self.stage_bundle_file(file, &intent);
+        }
+        let key = self
+            .list_pairings()?
+            .into_iter()
+            .find(|p| p.source_type == "nexus" && p.source_id == n)
+            .map(|t| t.suite_key);
+        self.stage(file, None, key)
     }
 }

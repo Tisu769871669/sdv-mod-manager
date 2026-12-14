@@ -4,6 +4,66 @@ struct Action {
     src: PathBuf,
     rel: String,
     overlay: bool,
+    replacement: Option<String>,
+}
+
+// 直改包只允许替换能唯一对应到本体的既有内容或图片，禁止写入代码、清单和用户配置。
+fn replacement_actions(root: &Path, dir: &Path, s: &ModSuite) -> AppResult<Vec<Action>> {
+    let mut actions = vec![];
+    let mut targets = HashSet::new();
+    for src in staging::files(dir)? {
+        let content = src
+            .file_name()
+            .is_some_and(|name| name.eq_ignore_ascii_case("content.json"));
+        if !content && staging::ext(&src) != "png" {
+            continue;
+        }
+        let path = txt(src.strip_prefix(dir).map_err(|_| unsafe_path())?).replace('\\', "/");
+        let parts: Vec<_> = path.split('/').collect();
+        let mut matches = vec![];
+        for c in &s.components {
+            let start = parts[..parts.len() - 1]
+                .iter()
+                .rposition(|v| v.eq_ignore_ascii_case(c.folder_name.trim_start_matches('.')));
+            if start.is_none() && s.components.len() != 1 {
+                continue;
+            }
+            let rel = parts[start.map_or(0, |n| n + 1)..].join("/");
+            let base = checked(root, &c.rel_path)?;
+            let dst = checked(&base, &rel)?;
+            if dst.is_file()
+                && !dst
+                    .ancestors()
+                    .skip(1)
+                    .take_while(|d| *d != base)
+                    .any(|d| d.join("manifest.json").exists())
+            {
+                matches.push((c.rel_path.clone(), rel));
+            }
+        }
+        if matches.len() != 1 {
+            return Err(AppError::invalid(
+                "直改汉化文件无法唯一匹配本体，请手动核对",
+            ));
+        }
+        let (rel, file) = matches.pop().ok_or_else(invalid)?;
+        if !targets.insert(format!("{rel}/{file}").to_lowercase()) {
+            return Err(invalid());
+        }
+        if content {
+            jsonc::read(&src)?;
+        }
+        actions.push(Action {
+            src,
+            rel,
+            overlay: true,
+            replacement: Some(file),
+        });
+    }
+    if actions.is_empty() {
+        return Err(AppError::invalid("未发现可覆盖的中文词典、内容或图片"));
+    }
+    Ok(actions)
 }
 pub fn merge(old: &Value, new: &Value, strategy: &str) -> AppResult<Value> {
     let mut result = new.as_object().ok_or_else(invalid)?.clone();
@@ -78,6 +138,14 @@ impl Engine {
         if i.role == "overlay_translation" {
             let s = self.suite(i.matched_suite_key.as_deref().ok_or_else(invalid)?)?;
             guard(&s)?;
+            if i.zh_files_found.is_empty()
+                && self
+                    .db
+                    .get::<Value>("nexus_bundle_stages", &i.stage_id)?
+                    .is_some()
+            {
+                return replacement_actions(self.mods(), &dir, &s);
+            }
             let mut dirs = HashSet::new();
             for path in &i.zh_files_found {
                 let f = checked(&dir, path)?;
@@ -107,9 +175,15 @@ impl Engine {
                     src: parent.into(),
                     rel: c.rel_path.clone(),
                     overlay: true,
+                    replacement: None,
                 })
             }
         } else {
+            let standalone_bundle = i.role == "standalone_translation"
+                && self
+                    .db
+                    .get::<Value>("nexus_bundle_stages", &i.stage_id)?
+                    .is_some();
             for path in &i.manifests_found {
                 let m = checked(&dir, path)?;
                 let src = m.parent().ok_or_else(invalid)?;
@@ -124,6 +198,9 @@ impl Engine {
                 let rel = if matches.len() == 1 {
                     let (s, c) = matches[0];
                     guard(s)?;
+                    if standalone_bundle && i.matched_suite_key.as_ref() == Some(&s.suite_key) {
+                        return Err(AppError::invalid("独立汉化与本体组件 ID 重复，已阻止覆盖"));
+                    }
                     if i.role == "base_update" && i.matched_suite_key.as_ref() != Some(&s.suite_key)
                     {
                         return Err(invalid());
@@ -151,6 +228,7 @@ impl Engine {
                     src: src.to_owned(),
                     rel,
                     overlay: false,
+                    replacement: None,
                 })
             }
         }
@@ -160,6 +238,14 @@ impl Engine {
         Ok(actions)
     }
     pub fn apply_staging(&mut self, p: ApplyStagingRequest) -> AppResult<InstallJobReport> {
+        self.apply_install_step(p, None)
+    }
+    // 自动组合安装的第二步沿用本体任务，保留首次安装前的备份和两个原始暂存项。
+    pub(super) fn apply_install_step(
+        &mut self,
+        p: ApplyStagingRequest,
+        base: Option<(&str, &StagingItem)>,
+    ) -> AppResult<InstallJobReport> {
         if !p.dry_run {
             self.guard()?
         }
@@ -178,14 +264,14 @@ impl Engine {
         };
         let strategy = strategy.clone();
         let start = Instant::now();
-        let job = id();
+        let job = base.map_or_else(id, |(key, _)| key.to_owned());
         self.library = None;
         let mut items: Vec<StagingItem> = p
             .stage_ids
             .iter()
             .map(|k| self.db.need("staging_items", k))
             .collect::<AppResult<_>>()?;
-        items.sort_by_key(|i| staging::order(&i.role));
+        items.sort_by_key(|i| i.order_index);
         let mut report = InstallJobReport {
             job_id: job.clone(),
             dry_run: p.dry_run,
@@ -214,7 +300,8 @@ impl Engine {
         if p.dry_run {
             return Ok(report);
         }
-        let backup = checked(&self.root, &format!("backups/{job}"))?;
+        let sub = if base.is_some() { "/translation" } else { "" };
+        let backup = checked(&self.root, &format!("backups/{job}{sub}"))?;
         fs::create_dir(&backup)?;
         let tmp = tempfile::Builder::new()
             .prefix(".sdv-mm-")
@@ -259,7 +346,13 @@ impl Engine {
                     w
                 };
                 let r = &mut report.results[index];
-                if a.overlay {
+                if let Some(file) = a.replacement {
+                    let target = checked(&w, &file)?;
+                    if !target.is_file() {
+                        return Err(invalid());
+                    }
+                    fs::copy(&a.src, target)?;
+                } else if a.overlay {
                     fs::create_dir_all(w.join("i18n"))?;
                     for e in fs::read_dir(&a.src)? {
                         let e = e?;
@@ -298,12 +391,35 @@ impl Engine {
                     done.status = "installed".into();
                     self.db.put("staging_items", &i.stage_id, &done)?
                 }
+                self.commit_bundle_pairings(&report, &mut u)?;
+                if let Some((key, original)) = base {
+                    let mut previous: Undo = self.db.need("undo", key)?;
+                    if previous.install_root != u.install_root {
+                        return Err(invalid());
+                    }
+                    for (rel, backup) in u.install.drain(..) {
+                        if !previous.installed_ids.contains_key(&rel) {
+                            previous.install.push((rel, backup));
+                        }
+                    }
+                    previous.installed_ids.extend(u.installed_ids.drain());
+                    previous.bundle_pairings.append(&mut u.bundle_pairings);
+                    previous.stages.push(original.clone());
+                    u = previous;
+                }
                 self.record(&job, "install", u.install.len(), start, Some(&u))
             })
         })?;
         report.installed_count = report.results.len() as _;
         report.backup_path = Some(txt(backup));
         self.library = None;
+        self.finish_bundle_stages(&report).map_err(|e| {
+            AppError::with_details(
+                e.error,
+                format!("安装已完成，但汉化未自动匹配。{}", e.message),
+                json!({"job_id":job}),
+            )
+        })?;
         self.emit(
             "install_progress",
             &job,

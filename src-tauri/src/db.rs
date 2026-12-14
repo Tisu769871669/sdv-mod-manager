@@ -11,6 +11,9 @@ impl Db {
             "remote",
             "translation_pairings",
             "suite_tags",
+            "suite_notes",
+            "pending_nexus_intents",
+            "nexus_bundle_stages",
             "deferred_suites",
             "profiles",
             "profile_states",
@@ -49,6 +52,15 @@ impl Db {
     pub fn need<T: DeserializeOwned>(&self, t: &'static str, k: &str) -> AppResult<T> {
         self.get(t, k)?
             .ok_or_else(|| AppError::not_found(format!("{t} 中找不到 {k}")))
+    }
+    pub fn suite_notes(&self) -> AppResult<HashMap<String, String>> {
+        let mut stmt = self.0.prepare("SELECT id, body FROM suite_notes")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        rows.map(|row| {
+            let (k, v) = row?;
+            Ok((k, serde_json::from_str(&v)?))
+        })
+        .collect()
     }
     pub fn all<T: DeserializeOwned>(&self, t: &'static str) -> AppResult<Vec<T>> {
         let mut q = self

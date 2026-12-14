@@ -209,6 +209,15 @@ impl Engine {
         cat: Option<String>,
         target: Option<String>,
     ) -> AppResult<StagingItem> {
+        self.stage_archive(path, cat, target, None)
+    }
+    pub(super) fn stage_archive(
+        &mut self,
+        path: &Path,
+        cat: Option<String>,
+        target: Option<String>,
+        intent: Option<&nexus_bundle::Intent>,
+    ) -> AppResult<StagingItem> {
         if !path.is_absolute() || !path.is_file() {
             return Err(invalid());
         }
@@ -303,9 +312,20 @@ impl Engine {
             self.cfg.public.default_new_mod_category.clone()
         };
         item.target_category = Some(cat.unwrap_or(suggested));
-        self.describe(&mut item)?;
+        if let Some(intent) = intent {
+            self.describe_bundle(&mut item, intent)?;
+        } else {
+            self.describe(&mut item)?;
+        }
         fs::rename(tmp.path(), self.root.join("staging").join(&stage_id))?;
-        self.db.put("staging_items", &stage_id, &item)?;
+        self.db.transaction(|| {
+            self.db.put("staging_items", &stage_id, &item)?;
+            if let Some(intent) = intent {
+                self.db.put("nexus_bundle_stages", &stage_id, intent)?;
+                intent.consume_pending(&self.db)?;
+            }
+            Ok(())
+        })?;
         self.emit(
             "staging_updated",
             &stage_id,
@@ -316,7 +336,7 @@ impl Engine {
         );
         Ok(item)
     }
-    fn describe(&mut self, i: &mut StagingItem) -> AppResult<()> {
+    pub(super) fn describe(&mut self, i: &mut StagingItem) -> AppResult<()> {
         i.order_index = order(&i.role);
         if let Some(c) = &i.target_category {
             ops::category(self.mods(), c)?;
@@ -397,6 +417,9 @@ impl Engine {
         let _: StagingItem = self.db.need("staging_items", &p.stage_id)?;
         let dir = self.stage_dir(&p.stage_id)?;
         fs::remove_dir_all(dir.parent().ok_or_else(invalid)?)?;
+        self.db
+            .0
+            .execute("DELETE FROM nexus_bundle_stages WHERE id=?", [&p.stage_id])?;
         self.db.del("staging_items", &p.stage_id)
     }
 }

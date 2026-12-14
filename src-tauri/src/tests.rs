@@ -717,8 +717,25 @@ fn contract_registration() {
     let spec = include_str!("../../docs/IPC_CONTRACT.md");
     assert_eq!(
         handlers.split(',').filter(|s| !s.trim().is_empty()).count(),
-        71
+        80
     );
+    for name in [
+        "search_nexus_mods",
+        "get_nexus_mod_bundle",
+        "install_nexus_bundle",
+        "list_suite_preview_assets",
+        "read_preview_images",
+        "get_exclusive_comparison",
+        "get_suite_guide",
+        "save_suite_note",
+        "list_all_hotkeys",
+    ] {
+        assert_eq!(
+            handlers.split(',').filter(|x| x.trim() == name).count(),
+            1,
+            "{name}"
+        );
+    }
     for row in spec.lines().filter(|l| l.starts_with("| ")) {
         let Some(names) = row.split('|').nth(1) else {
             continue;
@@ -1368,4 +1385,827 @@ fn native_seven_zip_and_symlink_rejection() -> Result {
         "PATH_TRAVERSAL"
     );
     Ok(())
+}
+
+#[test]
+#[ignore = "仅在 TiSu 显式调用，真实 Mods 只读，数据库和互斥组均在临时目录"]
+fn real_preview_guide_read_only() -> Result {
+    let (_t, mut e) = sandbox()?;
+    let mods = Path::new(r"D:\steam\steamapps\common\Stardew Valley\Mods");
+    assert!(mods.is_dir() && !e.root.starts_with(mods));
+    let before = mods_snapshot(mods)?;
+    e.cfg.public.mods_dir = txt(mods);
+    let radar = e.list_all_hotkeys()?;
+    println!(
+        "suites={} total={} enabled={} conflicts={}",
+        e.lib()?.suites.len(),
+        radar.total_hotkeys,
+        radar.enabled_hotkeys,
+        radar.conflict_count
+    );
+    for g in radar.conflicts.iter().take(6) {
+        println!(
+            "{}: {:?}",
+            g.display_binding,
+            g.entries
+                .iter()
+                .map(|i| &i.display_name)
+                .collect::<Vec<_>>()
+        );
+    }
+    let mut pair = vec![];
+    for uid in [
+        "OhoDavi.SDVAnimeP",
+        "ManchFisharia",
+        "DBB.VictorianGothicUI",
+        "Latteholn.AT_Italian_Countryside_Buildings",
+    ] {
+        let s = e
+            .lib()?
+            .suites
+            .iter()
+            .find(|s| s.components.iter().any(|c| c.unique_id == uid))
+            .expect("真实样本");
+        let key = s.suite_key.clone();
+        if pair.len() < 2 {
+            pair.push(key.clone());
+        }
+        let a = e.list_suite_preview_assets(PreviewAssetsRequest {
+            suite_key: key,
+            max_items: None,
+        })?;
+        println!(
+            "{}: kind={} png={} groups={} returned={}",
+            a.display_name,
+            a.preview_kind,
+            a.total_png_count,
+            a.groups.len(),
+            a.items.len()
+        );
+    }
+    let comparison = compare_preview(&mut e, pair)?;
+    println!(
+        "Fisharia / OhoDavi mode={} shared={} {:?}",
+        comparison.compare_mode,
+        comparison.shared_subjects.len(),
+        comparison.shared_subjects
+    );
+    assert_eq!(mods_snapshot(mods)?, before);
+    println!("Mods snapshot unchanged ({} paths)", before.len());
+    Ok(())
+}
+
+fn compare_preview(
+    e: &mut Engine,
+    member_suite_keys: Vec<String>,
+) -> AppResult<ExclusiveComparisonResponse> {
+    let group = ExclusiveGroup {
+        id: "preview-test".into(),
+        name: "对比".into(),
+        member_suite_keys,
+        ..Default::default()
+    };
+    e.db.put("exclusive_groups", &group.id, &group)?;
+    e.get_exclusive_comparison(ExclusiveGroupIdPayload { group_id: group.id })
+}
+
+fn png_header(width: u32, height: u32) -> Vec<u8> {
+    let mut b = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+    b.extend(width.to_be_bytes());
+    b.extend(height.to_be_bytes());
+    b
+}
+
+#[test]
+fn preview_headers_batch_and_boundaries() -> Result {
+    let (_t, mut e) = setup()?;
+    let dir = e.mods().join("分类/A");
+    file(dir.join("assets/2.png"), png_header(128, 192))?;
+    file(dir.join("assets/10.png"), png_header(1024, 512))?;
+    file(dir.join("assets/3.jpg"), [255, 216, 255])?;
+    file(dir.join("Portraits/Robin_Winter.png"), png_header(128, 256))?;
+    file(dir.join("cover.webp"), b"RIFF0000WEBP")?;
+    file(dir.join("bad.png"), b"not png")?;
+    file(
+        dir.join("nested/manifest.json"),
+        r#"{"UniqueID":"Other","Name":"Other"}"#,
+    )?;
+    file(dir.join("nested/hidden.png"), png_header(16, 16))?;
+    file(e.mods().join("分类/B/icon.png"), png_header(16, 16))?;
+    let req = PreviewAssetsRequest {
+        suite_key: "uid:A".into(),
+        max_items: Some(3),
+    };
+    let a = e.list_suite_preview_assets(req.clone())?;
+    assert_eq!((a.total_png_count, a.items.len()), (4, 3));
+    assert!(a
+        .local_cover_data_url
+        .unwrap()
+        .starts_with("data:image/webp;base64,"));
+    assert_eq!(
+        a.items.iter().map(|i| i.label.as_str()).collect::<Vec<_>>(),
+        ["2", "3", "10"]
+    );
+    let first = &a.items[0];
+    assert_eq!((first.width, first.height), (128, 192));
+    assert!(first.is_portrait_sheet && first.is_pixel_art);
+    assert_eq!((a.items[1].width, a.items[1].height), (0, 0));
+    assert!(!a.items[2].is_pixel_art && !a.items[2].is_portrait_sheet);
+    assert!(a.groups.iter().any(|g| g.name == "Robin" && g.count == 1));
+    let read = |e: &mut Engine, asset_ids| {
+        e.read_preview_images(ReadPreviewImagesRequest {
+            suite_key: req.suite_key.clone(),
+            asset_ids,
+        })
+    };
+    let batch = read(
+        &mut e,
+        vec![first.asset_id.clone(), a.items[1].asset_id.clone()],
+    )?;
+    assert!(batch[&first.asset_id].starts_with("data:image/png;base64,"));
+    assert!(batch[&a.items[1].asset_id].starts_with("data:image/jpeg;base64,"));
+    assert!(read(&mut e, vec![first.asset_id.clone(); 33]).is_err());
+    fs::File::create(dir.join("large.png"))?.set_len(6 * 1024 * 1024 + 1)?;
+    for id in [
+        "分类/A/../B/icon.png",
+        r"分类/A/..\B\icon.png",
+        "分类/B/icon.png",
+        "分类/A/nested/hidden.png",
+        "分类/A/manifest.json",
+        "分类/A/large.png",
+        "分类/A/bad.png",
+    ] {
+        assert!(read(&mut e, vec![id.into()]).is_err(), "{id}");
+    }
+    Ok(())
+}
+
+#[test]
+fn preview_comparison_modes() -> Result {
+    let (_t, mut e) = setup()?;
+    for m in ["A", "B"] {
+        for name in [
+            "Abigail_Winter",
+            "Abigail",
+            "Haley_Beach",
+            "Robin",
+            "ModdedNpc",
+        ] {
+            file(
+                e.mods().join(format!("分类/{m}/Portraits/{name}.png")),
+                png_header(128, 256),
+            )?;
+        }
+    }
+    let c = compare_preview(&mut e, vec!["uid:A".into(), "uid:B".into()])?;
+    assert_eq!(c.compare_mode, "portrait_matrix");
+    assert_eq!(c.shared_subjects, ["Abigail", "Haley", "Robin"]);
+    for m in c.members {
+        assert_eq!(m.samples.len(), 3);
+        assert!(m.samples[0].asset_id.ends_with("/Abigail.png"));
+        assert!(m
+            .samples
+            .iter()
+            .all(|i| i.is_portrait_sheet && i.data_url.starts_with("data:image/png;")));
+    }
+    for name in ["icon", "texture", "Billboard", "menu", "extra", "banner"] {
+        file(
+            e.mods().join(format!("分类/C/{name}.png")),
+            png_header(512, 256),
+        )?;
+    }
+    let c = compare_preview(&mut e, vec!["uid:A".into(), "uid:C".into()])?;
+    assert_eq!(c.compare_mode, "cover_cards");
+    assert!(c.shared_subjects.is_empty());
+    let m = &c.members[1];
+    assert!(m.local_cover_data_url.is_some());
+    assert_eq!(m.samples.len(), 4);
+    assert_eq!(m.samples[0].subject, "Billboard");
+    assert!(!m.samples.iter().any(|s| s.subject == "icon"));
+    Ok(())
+}
+
+#[test]
+fn guide_sources_tips_and_notes() -> Result {
+    let (_t, mut e) = sandbox()?;
+    for (n, framework) in [
+        (1, "PeacefulEnd.AlternativeTextures"),
+        (2, "PeacefulEnd.FashionSense"),
+        (3, "Pathoschild.ContentPatcher"),
+        (4, "Esca.FarmTypeManager"),
+        (5, "Platonymous.Portraiture"),
+    ] {
+        file(e.mods().join(format!("Pack{n}/manifest.json")),json!({
+            "Name":format!("Pack{n}"),"UniqueID":format!("Test.Pack{n}"),"Version":"1.2","Author":"Test",
+            "Description":"  hello\r\nworld  ","UpdateKeys":[format!("Nexus:{n}")],
+            "ContentPackFor":{"UniqueID":framework}
+        }).to_string())?;
+    }
+    file(
+        e.mods().join("Pack1/docs/ReAdMe.MD"),
+        format!("\u{feff}说明\r\n{}", "文".repeat(5000)),
+    )?;
+    file(e.mods().join("Pack2/a/b/说明.txt"), "超过两层")?;
+    e.http.cache_metadata(&HashMap::from([("1".into(),json!({"summary":" 简介 ","pictureUrl":"https://example.org/cover","thumbnailUrl":"https://example.org/thumb"}))]))?;
+    let req = SuiteGuideRequest {
+        suite_key: "nexus:1".into(),
+        fetch_remote_summary: true,
+    };
+    let g = e.get_suite_guide(req.clone())?;
+    assert_eq!(g.manifest_description, "hello\nworld");
+    assert_eq!(g.nexus_summary.as_deref(), Some("简介"));
+    assert_eq!(g.readme_filename.as_deref(), Some("ReAdMe.MD"));
+    let excerpt = g.readme_excerpt.unwrap();
+    assert_eq!(excerpt.chars().count(), 4000);
+    assert!(excerpt.starts_with("说明\n文"));
+    assert!(g.user_note.is_empty() && g.beginner_tips[0].contains("油漆桶"));
+    let a = e.list_suite_preview_assets(PreviewAssetsRequest {
+        suite_key: req.suite_key.clone(),
+        max_items: None,
+    })?;
+    assert_eq!(a.cover_url.as_deref(), Some("https://example.org/cover"));
+    assert_eq!(a.preview_kind, "building_at");
+    for (n, tip) in [
+        (2, "手镜"),
+        (3, "无需手按快捷键"),
+        (4, "Farm Type Manager"),
+        (5, "P 键"),
+    ] {
+        let guide = e.get_suite_guide(SuiteGuideRequest {
+            suite_key: format!("nexus:{n}"),
+            fetch_remote_summary: false,
+        })?;
+        assert!(guide.beginner_tips[0].contains(tip));
+        assert!(guide.readme_excerpt.is_none() && guide.nexus_summary.is_none());
+    }
+    for note in ["私人笔记\n二行", "更新", "", ""] {
+        assert!(
+            e.save_suite_note(SaveSuiteNoteRequest {
+                suite_key: req.suite_key.clone(),
+                note: note.into()
+            })?
+            .ok
+        );
+        assert_eq!(
+            db::Db::open(&e.root)?.get::<String>("suite_notes", &req.suite_key)?,
+            (!note.is_empty()).then(|| note.to_owned())
+        );
+        assert_eq!(e.get_suite_guide(req.clone())?.user_note, note);
+    }
+    Ok(())
+}
+
+#[test]
+fn hotkey_radar_and_guide() -> Result {
+    let (_t, mut e) = setup()?;
+    add(&e, ".Disabled", "")?;
+    file(
+        e.mods().join("分类/A/config.json"),
+        r#"{
+        // 控制项中允许非 Key 后缀
+        "Controls":{"General":{"Action":"LeftShift + F2, ControllerA"},"Other":"None","ApiKey":"F2"},
+        "Turkey":"F2","updateKeys":"F2","donkey":"A","monkey":"H","KeyColor":"D0","KeyValue":"A","HotkeyBar":"Space",
+        "SkipKey":"true","NumberKey":"42","BadKey":"F2 + Nope","UrlKey":"https://example.org","String":"Space",
+        "OpenMenuKey":"RightAlt + LeftShift + LeftControl + NumPad9","LookupKey":"MouseMiddle","OtherButton":"MouseMiddle",
+    }"#,
+    )?;
+    file(
+        e.mods().join("分类/A/i18n/zh.json"),
+        r#"{"gmcm.Action.title":"中文操作"}"#,
+    )?;
+    file(
+        e.mods().join("分类/A/i18n/default.json"),
+        r#"{"config.Action.name":"Action","LookupKey.label":"Look up"}"#,
+    )?;
+    file(
+        e.mods().join("分类/B/config.json"),
+        r#"{"ToggleKey":"f2 + leftshift","Keys":{"Check":"none"},"Shortcut":"Tab"}"#,
+    )?;
+    file(
+        e.mods().join("分类/C/config.json"),
+        r#"{"Hotkeys":{"One":"ControllerA","Two":"RightShift+F2"}}"#,
+    )?;
+    file(
+        e.mods().join("分类/.Disabled/config.json"),
+        r#"{"ToggleKey":"Tab","Hotkey":"ControllerA"}"#,
+    )?;
+    let r = e.list_all_hotkeys()?;
+    assert_eq!(
+        (r.total_hotkeys, r.enabled_hotkeys, r.conflict_count),
+        (12, 10, 2)
+    );
+    assert!(r.items[0].has_conflict && !r.items.last().unwrap().enabled);
+    assert!(r
+        .conflicts
+        .iter()
+        .all(|g| g.entries.len() == 2 && g.entries.iter().all(|i| i.enabled && i.has_conflict)));
+    assert!(r
+        .conflicts
+        .iter()
+        .any(|g| g.normalized_binding == "LeftShift+F2"));
+    assert!(r
+        .conflicts
+        .iter()
+        .any(|g| g.normalized_binding == "ControllerA"));
+    let guide = e.get_suite_guide(SuiteGuideRequest {
+        suite_key: "uid:A".into(),
+        fetch_remote_summary: false,
+    })?;
+    let find = |k: &str| {
+        guide
+            .hotkeys
+            .iter()
+            .find(|i| i.config_key == k)
+            .expect("配置键")
+    };
+    let action = find("Controls.General.Action");
+    assert_eq!(action.label_zh.as_deref(), Some("中文操作"));
+    assert_eq!(action.conflict_with, ["B", "C"]);
+    assert!(find("Controls.Other").is_unbound && find("Controls.Other").conflict_with.is_empty());
+    assert_eq!(find("LookupKey").label_zh.as_deref(), Some("Look up"));
+    assert_eq!(find("OpenMenuKey").label_zh.as_deref(), Some("打开菜单"));
+    assert_eq!(
+        find("OpenMenuKey").normalized_binding,
+        "LeftControl+LeftShift+RightAlt+NumPad9"
+    );
+    assert!(guide.beginner_tips.iter().any(|t| t.contains("5 个快捷键")));
+    Ok(())
+}
+
+#[test]
+#[ignore = "显式联网检查公开 Nexus GraphQL，仅用临时目录，不读取用户密钥"]
+fn public_preview_summary() -> Result {
+    let (_t, mut e) = sandbox()?;
+    file(
+        e.mods().join("Sample/manifest.json"),
+        r#"{"Name":"Content Patcher","UniqueID":"Pathoschild.ContentPatcher","UpdateKeys":["Nexus:1915"]}"#,
+    )?;
+    let mut req = SuiteGuideRequest {
+        suite_key: "nexus:1915".into(),
+        fetch_remote_summary: false,
+    };
+    assert!(e.get_suite_guide(req.clone())?.nexus_summary.is_none());
+    req.fetch_remote_summary = true;
+    let guide = e.get_suite_guide(req.clone())?;
+    assert!(guide.nexus_summary.is_some());
+    req.fetch_remote_summary = false;
+    assert_eq!(
+        guide.nexus_summary,
+        e.get_suite_guide(req.clone())?.nexus_summary
+    );
+    assert!(e
+        .list_suite_preview_assets(PreviewAssetsRequest {
+            suite_key: req.suite_key.clone(),
+            max_items: None
+        })?
+        .cover_url
+        .is_some());
+    e.db.del("remote", "nexus:1915")?;
+    block(nexus_client::metadata(&e.http, vec!["1915".into()], true))?;
+    assert_eq!(guide.nexus_summary, e.get_suite_guide(req)?.nexus_summary);
+    Ok(())
+}
+
+#[test]
+fn preview_link_and_component_isolation() -> Result {
+    let (_t, mut e) = sandbox()?;
+    for name in ["First", "Second"] {
+        let dir = e.mods().join(name);
+        file(
+            dir.join("manifest.json"),
+            json!({"UniqueID":name,"Name":name,"UpdateKeys":["Nexus:123"]}).to_string(),
+        )?;
+        file(dir.join("assets/icon.png"), png_header(32, 32))?;
+        file(dir.join("config.json"), r#"{"Key":"F1"}"#)?;
+    }
+    let radar = e.list_all_hotkeys()?;
+    assert_eq!((radar.total_hotkeys, radar.conflict_count), (2, 0));
+    let target = e.mods().join("Second/assets");
+    let alias = e.mods().join("First/link");
+    #[cfg(windows)]
+    let result = std::os::windows::fs::symlink_dir(target, alias);
+    #[cfg(unix)]
+    let result = std::os::unix::fs::symlink(target, alias);
+    // 未开启开发者模式的 Windows 可能没有创建符号链接的权限。
+    if let Err(err) = result {
+        if err.raw_os_error() != Some(1314) {
+            return Err(err.into());
+        }
+    }
+    let suite_key = "nexus:123".to_string();
+    let assets = e.list_suite_preview_assets(PreviewAssetsRequest {
+        suite_key: suite_key.clone(),
+        max_items: None,
+    })?;
+    assert_eq!(assets.total_png_count, 2);
+    let batch = e.read_preview_images(ReadPreviewImagesRequest {
+        suite_key: suite_key.clone(),
+        asset_ids: assets.items.into_iter().map(|i| i.asset_id).collect(),
+    })?;
+    assert_eq!(batch.len(), 2);
+    assert!(e
+        .read_preview_images(ReadPreviewImagesRequest {
+            suite_key,
+            asset_ids: vec!["First/link/icon.png".into()]
+        })
+        .is_err());
+    Ok(())
+}
+
+#[test]
+fn nexus_local_search_and_queries() -> Result {
+    let (_t, mut e) = sandbox()?;
+    add(&e, "Another", "")?;
+    file(
+        e.mods().join("分类/Test/manifest.json"),
+        r#"{"UniqueID":"Test.Mod","Name":"Zebra","Author":"My Author","UpdateKeys":["Nexus:3753"]}"#,
+    )?;
+    e.db.put(
+        "translation_pairings",
+        "1",
+        &TranslationPairing {
+            id: 1,
+            suite_key: "uid:Another".into(),
+            source_type: "nexus".into(),
+            source_id: "3753".into(),
+            translation_name: "中文补丁".into(),
+            ..Default::default()
+        },
+    )?;
+    e.save_suite_note(SaveSuiteNoteRequest {
+        suite_key: "nexus:3753".into(),
+        note: "个人备忘 你好".into(),
+    })?;
+    for q in [
+        "3753",
+        "Nexus:3753",
+        "nExUs: 3753",
+        "https://www.nexusmods.com/stardewvalley/mods/3753?tab=files",
+    ] {
+        assert_eq!(nexus_bundle::parse_id(q), Some("3753"));
+        let list = e.list_suites(SuiteQuery {
+            search: Some(q.into()),
+            ..Default::default()
+        })?;
+        assert_eq!(list.total, 2);
+        assert_eq!(list.items[0].suite_key, "nexus:3753");
+        let graphql = nexus_bundle::search_query(q, "", 12, 0)?;
+        assert!(
+            graphql.contains("gameId")
+                && graphql.contains("modId:[")
+                && !graphql.contains("WILDCARD")
+        );
+    }
+    for q in [
+        "个人备忘",
+        "my AUTHOR",
+        "test.mod",
+        "ZEBRA",
+        "分类/Test",
+        "中文补丁",
+    ] {
+        assert_eq!(
+            e.list_suites(SuiteQuery {
+                search: Some(q.into()),
+                ..Default::default()
+            })?
+            .total,
+            1,
+            "{q}"
+        );
+    }
+    for q in [
+        "3753abc",
+        "https://example.com/stardewvalley/mods/3753",
+        "Nexus:-1",
+        "Nexus:",
+    ] {
+        assert!(nexus_bundle::parse_id(q).is_none());
+    }
+    let q = "foo\" } \n";
+    for (sort, field) in [
+        ("downloads", "downloads"),
+        ("updated", "updatedAt"),
+        ("bogus", "endorsements"),
+    ] {
+        let graphql = nexus_bundle::search_query(q, sort, 24, 48)?;
+        assert!(graphql.contains(&json!(q.trim()).to_string()));
+        assert!(graphql.contains(&format!("{field}:{{direction:DESC}}")));
+        assert!(graphql.contains("count:24,offset:48"));
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "公开 GraphQL 网络验证，不读取本机密钥或真实模组"]
+fn public_nexus_bundle() -> Result {
+    let (_t, mut e) = sandbox()?;
+    file(
+        e.mods().join("Test/manifest.json"),
+        r#"{"UniqueID":"Test.Mod","Name":"Sample","Version":"1.2.3","UpdateKeys":["Nexus:3753"]}"#,
+    )?;
+    for (query, sort) in [
+        ("Automate", "endorsements"),
+        ("Automate", "downloads"),
+        ("Automate", "updated"),
+        ("3753", "endorsements"),
+    ] {
+        let response = e.search_nexus_mods(NexusSearchRequest {
+            query: query.into(),
+            sort: Some(sort.into()),
+            page: None,
+            page_size: None,
+        })?;
+        println!(
+            "{} {} total={} len={} first={}",
+            query,
+            sort,
+            response.total_count,
+            response.items.len(),
+            response.items[0].name
+        );
+        assert!(!response.items.is_empty() && response.total_count > 0);
+        assert_eq!(response.is_id_lookup, query == "3753");
+        if response.is_id_lookup {
+            assert_eq!(
+                response.items[0].installed_suite_key.as_deref(),
+                Some("nexus:3753")
+            );
+            assert_eq!(
+                response.items[0].installed_version.as_deref(),
+                Some("1.2.3")
+            );
+        } else {
+            assert!(response
+                .items
+                .iter()
+                .any(|x| x.name.to_lowercase().contains("automate")));
+        }
+    }
+    let b = e.get_nexus_mod_bundle(NexusModIdPayload {
+        mod_id: "3753".into(),
+    })?;
+    assert_eq!(b.mod_info.name, "Stardew Valley Expanded");
+    assert_eq!(b.files[0].category, "MAIN");
+    assert!(b.files[0].is_recommended && b.files[0].size_kb.is_some());
+    assert_eq!(b.recommended_file_id, Some(b.files[0].file_id));
+    println!(
+        "SVE files={} recommended={:?} size_kb={:?} translations={:?}",
+        b.files.len(),
+        b.recommended_file_id,
+        b.files[0].size_kb,
+        b.chinese_translations
+            .iter()
+            .map(|t| (&t.mod_id, t.recommended_file_id))
+            .collect::<Vec<_>>()
+    );
+    let zh = b
+        .chinese_translations
+        .iter()
+        .find(|t| t.mod_id == "10342")
+        .expect("SVE 汉化");
+    assert!(zh.recommended_file_id.is_some() && zh.recommended_file_name.is_some());
+    assert_eq!(
+        zh.direct_file_url,
+        Some(nexus_client::direct(
+            "10342",
+            zh.recommended_file_id.unwrap()
+        ))
+    );
+    Ok(())
+}
+
+fn bundle_request() -> InstallNexusBundleRequest {
+    serde_json::from_value(
+        json!({"base_mod_id":"3753","base_file_id":123,"base_name":"Sample",
+        "translation_mod_id":"10342","translation_file_id":456,"translation_name":"Sample Chinese",
+        "translation_kind":"nexus_overlay","target_category":"新分类"}),
+    )
+    .unwrap()
+}
+
+fn bundle_zip(t: &tempfile::TempDir, name: &str, path: &str, data: &str) -> AppResult<PathBuf> {
+    let src = t.path().join(name);
+    file(src.join(path), data)?;
+    let zip = t.path().join(format!("{name}.zip"));
+    staging::zip_tree(&src, &zip)?;
+    Ok(zip)
+}
+
+#[test]
+fn free_bundle_intent_and_nxm_stage() -> Result {
+    let (t, mut e) = sandbox()?;
+    let p = bundle_request();
+    assert!(p.auto_install && p.auto_save_pairing);
+    let guided = e.install_nexus_bundle(p)?;
+    assert_eq!(guided.mode, "free_nxm_guided");
+    assert!(
+        !guided.pairing_saved && guided.staged_items.is_empty() && guided.install_report.is_none()
+    );
+    assert_eq!(
+        guided.nxm_urls_to_open,
+        [
+            nexus_client::direct("3753", 123),
+            nexus_client::direct("10342", 456)
+        ]
+    );
+    for key in ["3753:123", "10342:456"] {
+        let v: Value = db::Db::open(&e.root)?.need("pending_nexus_intents", key)?;
+        assert_eq!(v["target_category"], "新分类");
+        assert_eq!(v["base_mod_id"], "3753");
+        assert_eq!(v["translation_mod_id"], "10342");
+        assert_eq!(v["auto_save_pairing"], true);
+    }
+    assert!(e
+        .ingest_nxm_url(NxmIngestRequest {
+            nxm_url: "nxm://stardewvalley/mods/3753/files/123".into()
+        })
+        .is_err());
+    let base = bundle_zip(
+        &t,
+        "base",
+        "MyMod/manifest.json",
+        r#"{"Name":"My Mod","UniqueID":"My.Mod"}"#,
+    )?;
+    let tr = bundle_zip(&t, "tr", "MyMod/i18n/zh.json", r#"{"test":"翻译"}"#)?;
+    let (n, f, _) = nxm::parse("nxm://stardewvalley/mods/3753/files/123")?;
+    let item = e.stage_nxm_download(&n, f, &base)?;
+    assert_eq!(item.target_category.as_deref(), Some("新分类"));
+    assert_eq!(item.role, "new_mod");
+    assert!(e
+        .db
+        .get::<Value>("pending_nexus_intents", "3753:123")?
+        .is_none());
+    assert!(e.lib()?.suites.is_empty());
+    e.apply_staging(ApplyStagingRequest {
+        stage_ids: vec![item.stage_id],
+        ..Default::default()
+    })?;
+    let zh = e.stage_nxm_download("10342", 456, &tr)?;
+    assert_eq!(zh.matched_suite_key.as_deref(), Some("uid:My.Mod"));
+    assert_eq!(zh.target_category.as_deref(), Some("新分类"));
+    assert!(zh.order_index > item.order_index);
+    let install = e.apply_staging(ApplyStagingRequest {
+        stage_ids: vec![zh.stage_id],
+        ..Default::default()
+    })?;
+    assert!(e.mods().join("新分类/MyMod/i18n/zh.json").is_file());
+    assert_eq!(
+        e.suite("uid:My.Mod")?.translation_pairings[0].source_id,
+        "10342"
+    );
+    undo(&mut e, Some(install.job_id))?;
+    assert!(e.list_pairings()?.is_empty());
+    assert!(!e.mods().join("新分类/MyMod/i18n/zh.json").exists());
+    Ok(())
+}
+
+#[test]
+fn bundle_premium_install_pipeline() -> Result {
+    for standalone in [false, true] {
+        let (t, mut e) = sandbox()?;
+        let mut p = bundle_request();
+        if standalone {
+            p.translation_kind = Some("standalone_mod".into());
+        }
+        let base = bundle_zip(
+            &t,
+            "base",
+            "MyMod/manifest.json",
+            r#"{"UniqueID":"My.Mod","UpdateKeys":["Nexus:3753"]}"#,
+        )?;
+        let tr = if standalone {
+            bundle_zip(
+                &t,
+                "zh",
+                "MyZh/manifest.json",
+                r#"{"Name":"My Translation","UniqueID":"My.Zh","Version":"1.1","UpdateKeys":["Nexus:10342"]}"#,
+            )?
+        } else {
+            bundle_zip(&t, "zh", "i18n/zh.json", r#"{"k":"中文"}"#)?
+        };
+        let intents = e.bundle_intents(p.clone())?;
+        let items = vec![
+            e.stage_bundle_file(&base, &intents[0])?,
+            e.stage_bundle_file(&tr, &intents[1])?,
+        ];
+        assert_eq!(items[1].status, "needs_review");
+        let mut stage_only = p.clone();
+        stage_only.auto_install = false;
+        assert!(e
+            .complete_bundle(items.clone(), &stage_only)?
+            .install_report
+            .is_none());
+        assert!(e.lib()?.suites.is_empty());
+        let done = e.complete_bundle(items, &p)?;
+        assert!(done.pairing_saved);
+        let report = done.install_report.unwrap();
+        assert_eq!(report.installed_count, 2);
+        assert_eq!(report.results[0].role, "new_mod");
+        assert_eq!(
+            done.staged_items[1].matched_suite_key.as_deref(),
+            Some("nexus:3753")
+        );
+        let pair = &e.suite("nexus:3753")?.translation_pairings[0];
+        assert_eq!(pair.source_id, "10342");
+        if standalone {
+            assert_eq!(pair.translation_unique_id.as_deref(), Some("My.Zh"));
+            assert!(e.mods().join("新分类/MyZh/manifest.json").is_file());
+        } else {
+            assert_eq!(
+                jsonc::read(e.mods().join("新分类/MyMod/i18n/zh.json"))?["k"],
+                "中文"
+            );
+        }
+        undo(&mut e, Some(report.job_id))?;
+        assert!(!e.mods().join("新分类/MyMod").exists());
+        assert!(!e.mods().join("新分类/MyZh").exists());
+        assert!(e.list_pairings()?.is_empty());
+        assert_eq!(
+            e.db.need::<StagingItem>("staging_items", &done.staged_items[1].stage_id)?
+                .status,
+            "needs_review"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn bundle_rejects_invalid_and_guards_game() -> Result {
+    let (_t, mut e) = sandbox()?;
+    let mut invalid = bundle_request();
+    invalid.translation_file_id = None;
+    assert!(e.install_nexus_bundle(invalid).is_err());
+    let mut invalid = bundle_request();
+    invalid.target_category = "../unsafe".into();
+    assert!(e.install_nexus_bundle(invalid).is_err());
+    assert!(e.db.all::<Value>("pending_nexus_intents")?.is_empty());
+    e.cfg.public.nexus_account_mode = "premium".into();
+    e.game_running = || true;
+    assert_eq!(
+        e.install_nexus_bundle(bundle_request()).unwrap_err().error,
+        "GAME_RUNNING"
+    );
+    e.game_running = || false;
+    assert_eq!(
+        e.install_nexus_bundle(bundle_request()).unwrap_err().error,
+        "NEXUS_KEY_REQUIRED"
+    );
+    Ok(())
+}
+
+#[test]
+fn bundle_direct_overlay_and_pairing_opt_out() -> Result {
+    let (t, mut e) = sandbox()?;
+    let mut p = bundle_request();
+    p.auto_save_pairing = false;
+    let intents = e.bundle_intents(p.clone())?;
+    file(
+        t.path().join("base/MyMod/content.json"),
+        r#"{"Name":"old"}"#,
+    )?;
+    let base = bundle_zip(
+        &t,
+        "base",
+        "MyMod/manifest.json",
+        r#"{"UniqueID":"My.Mod","UpdateKeys":["Nexus:3753"]}"#,
+    )?;
+    file(t.path().join("zh/MyMod/config.json"), r#"{"ignore":true}"#)?;
+    let tr = bundle_zip(&t, "zh", "MyMod/content.json", r#"{"Name":"替换"}"#)?;
+    let items = vec![
+        e.stage_bundle_file(&base, &intents[0])?,
+        e.stage_bundle_file(&tr, &intents[1])?,
+    ];
+    let done = e.complete_bundle(items, &p)?;
+    assert!(!done.pairing_saved && e.list_pairings()?.is_empty());
+    assert_eq!(
+        jsonc::read(e.mods().join("新分类/MyMod/content.json"))?["Name"],
+        "替换"
+    );
+    assert!(!e.mods().join("新分类/MyMod/config.json").exists());
+    Ok(())
+}
+
+#[test]
+fn nexus_file_order_and_fallback() {
+    let mut v = json!([
+        {"fileId":8,"category":"REMOVED","name":"unavailable"},
+        {"fileId":1,"category":"MAIN","name":"old"},
+        {"fileId":3,"category":"MAIN","name":"new","sizeInBytes":"1025"},
+        {"fileId":9,"category":"OPTIONAL","name":"extra"},
+        {"fileId":4,"category":"UPDATE","name":"update"},
+        {"fileId":10,"category":"OLD_VERSION","name":"legacy"}
+    ]);
+    let rows = nexus_bundle::files("3753", &v);
+    assert_eq!(
+        rows.iter().map(|x| x.file_id).collect::<Vec<_>>(),
+        [3, 1, 4, 9, 10]
+    );
+    assert_eq!(rows[0].size_kb, Some(2));
+    assert_eq!(rows.iter().filter(|x| x.is_recommended).count(), 1);
+    v.as_array_mut()
+        .unwrap()
+        .retain(|x| x["category"] != "MAIN");
+    let rows = nexus_bundle::files("3753", &v);
+    assert!(rows[0].is_recommended && rows[0].file_id == 4);
 }

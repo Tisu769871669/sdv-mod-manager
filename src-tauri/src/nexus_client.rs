@@ -1,5 +1,59 @@
 use super::*;
 use futures_util::{stream, StreamExt, TryStreamExt};
+
+// 批量更新与缩略图同步共用同一个客户端。按 Nexus ID 单独缓存，
+// 避免 SMAPI 刷新按 UniqueID 保存的版本记录时覆盖简介。
+pub struct Client {
+    http: reqwest::Client,
+    cache: PathBuf,
+}
+impl std::ops::Deref for Client {
+    type Target = reqwest::Client;
+    fn deref(&self) -> &Self::Target {
+        &self.http
+    }
+}
+impl Client {
+    pub fn new(http: reqwest::Client, root: &Path) -> Self {
+        Self {
+            http,
+            cache: root.join("manager.db"),
+        }
+    }
+    pub(super) fn cache_metadata(&self, rows: &HashMap<String, Value>) -> AppResult<()> {
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let db = db::Db(rusqlite::Connection::open_with_flags(
+            &self.cache,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
+        )?);
+        db.transaction(|| {
+            for (n, row) in rows {
+                let info = json!({
+                    "summary": row["summary"],
+                    "pictureUrl": row["pictureUrl"],
+                    "thumbnailUrl": row["thumbnailUrl"]
+                });
+                db.put("remote", &format!("nexus:{n}"), &info)?;
+            }
+            Ok(())
+        })
+    }
+}
+
+pub async fn summary(http: &reqwest::Client, n: &str) -> AppResult<Value> {
+    // 指南与本地 IPC 共用串行调度器，离线时应尽快返回本地内容。
+    let query = by_id(n, "modId summary pictureUrl thumbnailUrl")?;
+    let data = tokio::time::timeout(std::time::Duration::from_secs(8), graphql(http, query))
+        .await
+        .map_err(|_| network("Nexus 简介读取超时"))??;
+    let node = &data["mods"]["nodes"][0];
+    if !node.is_object() {
+        return Err(network("Nexus 未返回该模组"));
+    }
+    Ok(node.clone())
+}
 pub fn chinese(s: &str) -> bool {
     re!(r"(?i)chinese|汉化|中文|简中|繁中|\b(?:zh|cn|chs|cht)\b").is_match(s)
 }
@@ -76,7 +130,7 @@ pub async fn link(
         .map(String::from)
         .ok_or_else(|| network("缺少下载链接"))
 }
-async fn graphql(http: &reqwest::Client, q: String) -> AppResult<Value> {
+pub(super) async fn graphql(http: &reqwest::Client, q: String) -> AppResult<Value> {
     let mut v: Value = http
         .post("https://api.nexusmods.com/v2/graphql")
         .json(&json!({"query":format!("query {{ {q} }}")}))
@@ -90,13 +144,13 @@ async fn graphql(http: &reqwest::Client, q: String) -> AppResult<Value> {
     }
     Ok(v["data"].take())
 }
-fn by_id(n: &str, fields: &str) -> AppResult<String> {
+pub(super) fn by_id(n: &str, fields: &str) -> AppResult<String> {
     numeric(n)?;
     Ok(format!(
-        r#"mods(filter:{{gameId:[{{value:"1303",op:EQUALS}}],modId:[{{value:"{n}",op:EQUALS}}]}}){{nodes{{{fields}}}}}"#
+        r#"mods(filter:{{gameId:[{{value:"1303",op:EQUALS}}],modId:[{{value:"{n}",op:EQUALS}}]}}){{totalCount nodes{{{fields}}}}}"#
     ))
 }
-fn int(v: &Value) -> Option<i64> {
+pub(super) fn int(v: &Value) -> Option<i64> {
     v.as_i64().or_else(|| v.as_str()?.parse().ok())
 }
 pub fn thumb(v: &Value) -> Option<String> {
@@ -107,7 +161,7 @@ pub fn thumb(v: &Value) -> Option<String> {
         .map(String::from)
 }
 pub async fn metadata(
-    http: &reqwest::Client,
+    http: &Client,
     mut ids: Vec<String>,
     files: bool,
 ) -> AppResult<HashMap<String, Value>> {
@@ -120,7 +174,9 @@ pub async fn metadata(
     .buffer_unordered(4)
     .try_collect::<Vec<_>>()
     .await?;
-    Ok(chunks.into_iter().flatten().collect())
+    let rows = chunks.into_iter().flatten().collect();
+    http.cache_metadata(&rows)?;
+    Ok(rows)
 }
 async fn metadata_chunk(
     http: &reqwest::Client,
@@ -129,8 +185,9 @@ async fn metadata_chunk(
 ) -> AppResult<HashMap<String, Value>> {
     let mut q = String::new();
     for n in batch {
-        let fields = "modId name version updatedAt endorsements thumbnailUrl pictureUrl";
-        q.push_str(&format!(" m{n}: {}", by_id(n, fields)?));
+        const FIELDS: &str =
+            "modId name version updatedAt endorsements thumbnailUrl pictureUrl summary";
+        q.push_str(&format!(" m{n}: {}", by_id(n, FIELDS)?));
         if files {
             q.push_str(&format!(
                 r#" f{n}: modFiles(gameId:"1303",modId:"{n}"){{fileId name category version date}}"#
@@ -166,7 +223,10 @@ pub fn fill(t: &mut TranslationPairing, v: &Value) {
     t.endorsements = int(&v["endorsements"]).unwrap_or_default();
     t.updated_at = v["updatedAt"].as_str().map(String::from);
 }
-async fn discover(http: &reqwest::Client, s: &ModSuite) -> AppResult<Vec<PairingCandidate>> {
+pub(super) async fn discover(
+    http: &reqwest::Client,
+    s: &ModSuite,
+) -> AppResult<Vec<PairingCandidate>> {
     let name = re!(r"^(?:[\[(][A-Za-z0-9#+\- ]{1,8}[\])]\s*)+").replace(&s.display_name, "");
     let mut q = String::new();
     for (i, w) in ["Chinese", "汉化", "中文", "CN"].iter().enumerate() {
@@ -325,7 +385,10 @@ impl Engine {
         }
         Ok(r)
     }
-    fn upsert(&self, mut t: TranslationPairing) -> AppResult<(TranslationPairing, bool)> {
+    pub(super) fn upsert(
+        &self,
+        mut t: TranslationPairing,
+    ) -> AppResult<(TranslationPairing, bool)> {
         if t.source_type == "nexus" {
             numeric(&t.source_id)?;
         }

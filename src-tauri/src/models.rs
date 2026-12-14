@@ -1161,3 +1161,261 @@ pub struct SaveModConfigRequest {
 pub struct UniqueIdPayload {
     pub unique_id: String,
 }
+
+// J. 本地素材预览与互斥风格比较
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PreviewAssetsRequest {
+    pub suite_key: String,
+    pub max_items: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PreviewAssetGroup {
+    pub name: String,
+    pub count: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PreviewAssetItem {
+    pub asset_id: String,
+    pub rel_path: String,
+    pub label: String,
+    pub group: String,
+    pub width: u32,
+    pub height: u32,
+    pub is_portrait_sheet: bool,
+    pub is_pixel_art: bool,
+    pub size_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SuitePreviewResponse {
+    pub suite_key: String,
+    pub display_name: String,
+    pub preview_kind: String,
+    pub cover_url: Option<String>,
+    pub local_cover_data_url: Option<String>,
+    pub total_png_count: u64,
+    pub groups: Vec<PreviewAssetGroup>,
+    pub items: Vec<PreviewAssetItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReadPreviewImagesRequest {
+    pub suite_key: String,
+    pub asset_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CompareSampleTile {
+    pub subject: String,
+    pub asset_id: String,
+    pub data_url: String,
+    pub width: u32,
+    pub height: u32,
+    pub is_portrait_sheet: bool,
+    pub is_pixel_art: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExclusiveCompareMember {
+    pub suite_key: String,
+    pub display_name: String,
+    pub category: String,
+    pub enabled: bool,
+    pub cover_url: Option<String>,
+    pub local_cover_data_url: Option<String>,
+    pub total_png_count: u64,
+    pub samples: Vec<CompareSampleTile>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExclusiveComparisonResponse {
+    pub group_id: String,
+    pub group_name: String,
+    pub compare_mode: String,
+    pub shared_subjects: Vec<String>,
+    pub members: Vec<ExclusiveCompareMember>,
+}
+
+// K. 新手指南、个人笔记与全局快捷键
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SuiteGuideRequest {
+    pub suite_key: String,
+    #[serde(default)]
+    pub fetch_remote_summary: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModHotkeyItem {
+    pub unique_id: String,
+    pub component_name: String,
+    pub config_key: String,
+    pub binding: String,
+    pub normalized_binding: String,
+    pub label_zh: Option<String>,
+    pub is_unbound: bool,
+    pub conflict_with: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SuiteGuideResponse {
+    pub suite_key: String,
+    pub display_name: String,
+    pub author: String,
+    pub installed_version: String,
+    pub manifest_description: String,
+    pub nexus_summary: Option<String>,
+    pub readme_filename: Option<String>,
+    pub readme_excerpt: Option<String>,
+    pub user_note: String,
+    pub beginner_tips: Vec<String>,
+    pub hotkeys: Vec<ModHotkeyItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SaveSuiteNoteRequest {
+    pub suite_key: String,
+    pub note: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GlobalHotkeyEntry {
+    pub suite_key: String,
+    pub display_name: String,
+    pub category: String,
+    pub enabled: bool,
+    pub unique_id: String,
+    pub component_name: String,
+    pub config_key: String,
+    pub binding: String,
+    pub normalized_binding: String,
+    pub label_zh: Option<String>,
+    pub has_conflict: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HotkeyConflictGroup {
+    pub normalized_binding: String,
+    pub display_binding: String,
+    pub entries: Vec<GlobalHotkeyEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GlobalHotkeysResponse {
+    pub total_hotkeys: u64,
+    pub enabled_hotkeys: u64,
+    pub conflict_count: u64,
+    pub items: Vec<GlobalHotkeyEntry>,
+    pub conflicts: Vec<HotkeyConflictGroup>,
+}
+
+// L. Nexus 在线搜索、本体及汉化组合安装
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NexusSearchRequest {
+    pub query: String,
+    pub sort: Option<String>,
+    pub page: Option<u64>,
+    pub page_size: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NexusSearchResultItem {
+    pub mod_id: String,
+    pub name: String,
+    pub summary: String,
+    pub version: Option<String>,
+    pub author: String,
+    pub endorsements: i64,
+    pub downloads: i64,
+    pub updated_at: Option<String>,
+    pub thumbnail_url: Option<String>,
+    pub picture_url: Option<String>,
+    pub url: String,
+    pub installed_suite_key: Option<String>,
+    pub installed_version: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NexusSearchResponse {
+    pub query: String,
+    pub is_id_lookup: bool,
+    pub total_count: u64,
+    pub page: u64,
+    pub page_size: u64,
+    pub items: Vec<NexusSearchResultItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NexusModIdPayload {
+    pub mod_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NexusFileOption {
+    pub file_id: i64,
+    pub name: String,
+    pub version: Option<String>,
+    pub category: String,
+    pub size_kb: Option<u64>,
+    pub uploaded_at: Option<String>,
+    pub direct_file_url: String,
+    pub is_recommended: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NexusTranslationOption {
+    pub mod_id: String,
+    pub name: String,
+    pub version: Option<String>,
+    pub author: String,
+    pub summary: String,
+    pub endorsements: i64,
+    pub updated_at: Option<String>,
+    pub url: String,
+    pub match_reason: String,
+    pub confidence: f64,
+    pub recommended_file_id: Option<i64>,
+    pub recommended_file_name: Option<String>,
+    pub direct_file_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NexusModBundleResponse {
+    pub mod_info: NexusSearchResultItem,
+    pub files: Vec<NexusFileOption>,
+    pub recommended_file_id: Option<i64>,
+    pub chinese_translations: Vec<NexusTranslationOption>,
+    pub nexus_account_mode: String,
+    pub nxm_registered: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InstallNexusBundleRequest {
+    pub base_mod_id: String,
+    pub base_file_id: i64,
+    pub base_name: String,
+    pub translation_mod_id: Option<String>,
+    pub translation_file_id: Option<i64>,
+    pub translation_name: Option<String>,
+    pub translation_kind: Option<String>,
+    pub target_category: String,
+    #[serde(default = "default_true")]
+    pub auto_install: bool,
+    #[serde(default = "default_true")]
+    pub auto_save_pairing: bool,
+    pub i18n_strategy: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InstallNexusBundleResponse {
+    pub mode: String,
+    pub message: String,
+    pub staged_items: Vec<StagingItem>,
+    pub install_report: Option<InstallJobReport>,
+    pub pairing_saved: bool,
+    pub nxm_urls_to_open: Vec<String>,
+}

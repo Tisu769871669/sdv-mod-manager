@@ -30,6 +30,8 @@ pub struct Undo {
     pub stages: Vec<StagingItem>,
     pub install_root: Option<PathBuf>,
     pub installed_ids: HashMap<String, (String, String)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bundle_pairings: Vec<(TranslationPairing, Option<TranslationPairing>)>,
 }
 pub fn toggle_path(c: &ModComponent, on: bool) -> AppResult<RenamedPathPair> {
     let name = if on {
@@ -442,6 +444,17 @@ impl Engine {
                 for s in &u.stages {
                     if self.stage_dir(&s.stage_id)?.is_dir() {
                         self.db.put("staging_items", &s.stage_id, s)?;
+                    }
+                }
+                // 安装后用户另行编辑的配对保留原样。
+                for (saved, old) in u.bundle_pairings.iter().rev() {
+                    let k = saved.id.to_string();
+                    if self.db.get::<Value>("translation_pairings", &k)? == Some(json!(saved)) {
+                        if let Some(previous) = old {
+                            self.db.put("translation_pairings", &k, previous)?;
+                        } else {
+                            self.db.del("translation_pairings", &k)?;
+                        }
                     }
                 }
                 self.consume(job, tid)?;
