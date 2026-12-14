@@ -31,6 +31,7 @@ mod nexus_client;
 mod nxm;
 mod ops;
 mod options;
+mod preview;
 mod profiles;
 mod scanner;
 mod smapi_client;
@@ -117,7 +118,7 @@ struct Engine {
     db: db::Db,
     cfg: config::Config,
     logs: PathBuf,
-    http: reqwest::Client,
+    http: nexus_client::Client,
     app: Option<tauri::AppHandle>,
     library: Option<scanner::Library>,
 }
@@ -142,11 +143,11 @@ impl Engine {
             .timeout(std::time::Duration::from_secs(90))
             .build()?;
         Ok(Self {
+            http: nexus_client::Client::new(http, &root),
             root,
             db,
             cfg,
             logs,
-            http,
             app: None,
             library: None,
             game_running: ops::running,
@@ -223,6 +224,12 @@ dispatch(state.inner().clone(),move|e|e.$name($($p)?)).await
 };
 }
 commands! {
+list_suite_preview_assets(payload:PreviewAssetsRequest)->SuitePreviewResponse;
+read_preview_images(payload:ReadPreviewImagesRequest)->HashMap<String,String>;
+get_exclusive_comparison(payload:ExclusiveGroupIdPayload)->ExclusiveComparisonResponse;
+get_suite_guide(payload:SuiteGuideRequest)->SuiteGuideResponse;
+save_suite_note(payload:SaveSuiteNoteRequest)->SimpleOk;
+list_all_hotkeys()->GlobalHotkeysResponse;
 list_exclusive_groups()->Vec<ExclusiveGroup>;
 save_exclusive_group(payload:SaveExclusiveGroupRequest)->ExclusiveGroup;
 delete_exclusive_group(payload:ExclusiveGroupIdPayload)->SimpleOk;
@@ -342,6 +349,12 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            list_suite_preview_assets,
+            read_preview_images,
+            get_exclusive_comparison,
+            get_suite_guide,
+            save_suite_note,
+            list_all_hotkeys,
             list_exclusive_groups,
             save_exclusive_group,
             delete_exclusive_group,

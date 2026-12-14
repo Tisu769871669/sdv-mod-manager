@@ -11,6 +11,7 @@ impl Db {
             "remote",
             "translation_pairings",
             "suite_tags",
+            "suite_notes",
             "deferred_suites",
             "profiles",
             "profile_states",

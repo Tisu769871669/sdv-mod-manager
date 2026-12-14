@@ -1156,3 +1156,153 @@ pub struct SaveModConfigRequest {
 pub struct UniqueIdPayload {
     pub unique_id: String,
 }
+
+// J. 本地素材预览与互斥风格比较
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PreviewAssetsRequest {
+    pub suite_key: String,
+    pub max_items: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PreviewAssetGroup {
+    pub name: String,
+    pub count: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PreviewAssetItem {
+    pub asset_id: String,
+    pub rel_path: String,
+    pub label: String,
+    pub group: String,
+    pub width: u32,
+    pub height: u32,
+    pub is_portrait_sheet: bool,
+    pub is_pixel_art: bool,
+    pub size_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SuitePreviewResponse {
+    pub suite_key: String,
+    pub display_name: String,
+    pub preview_kind: String,
+    pub cover_url: Option<String>,
+    pub local_cover_data_url: Option<String>,
+    pub total_png_count: u64,
+    pub groups: Vec<PreviewAssetGroup>,
+    pub items: Vec<PreviewAssetItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReadPreviewImagesRequest {
+    pub suite_key: String,
+    pub asset_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CompareSampleTile {
+    pub subject: String,
+    pub asset_id: String,
+    pub data_url: String,
+    pub width: u32,
+    pub height: u32,
+    pub is_portrait_sheet: bool,
+    pub is_pixel_art: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExclusiveCompareMember {
+    pub suite_key: String,
+    pub display_name: String,
+    pub category: String,
+    pub enabled: bool,
+    pub cover_url: Option<String>,
+    pub local_cover_data_url: Option<String>,
+    pub total_png_count: u64,
+    pub samples: Vec<CompareSampleTile>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExclusiveComparisonResponse {
+    pub group_id: String,
+    pub group_name: String,
+    pub compare_mode: String,
+    pub shared_subjects: Vec<String>,
+    pub members: Vec<ExclusiveCompareMember>,
+}
+
+// K. 新手指南、个人笔记与全局快捷键
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SuiteGuideRequest {
+    pub suite_key: String,
+    #[serde(default)]
+    pub fetch_remote_summary: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModHotkeyItem {
+    pub unique_id: String,
+    pub component_name: String,
+    pub config_key: String,
+    pub binding: String,
+    pub normalized_binding: String,
+    pub label_zh: Option<String>,
+    pub is_unbound: bool,
+    pub conflict_with: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SuiteGuideResponse {
+    pub suite_key: String,
+    pub display_name: String,
+    pub author: String,
+    pub installed_version: String,
+    pub manifest_description: String,
+    pub nexus_summary: Option<String>,
+    pub readme_filename: Option<String>,
+    pub readme_excerpt: Option<String>,
+    pub user_note: String,
+    pub beginner_tips: Vec<String>,
+    pub hotkeys: Vec<ModHotkeyItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SaveSuiteNoteRequest {
+    pub suite_key: String,
+    pub note: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GlobalHotkeyEntry {
+    pub suite_key: String,
+    pub display_name: String,
+    pub category: String,
+    pub enabled: bool,
+    pub unique_id: String,
+    pub component_name: String,
+    pub config_key: String,
+    pub binding: String,
+    pub normalized_binding: String,
+    pub label_zh: Option<String>,
+    pub has_conflict: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HotkeyConflictGroup {
+    pub normalized_binding: String,
+    pub display_binding: String,
+    pub entries: Vec<GlobalHotkeyEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GlobalHotkeysResponse {
+    pub total_hotkeys: u64,
+    pub enabled_hotkeys: u64,
+    pub conflict_count: u64,
+    pub items: Vec<GlobalHotkeyEntry>,
+    pub conflicts: Vec<HotkeyConflictGroup>,
+}
