@@ -1,6 +1,65 @@
 use super::*;
 use sdv_glossary::{local_terms, retrieve_terms, MAX_RETRIEVED_TERMS};
 
+#[test]
+#[ignore = "显式联网验证 Nexus 公开汉化排名，使用临时库"]
+fn public_nexus_pairing_rank() -> Result {
+    let (_t, mut e) = sandbox()?;
+    let suites = [
+        (
+            "16220",
+            "Childhood Sweetheart Caroline (Overhaul)",
+            "2.2.6",
+            "none",
+            0,
+        ),
+        ("28046", "Haley Ever After", "1.50.0", "builtin_zh", 1383),
+    ]
+    .map(|(id, name, version, mode, missing)| ModSuite {
+        suite_key: format!("nexus:{id}"),
+        display_name: name.into(),
+        nexus_mod_id: Some(id.into()),
+        installed_version: version.into(),
+        localization_mode: mode.into(),
+        missing_zh_keys: missing,
+        ..Default::default()
+    });
+    e.library = Some(scanner::Library {
+        suites: suites.into(),
+        ..Default::default()
+    });
+    let r = e.discover_pairings_batch(BatchDiscoverRequest {
+        only_unpaired_overlay: true,
+        limit: 2,
+        ..Default::default()
+    })?;
+    assert_eq!(r.processed, 2);
+    for item in &r.items {
+        let c = item.top_candidate.as_ref().expect("缺少中文候选");
+        println!(
+            "{} -> {} {} v{} {:?} 👍{} {:.4} {}",
+            item.suite_key,
+            c.source_id,
+            c.name,
+            c.version.as_deref().unwrap_or_default(),
+            c.updated_at,
+            c.endorsements,
+            c.confidence,
+            c.match_reason
+        );
+        assert!(c.confidence >= 0.70);
+    }
+    assert_eq!(r.items[0].suite_key, "nexus:28046");
+    let haley = r.items[0].top_candidate.as_ref().unwrap();
+    assert_eq!(haley.version.as_deref(), Some("1.50.0"));
+    assert!(!haley.name.to_ascii_lowercase().contains("sweet edition"));
+    let caroline = r.items[1].top_candidate.as_ref().unwrap();
+    assert_eq!(caroline.source_id, "39489");
+    assert_eq!(caroline.version.as_deref(), Some("2.2.6"));
+    assert!(caroline.summary.contains("授权"));
+    Ok(())
+}
+
 fn mock_chat(
     e: &mut Engine,
     count: usize,
@@ -54,7 +113,9 @@ fn mock_chat(
             reader.read_exact(&mut buf)?;
             let body: Value = serde_json::from_slice(&buf)?;
             let (status, output) = reply(i, &body);
-            let response = if body.get("messages").is_some() {
+            let response = if status >= 400 {
+                json!({"error":{"message":output}})
+            } else if body.get("messages").is_some() {
                 json!({"choices":[{"message":{"content":output}}]})
             } else {
                 json!({"response":output})
@@ -138,6 +199,121 @@ fn fill(dry_run: bool, max_keys: u64) -> TranslateI18nRequest {
         dry_run,
         max_keys,
     }
+}
+
+#[test]
+fn flash_content_filter_is_distinct_from_auth_and_parameter_errors() -> Result {
+    let (_t, mut e) = sandbox()?;
+    let mock = mock_chat(&mut e, 5, |i, body| {
+        assert_eq!(body["thinking"], json!({"type":"disabled"}));
+        let (status, msg) = [
+            (400, "Content Exists Risk"),
+            (422, "CONTENT_FILTER"),
+            (451, "content_management_policy"),
+            (401, "Sensitive credential"),
+            (500, "Content Exists Risk"),
+        ][i];
+        (status, msg.into())
+    })?;
+    e.cfg.public.llm_model = "deepseek-flash".into();
+    for status in [400, 422, 451, 401, 500] {
+        let err = block(i18n_engine::send_chat(
+            &e.http,
+            &e.cfg,
+            "openai_compatible",
+            None,
+            "测试",
+            "",
+        ))
+        .unwrap_err();
+        if matches!(status, 401 | 500) {
+            assert_eq!(err.error, "NETWORK_ERROR");
+            assert!(err.message.contains(&status.to_string()));
+            assert!(!err.message.contains("credential") && !err.message.contains("Risk"));
+        } else {
+            assert_eq!(err.error, "CONTENT_FILTERED");
+            assert_eq!(err.message, "翻译接口触发内容安全审核，已拦截该内容");
+        }
+    }
+    mock.join().unwrap()
+}
+
+#[test]
+fn filtered_batch_isolates_fifteen_entries_and_writes_fourteen() -> Result {
+    let (_t, mut e) = sandbox()?;
+    add(&e, "A", "")?;
+    let dir = e.mods().join("分类/A/i18n");
+    let mut en = json!({});
+    for i in 0..15 {
+        en[format!("line.{i:02}")] = if i == 7 {
+            json!("R18 RestrictedTerm")
+        } else {
+            json!("Hello @")
+        };
+    }
+    file(dir.join("default.json"), en.to_string())?;
+    file(
+        e.root.join("glossary.json"),
+        r#"{"RestrictedTerm":"仅限敏感项"}"#,
+    )?;
+    let mock = mock_chat(&mut e, 16, |i, body| {
+        assert_eq!(body["thinking"], json!({"type":"disabled"}));
+        let (system, input) = chat_messages(body);
+        let rows: Vec<Value> = serde_json::from_str(input).unwrap();
+        assert_eq!(rows.len(), if i == 0 { 15 } else { 1 });
+        assert_eq!(system.contains("仅限敏感项"), input.contains("R18"));
+        if i > 0 {
+            assert_eq!(rows[0]["id"], "0");
+            assert_eq!(rows[0]["key"], format!("line.{:02}", i - 1));
+        }
+        if input.contains("R18") {
+            return (400, "Content Exists Risk".into());
+        }
+        (
+            200,
+            json!([{"id":"0","zh":format!("译文{i}__SDV0__")}]).to_string(),
+        )
+    })?;
+    e.cfg.public.llm_model = "deepseek-v4.1-flash".into();
+    let r = e.translate_i18n(fill(false, 15))?;
+    mock.join().unwrap()?;
+    assert_eq!(r.translated_count, 14);
+    assert_eq!(r.items.len(), 14);
+    let zh = jsonc::read(dir.join("zh.json"))?;
+    assert_eq!(zh.as_object().unwrap().len(), 14);
+    assert!(zh.get("line.07").is_none());
+    for i in (0..15).filter(|i| *i != 7) {
+        assert_eq!(zh[format!("line.{i:02}")], format!("译文{}@", i + 1));
+    }
+    let diff = e.get_i18n_diff(SuiteKeyPayload {
+        suite_key: "uid:A".into(),
+    })?;
+    let c = &diff.components[0];
+    assert_eq!(c.missing_keys, 1);
+    assert_eq!(c.entries[7].key, "line.07");
+    assert_eq!(c.entries[7].status, "missing");
+    Ok(())
+}
+
+#[test]
+fn filtered_repair_is_skipped_and_isolated_auth_failure_aborts_write() -> Result {
+    let (_t, mut e) = sandbox()?;
+    add(&e, "A", "")?;
+    let dir = e.mods().join("分类/A/i18n");
+    file(dir.join("default.json"), r#"{"a":"A","b":"B"}"#)?;
+    let mock = mock_chat(&mut e, 5, |i, _| match i {
+        0 | 3 => (200, r#"[{"id":"0","zh":"甲"}]"#.into()),
+        1 | 2 => (400, "Content Exists Risk".into()),
+        _ => (401, "denied".into()),
+    })?;
+    let preview = e.translate_i18n(fill(true, 2))?;
+    assert_eq!(preview.translated_count, 1);
+    assert_eq!(preview.items[0].key, "a");
+    let err = e.translate_i18n(fill(false, 2)).unwrap_err();
+    assert_eq!(err.error, "NETWORK_ERROR");
+    assert!(err.message.contains("401"));
+    assert!(!dir.join("zh.json").exists());
+    mock.join().unwrap()
 }
 
 #[test]

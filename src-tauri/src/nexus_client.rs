@@ -252,65 +252,345 @@ pub fn fill(t: &mut TranslationPairing, v: &Value) {
     t.endorsements = int(&v["endorsements"]).unwrap_or_default();
     t.updated_at = v["updatedAt"].as_str().map(String::from);
 }
-pub(super) async fn discover(
-    http: &reqwest::Client,
-    s: &ModSuite,
-) -> AppResult<Vec<PairingCandidate>> {
-    let name = re!(r"^(?:[\[(][A-Za-z0-9#+\- ]{1,8}[\])]\s*)+").replace(&s.display_name, "");
+const PAIRING_FIELDS: &str = "modId name version updatedAt endorsements author summary status";
+
+fn without_tags(title: &str) -> &str {
+    re!(r"^(?:[\[(][A-Za-z0-9#+\- ]{1,8}[\])]\s*)+")
+        .find(title)
+        .map(|m| title[m.end()..].trim())
+        .filter(|name| !name.is_empty())
+        .unwrap_or(title.trim())
+}
+
+fn search_name(title: &str) -> &str {
+    let name = without_tags(title);
+    let short = name.split_once(" - ").map_or(name, |(base, _)| base);
+    let clean = re!(r"(?:\s*(?:\([^()]*\)|（[^（）]*）))+$")
+        .find(short)
+        .map_or(short, |m| &short[..m.start()])
+        .trim();
+    if clean.chars().count() >= 5 {
+        clean
+    } else {
+        name
+    }
+}
+
+fn obsolete(title: &str) -> bool {
+    re!(r"(?i)(?:^|[^a-z0-9])(?:deleted|outdated|obsolete|discontinued|deprecated)(?:[^a-z0-9]|$)|已删除|已废弃|停更")
+        .is_match(title)
+}
+
+fn published(row: &Value) -> bool {
+    row["status"]
+        .as_str()
+        .is_none_or(|s| s.trim().is_empty() || s.trim().eq_ignore_ascii_case("published"))
+}
+
+fn discovery_query(s: &ModSuite) -> AppResult<String> {
+    let name = search_name(&s.display_name);
     let mut q = String::new();
     for (i, w) in ["Chinese", "汉化", "中文", "CN"].iter().enumerate() {
-        q.push_str(&format!(r#" s{i}: mods(filter:{{gameDomainName:[{{value:"stardewvalley",op:EQUALS}}],name:[{{value:{},op:WILDCARD}},{{value:"{w}",op:WILDCARD}}]}},sort:[{{endorsements:{{direction:DESC}}}}],count:8){{nodes{{modId name version updatedAt endorsements author summary}}}}"#,json!(name)))
+        q.push_str(&format!(r#" s{i}: mods(filter:{{gameDomainName:[{{value:"stardewvalley",op:EQUALS}}],name:[{{value:{},op:WILDCARD}},{{value:"{w}",op:WILDCARD}}]}},sort:[{{endorsements:{{direction:DESC}}}}],count:8){{nodes{{{PAIRING_FIELDS}}}}}"#,json!(name)))
     }
     if let Some(n) = &s.nexus_mod_id {
         q.push_str(" reverse: ");
         q.push_str(&by_id(
             n,
-            "modRequirements{modsRequiringThisMod(count:100){nodes{modId modName notes}}}",
+            "name modRequirements{modsRequiringThisMod(count:100){nodes{modId modName notes}}}",
         )?)
     }
-    let v = graphql(http, q).await?;
-    let mut found = HashMap::new();
-    for key in ["s0", "s1", "s2", "s3", "reverse"] {
-        let reverse = key == "reverse";
-        let rows = if reverse {
-            &v[key]["nodes"][0]["modRequirements"]["modsRequiringThisMod"]["nodes"]
+    Ok(q)
+}
+
+fn pairing(row: &Value) -> Option<PairingCandidate> {
+    let n = int(&row["modId"])?.to_string();
+    let title = row["name"].as_str()?;
+    if obsolete(title) || !published(row) {
+        return None;
+    }
+    let field = |k: &str| {
+        row[k]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .map(String::from)
+    };
+    Some(PairingCandidate {
+        source_type: "nexus".into(),
+        url: page(&n),
+        source_id: n,
+        translation_kind: "nexus_overlay".into(),
+        name: title.into(),
+        version: field("version"),
+        author: field("author").unwrap_or_default(),
+        summary: field("summary").unwrap_or_default(),
+        endorsements: int(&row["endorsements"]).unwrap_or_default(),
+        updated_at: field("updatedAt"),
+        ..Default::default()
+    })
+}
+
+fn normalized_title(title: &str) -> String {
+    let title = title.to_ascii_lowercase();
+    let words = re!(r"[^a-z0-9]+").replace_all(&title, " ");
+    let words = re!(r"\b(?:chinese|translation|cn|zh|v?\d+)\b").replace_all(&words, " ");
+    format!(
+        " {} ",
+        words.split_whitespace().collect::<Vec<_>>().join(" ")
+    )
+}
+
+fn different_edition(base: &str, title: &str) -> bool {
+    let base = normalized_title(base);
+    let title = normalized_title(title);
+    [
+        " mobile phone ",
+        " sweet edition ",
+        " nsfw ",
+        " addon ",
+        " add on ",
+        " patch ",
+        " portrait ",
+        " portraits ",
+        " sprite ",
+        " sprites ",
+        " east scarp ",
+        " ridgeside ",
+        " sve ",
+        " stardew valley expanded ",
+        " sunberry ",
+        " compendium ",
+        " recolor ",
+        " furniture ",
+        " dialogue ",
+        " for ",
+    ]
+    .iter()
+    .any(|term| title.contains(term) && !base.contains(term))
+}
+
+fn updated(c: &PairingCandidate) -> Option<chrono::DateTime<chrono::Utc>> {
+    c.updated_at.as_deref()?.parse().ok()
+}
+
+fn major_minor(version: &str) -> Option<(u64, u64)> {
+    let mut parts = version.split('.');
+    Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
+}
+
+// 每轮固定同一时钟和最新候选，便于复现新鲜度边界，孤立的老包不扣分。
+struct Ranking {
+    now: chrono::DateTime<chrono::Utc>,
+    newest: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+impl Ranking {
+    fn score_candidate(&self, suite: &ModSuite, c: &mut PairingCandidate, is_reverse: bool) {
+        let mut reasons = vec![if is_reverse {
+            "反向依赖"
         } else {
-            &v[key]["nodes"]
-        };
-        for x in rows.as_array().into_iter().flatten() {
-            let Some(n) = int(&x["modId"]).map(|x| x.to_string()) else {
+            "名称搜索"
+        }];
+        let mut score = if is_reverse { 0.77 } else { 0.745 };
+        let installed = suite
+            .installed_version
+            .trim()
+            .trim_start_matches(['v', 'V']);
+        let version = c
+            .version
+            .as_deref()
+            .unwrap_or_default()
+            .trim()
+            .trim_start_matches(['v', 'V']);
+        if !installed.is_empty() && installed == version {
+            score += 0.10;
+            reasons.push("版本一致");
+        } else if major_minor(installed).is_some_and(|v| Some(v) == major_minor(version)) {
+            score += 0.045;
+            reasons.push("主次版本一致");
+        }
+        if let Some(date) = updated(c) {
+            score += match (self.now - date).num_days() {
+                ..=180 => {
+                    reasons.push("近期更新");
+                    0.045
+                }
+                181..=365 => 0.025,
+                366..=730 => 0.01,
+                913.. if self.newest.is_some_and(|latest| date < latest) => -0.04,
+                _ => 0.0,
+            };
+        }
+        score += (c.endorsements.max(0) as f64).ln_1p().min(10.0) * 0.002;
+        let text = format!("{} {}", c.name, c.summary);
+        let machine = re!(r"(?i)machine|机翻|ai\s*翻|gpt|deepl|未校对").is_match(&text);
+        if machine {
+            // 为机翻和异版分别保留低分段，避免历史赞数或版本号盖过适用性。
+            score = 0.70 + (score - 0.70) * 0.10;
+            reasons.push("机翻或未校对");
+        } else {
+            if re!(r"人工|精校|校对|润色").is_match(&text) {
+                score += 0.035;
+                reasons.push("人工校译");
+            } else if re!(r"完整|完全汉化|全汉化").is_match(&text) {
+                score += 0.012;
+                reasons.push("完整汉化");
+            }
+            if re!(r"(?i)授权|\bauthorized\b").is_match(&text) {
+                score += 0.02;
+                reasons.push("授权");
+            }
+        }
+        if different_edition(&suite.display_name, &c.name) {
+            score = (score - 0.30).clamp(0.50, 0.69);
+            reasons.truncate(1);
+            reasons.push("疑似子扩展或异版");
+        }
+        c.confidence = score.clamp(0.50, 0.99);
+        c.match_reason = reasons.join(" · ");
+    }
+}
+
+fn candidate_order(a: &PairingCandidate, b: &PairingCandidate) -> std::cmp::Ordering {
+    b.confidence
+        .total_cmp(&a.confidence)
+        .then_with(|| updated(b).cmp(&updated(a)))
+        .then_with(|| b.endorsements.cmp(&a.endorsements))
+}
+
+pub(super) async fn discover(
+    http: &reqwest::Client,
+    s: &ModSuite,
+) -> AppResult<Vec<PairingCandidate>> {
+    discover_with(s, async |q| graphql(http, q).await).await
+}
+
+async fn discover_with(
+    s: &ModSuite,
+    query: impl AsyncFn(String) -> AppResult<Value>,
+) -> AppResult<Vec<PairingCandidate>> {
+    let data = query(discovery_query(s)?).await?;
+    let mut found = BTreeMap::new();
+    for key in ["s0", "s1", "s2", "s3"] {
+        for row in data[key]["nodes"].as_array().into_iter().flatten() {
+            let Some(n) = int(&row["modId"]).map(|id| id.to_string()) else {
                 continue;
             };
-            let title = x["name"]
-                .as_str()
-                .or_else(|| x["modName"].as_str())
-                .unwrap_or_default();
-            let notes = x["notes"].as_str().unwrap_or_default();
-            if Some(&n) == s.nexus_mod_id.as_ref() || !chinese(&format!("{title} {notes}")) {
-                continue;
+            if s.nexus_mod_id.as_ref() != Some(&n) && row["name"].as_str().is_some_and(chinese) {
+                found.insert(n, row);
             }
-            found.entry(n.clone()).or_insert_with(|| PairingCandidate {
-                source_type: "nexus".into(),
-                source_id: n.clone(),
-                translation_kind: "nexus_overlay".into(),
-                name: title.into(),
-                version: x["version"].as_str().map(String::from),
-                author: x["author"].as_str().unwrap_or_default().into(),
-                summary: x["summary"].as_str().unwrap_or(notes).into(),
-                endorsements: int(&x["endorsements"]).unwrap_or_default(),
-                updated_at: x["updatedAt"].as_str().map(String::from),
-                url: page(&n),
-                match_reason: if reverse {
-                    "reverse_dependency_cn"
-                } else {
-                    "nexus_search_cn"
-                }
-                .into(),
-                confidence: if reverse { 0.95 } else { 0.85 },
-            });
         }
     }
-    Ok(found.into_values().collect())
+
+    let base = &data["reverse"]["nodes"][0];
+    let rows = &base["modRequirements"]["modsRequiringThisMod"]["nodes"];
+    let mut reverse = HashSet::new();
+    let mut pending = vec![];
+    for row in rows.as_array().into_iter().flatten() {
+        let Some(n) = int(&row["modId"]).map(|id| id.to_string()) else {
+            continue;
+        };
+        let title = row["modName"].as_str().unwrap_or_default();
+        let notes = row["notes"].as_str().unwrap_or_default();
+        if obsolete(title) {
+            found.remove(&n);
+            continue;
+        }
+        if s.nexus_mod_id.as_ref() == Some(&n)
+            || !(found.contains_key(&n) || chinese(title) || chinese(notes))
+            || !reverse.insert(n.clone())
+        {
+            continue;
+        }
+        if found.get(&n).is_some_and(|row| {
+            ["version", "updatedAt"]
+                .iter()
+                .all(|k| row[k].as_str().is_some_and(|v| !v.trim().is_empty()))
+                && int(&row["endorsements"]).is_some()
+        }) {
+            continue;
+        }
+        found.remove(&n);
+        if pending.len() < 25 {
+            pending.push(n);
+        }
+    }
+
+    // 反向依赖仅给出名称，详情不存在或已下架时不回退到旧名称。
+    let details;
+    if !pending.is_empty() {
+        let mut q = String::new();
+        for n in &pending {
+            q.push_str(&format!(" m{n}: {}", by_id(n, PAIRING_FIELDS)?));
+        }
+        details = query(q).await?;
+        for n in pending {
+            let row = &details[format!("m{n}")]["nodes"][0];
+            if int(&row["modId"]).is_some_and(|id| id.to_string() == n) {
+                found.insert(n, row);
+            }
+        }
+    }
+    let mut candidates = found.into_values().filter_map(pairing).collect::<Vec<_>>();
+    let ranking = Ranking {
+        now: chrono::Utc::now(),
+        newest: candidates.iter().filter_map(updated).max(),
+    };
+    // 本地简称可能省略官方副标题，只有同一 Nexus ID 且主标题一致时才补回。
+    let mut suite = std::borrow::Cow::Borrowed(s);
+    if let Some(full) = base["name"].as_str() {
+        if search_name(full).eq_ignore_ascii_case(without_tags(&s.display_name))
+            && full != s.display_name
+        {
+            suite.to_mut().display_name = full.into();
+        }
+    }
+    for c in &mut candidates {
+        ranking.score_candidate(&suite, c, reverse.contains(&c.source_id));
+    }
+    candidates.sort_by(candidate_order);
+    Ok(candidates)
+}
+
+fn batch_targets(suites: &[ModSuite], p: &BatchDiscoverRequest) -> Vec<(String, String)> {
+    let mut targets: Vec<_> = suites
+        .iter()
+        .filter(|s| {
+            if p.suite_keys
+                .as_ref()
+                .is_some_and(|keys| !keys.contains(&s.suite_key))
+            {
+                return false;
+            }
+            if !p.only_unpaired_overlay {
+                return true;
+            }
+            s.translation_pairings.is_empty()
+                && s.localization_mode != "standalone_translation_mod"
+                && (s.localization_mode == "overlay_translation"
+                    || s.localization_mode == "none"
+                        && (s.nexus_mod_id.is_some()
+                            || s.components.iter().any(|c| c.has_i18n_default))
+                    || s.missing_zh_keys > 0
+                    || s.changed_en_keys > 0)
+        })
+        .collect();
+    targets.sort_by_key(|s| {
+        (
+            std::cmp::Reverse(s.missing_zh_keys + s.changed_en_keys),
+            match s.localization_mode.as_str() {
+                "overlay_translation" => 0,
+                "none" => 1,
+                _ => 2,
+            },
+            &s.display_name,
+        )
+    });
+    targets
+        .into_iter()
+        .take(p.limit as usize)
+        .map(|s| (s.suite_key.clone(), s.display_name.clone()))
+        .collect()
 }
 impl Engine {
     pub fn list_pairings(&self) -> AppResult<Vec<TranslationPairing>> {
@@ -355,11 +635,7 @@ impl Engine {
             Err(e) if candidates.is_empty() => return Err(e),
             _ => {}
         }
-        candidates.sort_by(|a, b| {
-            b.confidence
-                .total_cmp(&a.confidence)
-                .then(b.endorsements.cmp(&a.endorsements))
-        });
+        candidates.sort_by(candidate_order);
         Ok(DiscoverPairingsResponse {
             suite_key: p.suite_key,
             candidates,
@@ -369,21 +645,7 @@ impl Engine {
         &mut self,
         p: BatchDiscoverRequest,
     ) -> AppResult<BatchDiscoverResponse> {
-        let targets: Vec<_> = self
-            .lib()?
-            .suites
-            .iter()
-            .filter(|s| {
-                p.suite_keys
-                    .as_ref()
-                    .is_none_or(|v| v.contains(&s.suite_key))
-                    && (!p.only_unpaired_overlay
-                        || s.translation_pairings.is_empty()
-                            && s.localization_mode == "overlay_translation")
-            })
-            .take(p.limit as usize)
-            .map(|s| (s.suite_key.clone(), s.display_name.clone()))
-            .collect();
+        let targets = batch_targets(&self.lib()?.suites, &p);
         let n = targets.len();
         let mut r = BatchDiscoverResponse {
             job_id: id(),
@@ -491,5 +753,252 @@ impl Engine {
             }
             Ok(r)
         })
+    }
+}
+
+#[cfg(test)]
+mod pairing_tests {
+    use super::*;
+
+    fn suite(name: &str, mode: &str) -> ModSuite {
+        ModSuite {
+            suite_key: name.into(),
+            display_name: name.into(),
+            localization_mode: mode.into(),
+            installed_version: "v1.50.0".into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn batch_prioritizes_gaps_before_limiting_unpaired_suites() {
+        let mut haley = suite("Haley Ever After", "builtin_zh");
+        haley.missing_zh_keys = 1383;
+        let mut changed = suite("Changed", "builtin_zh");
+        changed.changed_en_keys = 3;
+        let mut caroline = suite("Caroline", "none");
+        caroline.nexus_mod_id = Some("16220".into());
+        let mut local = suite("A", "none");
+        local.components.push(ModComponent {
+            has_i18n_default: true,
+            ..Default::default()
+        });
+        let mut paired = suite("Paired", "overlay_translation");
+        paired.translation_pairings.push(Default::default());
+        let mut standalone = suite("Standalone", "standalone_translation_mod");
+        standalone.missing_zh_keys = 2000;
+        let all = [
+            caroline,
+            paired,
+            standalone,
+            local,
+            suite("Z", "overlay_translation"),
+            suite("No data", "none"),
+            suite("Complete", "builtin_zh"),
+            changed,
+            haley,
+        ];
+        let mut p = BatchDiscoverRequest {
+            only_unpaired_overlay: true,
+            limit: 20,
+            ..Default::default()
+        };
+        let keys = |p: &BatchDiscoverRequest| {
+            batch_targets(&all, p)
+                .into_iter()
+                .map(|x| x.0)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            keys(&p),
+            ["Haley Ever After", "Changed", "Z", "A", "Caroline"]
+        );
+        p.limit = 1;
+        assert_eq!(keys(&p), ["Haley Ever After"]);
+        p.suite_keys = Some(vec!["Caroline".into()]);
+        assert_eq!(keys(&p), ["Caroline"]);
+    }
+
+    #[test]
+    fn discovery_cleans_suffixes_and_checks_publication() -> AppResult<()> {
+        assert_eq!(search_name("Example (1.6)（新版）"), "Example");
+        assert_eq!(
+            search_name("Haley Ever After - Marriage Dialogue Expansion"),
+            "Haley Ever After"
+        );
+        assert_eq!(search_name("SVE (1.6)"), "SVE (1.6)");
+        assert!(!obsolete("Undeleted 中文"));
+        let mut s = suite("[CP] Childhood Sweetheart Caroline (Overhaul)", "none");
+        s.nexus_mod_id = Some("16220".into());
+        let calls = std::cell::Cell::new(0);
+        let candidates = block(discover_with(&s, async |q: String| {
+            calls.set(calls.get() + 1);
+            if calls.get() == 1 {
+                assert!(q.contains(r#"value:"Childhood Sweetheart Caroline""#));
+                assert!(!q.contains("Overhaul"));
+                return Ok(json!({
+                    "s0":{"nodes":[
+                        {"modId":1,"name":"A Chinese - DELETED"},
+                        {"modId":2,"name":"B 中文","version":"1.0","updatedAt":"2026-01-01T00:00:00Z","endorsements":0},
+                        {"modId":3,"name":"C 汉化","version":"1.0"},
+                        {"modId":4,"name":"D Chinese","status":"hidden"}
+                    ]},
+                    "reverse":{"nodes":[{"modRequirements":{"modsRequiringThisMod":{"nodes":[
+                        {"modId":"2","modName":"B 中文"},
+                        {"modId":"3","modName":"C 汉化"},
+                        {"modId":"5","modName":"E Chinese"},
+                        {"modId":"6","modName":"F Chinese"},
+                        {"modId":"7","modName":"G Chinese - Deleted"},
+                        {"modId":"8","modName":"H","notes":"中文翻译"},
+                        {"modId":"8","modName":"H","notes":"中文翻译"}
+                    ]}}}]}
+                }));
+            }
+            assert_eq!(q.matches("mods(filter:").count(), 4);
+            assert!(
+                q.contains("m3:") && q.contains("m5:") && q.contains("m6:") && q.contains("m8:")
+            );
+            assert!(q.contains(PAIRING_FIELDS));
+            Ok(json!({
+                "m3":{"nodes":[{"modId":3,"name":"C 汉化","status":"published","version":"1.50.0",
+                    "updatedAt":"2026-12-01T00:00:00Z","endorsements":42,"author":"Ada","summary":"授权精校"}]},
+                "m5":{"nodes":[]},
+                "m6":{"nodes":[{"modId":6,"name":"F Chinese","status":"unpublished"}]},
+                "m8":{"nodes":[{"modId":8,"name":"H","version":"1.2","status":""}]}
+            }))
+        }))?;
+        assert_eq!(calls.get(), 2);
+        assert_eq!(candidates.len(), 3);
+        assert!(candidates
+            .iter()
+            .all(|c| c.match_reason.contains("反向依赖")));
+        let c = &candidates[0];
+        assert_eq!(c.source_id, "3");
+        assert_eq!(c.version.as_deref(), Some("1.50.0"));
+        assert_eq!(c.updated_at.as_deref(), Some("2026-12-01T00:00:00Z"));
+        assert_eq!(c.endorsements, 42);
+        assert_eq!(c.author, "Ada");
+        assert_eq!(c.summary, "授权精校");
+        Ok(())
+    }
+
+    #[test]
+    fn reverse_lookup_is_one_bounded_batch() -> AppResult<()> {
+        let mut s = suite("Example", "none");
+        s.nexus_mod_id = Some("100".into());
+        let calls = std::cell::Cell::new(0);
+        let candidates = block(discover_with(&s, async |q: String| {
+            calls.set(calls.get() + 1);
+            if calls.get() == 1 {
+                let rows = (1..=30)
+                    .map(|i| json!({"modId":i, "modName":"Chinese"}))
+                    .collect::<Vec<_>>();
+                return Ok(
+                    json!({"reverse":{"nodes":[{"modRequirements":{"modsRequiringThisMod":{"nodes":rows}}}]}}),
+                );
+            }
+            assert_eq!(q.matches("mods(filter:").count(), 25);
+            Ok(json!({}))
+        }))?;
+        assert_eq!(calls.get(), 2);
+        assert!(candidates.is_empty());
+        Ok(())
+    }
+
+    fn ranking() -> Ranking {
+        Ranking {
+            now: "2026-12-15T00:00:00Z".parse().unwrap(),
+            newest: Some("2026-12-01T00:00:00Z".parse().unwrap()),
+        }
+    }
+
+    #[test]
+    fn freshness_bands_and_ties_use_update_time_then_endorsements() {
+        let s = suite("Example", "none");
+        let rank = ranking();
+        let at_age = |days| {
+            let mut c = PairingCandidate {
+                updated_at: Some((rank.now - chrono::Duration::days(days)).to_rfc3339()),
+                ..Default::default()
+            };
+            rank.score_candidate(&s, &mut c, false);
+            c
+        };
+        for (end, next) in [(180, 181), (365, 366), (730, 731), (912, 913)] {
+            assert!(at_age(end).confidence > at_age(next).confidence);
+        }
+        let mut only_old = at_age(1500);
+        Ranking {
+            newest: updated(&only_old),
+            ..rank
+        }
+        .score_candidate(&s, &mut only_old, false);
+        assert_eq!(only_old.confidence, at_age(912).confidence);
+
+        let recent = at_age(20);
+        let mut popular = at_age(21);
+        popular.endorsements = 200;
+        assert!(candidate_order(&recent, &popular).is_lt());
+        popular.updated_at.clone_from(&recent.updated_at);
+        assert!(candidate_order(&popular, &recent).is_lt());
+    }
+
+    #[test]
+    fn expansions_never_outrank_base_translations() {
+        for (base, extra) in [
+            ("Ridgeside Village", "for Mobile Phone"),
+            ("Seasonal Cute Characters", "East Scarp"),
+            ("Haley Ever After", "Sweet Edition"),
+            ("Childhood Sweetheart Caroline", "NSFW Add-on"),
+            ("Example", "for SVE"),
+            ("Example", "Portraits"),
+        ] {
+            let s = suite(base, "none");
+            let mut child = PairingCandidate {
+                name: format!("{base} {extra}-Chinese translation"),
+                endorsements: 100_000,
+                version: Some("V1.50.0".into()),
+                updated_at: Some("2026-12-01T00:00:00Z".into()),
+                summary: "授权人工精校".into(),
+                ..Default::default()
+            };
+            let mut main = PairingCandidate {
+                name: format!("{base} 中文"),
+                ..Default::default()
+            };
+            ranking().score_candidate(&s, &mut child, true);
+            ranking().score_candidate(&s, &mut main, false);
+            assert!(child.confidence < 0.70 && main.confidence >= 0.70, "{base}");
+            assert!(candidate_order(&main, &child).is_lt());
+            assert!(!different_edition(&format!("{base} {extra}"), &child.name));
+        }
+    }
+
+    #[test]
+    fn current_precise_human_translation_beats_popular_old_and_machine_versions() {
+        let s = suite("Haley Ever After", "none");
+        let mut candidates = [
+            ("1.21.0", "2024-01-01", 50_000, "旧版"),
+            ("1.50.0", "2026-12-01", 20_000, "AI翻译 未校对"),
+            ("V1.50.0", "2026-11-01", 15, "授权人工精校"),
+            ("1.50.1", "2026-11-01", 15, "授权人工精校"),
+        ]
+        .map(|(v, date, endorsements, summary)| {
+            let mut c = PairingCandidate {
+                name: "Haley Ever After Chinese".into(),
+                version: Some(v.into()),
+                updated_at: Some(format!("{date}T00:00:00Z")),
+                endorsements,
+                summary: summary.into(),
+                ..Default::default()
+            };
+            ranking().score_candidate(&s, &mut c, true);
+            c
+        });
+        candidates.sort_by(candidate_order);
+        assert_eq!(candidates[0].version.as_deref(), Some("V1.50.0"));
+        assert_eq!(candidates[1].version.as_deref(), Some("1.50.1"));
+        assert!(candidates[0].match_reason.contains("人工校译"));
+        assert!(candidates[3].match_reason.contains("机翻"));
     }
 }

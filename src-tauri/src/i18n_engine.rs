@@ -63,6 +63,27 @@ pub(super) async fn send(
     send_chat(http, c, engine, None, prompt, masked).await
 }
 
+fn is_content_filtered(status: reqwest::StatusCode, body: &str) -> bool {
+    if !matches!(status.as_u16(), 400 | 422 | 451) {
+        return false;
+    }
+    let body = body.to_ascii_lowercase();
+    [
+        "content exists risk",
+        "content_filter",
+        "content_policy",
+        "content_management_policy",
+        "safety",
+        "sensitive",
+        "moderated",
+        "inappropriate",
+        "violates",
+        "nsfw",
+    ]
+    .iter()
+    .any(|s| body.contains(s))
+}
+
 pub(super) async fn send_chat(
     http: &reqwest::Client,
     c: &config::Config,
@@ -95,13 +116,31 @@ pub(super) async fn send_chat(
                     .json(body)
                     .send()
             };
-            let mut response = post(&body).await?;
-            if flash && response.status() == reqwest::StatusCode::BAD_REQUEST {
-                if let Some(map) = body.as_object_mut() {
-                    map.remove("thinking");
+            let response = loop {
+                let response = post(&body).await?;
+                let status = response.status();
+                if status.is_success() {
+                    break response;
                 }
-                response = post(&body).await?;
-            }
+                if is_content_filtered(status, &response.text().await?) {
+                    return Err(AppError::new(
+                        "CONTENT_FILTERED",
+                        "翻译接口触发内容安全审核，已拦截该内容",
+                    ));
+                }
+                // 仅首次 Flash 参数不兼容时重试。错误正文可能含密钥，不向外传递。
+                if status == reqwest::StatusCode::BAD_REQUEST
+                    && body
+                        .as_object_mut()
+                        .and_then(|b| b.remove("thinking"))
+                        .is_some()
+                {
+                    continue;
+                }
+                return Err(nexus_client::network(&format!(
+                    "翻译接口返回 HTTP {status}"
+                )));
+            };
             (response, "/choices/0/message/content")
         }
         "ollama" => {
@@ -355,6 +394,28 @@ impl Engine {
     pub fn update_i18n_entry(&mut self, p: UpdateI18nEntryRequest) -> AppResult<SimpleOk> {
         self.edit_entries(vec![p])
     }
+    fn translate_rows(
+        &self,
+        engine: &str,
+        prompt: &str,
+        rows: &[Value],
+    ) -> AppResult<HashMap<String, String>> {
+        let input = serde_json::to_string(rows)?;
+        let output = block(send_chat(
+            &self.http,
+            &self.cfg,
+            engine,
+            Some(prompt),
+            &input,
+            "",
+        ))?;
+        let ids = rows
+            .iter()
+            .filter_map(|r| r["id"].as_str())
+            .collect::<Vec<_>>();
+        Ok(summaries::parse_translations(&output, &ids))
+    }
+
     fn translate_component_batch(
         &mut self,
         engine: &str,
@@ -362,7 +423,7 @@ impl Engine {
         component: &str,
         batch: &[&I18nEntryDiff],
         same_mod: &[(String, String)],
-    ) -> AppResult<Vec<String>> {
+    ) -> AppResult<Vec<Option<String>>> {
         let mut query = format!("{name}\n{component}");
         let mut rows = vec![];
         let mut tokens = vec![];
@@ -374,35 +435,45 @@ impl Engine {
         }
         let terms = self.matched_terms(&query, same_mod)?;
         let system = sdv_glossary::system_prompt_i18n(name, component, &terms);
-        let translate = |prompt: &str, rows: &[Value]| -> AppResult<HashMap<String, String>> {
-            let input = serde_json::to_string(rows)?;
-            let output = block(send_chat(
-                &self.http,
-                &self.cfg,
-                engine,
-                Some(prompt),
-                &input,
-                "",
-            ))?;
-            let ids = rows
-                .iter()
-                .filter_map(|r| r["id"].as_str())
-                .collect::<Vec<_>>();
-            Ok(summaries::parse_translations(&output, &ids))
+        let mut results = match self.translate_rows(engine, &system, &rows) {
+            Ok(results) => Some(results),
+            Err(e) if e.error == "CONTENT_FILTERED" => {
+                if rows.len() == 1 {
+                    return Ok(vec![None]);
+                }
+                None
+            }
+            Err(e) => return Err(e),
         };
-        let mut results = translate(&system, &rows)?;
         let mut translated = Vec::with_capacity(rows.len());
         for (i, (mut row, marks)) in rows.into_iter().zip(tokens).enumerate() {
             if let Some(zh) = results
-                .remove(&i.to_string())
+                .as_mut()
+                .and_then(|r| r.remove(&i.to_string()))
                 .and_then(|zh| restore(zh, &marks).ok())
             {
-                translated.push(zh);
+                translated.push(Some(zh));
                 continue;
             }
             row["id"] = json!("0");
-            let strict=format!("{system}\n只返回这一项，id 必须为字符串 0。逐一核对标记，每个 __SDV数字__ 必须原样出现且仅出现一次。");
-            let zh = translate(&strict, &[row])?
+            let prompt = if results.is_none() {
+                // 审核拦截后连术语也按单条重新检索，避免把其他词条的上下文带入请求。
+                let e = batch[i];
+                let query = format!("{name}\n{component}\n{}\n{}", e.key, e.en_value);
+                let terms = self.matched_terms(&query, same_mod)?;
+                sdv_glossary::system_prompt_i18n(name, component, &terms)
+            } else {
+                format!("{system}\n只返回这一项，id 必须为字符串 0。逐一核对标记，每个 __SDV数字__ 必须原样出现且仅出现一次。")
+            };
+            let mut single = match self.translate_rows(engine, &prompt, &[row]) {
+                Ok(single) => single,
+                Err(e) if e.error == "CONTENT_FILTERED" => {
+                    translated.push(None);
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
+            let zh = single
                 .remove("0")
                 .and_then(|zh| restore(zh, &marks).ok())
                 .ok_or_else(|| {
@@ -411,7 +482,7 @@ impl Engine {
                         batch[i].key
                     ))
                 })?;
-            translated.push(zh);
+            translated.push(Some(zh));
         }
         Ok(translated)
     }
@@ -432,13 +503,14 @@ impl Engine {
             "refresh_changed" => "changed_en",
             _ => return Err(invalid()),
         };
+        let mut attempted = 0;
         for suite_key in p.suite_keys {
-            if r.translated_count >= p.max_keys {
+            if attempted >= p.max_keys {
                 break;
             }
             let diff = self.get_i18n_diff(SuiteKeyPayload { suite_key })?;
             for c in diff.components {
-                let remaining = (p.max_keys - r.translated_count) as usize;
+                let remaining = (p.max_keys - attempted) as usize;
                 if remaining == 0 {
                     break;
                 }
@@ -474,10 +546,10 @@ impl Engine {
                     (batch, rest) = rest.split_at(size);
                     let translations = if memory {
                         let (masked, tokens) = protect(&batch[0].en_value);
-                        vec![restore(
+                        vec![Some(restore(
                             block(send(&self.http, &self.cfg, &engine, "", &masked))?,
                             &tokens,
-                        )?]
+                        )?)]
                     } else {
                         self.translate_component_batch(
                             &engine,
@@ -488,6 +560,18 @@ impl Engine {
                         )?
                     };
                     for (e, new_zh) in batch.iter().zip(translations) {
+                        attempted += 1;
+                        let Some(new_zh) = new_zh else {
+                            self.emit(
+                                "translate_progress",
+                                &r.job_id,
+                                attempted as _,
+                                p.max_keys as _,
+                                &format!("内容安全审核跳过词条：{}", e.key),
+                                None,
+                            );
+                            continue;
+                        };
                         r.items.push(TranslatedPreviewItem {
                             unique_id: c.unique_id.clone(),
                             file: c.zh_file.clone(),
@@ -501,7 +585,7 @@ impl Engine {
                     self.emit(
                         "translate_progress",
                         &r.job_id,
-                        r.items.len(),
+                        attempted as _,
                         p.max_keys as _,
                         "翻译词条",
                         None,
