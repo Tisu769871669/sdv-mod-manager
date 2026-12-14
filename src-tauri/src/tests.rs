@@ -1,4 +1,6 @@
 use super::*;
+#[path = "audit_tests.rs"]
+mod audit;
 #[path = "localization_tests.rs"]
 mod localization;
 use std::io::Write;

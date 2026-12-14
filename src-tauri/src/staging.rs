@@ -399,6 +399,9 @@ impl Engine {
     }
     pub fn update_staging_item(&mut self, p: UpdateStagingRequest) -> AppResult<StagingItem> {
         let mut i: StagingItem = self.db.need("staging_items", &p.stage_id)?;
+        if i.status == "installed" {
+            return Ok(i);
+        }
         if let Some(v) = p.role {
             i.role = v
         }

@@ -81,6 +81,32 @@ pub fn merge(old: &Value, new: &Value, strategy: &str) -> AppResult<Value> {
     }
     Ok(Value::Object(result))
 }
+fn guard_content(old: &Path, new: &Path) -> AppResult<()> {
+    let manifest = jsonc::read(checked(old, "manifest.json")?)?;
+    let missing_entry = if let Some(entry) = scanner::field(&manifest, "EntryDll")
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        checked(old, entry)?.is_file() && !checked(new, entry)?.is_file()
+    } else {
+        false
+    };
+    fn core(dir: &Path) -> AppResult<bool> {
+        Ok(dir.join("content.json").is_file()
+            || dir.join("assets").is_dir()
+            || staging::files(dir)?
+                .iter()
+                .any(|p| staging::ext(p) == "dll"))
+    }
+    if missing_entry || (core(old)? && !core(new)?) {
+        return Err(AppError::new(
+            "CONTENT_LOSS_GUARD",
+            "新包缺少原组件入口 DLL 或全部核心内容，已阻止替换",
+        ));
+    }
+    Ok(())
+}
 fn preserve(
     old: &Path,
     dst: &Path,
@@ -287,6 +313,12 @@ impl Engine {
             {
                 return Err(AppError::invalid("多个压缩包将覆盖同一组件"));
             }
+            for a in actions.iter().filter(|a| !a.overlay) {
+                let dst = checked(self.mods(), &a.rel)?;
+                if dst.exists() {
+                    guard_content(&dst, &a.src)?;
+                }
+            }
             report.results.push(InstallActionResult {
                 stage_id: i.stage_id.clone(),
                 filename: i.filename.clone(),
@@ -374,6 +406,7 @@ impl Engine {
                 } else {
                     staging::copy_tree(&a.src, &w)?;
                     if dst.exists() {
+                        guard_content(&dst, &w)?;
                         preserve(&dst, &w, &strategy, self.cfg.public.preserve_config_json, r)?
                     }
                 }
