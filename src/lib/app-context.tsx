@@ -4,7 +4,7 @@ import { api, isTauriRuntime, subscribeAppEvents } from "./tauri-bridge";
 import { useToast } from "../components/overlays";
 import { EVENT_LABEL } from "./labels";
 
-export type ViewId = "overview" | "library" | "diagnostics" | "updates" | "workshop" | "profiles" | "history" | "settings";
+export type ViewId = "overview" | "library" | "search" | "diagnostics" | "updates" | "workshop" | "profiles" | "history" | "settings";
 
 export type LibraryBucket = "all" | "enabled" | "disabled" | "updatable" | "issues" | "direct_cn";
 
@@ -16,6 +16,8 @@ export interface NavIntent {
   search?: string;
   suiteKey?: string;
 }
+
+export type DrawerTab = "guide" | "preview" | "config" | "components" | "deps" | "pairing" | "log";
 
 export interface ActiveTask {
   key: string;
@@ -57,7 +59,10 @@ interface AppCtx {
   refreshLogStats: () => Promise<void>;
 
   drawerSuite: string | null;
-  openSuite: (suiteKey: string) => void;
+  /** 打开详情抽屉；可选直接定位到某个页签（如 "config" 模组配置） */
+  openSuite: (suiteKey: string, tab?: DrawerTab) => void;
+  /** 最近一次「打开到指定页签」的意图（nonce 保证同一 Mod 重复跳转也会生效） */
+  drawerTabIntent: { tab: DrawerTab; nonce: number } | null;
   closeSuite: () => void;
 
   tasks: ActiveTask[];
@@ -87,6 +92,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [version, setVersion] = useState(0);
   const [logVersion, setLogVersion] = useState(0);
   const [drawerSuite, setDrawerSuite] = useState<string | null>(null);
+  const [drawerTabIntent, setDrawerTabIntent] = useState<AppCtx["drawerTabIntent"]>(null);
+  const drawerNonce = useRef(0);
+  const openSuite = useCallback((suiteKey: string, tab?: DrawerTab) => {
+    drawerNonce.current += 1;
+    setDrawerTabIntent(tab ? { tab, nonce: drawerNonce.current } : null);
+    setDrawerSuite(suiteKey);
+  }, []);
   const [tasks, setTasks] = useState<ActiveTask[]>([]);
   const [lastEvent, setLastEvent] = useState<AppEvent | null>(null);
   const [gameRunning, setGameRunning] = useState(false);
@@ -245,7 +257,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       logVersion,
       refreshLogStats,
       drawerSuite,
-      openSuite: setDrawerSuite,
+      openSuite,
+      drawerTabIntent,
       closeSuite: () => setDrawerSuite(null),
       tasks,
       lastEvent,
@@ -258,7 +271,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setRailCollapsed,
       isNative: isTauriRuntime(),
     }),
-    [view, intent, navigate, health, overview, profiles, settings, coreError, refreshCore, version, bump, logVersion, refreshLogStats, drawerSuite, tasks, lastEvent, gameRunning, launch, setLaunch, lastScanMs, railCollapsed],
+    [view, intent, navigate, health, overview, profiles, settings, coreError, refreshCore, version, bump, logVersion, refreshLogStats, drawerSuite, openSuite, drawerTabIntent, tasks, lastEvent, gameRunning, launch, setLaunch, lastScanMs, railCollapsed],
   );
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;

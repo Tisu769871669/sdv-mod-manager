@@ -373,6 +373,38 @@ export const CORE_SUITES: SuiteSeed[] = [
     nexus: "5598", load: 40, tags: ["UI 美化"],
     comps: [{ id: "DaisyNiko.EarthyInterface", folder: "[CP] Earthy Interface", kb: 2700, cp: CP, enabled: false }],
   },
+
+  // ── V1.1 预览 / 快捷键演示：立绘包、Fashion Sense、Portraiture、礼物喜好 ──
+  {
+    name: "Seasonal Cute Characters (SCC)", cat: "[1]美化", author: "Poltergeister", ver: "3.4.1", tier: "cosmetic", loc: "untranslated",
+    nexus: "5307", load: 410, tags: ["人物立绘"],
+    comps: [{ id: "Poltergeister.SeasonalCuteCharacters", folder: "[CP] Seasonal Cute Characters", kb: 96400, config: true, cp: CP, enabled: false }],
+  },
+  {
+    name: "Nyapu's Portraits", cat: "[1]美化", author: "Nyapu", ver: "1.9.0", tier: "cosmetic", loc: "untranslated",
+    nexus: "8467", load: 150, tags: ["人物立绘"],
+    comps: [{ id: "Nyapu.Portraits", folder: "[CP] Nyapu's Portraits", kb: 18800, cp: CP, enabled: false }],
+  },
+  {
+    name: "Portraiture", cat: "[1]美化", author: "Platonymous", ver: "1.9.6", tier: "framework", loc: "builtin_i18n",
+    nexus: "999", load: 180, tags: ["人物立绘"],
+    comps: [{ id: "Platonymous.Portraiture", folder: "Portraiture", kb: 520, config: true, i18n: 8, zh: "full" }],
+  },
+  {
+    name: "Fashion Sense", cat: "[1]前置", author: "PeacefulEnd", ver: "6.7.2", tier: "framework", loc: "builtin_i18n",
+    nexus: "9969", github: "Floogen/FashionSense", load: 460,
+    comps: [{ id: "PeacefulEnd.FashionSense", folder: "FashionSense", kb: 1980, config: true, i18n: 64, zh: "partial" }],
+  },
+  {
+    name: "[FS] Lumi's Cozy Hairstyles", cat: "[1]美化", author: "Lumisteria", ver: "2.0.3", tier: "cosmetic", loc: "untranslated",
+    nexus: "15320", load: 60, tags: ["穿搭"],
+    comps: [{ id: "Lumisteria.FS.CozyHair", folder: "[FS] Lumi's Cozy Hairstyles", kb: 7400, cp: "PeacefulEnd.FashionSense", deps: ["PeacefulEnd.FashionSense"] }],
+  },
+  {
+    name: "Gift Taste Helper", cat: "[1]功能性", author: "tstaples", ver: "2.13.0", tier: "normal", loc: "builtin_i18n",
+    nexus: "229", load: 60,
+    comps: [{ id: "tstaples.GiftTasteHelper", folder: "GiftTasteHelper", kb: 210, config: true, i18n: 14, zh: "full" }],
+  },
 ];
 
 const FILLER_CATS: { cat: string; count: number; tier: PriorityTier }[] = [
@@ -515,4 +547,231 @@ export const I18N_POOL: [string, string][] = [
   ["Do you need help with the harvest?", "收获需要帮忙吗？"],
   ["The lighthouse keeper hasn't been seen in days.", "灯塔看守人已经好几天没露面了。"],
   ["Config: max stack size", "配置：最大堆叠数量"],
+];
+
+// ─────────────────────────── V1.1 · 小白上手指南种子 ───────────────────────────
+
+export interface GuideSeed {
+  /** manifest.json Description（原文） */
+  desc: string;
+  /** 预置的 Nexus 简介（null = 需点击「拉取 Nexus 简介」） */
+  nexus?: string | null;
+  /** 预置的定制上手提示（会与通用规则提示合并去重） */
+  tips?: string[];
+  readme?: { file: string; text: string };
+  note?: string;
+}
+
+/** 按 primary UniqueID 索引的指南种子。未命中的 Mod 使用按分类生成的通用描述。 */
+export const GUIDE_SEEDS: Record<string, GuideSeed> = {
+  "Pathoschild.ContentPatcher": {
+    desc: "Loads content packs which edit game data, images, and maps without replacing XNB files.",
+    nexus: "Content Patcher 是星露谷绝大多数美化 / 扩展 Mod 的基础框架：它读取 [CP] 内容包里的 content.json，在不覆盖原版 XNB 的前提下替换贴图、地图与数据。",
+    tips: ["游戏内按 F3 可开启 Content Patcher 调试模式，查看每张贴图被哪个内容包修改", "SMAPI 控制台输入 patch summary 可查看所有 [CP] 补丁是否生效"],
+    readme: {
+      file: "README.md",
+      text: "# Content Patcher\n\nContent Patcher lets you change the game content without changing the game files.\n\n## Install\n1. Install the latest version of SMAPI.\n2. Unzip this mod into your Mods folder.\n3. Run the game using SMAPI.\n\n## Debug mode\nEnable EnableDebugFeatures in config.json, then press F3 in-game to open the texture debug overlay.\nUse the left/right control keys to cycle through textures.",
+    },
+  },
+  "Pathoschild.LookupAnything": {
+    desc: "View helpful information about anything in the game by pressing a key (F1 by default).",
+    nexus: null,
+    tips: ["鼠标指向任何物品 / NPC / 作物后按 F1，弹出详细信息（礼物喜好、成熟日期、掉落物）", "按 LeftShift + F1 打开全局搜索面板，可直接搜物品名"],
+    readme: {
+      file: "README.md",
+      text: "# Lookup Anything\n\nLookup Anything shows a tooltip with useful info when you point at something and press F1.\n\n## Use\n- Point at an item, NPC, crop, machine or monster and press F1.\n- Press LeftShift + F1 to search for any item by name.\n- Scroll the lookup with the Up/Down keys.\n\n## Configure\nEdit config.json (or use Generic Mod Config Menu) to change the ToggleLookup / ToggleSearch keybinds.",
+    },
+    note: "按 F1 查物品喜好 / 作物成熟日；和 Gift Taste Helper 抢 F1，记得改键",
+  },
+  "tstaples.GiftTasteHelper": {
+    desc: "Shows villager gift tastes when hovering over their birthday on the calendar or in the social tab.",
+    nexus: "鼠标悬停日历上 NPC 的生日格或社交页头像，即可显示他 / 她最爱、喜欢的礼物；已送过的礼物自动记录。",
+    tips: ["打开日历或社交页，把鼠标悬停在 NPC 头像上即可看到礼物喜好", "按 F1 开关礼物提示（与 Lookup Anything 默认键冲突，建议改成 F2）"],
+  },
+  "Platonymous.Portraiture": {
+    desc: "Allows you to use HD portraits and switch between installed portrait packs in-game.",
+    nexus: "Portraiture 让你同时安装多套高清立绘包，并在游戏内随时切换；对话框会自动使用所选立绘包的高清头像。",
+    tips: ["进入游戏后按 P 键打开立绘切换菜单，左右箭头选择立绘包", "立绘包放在 Mods/Portraiture/Portraits/ 子目录下，无需额外 [CP] 前置"],
+    readme: {
+      file: "说明.txt",
+      text: "【Portraiture 高清立绘框架】\n\n1. 把高清立绘包（如 HD Portraits）解压到 Mods/Portraiture/Portraits/ 目录。\n2. 进入存档后，按 P 键打开立绘菜单，左右切换已安装的立绘包。\n3. 在 config.json 中可修改 MenuKey（默认 P）。\n\n注意：与 Fashion Sense 默认 P 键冲突，建议把其中一个改成 O 或 K。",
+    },
+  },
+  "PeacefulEnd.FashionSense": {
+    desc: "A framework for adding custom hairstyles, accessories, hats, shirts, pants and sleeves.",
+    nexus: "Fashion Sense 是换装框架：安装 [FS] 发型 / 衣服包后，用游戏内的「手镜 Hand Mirror」打开换装菜单，自由搭配而不占用原版服装槽位。",
+    tips: ["在皮埃尔商店购买「手镜 Hand Mirror」，手持右键打开换装菜单", "也可以按 P 键直接打开快捷换装菜单（与 Portraiture 默认键冲突）"],
+  },
+  "Lumisteria.FS.CozyHair": {
+    desc: "Twelve cozy hairstyles for Fashion Sense, with seasonal hair accessories.",
+    tips: ["需要前置 Fashion Sense，在游戏内用手镜选择发型"],
+  },
+  "PeacefulEnd.AlternativeTextures": {
+    desc: "Allows you to use custom textures on any compatible object, building, furniture and more.",
+    nexus: "Alternative Textures (AT) 让同一建筑 / 家具拥有多套可切换外观；用商店买的「油漆桶 Paint Bucket」点击即可换贴图，多个 AT 包可以共存不冲突。",
+    tips: ["在罗宾木匠店购买「油漆桶 Paint Bucket」，手持点击建筑 / 家具即可切换贴图", "用「手术刀 Scissors」可以把贴图恢复为原版"],
+  },
+  "Elle.SeasonalBuildings": {
+    desc: "Seasonal variants for farm buildings, compatible with Alternative Textures.",
+    tips: ["AT 贴图包：用油漆桶点击农场建筑选择 Elle 的季节外观"],
+  },
+  "Siviruu.DSV": {
+    desc: "Diverse Stardew Valley — new portraits and sprites for the townsfolk with a cohesive, diverse art style.",
+    nexus: "DSV 重绘了全镇居民的立绘与行走图，画风统一、肤色发型更多元；可在 config.json 中为每位 NPC 单独开关。",
+  },
+  "Poltergeister.SeasonalCuteCharacters": {
+    desc: "Cute seasonal portraits and sprites for all villagers. Changes with every season!",
+    nexus: "SCC 为全部村民绘制可爱的季节立绘与服装，春夏秋冬自动切换；与 DSV、Nyapu 等立绘包互斥，只能选一套。",
+  },
+  "Nyapu.Portraits": {
+    desc: "Anime-styled portraits for vanilla villagers.",
+  },
+  "Bouhm.NPCMapLocations": {
+    desc: "Shows villager locations on the map and on a minimap.",
+    tips: ["按 Tab 打开带 NPC 头像的大地图；小地图可拖动位置"],
+  },
+  "Pathoschild.ChestsAnywhere": {
+    desc: "Access your chests from anywhere and organize them your way.",
+    tips: ["按 B 打开任意箱子；可给箱子分类命名方便查找", "与 UI Info Suite 2 的日历快捷键 B 冲突，建议改其中一个"],
+  },
+  "Annosz.UiInfoSuite2": {
+    desc: "Adds a lot of useful information to the user interface. A rewrite of the original UI Info Suite.",
+    tips: ["界面会多出运气、天气、作物生长等小图标；在游戏菜单新增的选项页里逐项开关"],
+  },
+  "Pathoschild.TractorMod": {
+    desc: "Lets you buy a tractor (and garage) to more efficiently work your fields.",
+    tips: ["向罗宾购买拖拉机车库，之后按 Backspace 可随时召唤拖拉机"],
+  },
+  "CJBok.CheatsMenu": {
+    desc: "Lets you configure many cheats in-game through a menu (press P).",
+    tips: ["按 P 打开作弊菜单（当前已禁用；启用后会与 Portraiture 抢 P 键）"],
+  },
+  "Pathoschild.Automate": {
+    desc: "Lets you automate crafting machines, fruit trees, and more by connecting them to chests.",
+    tips: ["把机器紧挨着箱子摆放即可自动化：箱子自动供料、自动收货", "默认没有叠加层快捷键，可在「模组配置」里给 Toggle 绑定一个键"],
+  },
+  "FlashShifter.StardewValleyExpandedCP": {
+    desc: "Stardew Valley Expanded adds 27 new NPCs, 60+ new locations, 250+ events and a reimagined world.",
+    nexus: "SVE 是最大的星露谷扩展：新增 27 位 NPC、60+ 新地图、250+ 剧情事件，并重做原版城镇；建议新开存档体验。",
+    readme: {
+      file: "Read Me.txt",
+      text: "Stardew Valley Expanded\n\nREQUIRED: SMAPI, Content Patcher, Expanded Preconditions Utility, Farm Type Manager, SpaceCore.\n\n- Delete any older SVE folders before updating.\n- A new save is recommended but not required.\n- Frontier Farm and Grandpa's Farm are selectable in the farm type menu.",
+    },
+  },
+  "Zhuria.ImmersiveFarm2Remastered": {
+    desc: "A large, immersive farm map with lots of space for farming, foraging and decorating.",
+    tips: ["农场地图需在新建存档时选择「标准农场」位置；已有存档更换会导致建筑错位"],
+  },
+};
+
+// ─────────────────────────── V1.1.1 · N 网在线检索目录（Mock） ───────────────────────────
+
+export interface NexusTransSeed {
+  id: string;
+  name: string;
+  author: string;
+  ver: string;
+  kind: "nexus_overlay" | "standalone_mod";
+  summary: string;
+  endorse: number;
+  conf: number;
+  reason: string;
+  fileId: number;
+  fileName: string;
+  days: number;
+}
+
+export interface NexusCatalogSeed {
+  id: string;
+  name: string;
+  author: string;
+  ver: string;
+  summary: string;
+  /** 中文检索别名（模拟 Rust 端本地中文关键词映射） */
+  zh: string;
+  endorse: number;
+  downloads: number;
+  days: number;
+  noThumb?: boolean;
+  mainFileId: number;
+  mainKb: number;
+  extraFiles?: { name: string; cat: "OPTIONAL" | "MISCELLANEOUS" | "OLD_VERSION"; ver: string; kb: number }[];
+  trans?: NexusTransSeed[];
+}
+
+export const NEXUS_CATALOG: NexusCatalogSeed[] = [
+  {
+    id: "1063", name: "Automate", author: "Pathoschild", ver: "2.3.3", zh: "自动化 机器 箱子 自动收获",
+    summary: "Place a chest next to machines (like a furnace, cheese press, bee house, etc), and the machines will automatically pull raw items from the chest and push processed items into it.",
+    endorse: 128400, downloads: 4_210_300, days: 6, mainFileId: 132201, mainKb: 690,
+    extraFiles: [{ name: "Automate 2.3.2", cat: "OLD_VERSION", ver: "2.3.2", kb: 688 }],
+    trans: [
+      { id: "17702", name: "Automate 自动化 简体中文汉化", author: "星露谷汉化组", ver: "2.3.3-zh.1", kind: "nexus_overlay", summary: "完整汉化 i18n/zh.json（含 GMCM 配置菜单与机器名称）", endorse: 2140, conf: 0.94, reason: "nexus_search_cn", fileId: 132240, fileName: "Automate_zh_2.3.3.zip", days: 4 },
+      { id: "18110", name: "[CP] Automate Chinese", author: "Translator", ver: "2.2.0", kind: "standalone_mod", summary: "Chinese translation (reverse dependency)", endorse: 180, conf: 0.66, reason: "reverse_dependency_cn", fileId: 120880, fileName: "Automate Chinese-18110-2-2-0.zip", days: 220 },
+    ],
+  },
+  {
+    id: "3753", name: "Stardew Valley Expanded", author: "FlashShifter", ver: "1.15.12", zh: "星露谷扩展 SVE 扩展 大型扩展 新NPC",
+    summary: "A fan-made expansion for Stardew Valley featuring 27 new NPCs, 60+ new locations, 250+ new events, and much more.",
+    endorse: 412300, downloads: 9_880_400, days: 12, mainFileId: 132010, mainKb: 196_220,
+    extraFiles: [
+      { name: "SVE Optional - Fish & Forage", cat: "OPTIONAL", ver: "1.15.12", kb: 2_400 },
+      { name: "Stardew Valley Expanded 1.15.11", cat: "OLD_VERSION", ver: "1.15.11", kb: 195_800 },
+    ],
+    trans: [
+      { id: "21800", name: "SVE 星露谷扩展 简体中文汉化", author: "鹈鹕镇翻译社", ver: "1.15.12-zh.1", kind: "nexus_overlay", summary: "全 27 位 NPC 对话、事件与物品描述完整汉化；同步 1.15.12", endorse: 8920, conf: 0.97, reason: "nexus_search_cn", fileId: 132050, fileName: "SVE_zh_1.15.12.zip", days: 9 },
+      { id: "19900", name: "SVE Chinese (Legacy)", author: "SDV-CN", ver: "1.14.0", kind: "nexus_overlay", summary: "旧版 SVE 汉化，未适配 1.15", endorse: 1420, conf: 0.58, reason: "name_match_cn", fileId: 109900, fileName: "SVE_zh_1.14.zip", days: 410 },
+    ],
+  },
+  {
+    id: "541", name: "Lookup Anything", author: "Pathoschild", ver: "1.47.0", zh: "查看 查询 信息 礼物喜好",
+    summary: "See live info about whatever's under your cursor when you press F1. Learn a villager's favourite gifts, when a crop will be ready, how long a fence will last, why your farm animals are unhappy, and more.",
+    endorse: 156000, downloads: 5_102_000, days: 3, mainFileId: 131560, mainKb: 1_780,
+  },
+  {
+    id: "1915", name: "Content Patcher", author: "Pathoschild", ver: "2.8.1", zh: "内容补丁 前置 CP",
+    summary: "Loads content packs which change the game's images and data without replacing XNB files.",
+    endorse: 201000, downloads: 8_900_000, days: 14, mainFileId: 131544, mainKb: 2_860,
+  },
+  {
+    id: "19508", name: "Cornucopia - More Crops", author: "Cornucopia Team", ver: "2.1.3", zh: "作物 更多作物 种田",
+    summary: "Adds over 100 new crops, fruit trees and artisan goods in a vanilla-friendly style.",
+    endorse: 23100, downloads: 610_000, days: 30, mainFileId: 128800, mainKb: 24_080,
+    trans: [{ id: "20311", name: "Cornucopia 更多作物 汉化", author: "Yuki", ver: "2.1.3", kind: "nexus_overlay", summary: "全部作物与工匠物品名称、描述汉化", endorse: 640, conf: 0.9, reason: "nexus_search_cn", fileId: 128866, fileName: "Cornucopia_zh_2.1.3.zip", days: 26 }],
+  },
+  {
+    id: "21414", name: "Ferngill Simple Economy", author: "paulsteele", ver: "1.9.3", zh: "经济 物价 市场",
+    summary: "Adds a dynamic economy: prices of items change based on supply and demand.",
+    endorse: 9800, downloads: 260_000, days: 40, mainFileId: 127700, mainKb: 980,
+  },
+  {
+    id: "1531", name: "Immersive Farm 2 Remastered", author: "Zhuria", ver: "3.2.0", zh: "农场地图 沉浸式 大农场",
+    summary: "A large, immersive farm map with lots of space for farming, foraging and decorating.",
+    endorse: 31000, downloads: 1_020_000, days: 120, mainFileId: 118800, mainKb: 22_400,
+  },
+  {
+    id: "9969", name: "Fashion Sense", author: "PeacefulEnd", ver: "6.7.2", zh: "时装 换装 发型 穿搭",
+    summary: "A framework for adding custom hairstyles, accessories, hats, shirts, pants, sleeves and shoes.",
+    endorse: 41000, downloads: 1_550_000, days: 21, mainFileId: 130020, mainKb: 1_980,
+  },
+  {
+    id: "26012", name: "Farm Automation Helper", author: "Moonslime", ver: "0.9.1", zh: "自动化 农场 助手", noThumb: true,
+    summary: "Adds a handful of automation-friendly machines that work great with Automate.",
+    endorse: 310, downloads: 8_200, days: 2, mainFileId: 133002, mainKb: 420,
+  },
+  {
+    id: "23001", name: "Automate Compatibility Pack", author: "Shockah", ver: "1.2.0", zh: "自动化 兼容",
+    summary: "Makes machines from popular expansions compatible with Automate.",
+    endorse: 1820, downloads: 61_000, days: 55, mainFileId: 125501, mainKb: 120,
+  },
+  {
+    id: "4697", name: "Vintage Interface v2", author: "Lunastre", ver: "2.3.0", zh: "UI 界面 美化 复古",
+    summary: "A vintage brown recolor of the game's interface.",
+    endorse: 27000, downloads: 900_000, days: 300, mainFileId: 101010, mainKb: 6_800,
+  },
+  {
+    id: "5098", name: "Generic Mod Config Menu", author: "spacechase0", ver: "1.15.1", zh: "配置菜单 GMCM 设置",
+    summary: "Adds an in-game UI to edit other mods' config options (for mods which support it).",
+    endorse: 98000, downloads: 4_700_000, days: 18, mainFileId: 128870, mainKb: 640,
+  },
 ];

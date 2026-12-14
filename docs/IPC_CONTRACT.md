@@ -58,7 +58,7 @@
 
 ---
 
-## 3. 全量 Tauri Commands 清单（共 71 个：M0 59 个 + M0.1 12 个）
+## 3. 全量 Tauri Commands 清单（共 80 个：M0 59 + M0.1 12 + V1.1 9）
 
 ### A. 健康状态、总览与环境探测（4 个）
 | Command | Request (`payload`) | Response | 说明 |
@@ -160,4 +160,17 @@
 | `save_mod_config` | `SaveModConfigRequest` | `ModConfigFile` | 修改前自动备份至 `./data/backups/configs/`，原子写回格式化 JSON 并记事务 |
 | `restore_mod_config_backup` | `UniqueIdPayload` | `ModConfigFile` | 一键恢复该组件修改前的 `config.json` 备份 |
 
-*(总计 71 个注册命令，均在 `src/lib/ipc-types.ts`、`src/lib/tauri-bridge.ts`、`src-tauri/src/models.rs` 与 `src-tauri/src/lib.rs` 中 1:1 强类型对齐。)*
+### H. V1.1 扩展：美化素材本地预览、互斥画风并排对比、小白功能简介、全局快捷键雷达与双模式搜索下载（9 个）
+| Command | Request (`payload`) | Response | 说明 |
+| :--- | :--- | :--- | :--- |
+| `list_suite_preview_assets` | `PreviewAssetsRequest` | `SuitePreviewResponse` | 毫秒级读取 Suite 下所有本地 PNG 尺寸与立绘网格/像素图属性并分组 |
+| `read_preview_images` | `ReadPreviewImagesRequest` | `Record<string, string>` | 批量安全读取预览图 Data URL（单批 ≤ 32 张，严防路径穿越） |
+| `get_exclusive_comparison` | `ExclusiveGroupIdPayload` | `ExclusiveComparisonResponse` | 互斥单选组并排画风 PK 对比（共享 NPC 立绘矩阵 `portrait_matrix` 或封面对比 `cover_cards`） |
+| `get_suite_guide` | `SuiteGuideRequest` | `SuiteGuideResponse` | Mod 小白百科：manifest 简介、可选免 Key 拉取 Nexus 简介、README 摘录、个人笔记、类型上手提示与该 Mod 快捷键列表 |
+| `save_suite_note` | `SaveSuiteNoteRequest` | `SimpleOk` | 保存或清除用户对该 Mod 的中文备忘笔记 |
+| `list_all_hotkeys` | *(无)* | `GlobalHotkeysResponse` | 并发扫描全库 `config.json` 提取全部 SMAPI 快捷键并检测已启用 Mod 抢键冲突 |
+| `search_nexus_mods` | `NexusSearchRequest` | `NexusSearchResponse` | 免 API Key 公开 Nexus GraphQL v2 检索（支持关键词排序分页与 N 网尾号/URL 直查，并标记本地已安装状态） |
+| `get_nexus_mod_bundle` | `NexusModIdPayload` | `NexusModBundleResponse` | 拉取 N 网 Mod 文件列表（推荐主文件）并自动联动检索适配中文汉化 Mod 及其最新文件 |
+| `install_nexus_bundle` | `InstallNexusBundleRequest` | `InstallNexusBundleResponse` | Premium 一键并发下载并按本体→汉化同事务解压进所选中文分类+绑定配对；Free 合规持久化目标分类并返回官方直达页经 `nxm://` 接管 |
+
+*(总计 80 个注册命令，均在 `src/lib/ipc-types.ts`、`src/lib/tauri-bridge.ts`、`src-tauri/src/models.rs` 与 `src-tauri/src/lib.rs` 中 1:1 强类型对齐。)*

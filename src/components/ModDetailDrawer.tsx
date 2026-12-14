@@ -10,6 +10,8 @@ import {
   FolderOpen,
   GitBranch,
   ImagePlus,
+  Images,
+  Info,
   Languages,
   Plus,
   RotateCcw,
@@ -22,7 +24,7 @@ import {
 } from "lucide-react";
 import type { DependencyRef, ModSuiteDetail, PairingCandidate } from "../lib/ipc-types";
 import { api, isTauriRuntime, openExternalUrl, pickImageFile } from "../lib/tauri-bridge";
-import { useApp } from "../lib/app-context";
+import { useApp, type DrawerTab } from "../lib/app-context";
 import { cx, formatBeijing, formatBytes, formatMs } from "../lib/format";
 import { DUAL_TRACK, LOCALIZATION, PRIORITY, SOURCE_TYPE, TRANSLATION_KIND } from "../lib/labels";
 import { Drawer, useToast } from "./overlays";
@@ -30,9 +32,11 @@ import { useModActions } from "./DisableImpactModal";
 import { avatarStore, ModAvatar } from "./ModAvatar";
 import { ConfigEditor } from "./ConfigEditor";
 import { PairingModal, type PairingDraft } from "./PairingModal";
+import { AssetPreviewTab } from "./AssetPreviewTab";
+import { SuiteGuideTab } from "./SuiteGuideTab";
 import { Badge, Button, Chip, EmptyState, ErrorState, IconButton, LoadingBlock, SourcePill, Spinner, SubTabs, Toggle, VersionJump } from "./ui";
 
-type Tab = "components" | "deps" | "pairing" | "config" | "log";
+type Tab = DrawerTab;
 
 export function ModDetailDrawer() {
   const { drawerSuite, closeSuite } = useApp();
@@ -44,12 +48,17 @@ export function ModDetailDrawer() {
 }
 
 function DrawerBody({ suiteKey }: { suiteKey: string }) {
-  const { closeSuite, version, logVersion, bump, overview, navigate, openSuite, gameRunning } = useApp();
+  const { closeSuite, version, logVersion, bump, overview, navigate, openSuite, gameRunning, drawerTabIntent } = useApp();
   const { toggle, uninstall, pending } = useModActions();
   const toast = useToast();
   const [detail, setDetail] = useState<ModSuiteDetail | null>(null);
   const [error, setError] = useState<unknown>(null);
-  const [tab, setTab] = useState<Tab>("components");
+  const [tab, setTab] = useState<Tab>(drawerTabIntent?.tab ?? "guide");
+
+  // 外部「去改键」等跳转：同一 Mod 已打开时也能切到指定页签
+  useEffect(() => {
+    if (drawerTabIntent) setTab(drawerTabIntent.tab);
+  }, [drawerTabIntent]);
   const [tagInput, setTagInput] = useState("");
   const [avatarUrl, setAvatarUrl] = useState<string | null | undefined>(undefined);
 
@@ -292,17 +301,24 @@ function DrawerBody({ suiteKey }: { suiteKey: string }) {
           value={tab}
           onChange={setTab}
           items={[
-            { value: "components", label: "组件列表", icon: <Boxes className="size-3.5" />, count: s.component_count },
-            { value: "deps", label: "依赖关系", icon: <GitBranch className="size-3.5" />, count: s.missing_dep_count || undefined, alert: s.missing_dep_count > 0 },
-            { value: "pairing", label: "双轨汉化", icon: <Languages className="size-3.5" />, count: s.translation_pairings.length || undefined },
+            { value: "guide", label: "简介", icon: <Info className="size-3.5" /> },
+            { value: "preview", label: "素材预览", icon: <Images className="size-3.5" /> },
             { value: "config", label: "模组配置", icon: <FileCog className="size-3.5" /> },
-            { value: "log", label: "SMAPI 日志", icon: <FileText className="size-3.5" />, count: errCount || undefined, alert: errCount > 0 },
+            { value: "components", label: "组件", icon: <Boxes className="size-3.5" />, count: s.component_count },
+            { value: "deps", label: "依赖", icon: <GitBranch className="size-3.5" />, count: s.missing_dep_count || undefined, alert: s.missing_dep_count > 0 },
+            { value: "pairing", label: "双轨汉化", icon: <Languages className="size-3.5" />, count: s.translation_pairings.length || undefined },
+            { value: "log", label: "日志", icon: <FileText className="size-3.5" />, count: errCount || undefined, alert: errCount > 0 },
           ]}
         />
       </div>
 
       {/* ── Body ── */}
       <div className={cx("min-h-0 flex-1", tab === "config" ? "flex flex-col" : "scroll-thin overflow-y-auto")}>
+        {tab === "guide" && (
+          <SuiteGuideTab suiteKey={s.suite_key} nexusModId={s.nexus_mod_id} suiteEnabled={enabled} onJumpConfig={() => setTab("config")} />
+        )}
+
+        {tab === "preview" && <AssetPreviewTab suiteKey={s.suite_key} />}
         {tab === "components" && (
           <div className="space-y-2 p-4">
             {s.components.map((c) => (

@@ -6,8 +6,32 @@ import type {
   AppErrorPayload,
   AvatarResult,
   CreatePlaythroughRequest,
+  CompareSampleTile,
   ExclusiveCandidate,
+  ExclusiveComparisonResponse,
+  ExclusiveCompareMember,
   ExclusiveGroup,
+  GlobalHotkeyEntry,
+  InstallNexusBundleRequest,
+  InstallNexusBundleResponse,
+  NexusFileOption,
+  NexusModBundleResponse,
+  NexusModIdPayload,
+  NexusSearchRequest,
+  NexusSearchResponse,
+  NexusSearchResultItem,
+  NexusTranslationOption,
+  GlobalHotkeysResponse,
+  HotkeyConflictGroup,
+  ModHotkeyItem,
+  PreviewAssetGroup,
+  PreviewAssetItem,
+  PreviewAssetsRequest,
+  ReadPreviewImagesRequest,
+  SaveSuiteNoteRequest,
+  SuiteGuideRequest,
+  SuiteGuideResponse,
+  SuitePreviewResponse,
   ExclusiveGroupIdPayload,
   ExclusiveSelectResult,
   ModConfigFile,
@@ -116,8 +140,8 @@ import type {
   VaultSnapshotRequest,
   VaultSnapshotSummary,
 } from "./ipc-types";
-import { buildFillerSuites, CORE_SUITES, I18N_POOL, type CompSeed, type SuiteSeed } from "./mock-seed";
-import { configFor, sceneSvg, toFields } from "./mock-extras";
+import { buildFillerSuites, CORE_SUITES, GUIDE_SEEDS, I18N_POOL, NEXUS_CATALOG, type CompSeed, type NexusCatalogSeed, type SuiteSeed } from "./mock-seed";
+import { buildingSvg, configFor, farmMapSvg, fashionSvg, iconSvg, NPC_LOOK, portraitSheetSvg, sceneSvg, toFields, uiSpriteSvg } from "./mock-extras";
 
 // ─────────────────────────── helpers ───────────────────────────
 
@@ -220,6 +244,21 @@ interface State {
   customAvatars: Map<string, string>;
   cachedThumbs: Set<string>;
   configs: Map<string, { data: Record<string, unknown>; labels: Record<string, [string, string | null]>; backup: Record<string, unknown> | null }>;
+  /** V1.1：用户中文笔记（suite_key → note） */
+  notes: Map<string, string>;
+  /** V1.1：已拉取的 Nexus 简介缓存 */
+  nexusSummaries: Map<string, string>;
+  /** V1.1：素材预览 asset_id → 生成参数 */
+  assets: Map<string, AssetSpec>;
+}
+
+interface AssetSpec {
+  suite_key: string;
+  kind: string;
+  group: string;
+  subject: string;
+  variant: string;
+  pixel: boolean;
 }
 
 function compFromSeed(seed: CompSeed, suite: SuiteSeed, primary: boolean): ModComponent {
@@ -529,6 +568,9 @@ function createState(): State {
     customAvatars: new Map(),
     cachedThumbs: new Set(),
     configs: new Map(),
+    notes: new Map(),
+    nexusSummaries: new Map(),
+    assets: new Map(),
   };
 
   // 封面：核心 Mod 已有 Nexus 缩略图 URL（演示用 SVG data URL），部分已缓存到本地
@@ -561,6 +603,13 @@ function createState(): State {
   st.groups.push({
     id: "group_recolor", name: "地图重色调", description: "全局地图色调美化包只能选一个", icon: "palette",
     allow_none: true, is_builtin: false, member_suite_keys: recolor,
+  });
+
+  // V1.1：人物立绘互斥组（DSV 已启用；SCC / Nyapu 待选） → 立绘矩阵并排对比演示
+  st.groups.push({
+    id: "group_portraits", name: "人物立绘", description: "整套替换 Portraits/ 的立绘包只能启用一套，多套同时启用会互相覆盖", icon: "portrait",
+    allow_none: true, is_builtin: false,
+    member_suite_keys: keysOf(["Diverse Stardew Valley (DSV)", "Seasonal Cute Characters (SCC)", "Nyapu's Portraits"]),
   });
 
   // 回收站
@@ -1108,6 +1157,268 @@ function applySelection(state: State, groupId: string, selected: string | null, 
   return { group_id: g.id, selected_suite_key: selected, job_id, enabled_suite_keys: enabled, disabled_suite_keys: disabled };
 }
 
+// ─────────────────────────── V1.1 · 素材预览 / 指南 / 快捷键 ───────────────────────────
+
+const NPC_ORDER = Object.keys(NPC_LOOK);
+const SEASONS = ["Spring", "Summer", "Fall", "Winter"];
+
+function previewKind(s: ModSuite): SuitePreviewResponse["preview_kind"] {
+  const deps = new Set(s.components.flatMap((c) => c.dependencies.map((d) => d.unique_id)));
+  if (s.tags.includes("人物立绘") && s.priority_tier !== "framework") return "portrait";
+  if (deps.has("PeacefulEnd.FashionSense") || s.tags.includes("穿搭")) return "fashion_sense";
+  if (deps.has("PeacefulEnd.AlternativeTextures") || /buildings?/i.test(s.display_name)) return "building_at";
+  if (s.tags.includes("UI 美化") || /interface/i.test(s.display_name)) return "ui_sprite";
+  if (s.tags.some((t) => ["农场地图", "温室地图", "重色调", "农舍室内"].includes(t)) || /farm|greenhouse|recolou?r/i.test(s.display_name)) return "map_cover";
+  return "mixed";
+}
+
+function portraitSubjects(s: ModSuite): string[] {
+  // 每个立绘包缺少少量角色（确定性），用于演示「未包含」单元格
+  return NPC_ORDER.filter((n, i) => i < 4 || hash(s.suite_key + n) % 6 !== 0);
+}
+
+function assetId(suiteKey: string, rel: string): string {
+  return `ast_${hash(suiteKey + "|" + rel).toString(36)}${rel.length.toString(36)}`;
+}
+
+/** 生成某 Suite 的全部可预览 PNG 清单（模拟 Rust 端 walkdir + PNG IHDR 读取）。 */
+function buildAssets(state: State, s: ModSuite): { kind: string; items: PreviewAssetItem[] } {
+  const kind = previewKind(s);
+  const items: PreviewAssetItem[] = [];
+  const base = s.components[0]?.rel_path ?? s.display_name;
+  const push = (rel: string, label: string, group: string, w: number, h: number, sheet: boolean, pixel: boolean, subject: string, variant: string) => {
+    const id = assetId(s.suite_key, rel);
+    state.assets.set(id, { suite_key: s.suite_key, kind, group, subject, variant, pixel });
+    const bytes = Math.round((w * h * (pixel ? 0.35 : 1.6)) + (hash(rel) % 2400));
+    items.push({ asset_id: id, rel_path: `${base}/${rel}`, label, group, width: w, height: h, is_portrait_sheet: sheet, is_pixel_art: pixel, size_bytes: bytes });
+  };
+  if (kind === "portrait") {
+    const hd = /DSV|Diverse/i.test(s.display_name);
+    const seasonal = /Seasonal|SCC/i.test(s.display_name);
+    for (const n of portraitSubjects(s)) {
+      if (seasonal) SEASONS.forEach((se) => push(`assets/Portraits/${n}_${se}.png`, `${n} · ${se}`, n, 128, 192, true, true, n, se));
+      else push(`assets/Portraits/${n}.png`, n, n, hd ? 256 : 128, hd ? 384 : 192, true, !hd, n, "");
+      if (seasonal || hash(s.suite_key + n) % 3 === 0) push(`assets/Portraits/${n}_Beach.png`, `${n} · 海滩`, n, hd ? 256 : 128, hd ? 384 : 192, true, !hd, n, "Beach");
+    }
+  } else if (kind === "building_at") {
+    for (const b of ["Barn", "Coop", "Shed", "Silo", "Well", "Farmhouse"]) {
+      SEASONS.forEach((se) => push(`Textures/${b}/texture_${se}.png`, `${b} · ${se}`, b, 112, 128, false, true, b, se));
+    }
+  } else if (kind === "fashion_sense") {
+    const hairs = ["Bob", "Braids", "Bun", "Curly", "Long Wavy", "Pixie", "Ponytail", "Side Swept", "Twin Tails", "Messy", "Short Crop", "Wolf Cut"];
+    hairs.forEach((n) => push(`Hairs/${n}/hair.png`, n, "Hairs", 96, 64, false, true, n, "Hairs"));
+    ["Overalls", "Sweater", "Sundress", "Hoodie", "Kimono", "Flannel"].forEach((n) => push(`Shirts/${n}/shirt.png`, n, "Shirts", 96, 64, false, true, n, "Shirts"));
+    ["Flower Clip", "Ribbon", "Star Pin", "Pearl Comb"].forEach((n) => push(`Accessories/${n}/accessory.png`, n, "Accessories", 96, 64, false, true, n, "Accessories"));
+  } else if (kind === "ui_sprite") {
+    [["LooseSprites/Cursors.png", "LooseSprites"], ["LooseSprites/Cursors2.png", "LooseSprites"], ["LooseSprites/textBox.png", "LooseSprites"], ["LooseSprites/DialogBoxGreen.png", "LooseSprites"], ["Maps/MenuTiles.png", "Maps"], ["Maps/MenuTilesUncolored.png", "Maps"], ["TileSheets/ChatBox.png", "TileSheets"], ["TileSheets/emotes.png", "TileSheets"]].forEach(([rel, g]) =>
+      push(`assets/${rel}`, rel.split("/").pop()!.replace(".png", ""), g, 256, 144, false, true, rel, g),
+    );
+  } else if (kind === "map_cover") {
+    push("preview.png", "地图预览", "Preview", 240, 180, false, false, "cover", "farm");
+    ["spring", "summer", "fall", "winter"].forEach((se, i) => push(`assets/${se}_outdoorsTileSheet.png`, `${se} 外景图块`, "Tilesheets", 256, 144, false, true, se, String(i)));
+    push("assets/paths.png", "路径图块", "Tilesheets", 64, 64, false, true, "paths", "");
+  } else if (s.priority_tier !== "framework" || hash(s.suite_key) % 2 === 0) {
+    const n = 1 + (hash(s.suite_key) % 3);
+    for (let i = 0; i < n; i++) push(`assets/${["icon", "items", "buttons"][i]}.png`, ["icon", "items", "buttons"][i], "assets", 32, 32, false, true, String(i), "");
+  }
+  return { kind, items };
+}
+
+function assetDataUrl(spec: AssetSpec): string {
+  switch (spec.kind) {
+    case "portrait":
+      return portraitSheetSvg(spec.suite_key, spec.subject, spec.pixel);
+    case "building_at":
+      return buildingSvg(spec.suite_key + spec.group, spec.variant);
+    case "fashion_sense":
+      return fashionSvg(spec.suite_key + spec.subject, spec.variant);
+    case "ui_sprite":
+      return uiSpriteSvg(spec.suite_key + spec.subject, spec.subject.split("/").pop() ?? spec.subject);
+    case "map_cover":
+      return spec.subject === "cover" ? farmMapSvg(spec.suite_key) : uiSpriteSvg(spec.suite_key + spec.subject, spec.subject);
+    default:
+      return iconSvg(spec.suite_key + spec.subject);
+  }
+}
+
+function covers(state: State, s: ModSuite, kind: string): { cover_url: string | null; local_cover_data_url: string | null } {
+  const local = kind === "map_cover" ? farmMapSvg(s.suite_key, s.display_name) : state.customAvatars.get(s.suite_key) ?? (state.cachedThumbs.has(s.suite_key) ? sceneSvg(s.suite_key) : null);
+  return { cover_url: s.thumbnail_url, local_cover_data_url: local };
+}
+
+// ── 快捷键解析（模拟 Rust 端扫描 config.json 中的 SButton / KeybindList） ──
+
+const SBUTTON_RE =
+  /^(F([1-9]|1[0-9]|2[0-4])|[A-Z]|D[0-9]|NumPad[0-9]|(Left|Right)(Shift|Control|Alt|Windows|Trigger|Shoulder|Thumbstick)|Tab|Space|Enter|Escape|Back|Backspace|Delete|Insert|Home|End|PageUp|PageDown|Up|Down|Left|Right|Oem[A-Za-z0-9]+|Mouse(Left|Right|Middle|X1|X2)|Controller[A-Za-z]+|DPad[A-Za-z]+|Button[A-Z]|CapsLock)$/;
+const HOTKEY_NAME_RE = /(key|toggle|bind|button|hotkey|summon|dismiss|menu)/i;
+const MODIFIER_ORDER = ["leftcontrol", "rightcontrol", "leftshift", "rightshift", "leftalt", "rightalt"];
+
+function parseBinding(v: string): string[][] | null {
+  const alts = v.split(",").map((a) => a.split("+").map((t) => t.trim()).filter(Boolean)).filter((a) => a.length > 0);
+  if (alts.length === 0) return null;
+  return alts.every((a) => a.every((t) => SBUTTON_RE.test(t))) ? alts : null;
+}
+
+function normalizeBinding(alts: string[][]): { normalized: string; display: string } {
+  const canon = alts
+    .map((combo) => {
+      const sorted = [...combo].sort((a, b) => {
+        const ia = MODIFIER_ORDER.indexOf(a.toLowerCase());
+        const ib = MODIFIER_ORDER.indexOf(b.toLowerCase());
+        return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib) || a.localeCompare(b);
+      });
+      return sorted;
+    })
+    .sort((a, b) => a.join("+").localeCompare(b.join("+")));
+  return {
+    normalized: canon.map((c) => c.map((t) => t.toLowerCase()).join("+")).join(","),
+    display: canon.map((c) => c.join(" + ")).join(", "),
+  };
+}
+
+interface RawHotkey {
+  suite: ModSuite;
+  comp: ModComponent;
+  config_key: string;
+  binding: string;
+  normalized: string;
+  display: string;
+  label_zh: string | null;
+  unbound: boolean;
+}
+
+function scanHotkeys(state: State): RawHotkey[] {
+  const out: RawHotkey[] = [];
+  for (const s of state.suites) {
+    for (const c of s.components) {
+      if (!c.has_config) continue;
+      const x = configStore(state, c);
+      const visit = (obj: Record<string, unknown>, prefix: string, parentNamed: boolean) => {
+        for (const [k, v] of Object.entries(obj)) {
+          const path = prefix ? `${prefix}.${k}` : k;
+          if (v && typeof v === "object" && !Array.isArray(v)) {
+            if (!prefix) visit(v as Record<string, unknown>, path, /controls|keys|bindings/i.test(k));
+            continue;
+          }
+          if (typeof v !== "string") continue;
+          const named = parentNamed || HOTKEY_NAME_RE.test(k);
+          const trimmed = v.trim();
+          if (named && (trimmed === "" || /^none$/i.test(trimmed))) {
+            out.push({ suite: s, comp: c, config_key: path, binding: trimmed || "None", normalized: "", display: "未绑定", label_zh: x.labels[path]?.[0] ?? null, unbound: true });
+            continue;
+          }
+          const alts = parseBinding(trimmed);
+          if (!alts || (!named && alts.some((a) => a.length === 1 && a[0].length === 1))) continue;
+          const n = normalizeBinding(alts);
+          out.push({ suite: s, comp: c, config_key: path, binding: trimmed, normalized: n.normalized, display: n.display, label_zh: x.labels[path]?.[0] ?? (prefix ? x.labels[prefix]?.[0] ?? null : null), unbound: false });
+        }
+      };
+      visit(x.data, "", false);
+    }
+  }
+  return out;
+}
+
+/** normalized_binding → 已启用且绑定该键的不同 Suite */
+function enabledBindingOwners(raw: RawHotkey[]): Map<string, Map<string, string>> {
+  const m = new Map<string, Map<string, string>>();
+  for (const r of raw) {
+    if (r.unbound || !r.comp.enabled) continue;
+    const owners = m.get(r.normalized) ?? new Map<string, string>();
+    owners.set(r.suite.suite_key, r.suite.display_name);
+    m.set(r.normalized, owners);
+  }
+  return m;
+}
+
+function genericDescription(s: ModSuite): string {
+  const what: Record<string, string> = {
+    "[1]前置": "A framework mod that other mods depend on.",
+    "[1]美化": "Retextures parts of the game with a fresh, cohesive art style.",
+    "[1]功能性": "Adds quality-of-life features to make everyday farm life smoother.",
+    "[2]农场地图": "A custom map replacement for your farm or farm buildings.",
+  };
+  return `${s.display_name} by ${s.author}. ${what[s.category] ?? "Adds new content to Stardew Valley."}`;
+}
+
+function beginnerTips(s: ModSuite, hotkeys: RawHotkey[]): string[] {
+  const seed = GUIDE_SEEDS[s.primary_unique_id];
+  const tips: string[] = [...(seed?.tips ?? [])];
+  const deps = new Set(s.components.flatMap((c) => c.dependencies.map((d) => d.unique_id)));
+  const kind = previewKind(s);
+  if (s.priority_tier === "framework") tips.push("前置框架：本身几乎没有可见内容，为其他 Mod 提供支持，请勿随意禁用");
+  if (deps.has("PeacefulEnd.AlternativeTextures")) tips.push("AT 贴图包：在罗宾木匠店买「油漆桶」，手持点击对应建筑 / 家具即可切换外观");
+  if (deps.has("PeacefulEnd.FashionSense")) tips.push("FS 穿搭包：用「手镜 Hand Mirror」在游戏内打开换装菜单选择");
+  if (kind === "portrait") tips.push("立绘包：放进 Mods 后自动替换对话头像；多套立绘包请用互斥组单选一套");
+  if (s.tags.includes("农场地图")) tips.push("农场地图：需在新建存档时选择对应农场类型，已有存档切换地图会导致建筑错位");
+  if (s.components.some((c) => c.dependencies.some((d) => d.is_content_pack_for && d.unique_id === "Pathoschild.ContentPatcher")) && !deps.has("PeacefulEnd.AlternativeTextures") && kind !== "portrait")
+    tips.push("CP 内容包：放进 Mods 文件夹即自动生效，无需额外操作");
+  // 定制提示已讲过按键时不再重复生成
+  if (!seed?.tips?.length) for (const h of hotkeys.filter((x) => !x.unbound).slice(0, 2)) tips.push(`游戏内按 ${h.display} ${h.label_zh ? `→ ${h.label_zh}` : `（${h.config_key}）`}`);
+  if (s.components.some((c) => c.has_config)) tips.push("可在「模组配置」页签里可视化修改 config.json，保存前自动备份");
+  if (s.localization_mode === "untranslated") tips.push("暂无中文：可到「双轨汉化」页签自动搜索中文汉化包");
+  return [...new Set(tips)].slice(0, 6);
+}
+
+// ─────────────────────────── V1.1.1 · N 网在线检索 & 本体 + 汉化联动安装 ───────────────────────────
+
+/** 解析 N 网尾号：3753 / Nexus:3753 / https://www.nexusmods.com/stardewvalley/mods/3753?tab=files */
+function parseNexusId(q: string): string | null {
+  const t = q.trim();
+  const m = /^(?:nexus:)?\s*(\d{1,7})$/i.exec(t) ?? /nexusmods\.com\/stardewvalley\/mods\/(\d+)/i.exec(t);
+  return m ? m[1] : null;
+}
+
+const NEXUS_BASE = "https://www.nexusmods.com/stardewvalley/mods";
+
+function nexusItem(state: State, c: NexusCatalogSeed): NexusSearchResultItem {
+  const local = state.suites.find((x) => x.nexus_mod_id === c.id && x.components.length > 0);
+  return {
+    mod_id: c.id, name: c.name, summary: c.summary, version: c.ver, author: c.author, endorsements: c.endorse, downloads: c.downloads,
+    updated_at: iso(60 * 24 * c.days), thumbnail_url: c.noThumb ? null : sceneSvg(`nexus:${c.id}`), picture_url: c.noThumb ? null : sceneSvg(`nexus:${c.id}`, c.name),
+    url: `${NEXUS_BASE}/${c.id}`, installed_suite_key: local?.suite_key ?? null, installed_version: local?.installed_version ?? null,
+  };
+}
+
+/** 未收录在目录里的已安装 Mod 也能按尾号查到（模拟 GraphQL v2 按 ID 查询） */
+function catalogFor(state: State, id: string): NexusCatalogSeed | null {
+  const c = NEXUS_CATALOG.find((x) => x.id === id);
+  if (c) return c;
+  const s = state.suites.find((x) => x.nexus_mod_id === id);
+  if (!s) return null;
+  const h = hash(id);
+  return {
+    id, name: s.display_name, author: s.author, ver: s.latest_version ?? s.installed_version, zh: "", summary: genericDescription(s),
+    endorse: 200 + (h % 40000), downloads: 5000 + (h % 900000), days: h % 200, mainFileId: 100000 + (h % 30000), mainKb: Math.max(20, Math.round(s.disk_bytes / 1024 / 3)),
+  };
+}
+
+function directFileUrl(modId: string, fileId: number): string {
+  return `${NEXUS_BASE}/${modId}?tab=files&file_id=${fileId}&nmm=1`;
+}
+
+function bundleFiles(c: NexusCatalogSeed): NexusFileOption[] {
+  const main: NexusFileOption = {
+    file_id: c.mainFileId, name: `${c.name} ${c.ver}`, version: c.ver, category: "MAIN", size_kb: c.mainKb,
+    uploaded_at: iso(60 * 24 * c.days), direct_file_url: directFileUrl(c.id, c.mainFileId), is_recommended: true,
+  };
+  const extra = (c.extraFiles ?? []).map((f, i) => ({
+    file_id: c.mainFileId - 17 - i * 31, name: f.name, version: f.ver, category: f.cat, size_kb: f.kb,
+    uploaded_at: iso(60 * 24 * (c.days + 20 + i * 40)), direct_file_url: directFileUrl(c.id, c.mainFileId - 17 - i * 31), is_recommended: false,
+  }));
+  return [main, ...extra];
+}
+
+function bundleTranslations(c: NexusCatalogSeed): NexusTranslationOption[] {
+  return (c.trans ?? [])
+    .map((t) => ({
+      mod_id: t.id, name: t.name, version: t.ver, author: t.author, summary: t.summary, endorsements: t.endorse, updated_at: iso(60 * 24 * t.days),
+      url: `${NEXUS_BASE}/${t.id}`, match_reason: t.reason, confidence: t.conf, recommended_file_id: t.fileId, recommended_file_name: t.fileName,
+      direct_file_url: directFileUrl(t.id, t.fileId),
+    }))
+    .sort((a, b) => b.confidence - a.confidence);
+}
+
 // ─────────────────────────── command handlers ───────────────────────────
 
 type Handler = (payload: never) => unknown | Promise<unknown>;
@@ -1153,11 +1464,16 @@ const handlers: Record<string, Handler> = {
 
   // B
   list_suites: (q: SuiteQuery): SuiteListResponse => {
-    let xs = st().suites;
+    const state = st();
+    let xs = state.suites;
     const s = q.search?.trim().toLowerCase();
+    // N 网尾号：纯数字 / Nexus:3753 / 完整 Nexus 链接 → 精确匹配 nexus_mod_id
+    const nexusId = s ? parseNexusId(s) : null;
     if (s)
       xs = xs.filter(
         (x) =>
+          (nexusId !== null && x.nexus_mod_id === nexusId) ||
+          (state.notes.get(x.suite_key) ?? GUIDE_SEEDS[x.primary_unique_id]?.note ?? "").toLowerCase().includes(s) ||
           x.display_name.toLowerCase().includes(s) ||
           x.author.toLowerCase().includes(s) ||
           x.category.toLowerCase().includes(s) ||
@@ -2253,6 +2569,267 @@ const handlers: Record<string, Handler> = {
     x.data = x.backup;
     x.backup = cur;
     return configFile(state, c);
+  },
+
+  // J. V1.1 素材预览 & 互斥画风并排对比
+  list_suite_preview_assets: async (p: PreviewAssetsRequest): Promise<SuitePreviewResponse> => {
+    const state = st();
+    const s = findSuite(p.suite_key);
+    await sleep(60);
+    const { kind, items } = buildAssets(state, s);
+    const counts = new Map<string, number>();
+    for (const it of items) counts.set(it.group, (counts.get(it.group) ?? 0) + 1);
+    const groups: PreviewAssetGroup[] = [...counts].map(([name, count]) => ({ name, count }));
+    const max = Math.max(1, p.max_items ?? 200);
+    // 立绘 / 地图包通常还带有大量非预览 PNG（行走图、图块），计入总数但不列出
+    const extra = kind === "portrait" ? items.length : kind === "map_cover" ? 18 : 0;
+    return {
+      suite_key: s.suite_key, display_name: s.display_name, preview_kind: kind, ...covers(state, s, kind),
+      total_png_count: items.length + extra, groups, items: items.slice(0, max),
+    };
+  },
+  read_preview_images: async (p: ReadPreviewImagesRequest): Promise<Record<string, string>> => {
+    const state = st();
+    const s = findSuite(p.suite_key);
+    if (p.asset_ids.length > 64) fail("INVALID_INPUT", "单次最多读取 64 张预览图");
+    if (p.asset_ids.some((id) => !state.assets.has(id))) buildAssets(state, s);
+    await sleep(30 + p.asset_ids.length * 4);
+    const out: Record<string, string> = {};
+    for (const id of p.asset_ids) {
+      const spec = state.assets.get(id);
+      if (spec && spec.suite_key === s.suite_key) out[id] = assetDataUrl(spec);
+    }
+    return out;
+  },
+  get_exclusive_comparison: async (p: ExclusiveGroupIdPayload): Promise<ExclusiveComparisonResponse> => {
+    const state = st();
+    const g = state.groups.find((x) => x.id === p.group_id);
+    if (!g) fail("NOT_FOUND", "互斥组不存在");
+    await sleep(120);
+    const suites = g.member_suite_keys.map((k) => state.suites.find((s) => s.suite_key === k)).filter((s): s is ModSuite => !!s);
+    const built = suites.map((s) => ({ s, ...buildAssets(state, s) }));
+    const portraitMode = built.length >= 2 && built.every((b) => b.kind === "portrait");
+    const subjectCount = new Map<string, number>();
+    if (portraitMode) for (const b of built) for (const n of new Set(b.items.map((i) => i.group))) subjectCount.set(n, (subjectCount.get(n) ?? 0) + 1);
+    const shared = NPC_ORDER.filter((n) => (subjectCount.get(n) ?? 0) >= 2);
+    const members: ExclusiveCompareMember[] = built.map(({ s, kind, items }) => {
+      let picks: PreviewAssetItem[];
+      if (portraitMode) {
+        picks = shared
+          .map((n) => items.find((i) => i.group === n && !/Beach/.test(i.rel_path) && (!/_(Summer|Fall|Winter)\.png$/.test(i.rel_path))))
+          .filter((i): i is PreviewAssetItem => !!i);
+      } else {
+        picks = items.filter((i) => i.group !== "Preview").slice(0, 4);
+      }
+      const samples: CompareSampleTile[] = picks.map((i) => ({
+        subject: i.group === "Tilesheets" || i.group === "assets" ? i.label : portraitMode ? i.group : i.label,
+        asset_id: i.asset_id, data_url: assetDataUrl(state.assets.get(i.asset_id)!), width: i.width, height: i.height,
+        is_portrait_sheet: i.is_portrait_sheet, is_pixel_art: i.is_pixel_art,
+      }));
+      return {
+        suite_key: s.suite_key, display_name: s.display_name, category: s.category, enabled: s.enabled_state !== "disabled",
+        ...covers(state, s, kind), total_png_count: items.length, samples,
+      };
+    });
+    return { group_id: g.id, group_name: g.name, compare_mode: portraitMode ? "portrait_matrix" : "cover_cards", shared_subjects: portraitMode ? shared : [], members };
+  },
+
+  // K. V1.1 小白指南 / 中文笔记 / 全局快捷键雷达
+  get_suite_guide: async (p: SuiteGuideRequest): Promise<SuiteGuideResponse> => {
+    const state = st();
+    const s = findSuite(p.suite_key);
+    const seed = GUIDE_SEEDS[s.primary_unique_id];
+    let summary = state.nexusSummaries.get(s.suite_key) ?? seed?.nexus ?? null;
+    if (p.fetch_remote_summary && !summary) {
+      if (!s.nexus_mod_id) fail("NOT_FOUND", "该 Mod 没有 Nexus 编号，无法拉取简介");
+      await sleep(420);
+      summary = `【Nexus #${s.nexus_mod_id}】${s.display_name} 由 ${s.author} 制作。${
+        previewKind(s) === "portrait" ? "为镇上居民重绘立绘，画风统一" : s.category.includes("功能") ? "为日常操作提供便利的小工具" : "为星露谷增添新的内容与视觉体验"
+      }。当前版本 ${s.latest_version ?? s.installed_version}，兼容星露谷 1.6 与 SMAPI 4.x。`;
+      state.nexusSummaries.set(s.suite_key, summary);
+    }
+    const raw = scanHotkeys(state);
+    const owners = enabledBindingOwners(raw);
+    const mine = raw.filter((r) => r.suite.suite_key === s.suite_key);
+    const hotkeys: ModHotkeyItem[] = mine.map((r) => ({
+      unique_id: r.comp.unique_id, component_name: r.comp.name, config_key: r.config_key, binding: r.binding,
+      normalized_binding: r.normalized, label_zh: r.label_zh, is_unbound: r.unbound,
+      conflict_with: r.unbound ? [] : [...(owners.get(r.normalized) ?? new Map<string, string>())].filter(([k]) => k !== s.suite_key).map(([, n]) => n),
+    }));
+    return {
+      suite_key: s.suite_key, display_name: s.display_name, author: s.author, installed_version: s.installed_version,
+      manifest_description: seed?.desc ?? genericDescription(s), nexus_summary: summary,
+      readme_filename: seed?.readme?.file ?? null, readme_excerpt: seed?.readme?.text ?? null,
+      user_note: state.notes.get(s.suite_key) ?? seed?.note ?? "", beginner_tips: beginnerTips(s, mine), hotkeys,
+    };
+  },
+  save_suite_note: async (p: SaveSuiteNoteRequest): Promise<SimpleOk> => {
+    const s = findSuite(p.suite_key);
+    if (p.note.length > 2000) fail("INVALID_INPUT", "笔记最多 2000 字");
+    await sleep(60);
+    st().notes.set(s.suite_key, p.note.trim());
+    return { ok: true, message: p.note.trim() ? `已保存「${s.display_name}」的中文笔记` : "已清空笔记" };
+  },
+  list_all_hotkeys: async (): Promise<GlobalHotkeysResponse> => {
+    const state = st();
+    await sleep(80);
+    const raw = scanHotkeys(state).filter((r) => !r.unbound);
+    const owners = enabledBindingOwners(raw);
+    const items: GlobalHotkeyEntry[] = raw.map((r) => ({
+      suite_key: r.suite.suite_key, display_name: r.suite.display_name, category: r.suite.category, enabled: r.comp.enabled,
+      unique_id: r.comp.unique_id, component_name: r.comp.name, config_key: r.config_key, binding: r.binding,
+      normalized_binding: r.normalized, label_zh: r.label_zh, has_conflict: r.comp.enabled && (owners.get(r.normalized)?.size ?? 0) > 1,
+    }));
+    items.sort((a, b) => Number(b.has_conflict) - Number(a.has_conflict) || a.display_name.localeCompare(b.display_name) || a.config_key.localeCompare(b.config_key));
+    const conflicts: HotkeyConflictGroup[] = [...owners]
+      .filter(([, o]) => o.size > 1)
+      .map(([norm]) => {
+        const entries = items.filter((i) => i.normalized_binding === norm && i.has_conflict);
+        return { normalized_binding: norm, display_binding: raw.find((r) => r.normalized === norm)!.display, entries };
+      })
+      .sort((a, b) => a.display_binding.localeCompare(b.display_binding));
+    return { total_hotkeys: items.length, enabled_hotkeys: items.filter((i) => i.enabled).length, conflict_count: conflicts.length, items, conflicts };
+  },
+
+  // L. V1.1.1 N 网在线检索 & 本体 + 适配汉化联动安装
+  search_nexus_mods: async (p: NexusSearchRequest): Promise<NexusSearchResponse> => {
+    const state = st();
+    const query = p.query.trim();
+    if (!query) fail("INVALID_INPUT", "请输入关键词、N 网尾号或 Nexus 链接");
+    await sleep(260);
+    const page = Math.max(1, p.page ?? 1);
+    const page_size = Math.min(50, Math.max(1, p.page_size ?? 10));
+    const id = parseNexusId(query);
+    let found: NexusCatalogSeed[];
+    if (id) {
+      const c = catalogFor(state, id);
+      found = c ? [c] : [];
+    } else {
+      const tokens = query.toLowerCase().split(/\s+/).filter(Boolean);
+      found = NEXUS_CATALOG.filter((c) => {
+        const hay = `${c.name} ${c.summary} ${c.author} ${c.zh}`.toLowerCase();
+        return tokens.every((t) => hay.includes(t));
+      });
+    }
+    const sort = p.sort ?? "endorsements";
+    found = [...found].sort((a, b) => (sort === "downloads" ? b.downloads - a.downloads : sort === "updated" ? a.days - b.days : b.endorse - a.endorse));
+    const items = found.slice((page - 1) * page_size, page * page_size).map((c) => nexusItem(state, c));
+    return { query, is_id_lookup: !!id, total_count: found.length, page, page_size, items };
+  },
+  get_nexus_mod_bundle: async (p: NexusModIdPayload): Promise<NexusModBundleResponse> => {
+    const state = st();
+    const id = parseNexusId(p.mod_id);
+    const c = id ? catalogFor(state, id) : null;
+    if (!c) fail("NOT_FOUND", `N 网上未找到 Mod #${p.mod_id}`);
+    await sleep(320);
+    const files = bundleFiles(c);
+    return {
+      mod_info: nexusItem(state, c), files, recommended_file_id: files.find((f) => f.is_recommended)?.file_id ?? null,
+      chinese_translations: bundleTranslations(c), nexus_account_mode: state.settings.nexus_account_mode, nxm_registered: state.nxmRegistered,
+    };
+  },
+  install_nexus_bundle: async (p: InstallNexusBundleRequest): Promise<InstallNexusBundleResponse> => {
+    const state = st();
+    const c = catalogFor(state, p.base_mod_id);
+    if (!c) fail("NOT_FOUND", `N 网上未找到 Mod #${p.base_mod_id}`);
+    if (!p.target_category.trim()) fail("INVALID_INPUT", "请选择目标中文分类目录");
+    const file = bundleFiles(c).find((f) => f.file_id === p.base_file_id);
+    if (!file) fail("INVALID_INPUT", "所选本体文件不存在");
+    const tr = p.translation_mod_id ? bundleTranslations(c).find((t) => t.mod_id === p.translation_mod_id) ?? null : null;
+    if (p.translation_mod_id && !tr) fail("INVALID_INPUT", "所选汉化不在候选列表中");
+    const trFileId = p.translation_file_id ?? tr?.recommended_file_id ?? null;
+    const existing = state.suites.find((x) => x.nexus_mod_id === c.id);
+
+    const pair = async (suiteKey: string): Promise<boolean> => {
+      if (!p.auto_save_pairing || !tr) return false;
+      await handlers.save_pairing({
+        suite_key: suiteKey, translation_kind: (p.translation_kind === "standalone_mod" ? "standalone_mod" : "nexus_overlay"), source_type: "nexus",
+        source_id: tr.mod_id, translation_name: p.translation_name || tr.name, translation_url: tr.url, installed_version: tr.version, notes: "由「搜索与发现」联动安装自动配对",
+      } as never);
+      return true;
+    };
+
+    if (state.settings.nexus_account_mode !== "premium") {
+      // 免费账号：N 网不允许 API 直链下载 → 打开官方文件页，由 nxm:// 接管
+      const urls = [file.direct_file_url, ...(tr && trFileId ? [directFileUrl(tr.mod_id, trFileId)] : [])];
+      const pairing_saved = existing ? await pair(existing.suite_key) : false;
+      await sleep(120);
+      return {
+        mode: "free_nxm_guided",
+        message: `当前为 Nexus 免费账号：已记住目标分类「${p.target_category}」，将打开 ${urls.length} 个官方文件页；点 Slow Download 后由 nxm:// 自动拉入暂存台${state.nxmRegistered ? "" : "（尚未注册 nxm:// 协议）"}`,
+        staged_items: [], install_report: null, pairing_saved, nxm_urls_to_open: urls,
+      };
+    }
+
+    guardGame();
+    const job = newId("dl");
+    const total = tr ? 2 : 1;
+    emit("download_progress", 0, total, `Nexus Premium 直链下载：${c.name}`, job);
+    await sleep(320);
+    const slug = c.name.replace(/[^\w .&'-]/g, "").trim();
+    const baseItem = mkStage({
+      filename: `${slug}-${c.id}-${(file.version ?? "1.0.0").replace(/\./g, "-")}.zip`, source_path: `${DATA_DIR}\\staging\\nexus\\${file.file_id}.zip`,
+      size_bytes: (file.size_kb ?? 1000) * 1024, role: existing ? "base_update" : "new_mod",
+      matched_suite_key: existing?.suite_key ?? null, matched_suite_name: existing?.display_name ?? null,
+      target_category: existing?.category ?? p.target_category, detected_version: file.version,
+      manifests_found: existing ? existing.components.map((x) => x.unique_id) : [`${c.author.replace(/\W/g, "")}.${c.name.replace(/\W/g, "")}`],
+      zh_files_found: [], nested_flattened: hash(c.id) % 2 === 0, direct_cn_warning: false,
+      target_dirs: existing ? existing.components.map((x) => x.rel_path) : [`${p.target_category}/${slug}`], status: "ready", conflict_note: null,
+    });
+    const staged = [baseItem];
+    if (tr) {
+      emit("download_progress", 1, total, `下载适配汉化：${tr.name}`, job);
+      await sleep(240);
+      staged.push(mkStage({
+        filename: tr.recommended_file_name ?? `${tr.name}.zip`, source_path: `${DATA_DIR}\\staging\\nexus\\${trFileId}.zip`, size_bytes: 400_000 + (hash(tr.mod_id) % 3_000_000),
+        role: p.translation_kind === "standalone_mod" ? "standalone_translation" : "overlay_translation",
+        matched_suite_key: existing?.suite_key ?? null, matched_suite_name: existing?.display_name ?? c.name, target_category: existing?.category ?? p.target_category,
+        detected_version: tr.version, manifests_found: [], zh_files_found: ["i18n/zh.json"], nested_flattened: false, direct_cn_warning: false,
+        target_dirs: existing ? existing.components.map((x) => x.rel_path) : [`${p.target_category}/${slug}`], status: "ready", conflict_note: null,
+      }));
+    }
+    state.staging.push(...staged);
+    reorderStaging(state);
+    emit("download_progress", total, total, `已下载 ${staged.length} 个归档到暂存台`, job);
+
+    let install_report: InstallJobReport | null = null;
+    let suiteKey = existing?.suite_key ?? null;
+    if (p.auto_install) {
+      // 汉化包需挂到本体：本体为新 Mod 时先装本体，再把汉化匹配到新 Suite
+      install_report = (await handlers.apply_staging({ stage_ids: [baseItem.stage_id], dry_run: false, allow_direct_cn_overwrite: false, i18n_strategy: p.i18n_strategy ?? state.settings.default_i18n_strategy } as never)) as InstallJobReport;
+      if (!existing) {
+        const ns = [...state.suites].reverse().find((x) => x.category === p.target_category && x.display_name.startsWith(slug.split(" ")[0]));
+        if (ns) {
+          ns.nexus_mod_id = c.id;
+          ns.display_name = c.name;
+          suiteKey = ns.suite_key;
+        }
+      }
+      if (staged[1]) {
+        const ti = staged[1];
+        if (suiteKey) {
+          const ss = state.suites.find((x) => x.suite_key === suiteKey)!;
+          ti.matched_suite_key = ss.suite_key;
+          ti.matched_suite_name = ss.display_name;
+          ti.target_dirs = ss.components.map((x) => x.rel_path);
+        }
+        const r2 = (await handlers.apply_staging({ stage_ids: [ti.stage_id], dry_run: false, allow_direct_cn_overwrite: false, i18n_strategy: p.i18n_strategy ?? state.settings.default_i18n_strategy } as never)) as InstallJobReport;
+        install_report = {
+          ...install_report, installed_count: install_report.installed_count + r2.installed_count, blocked_count: install_report.blocked_count + r2.blocked_count,
+          error_count: install_report.error_count + r2.error_count, results: [...install_report.results, ...r2.results],
+        };
+      }
+      refreshAll(state);
+    }
+    const pairing_saved = suiteKey ? await pair(suiteKey) : false;
+    const ok = install_report ? install_report.installed_count : 0;
+    return {
+      mode: "premium_auto",
+      message: p.auto_install
+        ? `已下载并解压安装 ${ok} 个归档到「${existing?.category ?? p.target_category}」${pairing_saved ? "，并写入双轨汉化配对" : ""}`
+        : `已下载 ${staged.length} 个归档到暂存台，等待手动确认安装`,
+      staged_items: clone(staged), install_report, pairing_saved, nxm_urls_to_open: [],
+    };
   },
 
   // F
