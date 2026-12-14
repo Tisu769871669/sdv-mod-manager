@@ -649,7 +649,8 @@ function IssueCard({
   const [busy, setBusy] = useState(false);
   const meta = ISSUE_TYPE[i.issue_type];
   const target = i.target_id ? nodeById.get(i.target_id) : undefined;
-  const targetName = target?.display_name ?? (i.target_id ? i.target_id.split(".").pop() ?? i.target_id : "");
+  const idTail = i.target_id ? (i.target_id.split(".").pop() ?? i.target_id).replace(/([a-z])([A-Z])/g, "$1 $2") : "";
+  const targetName = target?.installed && target.display_name !== i.target_id ? target.display_name : idTail;
   const err = i.severity === "error";
 
   let explain = meta.hint;

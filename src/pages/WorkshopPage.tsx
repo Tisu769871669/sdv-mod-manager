@@ -65,8 +65,8 @@ export default function WorkshopPage() {
           value={tab}
           onChange={setTab}
           items={[
-            { value: "pairings", label: "双轨汉化配对管理", icon: <Link2 className="size-3.5" />, count: overview?.counts.paired_translations },
-            { value: "i18n", label: "i18n 词条对比与补翻", icon: <FileJson className="size-3.5" /> },
+            { value: "pairings", label: "汉化来源", icon: <Link2 className="size-3.5" />, count: overview?.counts.paired_translations },
+            { value: "i18n", label: "补翻缺的中文", icon: <FileJson className="size-3.5" /> },
           ]}
         />
       </ViewHeader>
@@ -145,10 +145,10 @@ function PairingsTab() {
     <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-6 pt-1 pb-8">
       <div className="mb-4 flex flex-wrap items-center gap-2">
         <Button variant="primary" icon={<Sparkles className="size-4" />} loading={discovering} onClick={discover}>
-          批量发现未配对覆盖汉化 <span className="num opacity-80">{overview?.counts.overlay_unpaired}</span>
+          自动识别汉化来源 <span className="num opacity-80">{overview?.counts.overlay_unpaired}</span>
         </Button>
         <Button variant="secondary" icon={<Plus className="size-4" />} onClick={() => setDraft({ suite_key: "" })}>
-          手动配对
+          手动添加
         </Button>
         <div className="mx-1 h-6 w-px bg-line" />
         <Button size="sm" variant="ghost" icon={<Upload className="size-3.5" />} onClick={() => fileRef.current?.click()}>
@@ -169,7 +169,7 @@ function PairingsTab() {
           }}
         />
         <span className="flex-1" />
-        <SearchBox value={search} onChange={setSearch} placeholder="搜索本体 / 汉化名称" className="w-[260px]" />
+        <SearchBox value={search} onChange={setSearch} placeholder="搜模组或汉化名称" className="w-[260px]" />
       </div>
 
       {pairings.error && !pairings.data ? (
@@ -183,10 +183,10 @@ function PairingsTab() {
           <table className="w-full table-fixed text-[12.5px]">
             <thead className="bg-canvas text-left text-[11px] text-ink-mute">
               <tr>
-                <th className="w-[28%] px-4 py-2 font-medium">本体模组</th>
+                <th className="w-[28%] px-4 py-2 font-medium">模组</th>
                 <th className="w-[30%] px-2 py-2 font-medium">汉化</th>
                 <th className="w-[16%] px-2 py-2 font-medium">版本（已装 → 最新）</th>
-                <th className="w-[14%] px-2 py-2 font-medium">双轨状态 / 更新于</th>
+                <th className="w-[14%] px-2 py-2 font-medium">状态 / 更新于</th>
                 <th className="w-[12%] px-2 py-2" />
               </tr>
             </thead>

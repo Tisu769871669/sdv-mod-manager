@@ -66,7 +66,6 @@ export default function SearchHubPage() {
     <>
       <ViewHeader
         title="发现新模组"
-        icon={<Search className="size-[18px]" />}
         description="在 N 网上找模组，选好文件后会自动带上中文汉化，一键装进对应分类"
       >
         <SubTabs
@@ -338,7 +337,7 @@ function OnlineSearch({ seed }: { seed: { q: string; nonce: number } | null }) {
         </div>
         <div className="flex flex-wrap items-center gap-1.5 text-[11.5px] text-ink-mute">
           <Info className="size-3.5 text-ink-faint" />
-          经由 Nexus GraphQL v2 检索，结果自动标注本地已安装状态 · 试试：
+          直接在 N 网上搜，已经装过的会标出来 · 试试：
           {ONLINE_EXAMPLES.map((x) => (
             <button
               key={x}
