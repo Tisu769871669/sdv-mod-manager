@@ -867,12 +867,12 @@ export function Num({ value, className }: { value: ReactNode; className?: string
 export function VersionJump({ from, to, className }: { from: string | null | undefined; to: string | null | undefined; tone?: Tone; className?: string }) {
   const changed = !!to && !!from && to !== from;
   return (
-    <span className={cx("num inline-flex items-center gap-1 text-footnote", className)}>
-      <span className={changed ? "text-ink-3" : "text-ink-2"}>{from || "?"}</span>
+    <span className={cx("num inline-flex min-w-0 items-center gap-1 text-footnote whitespace-nowrap", className)} title={changed ? `${from} → ${to}` : (from ?? undefined)}>
+      <span className={cx("min-w-0 truncate", changed ? "text-ink-3" : "text-ink-2")}>{from || "?"}</span>
       {changed && (
         <>
-          <ArrowRight className="size-3 text-ink-4" />
-          <span className="font-medium text-accent-ink">{to}</span>
+          <ArrowRight className="size-3 shrink-0 text-ink-4" />
+          <span className="min-w-0 truncate font-medium text-accent-ink" title={to}>{to}</span>
         </>
       )}
     </span>

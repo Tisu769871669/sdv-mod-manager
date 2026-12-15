@@ -165,53 +165,68 @@ function PairingsTab() {
         <EmptyState icon={<Link2 className="size-5" />} title="还没有汉化配对" description="点击「批量发现」自动从 Nexus 检索中文汉化" />
       ) : (
         <div className="card overflow-hidden">
+          {/* 定宽：版本 / 状态 / 操作三列给固定宽度，「汉化」占 25%，其余都给「模组」；单元格都 min-w-0 + 单行省略 */}
           <table className="w-full table-fixed text-footnote">
+            <colgroup>
+              <col />
+              <col className="w-[25%]" />
+              <col className="w-[184px]" />
+              <col className="w-[136px]" />
+              <col className="w-[80px]" />
+            </colgroup>
             <thead className="text-left text-caption text-ink-3 shadow-hairline">
               <tr>
-                <th className="w-[26%] px-5 py-2.5 font-medium">模组</th>
-                <th className="w-[28%] px-2 py-2.5 font-medium">汉化</th>
-                <th className="w-[20%] px-2 py-2.5 font-medium">版本（已装 → 最新）</th>
-                <th className="w-[16%] px-2 py-2.5 font-medium">状态 / 更新于</th>
-                <th className="w-[10%] px-2 py-2.5" />
+                <th className="truncate px-5 py-2.5 font-medium">模组</th>
+                <th className="truncate px-2 py-2.5 font-medium">汉化</th>
+                <th className="truncate px-2 py-2.5 font-medium">版本（已装 → 最新）</th>
+                <th className="truncate px-2 py-2.5 font-medium">状态 / 更新于</th>
+                <th className="px-2 py-2.5">
+                  <span className="sr-only">操作</span>
+                </th>
               </tr>
             </thead>
             <tbody className="divide-y divide-sep">
               {rows.map((p) => {
                 const s = suiteMap.get(p.suite_key);
                 const dual = s ? DUAL_TRACK[s.dual_track_status] : null;
+                const name = s?.display_name ?? p.suite_key;
+                const base = `本体 ${s?.installed_version ?? "—"}${s?.latest_version && s.latest_version !== s.installed_version ? ` → ${s.latest_version}` : ""}`;
+                const ver = p.latest_version && p.latest_version !== p.installed_version ? `${p.installed_version ?? "?"} → ${p.latest_version}` : (p.installed_version ?? "?");
                 return (
                   <tr key={p.id} className="transition-colors hover:bg-fill">
-                    <td className="px-5 py-3">
-                      <button type="button" className="flex min-w-0 items-center gap-2.5 text-left" onClick={() => openSuite(p.suite_key)}>
+                    <td className="min-w-0 px-5 py-3">
+                      <button type="button" className="flex w-full min-w-0 items-center gap-2.5 text-left" onClick={() => openSuite(p.suite_key)} title={name}>
                         {s && <ModAvatar suite={s} size="md" />}
-                        <span className="min-w-0">
-                          <span className="block truncate text-callout font-medium text-ink hover:underline">{s?.display_name ?? p.suite_key}</span>
-                          <span className="num block truncate text-caption text-ink-3">本体 {s?.installed_version ?? "—"}{s?.latest_version && s.latest_version !== s.installed_version ? ` → ${s.latest_version}` : ""}</span>
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate text-callout font-medium text-ink hover:underline" title={name}>{name}</span>
+                          <span className="num block truncate text-caption text-ink-3" title={base}>
+                            {base}
+                          </span>
                         </span>
                       </button>
                     </td>
-                    <td className="px-2 py-2.5">
+                    <td className="min-w-0 px-2 py-2.5">
                       <p className="truncate text-callout text-ink" title={p.translation_name}>
                         {p.translation_name}
                       </p>
-                      <p className="mt-0.5 flex items-center gap-1 text-caption text-ink-3">
+                      <p className="mt-0.5 flex min-w-0 items-center gap-1 text-caption text-ink-3">
                         <SourcePill source={p.source_type} />
-                        {TRANSLATION_KIND[p.translation_kind]}
-                        {p.verified_by_user && <Check className="size-3 text-accent-ink" />}
+                        <span className="truncate">{TRANSLATION_KIND[p.translation_kind]}</span>
+                        {p.verified_by_user && <Check className="size-3 shrink-0 text-accent-ink" />}
                       </p>
                     </td>
-                    <td className="px-2 py-2.5">
-                      <VersionJump className="whitespace-nowrap" from={p.installed_version} to={p.latest_version} />
+                    <td className="min-w-0 px-2 py-2.5" title={ver}>
+                      <VersionJump className="max-w-full" from={p.installed_version} to={p.latest_version} />
                     </td>
-                    <td className="px-2 py-2.5">
+                    <td className="min-w-0 px-2 py-2.5">
                       {dual && (
-                        <Badge size="xs" tone={dual.tone} plain={dual.tone === "neutral"}>
+                        <Badge size="xs" tone={dual.tone} plain={dual.tone === "neutral"} title={dual.hint}>
                           {dual.label}
                         </Badge>
                       )}
-                      <p className="num mt-0.5 text-caption text-ink-4">{formatBeijing(p.updated_at).slice(0, 16)}</p>
+                      <p className="num mt-0.5 truncate text-caption text-ink-4">{formatBeijing(p.updated_at).slice(0, 16)}</p>
                     </td>
-                    <td className="px-2 py-2.5 text-right">
+                    <td className="px-2 py-2.5 text-right whitespace-nowrap">
                       <IconButton size="sm" label="打开汉化页面" onClick={() => openExternalUrl(p.translation_url)}>
                         <ExternalLink className="size-3.5" />
                       </IconButton>
@@ -348,7 +363,7 @@ function BatchDiscoverModal({
           return (
             <li key={i.suite_key} className="flex items-center gap-3 rounded-sm px-3 py-2 bg-fill">
               <div className="min-w-0 flex-1">
-                <p className="truncate text-footnote font-semibold text-ink">{i.display_name}</p>
+                <p className="truncate text-footnote font-semibold text-ink" title={i.display_name}>{i.display_name}</p>
                 {c ? (
                   <p className="truncate text-caption text-ink-3">
                     → {c.name} · {c.author} · 👍 {c.endorsements} · 共 {i.candidates_count} 个候选
@@ -438,8 +453,8 @@ function SuitePick({ s, active, onClick }: { s: ModSuite; active: boolean; onCli
     >
       <ModAvatar suite={s} size="sm" />
       <span className="min-w-0 flex-1">
-        <span className={cx("block truncate text-footnote", active ? "font-medium text-accent-ink" : "text-ink")}>{s.display_name}</span>
-        <span className="block truncate text-caption text-ink-3">{loc.label}</span>
+        <span className={cx("block truncate text-footnote", active ? "font-medium text-accent-ink" : "text-ink")} title={s.display_name}>{s.display_name}</span>
+        <span className="block truncate text-caption text-ink-3" title={loc.label}>{loc.label}</span>
       </span>
       {gap > 0 ? (
         <span className="num shrink-0 text-caption font-medium text-ink-3" title={`缺 ${s.missing_zh_keys} · 变更 ${s.changed_en_keys}`}>
@@ -503,7 +518,7 @@ function I18nEditor({ suiteKey }: { suiteKey: string }) {
               className={cx("rounded-card px-3.5 py-2.5 text-left transition-colors", i === comp ? "bg-accent-soft ring-1 ring-accent" : "bg-fill hover:bg-fill-2")}
             >
               <div className="flex items-center gap-2">
-                <span className="min-w-0 flex-1 truncate text-footnote font-semibold text-ink">{x.component_name}</span>
+                <span className="min-w-0 flex-1 truncate text-footnote font-semibold text-ink" title={x.component_name}>{x.component_name}</span>
                 <span className={cx("num text-caption font-semibold", x.coverage_pct >= 99.9 ? "text-ink-2" : x.coverage_pct >= 80 ? "text-warning" : "text-danger")}>
                   {formatPct(x.coverage_pct, 1)}
                 </span>
@@ -522,6 +537,7 @@ function I18nEditor({ suiteKey }: { suiteKey: string }) {
           <div className="flex shrink-0 items-center gap-2 border-b border-sep px-4 py-2">
             <Segmented
               size="sm"
+              className="shrink-0"
               value={filter}
               onChange={setFilter}
               items={[
@@ -531,11 +547,10 @@ function I18nEditor({ suiteKey }: { suiteKey: string }) {
                 { value: "all", label: "全部", count: c.total_keys },
               ]}
             />
-            <span className="num truncate text-caption text-ink-4">
+            <span className="num min-w-0 flex-1 truncate text-caption text-ink-4" title={`${c.file} ⇄ ${c.zh_file}`}>
               {c.file} ⇄ {c.zh_file}
             </span>
-            <span className="flex-1" />
-            <SearchBox value={search} onChange={setSearch} placeholder="搜索键 / 英文 / 中文" className="w-[240px]" />
+            <SearchBox value={search} onChange={setSearch} placeholder="搜索键 / 英文 / 中文" className="w-[240px] min-w-[150px] shrink" />
           </div>
           <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">
             {entries.length === 0 ? (
@@ -587,7 +602,7 @@ function EntryRow({ e, uniqueId, file, locked, onSaved }: { e: I18nEntryDiff; un
           <Badge size="xs" tone={st.tone}>
             {st.label}
           </Badge>
-          <span className="num truncate text-caption text-ink-3 select-text">{e.key}</span>
+          <span className="num truncate text-caption text-ink-3 select-text" title={e.key}>{e.key}</span>
         </p>
         <p className="mt-1 text-footnote leading-relaxed break-words text-ink-2 select-text">{e.en_value}</p>
       </div>
