@@ -1,0 +1,116 @@
+{
+ "data": {
+  "m1720": {
+   "totalCount": 1,
+   "nodes": [
+    {
+     "modId": 1720,
+     "name": "Json Assets",
+     "version": "1.11.11",
+     "modRequirements": {
+      "nexusRequirements": {
+       "nodes": [
+        {
+         "modId": "6529",
+         "modName": "Expanded Preconditions Utility",
+         "url": "",
+         "externalRequirement": false
+        },
+        {
+         "modId": "2400",
+         "modName": "SMAPI - Stardew Modding API",
+         "url": "",
+         "externalRequirement": false
+        },
+        {
+         "modId": "1348",
+         "modName": "SpaceCore",
+         "url": "",
+         "externalRequirement": false
+        }
+       ]
+      }
+     }
+    }
+   ]
+  },
+  "f1720": [
+   {
+    "fileId": 145905,
+    "name": "Json Assets 1.11.11",
+    "version": "1.11.11",
+    "category": "MAIN",
+    "date": 1760816874
+   }
+  ],
+  "m6529": {
+   "totalCount": 1,
+   "nodes": [
+    {
+     "modId": 6529,
+     "name": "Expanded Preconditions Utility",
+     "version": "1.1.2",
+     "modRequirements": {
+      "nexusRequirements": {
+       "nodes": [
+        {
+         "modId": "2400",
+         "modName": "SMAPI - Stardew Modding API",
+         "url": "",
+         "externalRequirement": false
+        }
+       ]
+      }
+     }
+    }
+   ]
+  },
+  "f6529": [
+   {
+    "fileId": 160649,
+    "name": "Expanded Preconditions Utility 1.1.2",
+    "version": "1.1.2",
+    "category": "MAIN",
+    "date": 1773612039
+   }
+  ],
+  "m1915": {
+   "totalCount": 1,
+   "nodes": [
+    {
+     "modId": 1915,
+     "name": "Content Patcher",
+     "version": "2.9.1",
+     "modRequirements": {
+      "nexusRequirements": {
+       "nodes": [
+        {
+         "modId": "2400",
+         "modName": "SMAPI - Stardew Modding API",
+         "url": "",
+         "externalRequirement": false
+        }
+       ]
+      }
+     }
+    }
+   ]
+  },
+  "f1915": [
+   {
+    "fileId": 146548,
+    "name": "Content Patcher 2.8.1",
+    "version": "2.8.1",
+    "category": "MAIN",
+    "date": 1761499050
+   },
+   {
+    "fileId": 160463,
+    "name": "Content Patcher 2.9.1",
+    "version": "2.9.1",
+    "category": "MAIN",
+    "date": 1773542770
+   }
+  ]
+ }
+}

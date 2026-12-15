@@ -80,6 +80,7 @@ impl Db {
             "suite_notes",
             "suite_summaries_zh",
             "suite_changelogs",
+            "compat_summaries_zh",
             "pending_nexus_intents",
             "nexus_bundle_stages",
             "deferred_suites",

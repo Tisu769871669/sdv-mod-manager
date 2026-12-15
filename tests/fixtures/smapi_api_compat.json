@@ -1,0 +1,181 @@
+[
+ {
+  "id": "pepoluan.24h",
+  "metadata": {
+   "id": [
+    "pepoluan.24h"
+   ],
+   "name": "24-Hour Clock Patcher",
+   "nexusID": 8759,
+   "customSourceUrl": "https://sourceforge.net/p/sdvmod-24h-harmony",
+   "main": {
+    "version": "0.3.1",
+    "url": "https://www.nexusmods.com/stardewvalley/mods/8759"
+   },
+   "compatibilityStatus": "Workaround",
+   "compatibilitySummary": "⚠ use [24h Clock](#) instead.",
+   "brokeIn": "Stardew Valley 1.6"
+  },
+  "errors": []
+ },
+ {
+  "id": "Ophaneom.AbilitiesExperienceBars",
+  "suggestedUpdate": {
+   "version": "1.1.3",
+   "url": "https://www.nexusmods.com/stardewvalley/mods/8048"
+  },
+  "metadata": {
+   "id": [
+    "Ophaneom.AbilitiesExperienceBars"
+   ],
+   "name": "Abilities - Experience Bars",
+   "nexusID": 8048,
+   "gitHubRepo": "Ophaneom/Abilities-Experience-Bars",
+   "main": {
+    "version": "1.1.3",
+    "url": "https://www.nexusmods.com/stardewvalley/mods/8048"
+   },
+   "compatibilityStatus": "Workaround",
+   "compatibilitySummary": "⚠ use [Abilities - Experience Bars 1.6](#) instead.",
+   "brokeIn": "Stardew Valley 1.6"
+  },
+  "errors": []
+ },
+ {
+  "id": "AngelaRanna.LeadRodFixer",
+  "metadata": {
+   "id": [
+    "AngelaRanna.LeadRodFixer"
+   ],
+   "name": "Angel's Lead Rod Drop Rate Fixer",
+   "nexusID": 6894,
+   "gitHubRepo": "AngelaRanna/StardewMods",
+   "main": {
+    "version": "3.0.1",
+    "url": "https://www.nexusmods.com/stardewvalley/mods/6894"
+   },
+   "compatibilityStatus": "Obsolete",
+   "compatibilitySummary": "✖ remove this mod (lead rod drop rate fixed in Stardew Valley 1.5)."
+  },
+  "errors": []
+ },
+ {
+  "id": "Lajna.24hClock",
+  "suggestedUpdate": {
+   "version": "1.0.1-unofficial.1-pathoschild",
+   "url": "https://smapi.io/mods#24h-clock"
+  },
+  "metadata": {
+   "id": [
+    "Lajna.24hClock"
+   ],
+   "name": "24h Clock",
+   "nexusID": 1695,
+   "gitHubRepo": "LajnaLegenden/Stardew_Valley_Mods",
+   "main": {
+    "version": "1.0.0",
+    "url": "https://www.nexusmods.com/stardewvalley/mods/1695"
+   },
+   "unofficial": {
+    "version": "1.0.1-unofficial.1-pathoschild",
+    "url": "https://smapi.io/mods#24h-clock"
+   },
+   "compatibilityStatus": "Unofficial",
+   "compatibilitySummary": "⚠ use [unofficial update](https://community.playstarbound.com/threads/updating-mods-for-stardew-valley-1-3.142524/page-76#post-3342641) or [24H Clock Language](https://www.nexusmods.com/stardewvalley/mods/20794) instead.",
+   "brokeIn": "SMAPI 3.0"
+  },
+  "errors": []
+ },
+ {
+  "id": "punyo.AdjustableStaminaHealing",
+  "suggestedUpdate": {
+   "version": "1.0.5-unofficial.1-pathoschild",
+   "url": "https://smapi.io/mods#adjustable-stamina-healing"
+  },
+  "metadata": {
+   "id": [
+    "punyo.AdjustableStaminaHealing"
+   ],
+   "name": "Adjustable Stamina Healing",
+   "nexusID": 2149,
+   "gitHubRepo": "pomepome/AdjustableStaminaHealing",
+   "main": {
+    "version": "1.0.4",
+    "url": "https://www.nexusmods.com/stardewvalley/mods/2149"
+   },
+   "unofficial": {
+    "version": "1.0.5-unofficial.1-pathoschild",
+    "url": "https://smapi.io/mods#adjustable-stamina-healing"
+   },
+   "compatibilityStatus": "Unofficial",
+   "compatibilitySummary": "broken, use [unofficial version](https://community.playstarbound.com/threads/updating-mods-for-stardew-valley-1-3.142524/page-77#post-3343697) (<small>1.0.5-unofficial.1-pathoschild</small>).",
+   "brokeIn": "SMAPI 3.0"
+  },
+  "errors": []
+ },
+ {
+  "id": "GrumpyCrouton.AccessibleTiles",
+  "suggestedUpdate": {
+   "version": "3.0.2",
+   "url": "https://www.nexusmods.com/stardewvalley/mods/10755"
+  },
+  "metadata": {
+   "id": [
+    "GrumpyCrouton.AccessibleTiles"
+   ],
+   "name": "Accessible Tiles",
+   "nexusID": 10755,
+   "gitHubRepo": "GrumpyCrouton/SDV-AccessibleTiles",
+   "main": {
+    "version": "3.0.2",
+    "url": "https://www.nexusmods.com/stardewvalley/mods/10755"
+   },
+   "compatibilityStatus": "Broken",
+   "compatibilitySummary": "broken, not updated yet.",
+   "brokeIn": "Stardew Valley 1.6"
+  },
+  "errors": []
+ },
+ {
+  "id": "mahsouto.Addi18n",
+  "metadata": {
+   "id": [
+    "mahsouto.Addi18n"
+   ],
+   "name": "Additional Languages",
+   "nexusID": 38848,
+   "compatibilityStatus": "Abandoned",
+   "compatibilitySummary": "remove this mod (no longer maintained)."
+  },
+  "errors": [
+   "Found no Nexus mod with this ID."
+  ]
+ },
+ {
+  "id": "Pathoschild.ContentPatcher",
+  "metadata": {
+   "id": [
+    "Pathoschild.ContentPatcher"
+   ],
+   "name": "Content Patcher",
+   "nexusID": 1915,
+   "curseForgeID": 309243,
+   "modDropID": 470174,
+   "gitHubRepo": "Pathoschild/StardewMods",
+   "main": {
+    "version": "2.9.1",
+    "url": "https://www.nexusmods.com/stardewvalley/mods/1915"
+   },
+   "compatibilityStatus": "Ok",
+   "compatibilitySummary": "use latest version."
+  },
+  "errors": []
+ },
+ {
+  "id": "Totally.Fake.ModId.Xyz",
+  "metadata": {
+   "id": []
+  },
+  "errors": []
+ }
+]

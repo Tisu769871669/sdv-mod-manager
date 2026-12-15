@@ -62,6 +62,12 @@ pub struct OverviewCounts {
     pub smapi_error_count: u64,
     pub smapi_warning_count: u64,
     pub trash_count: u64,
+    /// V1.3: SMAPI 官方兼容列表标为已损坏 / 已停更 / 已过时的套件数
+    #[serde(default)]
+    pub compat_broken_count: u64,
+    /// V1.3: 有非官方修复版的套件数
+    #[serde(default)]
+    pub compat_unofficial_count: u64,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -221,6 +227,9 @@ pub struct ModSuite {
     pub deferred_until_translation: bool,
     pub smapi_status: String,
     pub smapi_message: Option<String>,
+    /// V1.3: 结构化 SMAPI 官方兼容状态
+    #[serde(default)]
+    pub compat: SmapiCompat,
     pub missing_dep_count: u64,
     pub smapi_log_error_count: u64,
     pub smapi_log_warning_count: u64,
@@ -243,6 +252,9 @@ pub struct SuiteQuery {
     pub updatable_only: Option<bool>,
     pub has_pairing: Option<bool>,
     pub sort: Option<String>,
+    /// V1.3: 兼容状态筛选。具体状态值，或 `problem`（broken/obsolete/abandoned）、`unofficial`（有非官方修复）
+    #[serde(default)]
+    pub compat_status: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -469,6 +481,45 @@ pub struct SmapiLogReport {
     pub alerts: Vec<SmapiLogEntry>,
     pub skipped_mods: Vec<SmapiSkippedMod>,
     pub load_times_top: Vec<SmapiLoadTiming>,
+    /// V1.3: 规则库归并后的问题清单（同一问题多次出现合并计数）
+    #[serde(default)]
+    pub issues: Vec<SmapiLogIssue>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SmapiLogIssue {
+    pub rule_id: String,
+    pub severity: String,
+    pub title_zh: String,
+    pub what_zh: String,
+    pub cause_zh: String,
+    pub fix_zh: String,
+    pub fix_kind: String,
+    /// 修法按钮作用的套件（例如要启用的前置、要停用的重复项）
+    pub fix_suite_keys: Vec<String>,
+    pub suite_keys: Vec<String>,
+    pub mod_names: Vec<String>,
+    pub target_ids: Vec<String>,
+    pub count: u64,
+    pub line_numbers: Vec<u64>,
+    pub sample: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct UploadSmapiLogRequest {
+    pub log_path: Option<String>,
+    #[serde(default)]
+    pub confirmed: bool,
+    #[serde(default = "default_true")]
+    pub redact_username: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct UploadSmapiLogResponse {
+    pub url: String,
+    pub redacted: bool,
+    pub size_bytes: u64,
+    pub retention_note: String,
 }
 
 // ── D. Module 3: Profiles, Saves & Launcher ──────────────────────────────
@@ -636,6 +687,13 @@ pub struct QueueItem {
     pub base_url: Option<String>,
     pub base_direct_file_url: Option<String>,
     pub translation_links: Vec<QueueTranslationLink>,
+    /// V1.3: `official` 作者发布的新版；`unofficial` 仅有他人制作的非官方修复版
+    #[serde(default)]
+    pub update_kind: String,
+    #[serde(default)]
+    pub unofficial_url: Option<String>,
+    #[serde(default)]
+    pub unofficial_version: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1543,4 +1601,123 @@ impl Default for TranslateSummariesRequest {
             limit: None,
         }
     }
+}
+
+// ── N. V1.3 SMAPI 官方兼容状态、缺前置一键装 ──
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct CompatLink {
+    pub label: String,
+    pub url: String,
+    /// `unofficial` 非官方修复版 / `alternative` 替代模组 / `page` 其他页面
+    pub kind: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SmapiCompat {
+    /// ok / optional / workaround / unofficial / broken / abandoned / obsolete / unknown
+    pub status: String,
+    pub summary: Option<String>,
+    pub summary_zh: Option<String>,
+    pub explain_zh: String,
+    pub broke_in: Option<String>,
+    pub links: Vec<CompatLink>,
+    pub unofficial_version: Option<String>,
+    pub unofficial_url: Option<String>,
+    pub suggested_is_unofficial: bool,
+    pub has_unofficial_update: bool,
+    pub is_problem: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TranslateCompatRequest {
+    pub suite_keys: Option<Vec<String>>,
+    #[serde(default = "default_auto_engine")]
+    pub engine: String,
+    #[serde(default)]
+    pub force: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TranslateCompatResult {
+    pub engine_used: String,
+    pub translated_count: u64,
+    pub cached_count: u64,
+    pub failed: u64,
+    pub errors: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct MissingDepItem {
+    /// 去重键：UniqueID（小写）或 `nexus:<id>`
+    pub key: String,
+    pub unique_id: Option<String>,
+    pub name: String,
+    /// `missing` 未安装 / `outdated` 版本过低 / `transitive` 前置的前置
+    pub reason: String,
+    pub required_by: Vec<String>,
+    pub required_by_keys: Vec<String>,
+    pub minimum_version: Option<String>,
+    pub installed_version: Option<String>,
+    pub installed_suite_key: Option<String>,
+    pub depth: u64,
+    pub found: bool,
+    pub not_found_reason: Option<String>,
+    /// `nexus` / `github` / `other`
+    pub source: Option<String>,
+    pub nexus_mod_id: Option<String>,
+    pub file_id: Option<i64>,
+    pub file_name: Option<String>,
+    pub github_repo: Option<String>,
+    pub page_url: Option<String>,
+    pub direct_file_url: Option<String>,
+    pub latest_version: Option<String>,
+    pub compat_status: String,
+    pub can_auto_install: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct MissingDepsResponse {
+    pub items: Vec<MissingDepItem>,
+    pub total: u64,
+    pub installable: u64,
+    pub not_found: u64,
+    pub nexus_account_mode: String,
+    pub nxm_registered: bool,
+    pub errors: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct MissingDepTarget {
+    pub key: String,
+    pub name: String,
+    pub nexus_mod_id: Option<String>,
+    pub file_id: Option<i64>,
+    pub github_repo: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct InstallMissingDepsRequest {
+    pub items: Vec<MissingDepTarget>,
+    pub target_category: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct MissingDepInstallResult {
+    pub key: String,
+    pub name: String,
+    /// `installed` / `open_page` / `failed`
+    pub status: String,
+    pub message: String,
+    pub url: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct InstallMissingDepsResponse {
+    /// `premium_auto` / `free_nxm_guided` / `mixed`
+    pub mode: String,
+    pub installed_count: u64,
+    pub failed_count: u64,
+    pub results: Vec<MissingDepInstallResult>,
+    pub pages_to_open: Vec<MissingDepInstallResult>,
 }

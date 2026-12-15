@@ -29,7 +29,7 @@ fn every_ipc_command_has_an_explicit_scheduling_policy() -> AppResult<()> {
         .filter_map(|line| line.split_once('(').map(|(name, _)| name.trim()))
         .collect();
     assert_eq!(registered, commands);
-    assert_eq!(commands.len(), 85);
+    assert_eq!(commands.len(), 89);
     for name in commands {
         let read_only = matches!(
             name,
@@ -168,6 +168,8 @@ fn read_only_network(name: &str) -> bool {
             | "search_nexus_mods"
             | "get_nexus_mod_bundle"
             | "get_suite_guide"
+            | "resolve_missing_deps"
+            | "upload_smapi_log"
     )
 }
 fn network_job(name: &str) -> bool {
@@ -187,6 +189,8 @@ fn network_job(name: &str) -> bool {
                 | "translate_suite_changelog"
                 | "sync_nexus_thumbnails"
                 | "translate_i18n"
+                | "translate_compat_summaries"
+                | "install_missing_deps"
         )
 }
 fn changes_mods(name: &str) -> bool {
@@ -195,6 +199,7 @@ fn changes_mods(name: &str) -> bool {
         "apply_staging"
             | "rollback_job"
             | "install_nexus_bundle"
+            | "install_missing_deps"
             | "toggle_mods"
             | "uninstall_suites"
             | "restore_trash"
@@ -212,10 +217,13 @@ fn changes_mods(name: &str) -> bool {
 fn conflicts(a: &str, b: &str) -> bool {
     // 已获取的套件、配对和词典快照不能跨越目标目录变更或另一笔冲突写入。
     matches!(a, "update_settings") && (network_job(b) || changes_mods(b))
-        || matches!(a, "scan_mods" | "translate_i18n" | "install_nexus_bundle") && changes_mods(b)
-        || matches!(a, "scan_mods" | "install_nexus_bundle")
+        || matches!(
+            a,
+            "scan_mods" | "translate_i18n" | "install_nexus_bundle" | "install_missing_deps"
+        ) && changes_mods(b)
+        || matches!(a, "scan_mods" | "install_nexus_bundle" | "install_missing_deps")
             && matches!(b, "save_pairing" | "delete_pairing" | "import_pairings")
-        || a == "install_nexus_bundle"
+        || matches!(a, "install_nexus_bundle" | "install_missing_deps")
             && matches!(
                 b,
                 "scan_mods" | "remove_staging_item" | "update_staging_item"
@@ -308,6 +316,8 @@ pub(super) async fn dispatch<T: Send + 'static>(
             "save_pairing"
             | "translate_i18n"
             | "install_nexus_bundle"
+            | "install_missing_deps"
+            | "translate_compat_summaries"
             | "update_settings"
             | "translate_suite_summaries"
             | "sync_suite_summaries"

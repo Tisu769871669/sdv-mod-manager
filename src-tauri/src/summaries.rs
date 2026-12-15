@@ -18,11 +18,11 @@ fn summary(meta: &Value) -> Option<&str> {
         .map(str::trim)
         .filter(|x| !x.is_empty())
 }
-struct Target {
-    key: String,
-    name: String,
-    text: String,
-    untranslated: bool,
+pub(super) struct Target {
+    pub(super) key: String,
+    pub(super) name: String,
+    pub(super) text: String,
+    pub(super) untranslated: bool,
 }
 
 pub(super) fn parse_translations(output: &str, keys: &[&str]) -> HashMap<String, String> {
@@ -230,7 +230,7 @@ impl Engine {
         }
         Ok(parts.join("\n"))
     }
-    fn translate_batch(
+    pub(super) fn translate_batch(
         &mut self,
         batch: &[Target],
         engine: &str,

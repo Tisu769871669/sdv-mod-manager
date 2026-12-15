@@ -1,0 +1,62 @@
+[19:20:31 INFO  SMAPI] SMAPI 4.1.10 with Stardew Valley 1.6.15 build 24356 on Microsoft Windows 11 Home
+[19:20:31 INFO  SMAPI] Mods go here: C:\Program Files (x86)\Steam\steamapps\common\Stardew Valley\Mods
+[19:20:31 TRACE SMAPI] Log started at 2026-12-10T11:20:31 UTC
+[19:20:33 DEBUG SMAPI] Loading mod metadata...
+[19:20:34 INFO  SMAPI] Loaded 6 mods:
+[19:20:34 INFO  SMAPI]    Content Patcher 2.9.1 by Pathoschild | Loads content packs which edit game data, images, and maps without changing the game files.
+[19:20:34 INFO  SMAPI]    Generic Mod Config Menu 1.14.1 by spacechase0 and Pathoschild | Adds an in-game UI to edit other mods' config options (for mods which support it).
+[19:20:34 INFO  SMAPI]    Lookup Anything 1.49.0 by Pathoschild | View helpful information about anything on the screen.
+[19:20:34 INFO  SMAPI]    Old Fishing Overhaul 2.0.1 by SomeAuthor | Makes fishing fun again.
+[19:20:34 INFO  SMAPI]    Tractor Mod 4.21.0 by Pathoschild | Lets you buy a tractor to more efficiently work your fields.
+[19:20:34 INFO  SMAPI]    Event Spam Mod 1.0.0 by SomeAuthor
+[19:20:34 INFO  SMAPI] Loaded 3 content packs:
+[19:20:34 INFO  SMAPI]    Cozy Farmhouse 1.2.0 by Someone | for Content Patcher
+[19:20:34 INFO  SMAPI]    Pretty Portraits 3.1.0 by Someone | for Content Patcher
+[19:20:34 INFO  SMAPI]    Seasonal Paths 1.0.0 by Someone | for Content Patcher
+[19:20:34 ERROR SMAPI]    Skipped mods
+[19:20:34 ERROR SMAPI]    --------------------------------------------------
+[19:20:34 ERROR SMAPI]       These mods could not be added to your game.
+[19:20:34 ERROR SMAPI]       - Better Crops 1.3.0 because it requires mods which aren't installed (spacechase0.SpaceCore, Cherry.ExpandedPreconditionsUtility).
+[19:20:34 ERROR SMAPI]       - Farm Expansion Plus 2.0.0 because it needs newer versions of some mods: Content Patcher (needs 2.10.0 or later).
+[19:20:34 ERROR SMAPI]       - Fancy Lights 1.0.0 because it needs SMAPI 4.2.0 or later. Please update SMAPI to the latest version to use this mod.
+[19:20:34 ERROR SMAPI]       - Island Story 1.4.0 because it needs Stardew Valley 1.6.16 or later. Please update your game to the latest version to use this mod.
+[19:20:34 ERROR SMAPI]       - Tractor Mod because you have multiple copies of this mod installed. To fix this, delete these folders and reinstall the mod: Mods/TractorMod, Mods/Tools/TractorMod.
+[19:20:34 ERROR SMAPI]       - Broken Hats 1.0.0 because its manifest is invalid.
+[19:20:34 ERROR SMAPI]       - Ghost Dll 1.0.0 because its DLL 'GhostDll.dll' doesn't exist.
+[19:20:34 ERROR SMAPI]       - Ancient Map 1.0.0 because it's no longer compatible. Please check for a newer version at https://www.nexusmods.com/stardewvalley/mods/1 or https://smapi.io/mods
+[19:20:34 ERROR SMAPI]       - Lead Rod Fixer 3.0.1 because it's obsolete: lead rod drop rate fixed in Stardew Valley 1.5.
+[19:20:34 ERROR SMAPI]       - Better Crops Addon 1.0.0 because it needs the 'Better Crops' mod, which couldn't be loaded.
+[19:20:34 ERROR SMAPI]       - Abigail Recolor because it's not a SMAPI mod (see https://smapi.io/xnb for info).
+[19:20:35 WARN  SMAPI]    Changed save serializer
+[19:20:35 WARN  SMAPI]    --------------------------------------------------
+[19:20:35 WARN  SMAPI]       These mods change the save serialiser. They may corrupt your save files, or make them unusable if
+[19:20:35 WARN  SMAPI]       you uninstall these mods.
+[19:20:36 ERROR SMAPI] Old Fishing Overhaul (OldFishing.dll) failed loading. Technical details:
+System.MissingMethodException: Method not found: 'Void StardewValley.Farmer.addItemByMenuIfNecessary(StardewValley.Item, ItemGrabMenu+behaviorOnItemSelect)'.
+   at OldFishing.ModEntry.Entry(IModHelper helper)
+[19:20:36 ERROR Lookup Anything] Mod crashed on entry and might not work correctly. Technical details:
+HarmonyLib.HarmonyException: Patching exception in method virtual System.Void StardewValley.Menus.IClickableMenu::draw(Microsoft.Xna.Framework.Graphics.SpriteBatch b) ---> System.Exception: Parameter "b" not found in method virtual System.Void StardewValley.Menus.IClickableMenu::draw()
+   at HarmonyLib.MethodPatcher.EmitCallParameter(MethodInfo patch, Dictionary`2 variables)
+[19:20:38 DEBUG SMAPI] Mods loaded and ready!
+[19:20:39 ERROR Content Patcher] Ignored Cozy Farmhouse > EditImage Maps/springobjects: the FromFile field is invalid: '{{SeasonalTheme}}' can't be used as a token because that token could not be found.
+[19:20:39 ERROR Content Patcher] Ignored Cozy Farmhouse > EditImage Maps/springobjects: the FromFile field is invalid: '{{SeasonalTheme}}' can't be used as a token because that token could not be found.
+[19:20:39 WARN  Content Patcher] Can't apply data patch "Seasonal Paths > EditData Data/Objects" to Data/Objects: failed converting entry to the expected type 'StardewValley.GameData.Objects.ObjectData': Unexpected character encountered while parsing value: }. Path 'Price', line 1, position 10.
+[19:20:40 ERROR SMAPI] Multiple mods want to provide the 'Portraits/Abigail' asset: Content Patcher (for the 'Pretty Portraits' content pack), Portrait Plus. An asset can't be loaded multiple times, so SMAPI will use the default asset instead. Uninstall one of the mods to fix this. (Message for modders: you should avoid AssetLoadPriority.Exclusive if possible to avoid conflicts.)
+[19:20:41 ERROR Generic Mod Config Menu] Can't parse JSON file at C:\Program Files (x86)\Steam\steamapps\common\Stardew Valley\Mods\GenericModConfigMenu\config.json. This doesn't seem to be valid JSON.
+Technical details: Newtonsoft.Json.JsonReaderException: After parsing a value an unexpected character was encountered: ". Path 'Hotkey', line 3, position 2.
+[19:21:02 ERROR Event Spam Mod] This mod failed in the GameLoop.UpdateTicked event. Technical details: 
+System.NullReferenceException: Object reference not set to an instance of an object.
+   at EventSpamMod.ModEntry.OnUpdateTicked(Object sender, UpdateTickedEventArgs e)
+[19:21:02 ERROR Event Spam Mod] This mod failed in the GameLoop.UpdateTicked event. Technical details: 
+System.NullReferenceException: Object reference not set to an instance of an object.
+   at EventSpamMod.ModEntry.OnUpdateTicked(Object sender, UpdateTickedEventArgs e)
+[19:21:03 ERROR Event Spam Mod] This mod failed in the GameLoop.UpdateTicked event. Technical details: 
+System.NullReferenceException: Object reference not set to an instance of an object.
+   at EventSpamMod.ModEntry.OnUpdateTicked(Object sender, UpdateTickedEventArgs e)
+[19:21:05 ERROR Tractor Mod] This mod failed in the Display.RenderedWorld event. Technical details: 
+System.TypeLoadException: Could not load type 'StardewValley.Tools.MeleeWeapon+Something' from assembly 'Stardew Valley, Version=1.6.15.24356'.
+   at TractorMod.ModEntry.OnRenderedWorld(Object sender, RenderedWorldEventArgs e)
+[19:21:10 ALERT SMAPI] You can update SMAPI to 4.2.1: https://smapi.io
+[19:21:10 ALERT SMAPI] You can update 2 mods:
+[19:21:10 ALERT SMAPI]    Lookup Anything 1.49.1: https://www.nexusmods.com/stardewvalley/mods/541
+[19:21:10 ALERT SMAPI]    Tractor Mod 4.21.1: https://www.nexusmods.com/stardewvalley/mods/1401

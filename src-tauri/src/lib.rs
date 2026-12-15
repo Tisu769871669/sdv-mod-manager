@@ -19,6 +19,7 @@ macro_rules! re {
 }
 mod catalog;
 mod changelog;
+mod compat;
 mod config;
 mod db;
 mod deps;
@@ -35,6 +36,7 @@ mod nexus_client;
 mod nxm;
 mod ops;
 mod options;
+mod prereq;
 mod preview;
 mod profiles;
 mod recovery;
@@ -348,6 +350,10 @@ list_jobs()->Vec<JobRecord>;
 rollback_job(payload:JobIdPayload)->JobReport;
 get_settings()->SettingsPublic;
 update_settings(payload:UpdateSettingsRequest)->SettingsPublic;
+translate_compat_summaries(payload:TranslateCompatRequest)->TranslateCompatResult;
+resolve_missing_deps()->MissingDepsResponse;
+install_missing_deps(payload:InstallMissingDepsRequest)->InstallMissingDepsResponse;
+upload_smapi_log(payload:UploadSmapiLogRequest)->UploadSmapiLogResponse;
 }
 fn receive(app: &tauri::AppHandle, args: Vec<String>) {
     if let Some(w) = app.get_webview_window("main") {
@@ -475,7 +481,11 @@ pub fn run() {
             list_jobs,
             rollback_job,
             get_settings,
-            update_settings
+            update_settings,
+            translate_compat_summaries,
+            resolve_missing_deps,
+            install_missing_deps,
+            upload_smapi_log
         ])
         .run(tauri::generate_context!())
         .expect("无法启动 SDV Mod Manager")

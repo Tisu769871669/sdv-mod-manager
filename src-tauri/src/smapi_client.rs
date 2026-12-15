@@ -2,6 +2,7 @@ use super::*;
 use futures_util::{stream, StreamExt};
 use scanner::field;
 #[derive(Default, serde::Deserialize, serde::Serialize)]
+#[serde(default)]
 pub struct Remote {
     pub nexus: Option<String>,
     pub github: Option<String>,
@@ -10,17 +11,28 @@ pub struct Remote {
     pub message: Option<String>,
     pub file: Option<i64>,
     pub file_version: Option<String>,
-    #[serde(default)]
     pub files_checked: bool,
     pub asset: Option<String>,
+    pub name: Option<String>,
+    pub broke_in: Option<String>,
+    pub unofficial_version: Option<String>,
+    pub unofficial_url: Option<String>,
+    pub suggested_unofficial: bool,
 }
-fn decode(row: &Value) -> Remote {
+pub(super) fn decode(row: &Value) -> Remote {
     let m = field(row, "metadata");
     let u = field(row, "suggestedUpdate");
     let main = field(m, "main");
+    let unofficial = field(m, "unofficial");
+    let text = |v: &Value| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from);
+    let unofficial_url = text(field(unofficial, "url"));
+    // 兼容列表给出的非官方修复版不是作者发布的新版，不能当作本体更新去 N 网下载。
+    let suggested_unofficial = text(field(u, "url")).is_some_and(|url| {
+        unofficial_url.as_ref() == Some(&url) || url.starts_with("https://smapi.io/mods")
+    });
     let search = format!(
         "{} {} {} {}",
-        field(u, "url"),
+        if suggested_unofficial { &Value::Null } else { field(u, "url") },
         field(m, "modPageUrl"),
         field(main, "url"),
         field(m, "updateKeys")
@@ -42,29 +54,27 @@ fn decode(row: &Value) -> Remote {
                 .captures(field(m, "sourceUrl").as_str()?)
                 .map(|c| c[1].trim_end_matches(".git").into())
         });
+    let official = if suggested_unofficial {
+        &Value::Null
+    } else {
+        field(u, "version")
+    };
     Remote {
         nexus,
         github,
-        version: field(u, "version")
+        version: official
             .as_str()
             .or_else(|| field(main, "version").as_str())
             .map(String::from),
-        status: Some(
-            field(m, "compatibilityStatus")
-                .as_str()
-                .unwrap_or(
-                    if field(row, "errors")
-                        .as_array()
-                        .is_some_and(|v| !v.is_empty())
-                    {
-                        "error"
-                    } else {
-                        "ok"
-                    },
-                )
-                .to_lowercase(),
-        ),
-        message: field(m, "compatibilitySummary").as_str().map(String::from),
+        status: Some(compat::normalize(field(m, "compatibilityStatus").as_str()).into()),
+        message: text(field(m, "compatibilitySummary")),
+        name: text(field(m, "name")),
+        broke_in: text(field(m, "brokeIn")),
+        unofficial_version: text(field(unofficial, "version"))
+            .or_else(|| suggested_unofficial.then(|| text(field(u, "version"))).flatten()),
+        unofficial_url: unofficial_url
+            .or_else(|| suggested_unofficial.then(|| text(field(u, "url"))).flatten()),
+        suggested_unofficial,
         ..Default::default()
     }
 }

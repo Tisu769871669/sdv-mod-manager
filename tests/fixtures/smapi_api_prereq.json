@@ -1,0 +1,69 @@
+[
+ {
+  "id": "Cherry.ExpandedPreconditionsUtility",
+  "metadata": {
+   "id": [
+    "Cherry.ExpandedPreconditionsUtility"
+   ],
+   "name": "Expanded Preconditions Utility",
+   "nexusID": 6529,
+   "gitHubRepo": "ChroniclerCherry/stardew-valley-mods",
+   "main": {
+    "version": "1.1.2",
+    "url": "https://www.nexusmods.com/stardewvalley/mods/6529"
+   },
+   "compatibilityStatus": "Ok",
+   "compatibilitySummary": "use latest version."
+  },
+  "errors": []
+ },
+ {
+  "id": "Totally.Fake.ModId.Xyz",
+  "metadata": {
+   "id": []
+  },
+  "errors": []
+ },
+ {
+  "id": "Entoarox.EntoaroxFramework",
+  "metadata": {
+   "id": [
+    "Entoarox.EntoaroxFramework"
+   ],
+   "name": "Entoarox Framework",
+   "nexusID": 2269,
+   "chucklefishID": 4228,
+   "gitHubRepo": "Entoarox/StardewMods",
+   "main": {
+    "version": "2.5.5",
+    "url": "https://www.nexusmods.com/stardewvalley/mods/2269"
+   },
+   "compatibilityStatus": "Abandoned",
+   "compatibilitySummary": "remove this mod (no longer maintained).",
+   "brokeIn": "Stardew Valley 1.6"
+  },
+  "errors": [
+   "The Chucklefish mod with ID '4228' has no valid versions."
+  ]
+ },
+ {
+  "id": "spacechase0.JsonAssets",
+  "metadata": {
+   "id": [
+    "spacechase0.JsonAssets"
+   ],
+   "name": "Json Assets",
+   "nexusID": 1720,
+   "curseForgeID": 867749,
+   "modDropID": 399895,
+   "gitHubRepo": "spacechase0/StardewValleyMods",
+   "main": {
+    "version": "1.11.11",
+    "url": "https://www.nexusmods.com/stardewvalley/mods/1720"
+   },
+   "compatibilityStatus": "Ok",
+   "compatibilitySummary": "use latest version."
+  },
+  "errors": []
+ }
+]

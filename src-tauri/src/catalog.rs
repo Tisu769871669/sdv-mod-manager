@@ -33,6 +33,7 @@ fn has_translation_update(s: &ModSuite, p: &TranslationPairing) -> bool {
 fn issue(s: &ModSuite) -> bool {
     s.missing_dep_count + s.smapi_log_error_count + s.smapi_log_warning_count > 0
         || s.direct_cn_risk
+        || s.compat.is_problem
 }
 fn priority(s: &ModSuite) -> usize {
     TIERS
@@ -84,9 +85,7 @@ impl Engine {
             s.deferred_until_translation = self.db.get("deferred_suites", k)?.unwrap_or(false);
             s.translation_pairings = ps.iter().filter(|p| &p.suite_key == k).cloned().collect();
             let r = self.remote(&s.primary_unique_id)?;
-            s.smapi_status = r.status.unwrap_or_else(|| "unknown".into());
-            s.smapi_message = r.message;
-            s.github_repo = s.github_repo.take().or(r.github);
+            s.github_repo = s.github_repo.take().or(r.github.clone());
             let mut installed = s.installed_version.as_str();
             if let Some(id) = &s.nexus_mod_id {
                 let key = format!("Nexus:{id}");
@@ -98,6 +97,9 @@ impl Engine {
                     }
                 }
             }
+            s.compat = compat::build(&r, installed, self.compat_zh(r.message.as_deref())?);
+            s.smapi_status = s.compat.status.clone();
+            s.smapi_message = r.message.clone();
             let file = r.file.filter(|_| {
                 r.file_version
                     .as_deref()
@@ -210,6 +212,8 @@ impl Engine {
             c.total_manifests += s.component_count;
             c.base_updatable += s.has_base_update as u64;
             c.github_auto_updatable += s.auto_downloadable as u64;
+            c.compat_broken_count += s.compat.is_problem as u64;
+            c.compat_unofficial_count += compat::matches(&s.compat, "unofficial") as u64;
             c.deferred_count += s.deferred_until_translation as u64;
             c.overlay_unpaired += (s.localization_mode == "overlay_translation"
                 && s.translation_pairings.is_empty()) as u64;
@@ -326,6 +330,7 @@ impl Engine {
                         .is_none_or(|b| b != s.translation_pairings.is_empty())
                     && (!p.has_issues_only.unwrap_or(false) || issue(s))
                     && (!p.updatable_only.unwrap_or(false) || s.has_base_update || paired_update(s))
+                    && compat::matches(&s.compat, p.compat_status.as_deref().unwrap_or_default())
                     && search(s)
             })
             .cloned()
@@ -385,9 +390,16 @@ impl Engine {
             };
             for s in suites
                 .iter()
-                .filter(|s| s.priority_tier == tier && (s.has_base_update || paired_update(s)))
+                .filter(|s| {
+                    s.priority_tier == tier
+                        && (s.has_base_update || paired_update(s) || s.compat.has_unofficial_update)
+                })
             {
-                let via = if s.auto_downloadable {
+                // 只有非官方修复版时不走自动下载，指向兼容列表给出的修复版页面。
+                let unofficial_only = !s.has_base_update && !paired_update(s);
+                let via = if unofficial_only {
+                    None
+                } else if s.auto_downloadable {
                     Some("github")
                 } else if s.nexus_mod_id.is_some() {
                     Some(if self.cfg.public.nexus_account_mode == "premium" {
@@ -421,14 +433,25 @@ impl Engine {
                     category: s.category.clone(),
                     priority_tier: tier.into(),
                     installed_version: s.installed_version.clone(),
-                    latest_version: s.latest_version.clone(),
+                    latest_version: if unofficial_only {
+                        s.compat.unofficial_version.clone()
+                    } else {
+                        s.latest_version.clone()
+                    },
+                    update_kind: if unofficial_only { "unofficial" } else { "official" }.into(),
+                    unofficial_url: s.compat.unofficial_url.clone(),
+                    unofficial_version: s.compat.unofficial_version.clone(),
                     dual_track_status: s.dual_track_status.clone(),
                     direct_cn_risk: s.direct_cn_risk,
                     deferred_until_translation: s.deferred_until_translation,
                     auto_download_via: via.map(String::from),
                     nexus_mod_id: s.nexus_mod_id.clone(),
                     base_file_id,
-                    base_url: s.base_url.clone(),
+                    base_url: if unofficial_only {
+                        s.compat.unofficial_url.clone()
+                    } else {
+                        s.base_url.clone()
+                    },
                     base_direct_file_url,
                     translation_links: s
                         .translation_pairings
