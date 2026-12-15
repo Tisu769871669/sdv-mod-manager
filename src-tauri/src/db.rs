@@ -54,7 +54,7 @@ fn portable_fields(root: &Path, table: &str, v: &mut Value, store: bool) -> AppR
                 portable_fields(root, "staging_items", item, store)?
             }
         }
-        "jobs" if v["status"] != "pending" => {
+        "jobs" => {
             if let Some(raw) = v["details_json"].as_str() {
                 if let Ok(mut details) = serde_json::from_str::<Value>(raw) {
                     if details.get("install").is_some() {

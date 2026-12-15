@@ -3,6 +3,8 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize)]
 struct Pending {
+    #[serde(default)]
+    recovery_required: bool,
     mods: PathBuf,
     temp: String,
     moves: Vec<(String, String)>,
@@ -22,6 +24,7 @@ impl Engine {
                 .map_err(|_| unsafe_path())?))
         };
         let plan = Pending {
+            recovery_required: true,
             mods: self.mods().into(),
             temp: relative(temp)?,
             moves: moves
@@ -38,9 +41,9 @@ impl Engine {
         let job = JobRecord {
             job_id: id(),
             job_type: "install".into(),
-            status: "pending".into(),
+            status: "failed".into(),
             created_at: now(),
-            summary: "正在切换组件目录".into(),
+            summary: "待恢复：正在切换组件目录".into(),
             details_json: Some(serde_json::to_string(&plan)?),
             ..Default::default()
         };
@@ -81,13 +84,20 @@ impl Engine {
         result
     }
 
-    fn recover_one(&self, mut job: JobRecord) -> AppResult<()> {
+    fn recover_one(&self, job: JobRecord) -> AppResult<()> {
         let plan: Pending = serde_json::from_str(job.details_json.as_deref().ok_or_else(invalid)?)?;
         if plan.mods != self.mods() || !leaf(&plan.temp)?.starts_with(".sdv-mm-") {
             return Err(unsafe_path());
         }
         let temp = checked(self.mods(), &plan.temp)?;
+        let archive = checked(
+            &self.root,
+            &format!("backups/recovered-{}", leaf(&job.job_id)?),
+        )?;
         if !temp.is_dir() {
+            if !temp.try_exists()? && archive.is_dir() {
+                return self.finish_recovery(job);
+            }
             return Err(AppError::not_found(&plan.temp));
         }
         let mut paths = vec![];
@@ -111,20 +121,37 @@ impl Engine {
                 return Err(AppError::invalid("目标已由其他程序重建，保留原目录待核对"));
             }
         }
+        ops::relocate(&temp, &archive)?;
+        self.finish_recovery(job)
+    }
+    fn finish_recovery(&self, mut job: JobRecord) -> AppResult<()> {
+        job.details_json = None;
         job.status = "failed".into();
         job.summary = "安装或回滚中断，已恢复原目录".into();
-        self.db.put("jobs", &job.job_id, &job)?;
-        fs::remove_dir_all(temp)?;
-        Ok(())
+        self.db.put("jobs", &job.job_id, &job)
     }
     pub(super) fn recover_installs(&self) -> AppResult<()> {
         for mut job in self
             .list_jobs()?
             .into_iter()
-            .filter(|j| j.status == "pending" && j.job_type == "install")
+            .filter(|j| j.job_type == "install")
         {
+            let plan = job
+                .details_json
+                .as_deref()
+                .and_then(|raw| serde_json::from_str::<Pending>(raw).ok());
+            if job.status == "pending" {
+                job.status = "failed".into();
+                if let Some(mut plan) = plan {
+                    plan.recovery_required = true;
+                    job.details_json = Some(serde_json::to_string(&plan)?);
+                }
+            } else if !plan.is_some_and(|p| p.recovery_required) {
+                continue;
+            }
             if let Err(error) = self.recover_one(job.clone()) {
-                job.summary = format!("中断事务待恢复，保留备份和临时目录。{}", error.message);
+                job.status = "failed".into();
+                job.summary = format!("待恢复：保留备份和临时目录。{}", error.message);
                 self.db.put("jobs", &job.job_id, &job)?;
             }
         }

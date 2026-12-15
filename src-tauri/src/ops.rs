@@ -47,7 +47,7 @@ pub fn toggle_path(c: &ModComponent, on: bool) -> AppResult<RenamedPathPair> {
         to: txt(Path::new(&c.rel_path).with_file_name(name)).replace('\\', "/"),
     })
 }
-fn relocate(a: &Path, b: &Path) -> AppResult<()> {
+pub(super) fn relocate(a: &Path, b: &Path) -> AppResult<()> {
     if !a.is_dir() || b.try_exists()? {
         return Err(AppError::invalid(format!(
             "源目录缺失或目标已存在：{}",

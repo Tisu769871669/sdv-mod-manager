@@ -219,7 +219,7 @@ pub(super) fn chinese_default(path: &Path) -> bool {
             * 10
             >= v.len() * 3
 }
-fn incomplete_manifest(m: &Path, paths: &[PathBuf]) -> AppResult<bool> {
+pub(super) fn missing_dll(m: &Path) -> AppResult<bool> {
     let dir = m.parent().ok_or_else(invalid)?;
     let v = jsonc::read(m)?;
     if let Some(dll) = scanner::field(&v, "EntryDll")
@@ -231,6 +231,46 @@ fn incomplete_manifest(m: &Path, paths: &[PathBuf]) -> AppResult<bool> {
             return Ok(true);
         }
     }
+    Ok(false)
+}
+
+pub(super) fn renamed_target<'a>(
+    suites: &'a [ModSuite],
+    m: &Path,
+    c: &ModComponent,
+) -> Option<(&'a ModSuite, &'a ModComponent)> {
+    let folder = m.parent()?.file_name()?;
+    let mut hits = suites
+        .iter()
+        .flat_map(|s| s.components.iter().map(move |v| (s, v)))
+        .filter(|(_, v)| {
+            folder.eq_ignore_ascii_case(v.folder_name.trim_start_matches('.'))
+                || v.name.eq_ignore_ascii_case(&c.name)
+        });
+    let hit = hits.next()?;
+    hits.next().is_none().then_some(hit)
+}
+
+pub(super) fn missing_top_level(old: &Path, new: &Path) -> AppResult<Option<String>> {
+    for entry in fs::read_dir(old)? {
+        let entry = entry?;
+        let name = txt(entry.file_name());
+        let kind = entry.file_type()?;
+        if kind.is_file() && name.eq_ignore_ascii_case("config.json")
+            || kind.is_dir() && name.eq_ignore_ascii_case("i18n")
+        {
+            continue;
+        }
+        let dst = checked(new, &name)?;
+        if !(kind.is_dir() && dst.is_dir() || kind.is_file() && dst.is_file()) {
+            return Ok(Some(name));
+        }
+    }
+    Ok(None)
+}
+
+fn dictionaries_only(m: &Path, paths: &[PathBuf]) -> AppResult<bool> {
+    let dir = m.parent().ok_or_else(invalid)?;
     let mut dictionary = false;
     for p in paths.iter().filter(|p| p.starts_with(dir) && *p != m) {
         let r = txt(p.strip_prefix(dir).map_err(|_| invalid())?).replace('\\', "/");
@@ -328,9 +368,12 @@ impl Engine {
         let mut ids = HashSet::new();
         let mut standalone = false;
         let mut fresh = 0;
+        let root = self.mods().to_owned();
         let suites = &self.lib()?.suites;
         let paths = files(&dir)?;
         let mut incomplete = 0;
+        let mut direct = false;
+        let mut review = None;
         for file in &paths {
             let rel = txt(file.strip_prefix(&dir).map_err(|_| invalid())?).replace('\\', "/");
             if file
@@ -339,21 +382,40 @@ impl Engine {
             {
                 let c = scanner::manifest(file)?;
                 standalone |= scanner::standalone(&c);
-                item.detected_version.get_or_insert(c.installed_version);
-                if let Some(s) = suites.iter().find(|s| {
-                    s.components
-                        .iter()
-                        .any(|v| v.unique_id.eq_ignore_ascii_case(&c.unique_id))
-                }) {
-                    incomplete += usize::from(incomplete_manifest(file, &paths)?);
-                    ids.insert(s.suite_key.clone());
-                    item.direct_cn_warning |= s.direct_cn_risk;
-                    item.target_dirs.extend(
+                item.detected_version
+                    .get_or_insert(c.installed_version.clone());
+                let missing = missing_dll(file)?;
+                let target = suites
+                    .iter()
+                    .find_map(|s| {
                         s.components
                             .iter()
-                            .filter(|v| v.unique_id.eq_ignore_ascii_case(&c.unique_id))
-                            .map(|c| c.rel_path.clone()),
-                    );
+                            .find(|v| v.unique_id.eq_ignore_ascii_case(&c.unique_id))
+                            .map(|v| (s, v))
+                    })
+                    .or_else(|| missing.then(|| renamed_target(suites, file, &c)).flatten());
+                if let Some((s, v)) = target {
+                    if missing || dictionaries_only(file, &paths)? {
+                        incomplete += 1;
+                    } else if !deps::newer(&c.installed_version, &v.installed_version) {
+                        let old = checked(&root, &v.rel_path)?;
+                        let new = file.parent().ok_or_else(invalid)?;
+                        if c.installed_version == v.installed_version
+                            && paths.len() == 2
+                            && old.join("content.json").is_file()
+                            && new.join("content.json").is_file()
+                        {
+                            direct = true;
+                        } else if let Some(name) = missing_top_level(&old, new)? {
+                            review =
+                                Some(format!("新包缺少原组件的 {name}，请核对是否为直改覆盖包"));
+                        }
+                    }
+                    ids.insert(s.suite_key.clone());
+                    item.direct_cn_warning |= s.direct_cn_risk;
+                    item.target_dirs.push(v.rel_path.clone());
+                } else if missing {
+                    review = Some("声明了 EntryDll 但包内缺少该文件，无法唯一匹配已装组件".into());
                 } else {
                     fresh += 1
                 }
@@ -386,11 +448,13 @@ impl Engine {
             .iter()
             .filter(|p| owner(&item, p).is_none())
             .count();
-        item.role = if incomplete > 0 {
+        item.role = if direct {
+            "overlay_translation"
+        } else if incomplete > 0 {
             if incomplete == item.manifests_found.len() && !item.zh_files_found.is_empty() {
                 "overlay_translation"
             } else {
-                item.conflict_note = Some("组件缺少入口或仅含语言文件，请核对压缩包".into());
+                item.conflict_note = Some("组件缺少 EntryDll 或仅含语言文件，请核对压缩包".into());
                 "unknown"
             }
         } else if !item.manifests_found.is_empty() && outside > 0 {
@@ -424,6 +488,10 @@ impl Engine {
             self.describe(&mut item)?;
         }
         self.validate_dictionaries(&mut item, &dir);
+        if let Some(reason) = review {
+            item.status = "needs_review".into();
+            item.conflict_note = Some(reason);
+        }
         let published = checked(&self.root, &format!("staging/{stage_id}"))?;
         fs::rename(tmp.path(), &published)?;
         if let Err(error) = self.db.transaction(|| {

@@ -1,5 +1,214 @@
 use super::*;
 
+mod safety {
+    use super::*;
+
+    const CP: &str = r#"{"Name":"A","UniqueID":"A","Version":"1.0","ContentPackFor":{"UniqueID":"Pathoschild.ContentPatcher"}}"#;
+
+    fn content_pack(
+        t: &tempfile::TempDir,
+        e: &mut Engine,
+        version: &str,
+    ) -> AppResult<StagingItem> {
+        let a = e.mods().join("分类/A");
+        file(a.join("manifest.json"), CP)?;
+        file(a.join("content.json"), r#"{"Changes":[]}"#)?;
+        file(a.join("assets/a.png"), "png")?;
+        file(a.join("i18n/default.json"), r#"{"k":"Hello"}"#)?;
+        let zip = package(
+            t,
+            &[
+                ("A/manifest.json", &CP.replace("1.0", version)),
+                (
+                    "A/content.json",
+                    r#"{"Changes":[{"Entries":{"x":"中文"}}]}"#,
+                ),
+            ],
+        )?;
+        e.stage(&zip, None, None)
+    }
+
+    #[test]
+    fn direct_content_overlay_keeps_assets_and_rolls_back() -> Result {
+        let (t, mut e) = setup()?;
+        let i = content_pack(&t, &mut e, "1.0")?;
+        let contents = |dir: &Path| -> AppResult<_> {
+            staging::files(dir)?
+                .into_iter()
+                .map(|p| Ok((p.clone(), fs::read(p)?)))
+                .collect::<AppResult<Vec<_>>>()
+        };
+        let before = contents(e.mods())?;
+        let report = apply(&mut e, &i)?;
+        let a = e.mods().join("分类/A");
+        assert_eq!(fs::read(a.join("assets/a.png"))?, b"png");
+        assert_eq!(i.role, "overlay_translation");
+        assert_eq!(
+            jsonc::read(a.join("content.json"))?["Changes"][0]["Entries"]["x"],
+            "中文"
+        );
+        assert_eq!(jsonc::read(a.join("i18n/default.json"))?["k"], "Hello");
+        undo(&mut e, Some(report.job_id))?;
+        assert_eq!(contents(e.mods())?, before);
+        Ok(())
+    }
+
+    #[test]
+    fn only_newer_full_updates_may_remove_top_level_entries() -> Result {
+        let (t, mut e) = setup()?;
+        let upgrade = content_pack(&t, &mut e, "2.0")?;
+        assert_eq!(upgrade.role, "base_update");
+        let job = apply(&mut e, &upgrade)?;
+        assert!(!e.mods().join("分类/A/assets").exists());
+        undo(&mut e, Some(job.job_id))?;
+        let i = content_pack(&t, &mut e, "1.0")?;
+        let forced = e.update_staging_item(UpdateStagingRequest {
+            stage_id: i.stage_id,
+            role: Some("base_update".into()),
+            ..Default::default()
+        })?;
+        assert_eq!(
+            apply(&mut e, &forced).unwrap_err().error,
+            "CONTENT_LOSS_GUARD"
+        );
+        Ok(())
+    }
+
+    fn changed_id(
+        t: &tempfile::TempDir,
+        e: &mut Engine,
+        folder: &str,
+        name: &str,
+    ) -> AppResult<StagingItem> {
+        let m = json!({"Name":name,"UniqueID":"A.CN","Version":"1.0","EntryDll":"A.dll"});
+        let zip = package(
+            t,
+            &[
+                (&format!("{folder}/manifest.json"), &m.to_string()),
+                (&format!("{folder}/i18n/zh.json"), r#"{"k":"你好"}"#),
+            ],
+        )?;
+        e.stage(&zip, None, None)
+    }
+    #[test]
+    fn renamed_uid_without_dll_targets_unique_folder_or_name() -> Result {
+        for (folder, name) in [("A", "Translation"), ("Translation", "A")] {
+            let (t, mut e) = setup()?;
+            let a = e.mods().join("分类/A");
+            file(
+                a.join("manifest.json"),
+                r#"{"Name":"A","UniqueID":"A","Version":"1.0","EntryDll":"A.dll"}"#,
+            )?;
+            file(a.join("A.dll"), "code")?;
+            let i = changed_id(&t, &mut e, folder, name)?;
+            assert_eq!(i.role, "overlay_translation");
+            let r = apply(&mut e, &i)?;
+            assert_eq!(r.results[0].target_dirs, ["分类/A"]);
+            assert_eq!(fs::read(a.join("A.dll"))?, b"code");
+            assert_eq!(jsonc::read(a.join("manifest.json"))?["UniqueID"], "A");
+            assert_eq!(jsonc::read(a.join("i18n/zh.json"))?["k"], "你好");
+        }
+        Ok(())
+    }
+    #[test]
+    fn unresolved_missing_dll_requires_review_even_after_role_override() -> Result {
+        let (t, mut e) = setup()?;
+        for (folder, name) in [("Unknown", "Translation"), ("A", "B")] {
+            let i = changed_id(&t, &mut e, folder, name)?;
+            assert_eq!(i.status, "needs_review");
+            assert!(i.conflict_note.as_deref().unwrap().contains("EntryDll"));
+            let forced = e.update_staging_item(UpdateStagingRequest {
+                stage_id: i.stage_id,
+                role: Some("new_mod".into()),
+                ..Default::default()
+            })?;
+            assert_eq!(
+                apply(&mut e, &forced).unwrap_err().error,
+                "CONTENT_LOSS_GUARD"
+            );
+        }
+        Ok(())
+    }
+
+    fn reopen(e: Engine) -> AppResult<Engine> {
+        let args = (e.root.clone(), e.cfg.clone(), e.logs.clone());
+        drop(e);
+        Engine::open(args.0, args.1, args.2)
+    }
+    #[test]
+    fn failed_recovery_is_retryable_with_contract_status() -> Result {
+        for legacy in [true, false] {
+            let (_t, e) = setup()?;
+            let dst = e.mods().join("分类/A");
+            let temp = e.mods().join(".sdv-mm-retry");
+            fs::create_dir(&temp)?;
+            let mut j = e.journal(&[(dst.clone(), temp.join("old0"))], &temp, &[])?;
+            if legacy {
+                j.status = "pending".into();
+                let mut legacy_plan: Value =
+                    serde_json::from_str(j.details_json.as_deref().unwrap())?;
+                legacy_plan
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("recovery_required");
+                j.details_json = Some(legacy_plan.to_string());
+                e.db.put("jobs", &j.job_id, &j)?;
+            } else {
+                assert_eq!(j.status, "failed");
+            }
+            fs::rename(&dst, temp.join("old0"))?;
+            file(
+                dst.join("manifest.json"),
+                r#"{"UniqueID":"A","Version":"9"}"#,
+            )?;
+            let e = reopen(e)?;
+            let failed = e.db.need::<JobRecord>("jobs", &j.job_id)?;
+            assert_eq!(failed.status, "failed");
+            assert!(failed.summary.starts_with("待恢复："));
+            assert!(temp.join("old0/manifest.json").is_file());
+            fs::rename(&dst, e.mods().join("rebuilt"))?;
+            let e = reopen(e)?;
+            assert_eq!(jsonc::read(dst.join("manifest.json"))?["Version"], "1.0");
+            let e = reopen(e)?;
+            assert!(!e
+                .db
+                .need::<JobRecord>("jobs", &j.job_id)?
+                .summary
+                .starts_with("待恢复："));
+        }
+        Ok(())
+    }
+    #[test]
+    fn recovered_install_archives_config_created_after_crash() -> Result {
+        let (_t, e) = setup()?;
+        let dst = e.mods().join("分类/A");
+        let tmp = e.mods().join(".sdv-mm-both");
+        file(
+            tmp.join("new0/manifest.json"),
+            r#"{"UniqueID":"A","Version":"2"}"#,
+        )?;
+        let moves = [
+            (dst.clone(), tmp.join("old0")),
+            (tmp.join("new0"), dst.clone()),
+        ];
+        let j = e.journal(&moves, &tmp, &[])?;
+        for (a, b) in &moves {
+            fs::rename(a, b)?;
+        }
+        file(dst.join("config.json"), "generated")?;
+        let e = reopen(e)?;
+        assert_eq!(
+            fs::read(
+                e.root
+                    .join(format!("backups/recovered-{}/new0/config.json", j.job_id))
+            )?,
+            b"generated"
+        );
+        assert_eq!(jsonc::read(dst.join("manifest.json"))?["Version"], "1.0");
+        Ok(())
+    }
+}
+
 fn apply(e: &mut Engine, i: &StagingItem) -> AppResult<InstallJobReport> {
     e.apply_staging(ApplyStagingRequest {
         stage_ids: vec![i.stage_id.clone()],

@@ -145,6 +145,16 @@ fn guard_content(old: &Path, new: &Path) -> AppResult<()> {
             "新包缺少原组件入口 DLL 或全部核心内容，已阻止替换",
         ));
     }
+    let old_version = scanner::manifest(&old.join("manifest.json"))?.installed_version;
+    let new_version = scanner::manifest(&new.join("manifest.json"))?.installed_version;
+    if !deps::newer(&new_version, &old_version) {
+        if let Some(name) = staging::missing_top_level(old, new)? {
+            return Err(AppError::new(
+                "CONTENT_LOSS_GUARD",
+                format!("新包版本未提高且缺少原组件的 {name}，已阻止替换"),
+            ));
+        }
+    }
     Ok(())
 }
 fn preserve(
@@ -227,10 +237,6 @@ impl Engine {
                 return Err(AppError::invalid("汉化合集包含其他套件，请核对全部目标"));
             }
             let src = checked(dir, path)?;
-            let uid = owner
-                .map(|m| scanner::manifest(&checked(dir, m)?))
-                .transpose()?
-                .map(|c| c.unique_id);
             let mut choices: Vec<_> = suites
                 .iter()
                 .filter(|s| {
@@ -240,8 +246,21 @@ impl Engine {
                 })
                 .flat_map(|s| s.components.iter().map(move |c| (s, c)))
                 .collect();
-            if let Some(uid) = uid {
-                choices.retain(|(_, c)| c.unique_id.eq_ignore_ascii_case(&uid))
+            if let Some(owner) = owner {
+                let m = checked(dir, owner)?;
+                let c = scanner::manifest(&m)?;
+                if staging::missing_dll(&m)?
+                    && !suites
+                        .iter()
+                        .flat_map(|s| &s.components)
+                        .any(|v| v.unique_id.eq_ignore_ascii_case(&c.unique_id))
+                {
+                    let (_, target) =
+                        staging::renamed_target(suites, &m, &c).ok_or_else(invalid)?;
+                    choices.retain(|(_, v)| v.rel_path == target.rel_path);
+                } else {
+                    choices.retain(|(_, v)| v.unique_id.eq_ignore_ascii_case(&c.unique_id));
+                }
             } else if roots.len() > 1 || choices.len() > 1 || i.matched_suite_key.is_none() {
                 let named: Vec<_> = choices
                     .iter()
@@ -301,6 +320,32 @@ impl Engine {
         if i.role == "overlay_translation" {
             let s = self.suite(i.matched_suite_key.as_deref().ok_or_else(invalid)?)?;
             guard(&s)?;
+            if let [manifest] = i.manifests_found.as_slice() {
+                let m = checked(&dir, manifest)?;
+                let src = m.parent().ok_or_else(invalid)?.join("content.json");
+                if src.is_file() && i.zh_files_found.is_empty() && staging::files(&dir)?.len() == 2
+                {
+                    let c = scanner::manifest(&m)?;
+                    let matches: Vec<_> = s
+                        .components
+                        .iter()
+                        .filter(|v| {
+                            v.unique_id.eq_ignore_ascii_case(&c.unique_id)
+                                && v.installed_version == c.installed_version
+                        })
+                        .collect();
+                    let [target] = matches.as_slice() else {
+                        return Err(invalid());
+                    };
+                    jsonc::read(&src)?;
+                    return Ok(vec![Action {
+                        src,
+                        rel: target.rel_path.clone(),
+                        overlay: true,
+                        replacement: Some("content.json".into()),
+                    }]);
+                }
+            }
             if i.zh_files_found.is_empty()
                 && self
                     .db
@@ -317,6 +362,12 @@ impl Engine {
                     .is_some();
             for path in &i.manifests_found {
                 let m = checked(&dir, path)?;
+                if staging::missing_dll(&m)? {
+                    return Err(AppError::new(
+                        "CONTENT_LOSS_GUARD",
+                        "包内缺少声明的 EntryDll，已阻止整包安装",
+                    ));
+                }
                 let src = m.parent().ok_or_else(invalid)?;
                 let c = scanner::manifest(&m)?;
                 let matches: Vec<_> = self
