@@ -627,7 +627,7 @@ function StagingTab() {
           <Select fieldSize="sm" className="w-auto min-w-[170px] max-w-full" value={strat} onChange={(e) => setStrategy(e.target.value as I18nStrategy)} title={I18N_STRATEGY[strat].hint}>
             {(Object.keys(I18N_STRATEGY) as I18nStrategy[]).map((k) => (
               <option key={k} value={k}>
-                {I18N_STRATEGY[k].label} · {k}
+                {I18N_STRATEGY[k].label}
               </option>
             ))}
           </Select>

@@ -292,7 +292,7 @@ export default function SettingsPage() {
                 <Select modified={"default_i18n_strategy" in draft} value={v("default_i18n_strategy")} onChange={(e) => set("default_i18n_strategy", e.target.value as I18nStrategy)}>
                   {(Object.keys(I18N_STRATEGY) as I18nStrategy[]).map((k) => (
                     <option key={k} value={k}>
-                      {I18N_STRATEGY[k].label}（{k}）
+                      {I18N_STRATEGY[k].label}
                     </option>
                   ))}
                 </Select>

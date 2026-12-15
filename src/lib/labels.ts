@@ -76,6 +76,18 @@ export const TRANSLATION_KIND: Record<TranslationKind, string> = {
   custom_url: "自定义链接",
 };
 
+/** N 网文件分类（API 原值是 MAIN / OPTIONAL 这类大写枚举，不直接给玩家看） */
+const NEXUS_FILE_CATEGORY: Record<string, string> = {
+  MAIN: "主文件",
+  UPDATE: "更新补丁",
+  OPTIONAL: "可选文件",
+  OLD_VERSION: "旧版本",
+  MISCELLANEOUS: "其他",
+  ARCHIVED: "已归档",
+  DELETED: "已删除",
+};
+export const nexusFileCategoryLabel = (c: string | null | undefined) => NEXUS_FILE_CATEGORY[(c ?? "").trim().toUpperCase().replace(/[\s-]+/g, "_")] ?? "其他";
+
 export const SOURCE_TYPE: Record<SourceType, string> = {
   nexus: "Nexus",
   github: "GitHub",

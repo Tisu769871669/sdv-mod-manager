@@ -34,6 +34,7 @@ import { Modal, ModalIcon, useToast } from "../components/overlays";
 import { useModActions } from "../components/DisableImpactModal";
 import { SummaryLine } from "../components/SummaryTools";
 import { ModAvatar } from "../components/ModAvatar";
+import { nexusFileCategoryLabel } from "../lib/labels";
 import { Badge, Button, Checkbox, Chip, EmptyState, ErrorState, Input, LoadingBlock, RadioRow, Segmented, Select, Spinner, Switch, ViewHeader } from "../components/ui";
 
 type Mode = "local" | "online";
@@ -679,7 +680,7 @@ function BundleModal({ item, onClose, onInstalled }: { item: NexusSearchResultIt
                 <RadioRow key={f.file_id} checked={fileId === f.file_id} onSelect={() => setFileId(f.file_id)}>
                   <span className="flex items-center gap-1.5">
                     <span className="truncate text-callout font-medium text-ink" title={f.name}>{f.name}</span>
-                    <Badge size="xs">{f.category}</Badge>
+                    <Badge size="xs">{nexusFileCategoryLabel(f.category)}</Badge>
                     {f.is_recommended && (
                       <Badge size="xs" tone="accent">
                         推荐
