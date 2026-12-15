@@ -166,6 +166,7 @@ import {
   type SuiteSeed,
   type SummaryZhSource,
 } from "./mock-seed";
+import * as Stress from "./mock-stress";
 import { buildingSvg, configFor, farmMapSvg, fashionSvg, iconSvg, NPC_LOOK, portraitSheetSvg, sceneSvg, toFields, uiSpriteSvg } from "./mock-extras";
 
 // ─────────────────────────── helpers ───────────────────────────
@@ -431,7 +432,9 @@ function poolTranslate(en: string): string {
 }
 
 function createState(): State {
-  const core = CORE_SUITES;
+  const stress = Stress.stressEnabled();
+  if (stress) for (const c of Stress.STRESS_CATALOG) if (!NEXUS_CATALOG.some((x) => x.id === c.id)) NEXUS_CATALOG.push(c);
+  const core = stress ? [...CORE_SUITES, ...Stress.STRESS_SUITES] : CORE_SUITES;
   const coreManifests = core.reduce((n, s) => n + s.comps.length, 0);
   const seeds = [...core, ...buildFillerSuites(585, coreManifests)];
   const used = new Set<string>();
@@ -692,10 +695,64 @@ function createState(): State {
     });
   }
 
+  if (stress) applyStress(st);
   refreshAll(st);
   seedJobs(st);
   seedStaging(st);
+  if (stress) applyStressLate(st);
   return st;
+}
+
+/** 极端数据（src/lib/mock-stress.ts）：长名字 / 长路径 / 长文件名，供窄窗口布局回归使用 */
+function applyStress(st: State) {
+  for (const [name, translation_name, translation_url, latest_file_name] of Stress.STRESS_PAIRINGS) {
+    const s = st.suites.find((x) => x.display_name === name);
+    if (!s) continue;
+    st.pairings.push({
+      id: st.nextPairingId++, suite_key: s.suite_key, translation_kind: "nexus_overlay", source_type: translation_url.includes("github") ? "github" : "nexus",
+      source_id: "29101", translation_unique_id: null, translation_name, translation_url,
+      installed_version: "2.0.6", latest_version: name.includes("Fisher") ? "2.0.7-beta.20261215" : "2.0.6", latest_file_id: 990101, latest_file_name,
+      updated_at: iso(60 * 24 * 2), endorsements: 999_999, verified_by_user: true, notes: `${Stress.LONG_ZH}，${Stress.NO_SPACE}`,
+    });
+  }
+  const p = st.profiles[0];
+  p.name = Stress.STRESS_PROFILE_NAME;
+  p.description = `${Stress.LONG_ZH}；${Stress.NO_SPACE}`;
+  st.saves[0].farm_name = Stress.STRESS_FARM_NAME;
+  st.saves[0].farmer_name = "超长农夫名字测试用小麦同学";
+  st.saves.push({
+    folder_name: Stress.STRESS_SAVE_FOLDER, path: `${st.settings.saves_dir}\\${Stress.STRESS_SAVE_FOLDER}`, farm_name: Stress.NO_SPACE, farmer_name: Stress.LONG_AUTHOR,
+    days_played: 9999, game_version: "1.6.15", size_bytes: 999_999_999, last_played_at: iso(60 * 24 * 400), backup_count: 0, bound_profile_ids: [],
+  });
+  st.backups.unshift({ backup_id: "bk_stress", save_folder: st.saves[0].folder_name, farm_name: Stress.STRESS_FARM_NAME, label: `${Stress.LONG_ZH} · ${Stress.NO_SPACE}`, archive_path: `${Stress.STRESS_DIR}\\save_backups\\${Stress.STRESS_ARCHIVE}`, size_bytes: 2_210_400_000, created_at: iso(60) });
+  st.settings.game_dir = Stress.STRESS_DIR.replace(/\\Mods$/, "");
+  st.settings.mods_dir = Stress.STRESS_DIR;
+  st.settings.downloads_dir = `C:\\Users\\${Stress.LONG_AUTHOR}\\Downloads\\${Stress.NO_SPACE}`;
+  st.vault[0].label = `${Stress.LONG_ZH} · ${Stress.NO_SPACE}`;
+  st.vault[0].path = `${Stress.STRESS_DIR}\\vault\\${Stress.NO_SPACE}`;
+  st.trash[0].display_name = `[CP]${Stress.NO_SPACE}`;
+  st.trash[0].original_paths = [`${Stress.STRESS_DIR}\\[CP] ${Stress.NO_SPACE}\\assets\\${Stress.NO_SPACE}`];
+  st.brokenManifests.push({ rel_path: `${Stress.LONG_CATEGORY}/${Stress.NO_SPACE} (broken)`, message: `manifest.json 第 7 行：${Stress.NO_SPACE} 不是合法的 UniqueID` });
+}
+
+function applyStressLate(st: State) {
+  st.jobs.unshift({ job_id: newId("job"), job_type: "install", summary: Stress.STRESS_JOB, affected_count: 9999, status: "completed", can_rollback: false, duration_ms: 99_999_999, created_at: iso(1), details_json: null });
+  const s = st.suites.find((x) => x.display_name === "[CP] HXW Farmers Market Fisher Butcher Set")!;
+  const dl = st.settings.downloads_dir;
+  st.staging.push(
+    mkStage({ filename: Stress.STRESS_ARCHIVE, source_path: `${dl}\\${Stress.STRESS_ARCHIVE}`, size_bytes: 9_999_999_999, role: "base_update", matched_suite_key: s.suite_key, matched_suite_name: s.display_name, target_category: s.category, detected_version: "1.0.4", manifests_found: [s.primary_unique_id], zh_files_found: [], nested_flattened: true, direct_cn_warning: false, target_dirs: s.components.map((c) => c.rel_path), status: "ready", conflict_note: `${Stress.LONG_ZH}；${Stress.NO_SPACE}` }),
+    mkStage({ filename: `${Stress.NO_SPACE}-ChineseTranslation-1.15.12-beta.zip`, source_path: `${dl}\\${Stress.NO_SPACE}.zip`, size_bytes: 12_345, role: "new_mod", matched_suite_key: null, matched_suite_name: null, target_category: null, detected_version: "1.15.12-beta.20261215+build.987654", manifests_found: [`${Stress.LONG_AUTHOR}.${Stress.NO_SPACE}`], zh_files_found: [`[CP] ${Stress.NO_SPACE}/i18n/zh.json`], nested_flattened: false, direct_cn_warning: true, target_dirs: [], status: "needs_review", conflict_note: null }),
+  );
+  reorderStaging(st);
+}
+
+/** 徽标计数抬到四位数（只影响显示用的计数） */
+function stressCounts(o: OverviewResponse): OverviewResponse {
+  if (!Stress.stressEnabled()) return o;
+  const c = o.counts;
+  const B = Stress.STRESS_BADGE;
+  Object.assign(c, { total_suites: B, base_updatable: B, staged_archives: B, missing_deps_count: B, smapi_error_count: B, overlay_unpaired: B, trash_count: B, paired_translations: B });
+  return o;
 }
 
 function seedJobs(st: State) {
@@ -1601,7 +1658,7 @@ const handlers: Record<string, Handler> = {
       active_profile_id: ap?.id ?? null, active_profile_name: ap?.name ?? null,
     };
   },
-  get_overview: () => overview(),
+  get_overview: () => stressCounts(overview()),
   scan_mods: async (p: ScanRequest): Promise<ScanResponse> => {
     const job = newId("scan");
     const total = st().suites.reduce((n, s) => n + s.component_count, 0);
@@ -1619,7 +1676,7 @@ const handlers: Record<string, Handler> = {
     st().lastScanMs = ms;
     st().lastScanAt = iso();
     refreshAll(st());
-    return { job_id: job, scan_ms: ms, overview: overview() };
+    return { job_id: job, scan_ms: ms, overview: stressCounts(overview()) };
   },
   detect_game_paths: async (): Promise<DetectedPaths> => {
     await sleep(240);

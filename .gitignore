@@ -22,3 +22,4 @@ Thumbs.db
 *.log
 tests/e2e/last-run.json
 tests/e2e/last-smoke.json
+tests/e2e/last-layout.json

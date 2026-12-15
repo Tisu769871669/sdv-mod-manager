@@ -10,7 +10,8 @@
     "preview": "vite preview",
     "tauri": "tauri",
     "e2e": "node tests/e2e/flows.mjs",
-    "e2e:smoke": "node tests/e2e/smoke.mjs"
+    "e2e:smoke": "node tests/e2e/smoke.mjs",
+    "e2e:layout": "node tests/e2e/layout.mjs"
   },
   "dependencies": {
     "@fontsource-variable/noto-sans-sc": "5.3.2",

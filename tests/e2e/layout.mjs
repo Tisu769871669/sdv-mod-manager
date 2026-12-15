@@ -1,0 +1,466 @@
+// 窄窗口 / 高缩放布局回归（浏览器 + 开发环境 IPC mock + 极端数据 fixture src/lib/mock-stress.ts）
+// 用法：npm run e2e:layout
+//   可选环境变量：
+//     CHROME_PATH     指定 Chromium 可执行文件
+//     SHOTS_DIR       有问题的场景截图（问题元素描红框）保存到这里；SHOTS_ALL=1 时每个场景都截
+//     LAYOUT_QUICK=1  只跑 1000×720 @1.5 + 思源黑体一组（本地快速回归）
+//     LAYOUT_ONLY     只跑名字包含该子串的场景，例如 LAYOUT_ONLY=汉化
+//     LAYOUT_JOBS     并行的浏览器上下文数（默认 4）
+// 矩阵：CSS 宽 1000 / 1100 / 1280 × 高 720 / 800 × deviceScaleFactor 1.25 / 1.5 × 中文字体 思源黑体 / 微软雅黑（系统字体）。
+// 每组都把所有页面、页签、抽屉、弹窗、Popover、Toast、顶栏、收起侧栏的悬停提示过一遍，用 layout-audit.mjs 检查：
+//   文字包围盒相交、truncate 是否真的省略、文字溢出单元格 / 被硬切、短标签被挤成两行、意外横向滚动条、提示框被裁切。
+// 有任何问题退出码为 1；结果写到 tests/e2e/last-layout.json。
+import { createServer } from "vite";
+import { chromium } from "playwright-core";
+import fs from "node:fs";
+import path from "node:path";
+import { auditLayout } from "./layout-audit.mjs";
+
+const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../..");
+const shots = process.env.SHOTS_DIR;
+if (shots) fs.mkdirSync(shots, { recursive: true });
+const only = process.env.LAYOUT_ONLY;
+const quick = !!process.env.LAYOUT_QUICK;
+const jobs = Number(process.env.LAYOUT_JOBS || 4);
+
+const WIDTHS = [1000, 1100, 1280];
+const HEIGHTS = [720, 800];
+const SCALES = [1.25, 1.5];
+const FONTS = ["bundled", "system"];
+const configs = [];
+for (const width of WIDTHS) for (const height of HEIGHTS) for (const dsf of SCALES) for (const font of FONTS) configs.push({ width, height, dsf, font });
+const matrix = quick ? configs.filter((c) => c.width === 1000 && c.height === 720 && c.dsf === 1.5 && c.font === "bundled") : configs;
+const tag = (c) => `${c.width}x${c.height}@${c.dsf}-${c.font === "bundled" ? "noto" : "yahei"}`;
+
+// ── 场景 ──
+// 每个场景从「首页、无弹层」开始，结束时由 reset() 关掉所有弹层。
+const navBtn = (page, label) => page.getByRole("navigation", { name: "主导航" }).getByRole("button", { name: new RegExp(`^${label}`) }).first();
+const nav = async (page, label) => {
+  await navBtn(page, label).click();
+  await page.locator("main").getByRole("heading", { level: 1 }).first().waitFor();
+};
+const tab = (page, name, scope = page.locator("main")) => scope.getByRole("tab", { name: new RegExp(`^${name}`) }).first().click();
+const dialog = (page) => page.getByRole("dialog").last();
+const settle = (page, ms = 350) => page.waitForTimeout(ms);
+const STRESS_MOD = "[CP]SuperLongModNameWithoutAnySpaces";
+
+const scenes = [
+  ["首页", async (p) => nav(p, "首页")],
+  ["顶栏·方案下拉", async (p) => {
+    await nav(p, "我的模组");
+    await p.getByTitle("当前玩法方案：点击切换").click();
+    await p.getByRole("menu", { name: "玩法方案" }).waitFor();
+  }],
+  ["顶栏·开始游戏选项", async (p) => {
+    await nav(p, "我的模组");
+    await p.getByRole("button", { name: "开始游戏的选项" }).click();
+    await p.getByText("开玩前自动备份存档").first().waitFor();
+  }],
+  ["顶栏·Toast", async (p) => {
+    await nav(p, "我的模组");
+    await p.getByTitle("查询所有模组、汉化和 SMAPI 有没有新版本").click();
+    await p.getByRole("status").filter({ hasText: /新版本|最新/ }).first().waitFor();
+  }],
+  ["命令面板", async (p) => {
+    await p.keyboard.press("Control+k");
+    await p.getByRole("combobox", { name: "搜索模组或功能" }).fill("HXW");
+    await settle(p, 300);
+  }],
+  ["侧栏·收起·悬停提示", async (p) => {
+    if (await p.getByRole("button", { name: "收起导航" }).count()) await p.getByRole("button", { name: "收起导航" }).click();
+    await settle(p, 400);
+    await navBtn(p, "汉化中心").hover();
+    await p.getByRole("tooltip").filter({ hasText: "汉化中心" }).first().waitFor({ state: "visible" });
+    await settle(p, 250);
+  }, async (p) => {
+    // 恢复：宽窗口默认展开
+    await p.mouse.move(600, 400);
+    if ((await p.evaluate(() => innerWidth)) >= 1100 && (await p.getByRole("button", { name: "展开导航" }).count())) await p.getByRole("button", { name: "展开导航" }).click();
+  }],
+  ["侧栏·收起·键盘焦点提示", async (p) => {
+    if (await p.getByRole("button", { name: "收起导航" }).count()) await p.getByRole("button", { name: "收起导航" }).click();
+    await settle(p, 400);
+    await navBtn(p, "首页").focus();
+    await p.keyboard.press("Tab");
+    await p.keyboard.press("Tab");
+    await p.getByRole("tooltip").filter({ hasText: "发现新模组" }).first().waitFor({ state: "visible" });
+  }, async (p) => {
+    if ((await p.evaluate(() => innerWidth)) >= 1100 && (await p.getByRole("button", { name: "展开导航" }).count())) await p.getByRole("button", { name: "展开导航" }).click();
+  }],
+  ["我的模组·列表", async (p) => {
+    await nav(p, "我的模组");
+    await p.locator("main [data-row-index]").first().waitFor();
+  }],
+  ["我的模组·搜极端名", async (p) => {
+    await nav(p, "我的模组");
+    await p.getByLabel(/搜索我的模组/).fill("CP");
+    await p.locator("main [data-row-index]").first().waitFor();
+  }],
+  ["我的模组·封面视图", async (p) => {
+    await nav(p, "我的模组");
+    await p.locator("main").getByRole("radio", { name: "封面视图" }).click();
+    await p.getByLabel(/搜索我的模组/).fill("H&W");
+    await p.locator("main [data-row-index]").first().waitFor();
+  }, async (p) => {
+    await p.getByLabel(/搜索我的模组/).fill("");
+    await p.locator("main").getByRole("radio", { name: "列表视图" }).click();
+  }],
+  ["我的模组·分类筛选", async (p) => {
+    await nav(p, "我的模组");
+    await p.locator("main").getByRole("button", { name: /超长分类/ }).click();
+    await p.locator("main [data-row-index]").first().waitFor();
+  }, async (p) => {
+    await p.locator("main").getByRole("button", { name: /^全部分类/ }).click();
+  }],
+  ["我的模组·整理工具菜单", async (p) => {
+    await nav(p, "我的模组");
+    await p.locator("main").getByRole("button", { name: /整理工具/ }).click();
+    await p.getByRole("menuitem").first().waitFor();
+  }],
+  ["我的模组·批量栏", async (p) => {
+    await nav(p, "我的模组");
+    await p.getByLabel(/搜索我的模组/).fill("CP");
+    await p.locator("main [data-row-index] input[type=checkbox]").nth(0).check({ force: true });
+    await p.locator("main [data-row-index] input[type=checkbox]").nth(1).check({ force: true });
+    await p.getByRole("toolbar", { name: "批量操作" }).waitFor();
+  }, async (p) => {
+    const bar = p.getByRole("toolbar", { name: "批量操作" });
+    if (await bar.count()) await bar.getByRole("button", { name: "取消选择" }).click();
+  }],
+  ...["简介", "素材预览", "模组配置", "组件", "前置", "汉化", "日志"].map((t) => [
+    `详情抽屉·${t}`,
+    async (p) => {
+      await nav(p, "我的模组");
+      await p.getByLabel(/搜索我的模组/).fill("SuperLong");
+      await p.locator("main").getByRole("button", { name: new RegExp(`^${STRESS_MOD.replace(/[[\]]/g, "\\$&")}`) }).first().click();
+      const d = p.getByRole("dialog", { name: "模组详情" });
+      await d.waitFor();
+      await d.getByRole("tab", { name: new RegExp(`^${t}`) }).click();
+      await settle(p, 500);
+    },
+  ]),
+  ["详情抽屉·汉化名模组", async (p) => {
+    await nav(p, "我的模组");
+    await p.getByLabel(/搜索我的模组/).fill("Fisher Butcher");
+    await p.locator("main").getByRole("button", { name: /^\[CP\] HXW Farmers Market/ }).first().click();
+    const d = p.getByRole("dialog", { name: "模组详情" });
+    await d.getByRole("tab", { name: /^汉化/ }).click();
+    await settle(p, 400);
+  }],
+  ["发现新模组·N网结果", async (p) => {
+    await nav(p, "发现新模组");
+    await p.getByLabel("N 网在线检索").fill("Farm");
+    await p.getByLabel("N 网在线检索").press("Enter");
+    await p.getByRole("button", { name: /选文件 · 连汉化一起装/ }).first().waitFor();
+  }],
+  ["发现新模组·安装弹窗", async (p) => {
+    await nav(p, "发现新模组");
+    await p.getByLabel("N 网在线检索").fill("HXW");
+    await p.getByLabel("N 网在线检索").press("Enter");
+    await p.getByRole("button", { name: /选文件 · 连汉化一起装/ }).first().click();
+    await dialog(p).getByRole("radiogroup", { name: "中文汉化" }).waitFor();
+  }],
+  ["发现新模组·已装里找", async (p) => {
+    await nav(p, "发现新模组");
+    await tab(p, "在已装的模组里找");
+    await p.getByLabel("在已装的模组里搜").fill("CP");
+    await settle(p, 400);
+  }],
+  ["更新与安装·有新版本", async (p) => {
+    await nav(p, "更新与安装");
+    await p.getByTestId("update-all").waitFor();
+  }],
+  ["更新与安装·待安装", async (p) => {
+    await nav(p, "更新与安装");
+    await tab(p, "待安装");
+    await p.getByText("从下载文件夹找").first().waitFor();
+  }],
+  ["问题修复·体检", async (p) => {
+    await nav(p, "问题修复");
+    await p.getByTestId("issue-list").locator("li").first().waitFor();
+  }],
+  ["问题修复·关系图", async (p) => {
+    await nav(p, "问题修复");
+    await p.locator("main").getByRole("button", { name: "看关系" }).first().click();
+    await p.getByText("依赖关系图").first().waitFor();
+  }],
+  ["问题修复·上次报错", async (p) => {
+    await nav(p, "问题修复");
+    await tab(p, "上次游戏的报错");
+    await p.getByText("看哪一次的游戏记录").first().waitFor();
+  }],
+  ["问题修复·没加载的模组", async (p) => {
+    await nav(p, "问题修复");
+    await tab(p, "上次游戏的报错");
+    await tab(p, "没加载的模组");
+    await settle(p);
+  }],
+  ["玩法方案·模组组合", async (p) => {
+    await nav(p, "玩法方案");
+    await p.locator("main").getByRole("button", { name: "复制一份" }).first().waitFor();
+  }],
+  ["玩法方案·编辑弹窗", async (p) => {
+    await nav(p, "玩法方案");
+    await p.locator("main").getByRole("button", { name: "编辑 / 绑定存档" }).first().click();
+    await dialog(p).getByText("绑定存档").first().waitFor();
+  }],
+  ["玩法方案·多选一", async (p) => {
+    await nav(p, "玩法方案");
+    await tab(p, "多选一");
+    await p.locator("main").getByRole("button", { name: "画风并排对比" }).first().waitFor();
+  }],
+  ["玩法方案·画风对比弹窗", async (p) => {
+    await nav(p, "玩法方案");
+    await tab(p, "多选一");
+    await p.locator("main").getByRole("button", { name: "画风并排对比" }).first().click();
+    await dialog(p).getByText(/选用/).first().waitFor();
+  }],
+  ["玩法方案·存档与备份", async (p) => {
+    await nav(p, "玩法方案");
+    await tab(p, "存档与备份");
+    await p.locator("main").getByRole("button", { name: /备份历史/ }).first().click();
+    await p.locator("main").getByRole("button", { name: "还原此备份" }).first().waitFor();
+  }],
+  ["玩法方案·新存档向导", async (p) => {
+    await nav(p, "玩法方案");
+    await p.locator("main").getByRole("button", { name: "新建存档方案向导" }).click();
+    await dialog(p).getByRole("textbox").first().waitFor();
+  }],
+  ["汉化中心·汉化来源", async (p) => {
+    await nav(p, "汉化中心");
+    await p.locator("main table tbody tr").first().waitFor();
+  }],
+  ["汉化中心·自动识别弹窗", async (p) => {
+    await nav(p, "汉化中心");
+    await p.locator("main").getByRole("button", { name: /自动识别汉化来源/ }).click();
+    await dialog(p).getByText(/一键绑定/).first().waitFor();
+  }],
+  ["汉化中心·手动添加弹窗", async (p) => {
+    await nav(p, "汉化中心");
+    await p.locator("main").getByRole("button", { name: "手动添加" }).click();
+    await dialog(p).getByText(/汉化页面链接/).first().waitFor();
+  }],
+  ["汉化中心·补翻", async (p) => {
+    await nav(p, "汉化中心");
+    await tab(p, "补翻缺的中文");
+    await settle(p, 600);
+  }],
+  ["后悔药·做过的操作", async (p) => {
+    await nav(p, "后悔药");
+    await p.locator("main").getByRole("button", { name: "撤销此操作" }).first().waitFor();
+  }],
+  ["后悔药·里程碑", async (p) => {
+    await nav(p, "后悔药");
+    await tab(p, "里程碑存档");
+    await settle(p);
+  }],
+  ["后悔药·回收站", async (p) => {
+    await nav(p, "后悔药");
+    await tab(p, "回收站");
+    await p.locator("main").getByRole("button", { name: "原样还原" }).first().waitFor();
+  }],
+  ["设置", async (p) => {
+    await nav(p, "设置");
+    await p.getByText("账号与密钥").first().waitFor();
+  }],
+  ["设置·滚到底", async (p) => {
+    await nav(p, "设置");
+    await p.getByText("模组简介").first().scrollIntoViewIfNeeded();
+    await settle(p);
+  }],
+  ["按键速查弹窗", async (p) => {
+    await p.keyboard.press("Control+k");
+    await p.getByRole("combobox", { name: "搜索模组或功能" }).fill("按键");
+    await settle(p, 200);
+    await p.keyboard.press("Enter");
+    await dialog(p).getByText("总快捷键数").first().waitFor();
+  }],
+].filter(([name]) => !only || name.includes(only));
+
+// ── 运行 ──
+const server = await createServer({ root, logLevel: "error", server: { port: 0, host: "127.0.0.1", strictPort: false } });
+await server.listen();
+const url = server.resolvedUrls.local[0];
+const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH || undefined });
+
+const NO_MOTION = `*,*::before,*::after{animation-duration:0s!important;animation-delay:0s!important;transition-duration:0s!important;transition-delay:0s!important;caret-color:transparent!important}`;
+
+// 当前最上层（弹窗 / 抽屉，没有就是 main）里最大的纵向滚动区域：一屏一屏往下滚，每屏都审计一次
+const SCROLLER = `(() => {
+  const layers = [...document.querySelectorAll("[role=dialog]")];
+  const root = layers.length ? layers[layers.length - 1] : document.querySelector("main");
+  if (!root) return null;
+  let best = null;
+  for (const el of [root, ...root.querySelectorAll("*")]) {
+    const s = getComputedStyle(el);
+    if (!/auto|scroll/.test(s.overflowY) || el.clientHeight < 80 || el.scrollHeight <= el.clientHeight + 24) continue;
+    if (!best || el.clientHeight * el.clientWidth > best.clientHeight * best.clientWidth) best = el;
+  }
+  return best;
+})()`;
+async function scrollTo(page, y) {
+  await page.evaluate(`(() => { const el = ${SCROLLER}; if (el) el.scrollTop = ${y}; })()`);
+  await page.waitForTimeout(120);
+}
+async function auditScrolled(page) {
+  const seen = new Map();
+  const warns = new Map();
+  let texts = 0;
+  let at = null;
+  const max = await page.evaluate(`(() => { const el = ${SCROLLER}; return el ? { h: el.scrollHeight, c: el.clientHeight } : null; })()`);
+  const steps = max ? Math.min(6, Math.ceil((max.h - max.c) / (max.c * 0.8))) : 0;
+  for (let i = 0; i <= steps; i++) {
+    const y = max ? Math.min(max.h - max.c, Math.round(i * max.c * 0.8)) : 0;
+    if (i > 0) await scrollTo(page, y);
+    const r = await page.evaluate(auditLayout);
+    await page.evaluate(() => document.querySelectorAll("[data-li]").forEach((el) => el.removeAttribute("data-li")));
+    texts += r.counts.texts;
+    for (const x of r.issues) {
+      const k = `${x.kind}|${x.where}`;
+      if (!seen.has(k)) {
+        seen.set(k, x);
+        if (at == null) at = y;
+      }
+    }
+    for (const x of r.warns) warns.set(`${x.kind}|${x.where}`, x);
+  }
+  if (steps) await scrollTo(page, 0);
+  return { issues: [...seen.values()], warns: [...warns.values()], texts, at };
+}
+
+async function reset(page) {
+  for (let i = 0; i < 4; i++) {
+    const open = await page.evaluate(() => !!document.querySelector("[role=dialog], [role=menu], [role=listbox], [data-popover]"));
+    if (!open) break;
+    await page.keyboard.press("Escape");
+    await page.waitForTimeout(80);
+  }
+  await page.mouse.move(2, 2);
+}
+
+async function runConfig(cfg) {
+  const ctx = await browser.newContext({
+    viewport: { width: cfg.width, height: cfg.height },
+    deviceScaleFactor: cfg.dsf,
+    locale: "zh-CN",
+    timezoneId: "Asia/Shanghai",
+  });
+  await ctx.addInitScript((font) => {
+    localStorage.setItem("sdv.onboarded.v1", "x");
+    localStorage.setItem("sdv.mock.stress", "1");
+    localStorage.setItem("sdv.appearance.v1", JSON.stringify({ mode: "light", season: "spring", cjkFont: font }));
+  }, cfg.font);
+  const page = await ctx.newPage();
+  page.setDefaultTimeout(8000);
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  await page.goto(url);
+  await page.addStyleTag({ content: NO_MOTION });
+  await page.locator("main").getByRole("heading", { level: 1 }).first().waitFor();
+  await page.evaluate(() => document.fonts.ready);
+  await page.waitForTimeout(600);
+  const out = [];
+  for (const [name, setup, teardown] of scenes) {
+    const rec = { scene: name, issues: [], warns: [] };
+    try {
+      await setup(page);
+      await page.evaluate(() => document.fonts.ready);
+      await settle(page, 250);
+      const r = await auditScrolled(page);
+      rec.issues = r.issues;
+      rec.warns = r.warns;
+      rec.texts = r.texts;
+      if (shots && (rec.issues.length || process.env.SHOTS_ALL)) {
+        if (r.at != null) await scrollTo(page, r.at);
+        await page.evaluate(auditLayout);
+        await page.evaluate(() => {
+          const box = document.createElement("div");
+          box.id = "__layout_marks";
+          box.style.cssText = "position:fixed;inset:0;pointer-events:none;z-index:2147483647";
+          document.body.appendChild(box);
+          for (const el of document.querySelectorAll("[data-li]")) {
+            const r = el.getBoundingClientRect();
+            const m = document.createElement("div");
+            m.style.cssText = `position:fixed;left:${r.left - 1}px;top:${r.top - 1}px;width:${r.width + 2}px;height:${r.height + 2}px;outline:2px solid #ff2d55;border-radius:3px`;
+            box.appendChild(m);
+          }
+        });
+        const file = path.join(shots, `${tag(cfg)}-${name.replace(/[^\p{L}\p{N}-]+/gu, "_")}.png`);
+        await page.screenshot({ path: file });
+        await page.evaluate(() => {
+          document.getElementById("__layout_marks")?.remove();
+          for (const el of document.querySelectorAll("[data-li]")) el.removeAttribute("data-li");
+        });
+        await scrollTo(page, 0);
+        rec.shot = path.relative(root, file);
+      }
+    } catch (e) {
+      rec.issues.push({ kind: "scene-error", where: name, extra: String(e?.message ?? e).split("\n")[0] });
+      if (shots) await page.screenshot({ path: path.join(shots, `${tag(cfg)}-ERROR-${name.replace(/[^\p{L}\p{N}-]+/gu, "_")}.png`) }).catch(() => {});
+    }
+    try {
+      await reset(page);
+      if (teardown) await teardown(page);
+      await reset(page);
+    } catch {
+      await page.goto(url);
+      await page.addStyleTag({ content: NO_MOTION });
+      await page.waitForTimeout(800);
+    }
+    out.push(rec);
+  }
+  await ctx.close();
+  return { cfg: tag(cfg), scenes: out, errors };
+}
+
+const t0 = Date.now();
+const results = [];
+const queue = [...matrix];
+await Promise.all(
+  Array.from({ length: Math.min(jobs, queue.length) }, async () => {
+    while (queue.length) {
+      const cfg = queue.shift();
+      const r = await runConfig(cfg);
+      const n = r.scenes.reduce((k, s) => k + s.issues.length, 0);
+      console.log(`${n ? "✘" : "✔"} ${r.cfg}：${scenes.length} 个场景，${n} 处问题${r.errors.length ? `，页面错误 ${r.errors.length}` : ""}`);
+      results.push(r);
+    }
+  }),
+);
+
+// 汇总：同一场景 + 类别 + 位置的问题合并，列出出现的配置
+const agg = new Map();
+const warnAgg = new Map();
+for (const r of results)
+  for (const s of r.scenes) {
+    for (const i of s.issues) {
+      const k = `${s.scene}｜${i.kind}｜${i.where}`;
+      const v = agg.get(k) || { scene: s.scene, kind: i.kind, where: i.where, extra: i.extra, configs: [] };
+      v.configs.push(r.cfg);
+      agg.set(k, v);
+    }
+    for (const i of s.warns) {
+      const k = `${s.scene}｜${i.kind}｜${i.where}`;
+      const v = warnAgg.get(k) || { scene: s.scene, kind: i.kind, where: i.where, configs: [] };
+      v.configs.push(r.cfg);
+      warnAgg.set(k, v);
+    }
+  }
+const issues = [...agg.values()];
+const warns = [...warnAgg.values()];
+const pageErrors = results.flatMap((r) => r.errors.map((e) => `${r.cfg}: ${e}`));
+if (issues.length) {
+  console.log("\n问题：");
+  for (const i of issues) console.log(`  ✘ [${i.kind}] ${i.scene} · ${i.where}${i.extra ? ` · ${i.extra}` : ""}\n      ${i.configs.length}/${matrix.length} 组：${i.configs.slice(0, 4).join(", ")}${i.configs.length > 4 ? " …" : ""}`);
+}
+if (warns.length) {
+  console.log(`\n提示（不算失败）${warns.length} 条：`);
+  for (const i of warns.slice(0, 30)) console.log(`  · [${i.kind}] ${i.scene} · ${i.where}（${i.configs.length}/${matrix.length} 组）`);
+}
+if (pageErrors.length) console.log("\n页面错误：", pageErrors.slice(0, 10));
+const total = results.reduce((k, r) => k + r.scenes.length, 0);
+console.log(`\n共 ${matrix.length} 组配置 × ${scenes.length} 个场景 = ${total} 次检查，问题 ${issues.length} 类（${results.reduce((k, r) => k + r.scenes.reduce((m, s) => m + s.issues.length, 0), 0)} 处），提示 ${warns.length} 条，用时 ${Math.round((Date.now() - t0) / 1000)}s`);
+fs.writeFileSync(path.join(root, "tests/e2e/last-layout.json"), JSON.stringify({ at: new Date().toISOString(), matrix: matrix.map(tag), scenes: scenes.map(([n]) => n), issues, warns, pageErrors, results }, null, 2));
+await browser.close();
+await server.close();
+process.exit(issues.length || pageErrors.length ? 1 : 0);
