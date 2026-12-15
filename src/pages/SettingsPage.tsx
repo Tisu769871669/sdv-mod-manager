@@ -539,7 +539,7 @@ function ToggleRow({
           {icon}
           {label}
         </p>
-        <p className="truncate text-caption text-ink-3">{desc}</p>
+        <p className="truncate text-caption text-ink-3" title={desc}>{desc}</p>
       </div>
       <Switch checked={checked} onChange={onChange} loading={loading} label={label} />
     </div>

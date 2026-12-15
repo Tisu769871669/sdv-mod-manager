@@ -520,7 +520,7 @@ const Row = memo(function Row({ s, checked, selecting, busy, locked, onCheck, on
         </span>
         <span className="min-w-0 flex-1">
           <span className="flex min-w-0 items-center gap-2">
-            <span className={cx("truncate text-body font-medium", off ? "text-ink-3" : "text-ink")}>{s.display_name}</span>
+            <span className={cx("truncate text-body font-medium", off ? "text-ink-3" : "text-ink")} title={s.display_name}>{s.display_name}</span>
             {s.component_count > 1 && (
               <span className="num shrink-0 text-caption text-ink-4" title={`包含 ${s.component_count} 个组件，已启用 ${s.enabled_count} 个`}>
                 {s.enabled_count}/{s.component_count}
@@ -536,7 +536,7 @@ const Row = memo(function Row({ s, checked, selecting, busy, locked, onCheck, on
         </span>
       </button>
       <span className={cx("hidden text-footnote leading-snug min-[1600px]:line-clamp-2", s.summary_zh ? "text-ink-2" : "text-ink-4")}>{s.summary_zh || "还没有中文简介"}</span>
-      <span className="truncate text-footnote text-ink-2 max-[1279px]:hidden">{prettyCategory(s.category)}</span>
+      <span className="truncate text-footnote text-ink-2 max-[1279px]:hidden" title={prettyCategory(s.category)}>{prettyCategory(s.category)}</span>
       <span className="num truncate text-footnote text-ink-2 max-[1279px]:hidden">
         {s.installed_version}
         {s.has_base_update && s.latest_version && <span className="text-accent-ink"> → {s.latest_version}</span>}
@@ -621,7 +621,7 @@ function BatchBar({
   const [tagOpen, setTagOpen] = useState(false);
   const [tagText, setTagText] = useState("");
   return (
-    <div className="material-float absolute bottom-5 left-1/2 z-10 flex -translate-x-1/2 animate-pop-in flex-wrap items-center gap-1.5 rounded-full py-2 pr-2 pl-5 shadow-float" role="toolbar" aria-label="批量操作">
+    <div className="material-float absolute bottom-5 left-1/2 z-10 flex w-max max-w-[calc(100%-2rem)] -translate-x-1/2 animate-pop-in flex-wrap items-center gap-1.5 rounded-full py-2 pr-2 pl-5 shadow-float" role="toolbar" aria-label="批量操作">
       <span className="num mr-2 text-callout font-medium">已选 {count} 个</span>
       <Button size="sm" variant="primary" className="rounded-full" icon={<Power className="size-3.5" />} disabled={locked} onClick={onEnable}>
         启用

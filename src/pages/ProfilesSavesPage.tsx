@@ -139,7 +139,7 @@ function ProfilesTab({ saves, onWizard }: { saves: SaveGameInfo[]; onWizard: () 
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2">
                     <span className="size-2.5 shrink-0 rounded-full" style={{ background: p.color }} aria-hidden />
-                    <h3 className="truncate text-title3 font-semibold text-ink">{p.name}</h3>
+                    <h3 className="truncate text-title3 font-semibold text-ink" title={p.name}>{p.name}</h3>
                     {p.is_active && (
                       <Badge size="xs" tone="accent">
                         正在使用
@@ -434,7 +434,7 @@ function ExclusiveTab({
                   {g.is_builtin && <Badge size="xs">内置</Badge>}
                   <span className="num text-caption font-normal text-ink-3">{g.member_suite_keys.length} 个选项</span>
                 </h3>
-                <p className="truncate text-caption text-ink-3">{g.description}</p>
+                <p className="truncate text-caption text-ink-3" title={g.description}>{g.description}</p>
               </div>
               {g.member_suite_keys.length >= 2 && (
                 <Button size="xs" variant="secondary" icon={<Columns2 className="size-3" />} onClick={() => setComparing(g)}>
@@ -543,7 +543,7 @@ function OptionCard({
         {conflict && <span className="absolute top-2 left-2 rounded-xs bg-danger px-1.5 text-caption font-medium text-on-accent">冲突 · 已启用</span>}
       </div>
       <div className="px-0.5 pt-2.5">
-        <p className={cx("truncate text-callout font-medium", active ? "text-accent-ink" : "text-ink")}>{title}</p>
+        <p className={cx("truncate text-callout font-medium", active ? "text-accent-ink" : "text-ink")} title={title}>{title}</p>
         <p className="truncate text-caption text-ink-3">
           {subtitle}
           {enabledHint && !active && !conflict ? " · 已启用" : ""}
@@ -643,7 +643,7 @@ function GroupEditModal({ group, allSuites, onClose, onSaved }: { group: Exclusi
                   }
                 />
                 <ModAvatar suite={s} size="xs" />
-                <span className="min-w-0 flex-1 truncate text-footnote text-ink">{s.display_name}</span>
+                <span className="min-w-0 flex-1 truncate text-footnote text-ink" title={s.display_name}>{s.display_name}</span>
                 <span className="text-caption text-ink-4">{s.category}</span>
               </label>
             </li>
@@ -861,7 +861,7 @@ function SuggestModal({ groups, onClose, onSaved }: { groups: ExclusiveGroup[]; 
                     <ModAvatar suite={c} size="sm" />
                     <span className="min-w-0 flex-1">
                       <span className="flex items-center gap-1.5">
-                        <span className="truncate text-footnote font-semibold text-ink">{c.display_name}</span>
+                        <span className="truncate text-footnote font-semibold text-ink" title={c.display_name}>{c.display_name}</span>
                         {inGroup && (
                           <Badge size="xs" tone="accent">
                             已在组内
@@ -1127,10 +1127,16 @@ function SaveCard({ save: s, profiles }: { save: SaveGameInfo; profiles: ModProf
           <Wheat className="size-5" />
         </div>
         <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2">
-            <h3 className="truncate text-title3 font-semibold text-ink">{s.farm_name}</h3>
-            <span className="text-footnote text-ink-2">· {s.farmer_name}</span>
-            <span className="num text-caption text-ink-4">{s.folder_name}</span>
+          <div className="flex min-w-0 items-baseline gap-2">
+            <h3 className="min-w-0 shrink truncate text-title3 font-semibold text-ink" title={s.farm_name}>
+              {s.farm_name}
+            </h3>
+            <span className="max-w-[40%] shrink-0 truncate text-footnote text-ink-2" title={s.farmer_name}>
+              · {s.farmer_name}
+            </span>
+            <span className="num min-w-0 flex-1 truncate text-caption text-ink-4" title={s.folder_name}>
+              {s.folder_name}
+            </span>
           </div>
           <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-caption text-ink-3">
             <span>
@@ -1149,9 +1155,9 @@ function SaveCard({ save: s, profiles }: { save: SaveGameInfo; profiles: ModProf
               s.bound_profile_ids.map((id) => {
                 const p = profiles.find((x) => x.id === id);
                 return (
-                  <span key={id} className="inline-flex items-center gap-1.5 text-caption text-ink-2">
-                    <span className="size-2 rounded-full" style={{ background: p?.color ?? "var(--c-ink-4)" }} />
-                    {p?.name ?? id}
+                  <span key={id} className="inline-flex max-w-full min-w-0 items-center gap-1.5 text-caption text-ink-2" title={p?.name ?? id}>
+                    <span className="size-2 shrink-0 rounded-full" style={{ background: p?.color ?? "var(--c-ink-4)" }} />
+                    <span className="truncate">{p?.name ?? id}</span>
                   </span>
                 );
               })
@@ -1177,7 +1183,9 @@ function SaveCard({ save: s, profiles }: { save: SaveGameInfo; profiles: ModProf
                 <li key={b.backup_id} className="relative flex items-center gap-3 px-5 py-2.5 after:absolute after:right-5 after:bottom-0 after:left-12 after:h-px after:bg-sep last:after:hidden">
                   <Archive className="size-4 shrink-0 text-ink-3" />
                   <div className="min-w-0 flex-1">
-                    <p className="truncate text-footnote font-medium text-ink">{b.label}</p>
+                    <p className="truncate text-footnote font-medium text-ink" title={b.label}>
+                      {b.label}
+                    </p>
                     <p className="num truncate text-caption text-ink-4" title={b.archive_path}>
                       {formatBeijing(b.created_at)} · {formatBytes(b.size_bytes)} · {b.archive_path}
                     </p>

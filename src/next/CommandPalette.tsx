@@ -225,8 +225,8 @@ function Palette({ onClose }: { onClose: () => void }) {
                       <span className="grid size-8 shrink-0 place-items-center rounded-sm bg-fill-2 text-ink-2">{c.icon}</span>
                     )}
                     <span className="min-w-0 flex-1">
-                      <span className="block truncate text-callout font-medium text-ink">{c.label}</span>
-                      {c.hint && <span className="block truncate text-caption text-ink-3">{c.hint}</span>}
+                      <span className="block truncate text-callout font-medium text-ink" title={c.label}>{c.label}</span>
+                      {c.hint && <span className="block truncate text-caption text-ink-3" title={c.hint}>{c.hint}</span>}
                     </span>
                     {i === idx && <CornerDownLeft className="size-4 shrink-0 text-ink-3" />}
                   </button>

@@ -301,7 +301,7 @@ export function AssetPreviewTab({ suiteKey }: { suiteKey: string }) {
         <div className={cx("relative overflow-hidden rounded-card bg-fill shadow-card", isMap ? "h-[210px]" : "h-[150px]")}>
           <img src={cover} alt={`${data.display_name} 封面`} className="size-full object-cover" draggable={false} />
           <div className="absolute inset-x-0 bottom-0 flex items-end justify-between gap-2 bg-gradient-to-t from-overlay to-transparent px-3.5 pt-8 pb-2.5">
-            <p className="truncate text-footnote font-semibold text-on-media drop-shadow">{data.display_name}</p>
+            <p className="truncate text-footnote font-semibold text-on-media drop-shadow" title={data.display_name}>{data.display_name}</p>
             <span className="shrink-0 rounded-xs bg-on-media/85 px-1.5 text-caption font-semibold text-ink">{data.local_cover_data_url ? "本地预览图" : "Nexus 封面"}</span>
           </div>
         </div>
@@ -366,7 +366,7 @@ export function AssetPreviewTab({ suiteKey }: { suiteKey: string }) {
             >
               <AssetThumb src={images[it.asset_id]} isPortraitSheet={it.is_portrait_sheet} isPixelArt={it.is_pixel_art} alt={it.label} />
               <div className="border-t border-sep px-2 py-1.5">
-                <p className="truncate text-caption font-medium text-ink">{it.label}</p>
+                <p className="truncate text-caption font-medium text-ink" title={it.label}>{it.label}</p>
                 <p className="num truncate text-caption text-ink-3">
                   {it.width}×{it.height}
                   {it.is_portrait_sheet ? " · 表情表" : it.is_pixel_art ? " · 像素" : ""}

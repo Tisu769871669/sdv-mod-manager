@@ -195,8 +195,9 @@ function DrawerBody({ suiteKey }: { suiteKey: string }) {
             </div>
             <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-caption text-ink-3">
               <VersionJump from={s.installed_version} to={s.latest_version} />
-              <span>·</span>
-              <span>{s.author}</span>
+              <span className="max-w-full min-w-0 truncate" title={s.author}>
+                · {s.author}
+              </span>
             </div>
             <div className="mt-2 flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-caption text-ink-3">
               <span>{PRIORITY[s.priority_tier].label}</span>
@@ -334,7 +335,7 @@ function DrawerBody({ suiteKey }: { suiteKey: string }) {
                     onChange={(v) => toggle({ target_type: "component", targets: [c.unique_id], enable: v, label: c.name })}
                   />
                   <div className="min-w-0 flex-1">
-                    <p className={cx("truncate text-footnote font-medium", c.enabled ? "text-ink" : "text-ink-3")}>
+                    <p className={cx("truncate text-footnote font-medium", c.enabled ? "text-ink" : "text-ink-3")} title={c.name}>
                       {c.name}
                       {c.is_subordinate && <span className="ml-1.5 text-caption font-normal text-ink-4">从属组件</span>}
                     </p>
@@ -403,7 +404,9 @@ function DrawerBody({ suiteKey }: { suiteKey: string }) {
                     >
                       <span className={cx("size-1.5 shrink-0 rounded-full", d.enabled ? "bg-accent" : "bg-ink-4")} />
                       <span className="min-w-0 flex-1">
-                        <span className="block truncate text-footnote font-medium text-ink">{d.display_name}</span>
+                        <span className="block truncate text-footnote font-medium text-ink" title={d.display_name}>
+                          {d.display_name}
+                        </span>
                         <span className="block truncate text-caption text-ink-3">
                           {d.category} · 经由 {d.via_dependency_id}
                         </span>
@@ -484,12 +487,17 @@ function DepRow({ dep, from, onOpen }: { dep: DependencyRef; from: string | null
         disabled={!dep.resolved_suite_key}
         onClick={() => dep.resolved_suite_key && onOpen(dep.resolved_suite_key)}
         className="num min-w-0 flex-1 truncate text-left text-footnote text-ink enabled:hover:text-accent-ink enabled:hover:underline"
+        title={dep.unique_id}
       >
         {dep.unique_id}
       </button>
       {dep.minimum_version && <Chip mono>≥ {dep.minimum_version}</Chip>}
       {dep.is_content_pack_for ? <Chip title="它是这个模组的内容包">内容包</Chip> : <Chip>{dep.is_required ? "必需" : "可选"}</Chip>}
-      {from && <span className="max-w-[120px] truncate text-caption text-ink-4">← {from}</span>}
+      {from && (
+        <span className="max-w-[120px] truncate text-caption text-ink-4" title={from}>
+          ← {from}
+        </span>
+      )}
       {dep.status === "missing" && (
         <IconButton
           size="sm"
@@ -568,7 +576,9 @@ function PairingTab({ detail, onChanged }: { detail: ModSuiteDetail; onChanged: 
                   <Languages className="size-4" />
                 </div>
                 <div className="min-w-0 flex-1">
-                  <p className="truncate text-callout font-semibold text-ink">{p.translation_name}</p>
+                  <p className="truncate text-callout font-semibold text-ink" title={p.translation_name}>
+                    {p.translation_name}
+                  </p>
                   <p className="mt-0.5 flex flex-wrap items-center gap-1.5 text-caption text-ink-3">
                     <SourcePill source={p.source_type} />
                     {TRANSLATION_KIND[p.translation_kind]}
@@ -609,7 +619,9 @@ function PairingTab({ detail, onChanged }: { detail: ModSuiteDetail; onChanged: 
               <div key={c.source_type + c.source_id} className="flex items-center gap-3 rounded-card px-3 py-2 bg-fill">
                 <span className="num w-10 shrink-0 text-center text-footnote font-semibold text-accent-ink">{Math.round(c.confidence * 100)}%</span>
                 <div className="min-w-0 flex-1">
-                  <p className="truncate text-footnote font-medium text-ink">{c.name}</p>
+                  <p className="truncate text-footnote font-medium text-ink" title={c.name}>
+                    {c.name}
+                  </p>
                   <p className="truncate text-caption text-ink-3">
                     {SOURCE_TYPE[c.source_type]} · {c.author} · 👍 {c.endorsements} · {c.match_reason}
                   </p>

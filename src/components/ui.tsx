@@ -5,7 +5,7 @@
 import { forwardRef, useEffect, useId, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type KeyboardEvent as ReactKeyboardEvent, type ReactElement, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from "react";
 import { ArrowRight, Check, ChevronRight, CircleAlert, LoaderCircle, Minus, RefreshCw, Search, X } from "lucide-react";
 import { createPortal } from "react-dom";
-import { cx } from "../lib/format";
+import { cx, textTitle } from "../lib/format";
 import { errorCode, errorHint, errorMessage } from "../lib/errors";
 
 /** 语义色调：中性 / 强调 / 危险 / 警告 / 成功。状态色只用在真正需要用户处理的地方。 */
@@ -134,7 +134,7 @@ export function Badge({
     <span
       title={title}
       className={cx(
-        "inline-flex max-w-full shrink-0 items-center gap-1 rounded-full text-caption font-medium whitespace-nowrap [&_svg]:size-3",
+        "inline-flex max-w-full min-w-0 shrink-0 items-center gap-1 rounded-full text-caption font-medium whitespace-nowrap [&_svg]:size-3",
         plain ? TEXT_TONE[t] : cx("ring-1 ring-inset", BADGE_TONE[t], size === "xs" ? "h-[20px] px-2" : "h-[22px] px-2.5"),
         className,
       )}
@@ -158,8 +158,8 @@ export function CardHeader({ title, subtitle, icon, actions, className }: { titl
       <div className="flex min-w-0 items-center gap-2.5">
         {icon && <div className="text-ink-3 [&_svg]:size-4">{icon}</div>}
         <div className="min-w-0">
-          <h3 className="truncate text-title3 text-ink">{title}</h3>
-          {subtitle && <p className="mt-0.5 truncate text-footnote text-ink-3">{subtitle}</p>}
+          <h3 className="truncate text-title3 text-ink" title={textTitle(title)}>{title}</h3>
+          {subtitle && <p className="mt-0.5 truncate text-footnote text-ink-3" title={textTitle(subtitle)}>{subtitle}</p>}
         </div>
       </div>
       {actions && <div className="flex shrink-0 items-center gap-2">{actions}</div>}
@@ -189,8 +189,8 @@ export function ListRow({
     <>
       {leading && <span className="shrink-0">{leading}</span>}
       <span className="min-w-0 flex-1">
-        <span className="block truncate text-callout font-medium text-ink">{title}</span>
-        {subtitle && <span className="mt-0.5 block truncate text-footnote text-ink-3">{subtitle}</span>}
+        <span className="block truncate text-callout font-medium text-ink" title={textTitle(title)}>{title}</span>
+        {subtitle && <span className="mt-0.5 block truncate text-footnote text-ink-3" title={textTitle(subtitle)}>{subtitle}</span>}
       </span>
       {trailing && <span className="flex shrink-0 items-center gap-2">{trailing}</span>}
       {onClick && !trailing && <ChevronRight className="size-4 shrink-0 text-ink-4" />}
@@ -898,9 +898,13 @@ export function Kbd({ children }: { children: ReactNode }) {
 }
 
 export function Chip({ children, className, title, mono }: { children: ReactNode; className?: string; title?: string; mono?: boolean }) {
+  // 长 UniqueID / 路径这类没有空格的串：限制在父容器宽度内，单行省略，悬停看全文
   return (
-    <span title={title} className={cx("inline-flex h-[20px] shrink-0 items-center gap-1 rounded-full bg-fill-2 px-2 text-caption text-ink-3", mono && "num", className)}>
-      {children}
+    <span
+      title={title ?? (typeof children === "string" ? children : undefined)}
+      className={cx("inline-flex h-[20px] max-w-full min-w-0 shrink-0 items-center gap-1 rounded-full bg-fill-2 px-2 text-caption text-ink-3", mono && "num", className)}
+    >
+      <span className="min-w-0 truncate">{children}</span>
     </span>
   );
 }
@@ -943,7 +947,7 @@ export function KeyValue({ k, v, mono }: { k: ReactNode; v: ReactNode; mono?: bo
   return (
     <div className="flex min-w-0 items-baseline justify-between gap-3 py-1 text-footnote">
       <span className="shrink-0 text-ink-3">{k}</span>
-      <span className={cx("min-w-0 truncate text-right text-ink", mono && "num")}>{v}</span>
+      <span className={cx("min-w-0 truncate text-right text-ink", mono && "num")} title={textTitle(v)}>{v}</span>
     </div>
   );
 }

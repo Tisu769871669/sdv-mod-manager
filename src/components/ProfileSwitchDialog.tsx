@@ -71,7 +71,7 @@ export function ProfileSwitchDialog({ profile, onClose }: { profile: ModProfile 
         <div className="flex items-center gap-3 rounded-card px-3 py-2.5 bg-fill">
           <span className="h-9 w-1.5 rounded-full" style={{ background: profile.color }} />
           <div className="min-w-0">
-            <p className="truncate text-callout font-semibold text-ink">{profile.name}</p>
+            <p className="truncate text-callout font-semibold text-ink" title={profile.name}>{profile.name}</p>
             <p className="truncate text-caption text-ink-3">{profile.description || "无备注"}</p>
           </div>
         </div>

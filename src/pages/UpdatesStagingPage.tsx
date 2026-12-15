@@ -221,7 +221,7 @@ function QueueRow({ item: i, onOpen, onDefer, focused }: { item: QueueItem; onOp
       </button>
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-1.5">
-          <button type="button" onClick={onOpen} className="truncate text-body font-medium text-ink hover:underline">
+          <button type="button" onClick={onOpen} className="max-w-full min-w-0 truncate text-body font-medium text-ink hover:underline" title={i.display_name}>
             {i.display_name}
           </button>
           {dual.tone !== "neutral" || i.dual_track_status === "translation_only_update" ? (
@@ -263,7 +263,7 @@ function QueueRow({ item: i, onOpen, onDefer, focused }: { item: QueueItem; onOp
                   <div className="flex flex-wrap items-center gap-2 text-caption">
                     <span className="text-ink-4">└ 配套汉化</span>
                     <SourcePill source={t.source_type} />
-                    <span className="truncate text-ink-2">{t.name}</span>
+                    <span className="truncate text-ink-2" title={t.name}>{t.name}</span>
                     <VersionJump from={t.installed_version} to={t.latest_version} tone="warning" />
                     {!lag && <span className="text-caption text-warning">（汉化还没出新版）</span>}
                     <button
@@ -435,7 +435,7 @@ function StagingTab() {
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-8 pt-1 pb-8">
         {/* 入口区 */}
-        <div className="grid gap-3 xl:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)]">
+        <div className="grid grid-cols-1 gap-3 xl:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)]">
           <div className="rounded-card border border-dashed border-sep-strong px-5 py-4">
             <div className="flex items-center gap-3">
               <div className="flex size-10 items-center justify-center rounded-ctl bg-fill-2 text-ink-2">
@@ -453,7 +453,7 @@ function StagingTab() {
               <Button size="sm" variant="secondary" icon={<FolderSearch className="size-3.5" />} loading={busy === "scan"} onClick={scanDl}>
                 从下载文件夹找
               </Button>
-              <span className="num truncate text-caption text-ink-3" title={staging.data?.watch_dir}>
+              <span className="num max-w-full min-w-0 truncate text-caption text-ink-3" title={staging.data?.watch_dir}>
                 {staging.data?.watch_dir}
                 {staging.data?.watch_enabled ? " · 正在自动留意新下载" : ""}
               </span>
@@ -589,12 +589,21 @@ function StagingTab() {
                         </Select>
                       </div>
                       <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-0.5 text-caption text-ink-3">
-                        {it.manifests_found.length > 0 && <span className="num">manifest：{it.manifests_found.join("、")}</span>}
+                        {it.manifests_found.length > 0 && (
+                          <span className="num max-w-full min-w-0 truncate" title={it.manifests_found.join("\n")}>
+                            manifest：{it.manifests_found.join("、")}
+                          </span>
+                        )}
                         {it.zh_files_found.length > 0 && <span className="num text-accent-ink">zh：{it.zh_files_found.length} 个</span>}
-                        {it.target_dirs.length > 0 && <span className="num truncate">→ {it.target_dirs.slice(0, 2).join("、")}{it.target_dirs.length > 2 ? " …" : ""}</span>}
+                        {it.target_dirs.length > 0 && (
+                          <span className="num max-w-full min-w-0 truncate" title={it.target_dirs.join("\n")}>
+                            → {it.target_dirs.slice(0, 2).join("、")}
+                            {it.target_dirs.length > 2 ? " …" : ""}
+                          </span>
+                        )}
                       </div>
                       {it.conflict_note && (
-                        <p className={cx("mt-1 text-caption", it.direct_cn_warning || it.status === "needs_review" ? "text-warning" : "text-ink-2")}>ℹ {it.conflict_note}</p>
+                        <p className={cx("mt-1 text-caption break-words", it.direct_cn_warning || it.status === "needs_review" ? "text-warning" : "text-ink-2")}>ℹ {it.conflict_note}</p>
                       )}
                     </div>
                     <IconButton label="从待安装里移除" onClick={() => remove(it)}>
@@ -691,14 +700,18 @@ function InstallReportModal({ report, onClose, onHistory }: { report: InstallJob
               <Badge size="xs" tone={STAGE_ROLE[r.role].tone}>
                 {STAGE_ROLE[r.role].label}
               </Badge>
-              <span className="num min-w-0 truncate text-footnote font-medium text-ink">{r.filename}</span>
+              <span className="num min-w-0 truncate text-footnote font-medium text-ink" title={r.filename}>{r.filename}</span>
               <span className="ml-auto flex shrink-0 gap-2 text-caption text-ink-3">
                 {r.preserved_configs > 0 && <span>保留了 {r.preserved_configs} 个设置文件</span>}
                 {r.merged_i18n_keys > 0 && <span>保住了 {r.merged_i18n_keys} 条中文</span>}
               </span>
             </div>
             <p className="mt-1 pl-6 text-caption text-ink-2">{r.message}</p>
-            {r.target_dirs.length > 0 && <p className="num mt-0.5 truncate pl-6 text-caption text-ink-4">→ {r.target_dirs.join("、")}</p>}
+            {r.target_dirs.length > 0 && (
+              <p className="num mt-0.5 truncate pl-6 text-caption text-ink-4" title={r.target_dirs.join("\n")}>
+                → {r.target_dirs.join("、")}
+              </p>
+            )}
           </li>
         ))}
       </ul>

@@ -171,7 +171,7 @@ function LocalSearch({ query, setQuery, onGoOnline }: { query: string; setQuery:
               <CircleCheck className="size-3.5" />按 N 网尾号 #{q} 精确命中 {items.filter((s) => s.nexus_mod_id === q).length} 个模组
             </p>
           )}
-          <div className="grid grid-cols-1 gap-3 xl:grid-cols-2" data-testid="local-results">
+          <div className="grid grid-cols-1 gap-3 2xl:grid-cols-2" data-testid="local-results">
             {items.slice(0, LOCAL_LIMIT).map((s) => (
               <LocalCard
                 key={s.suite_key}
@@ -225,9 +225,15 @@ function LocalCard({
           )}
         </div>
         <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-caption text-ink-3">
-          <span className="shrink-0">{s.category}</span>
-          <span className="num shrink-0">v{s.installed_version}</span>
-          <span className="truncate">· {s.author}</span>
+          <span className="min-w-0 truncate" title={s.category}>
+            {s.category}
+          </span>
+          <span className="num max-w-[11rem] min-w-0 shrink-0 truncate" title={`v${s.installed_version}`}>
+            v{s.installed_version}
+          </span>
+          <span className="min-w-0 truncate" title={s.author}>
+            · {s.author}
+          </span>
         </div>
         <SummaryLine text={s.summary_zh} />
       </div>
@@ -672,7 +678,7 @@ function BundleModal({ item, onClose, onInstalled }: { item: NexusSearchResultIt
               {bundle.files.map((f) => (
                 <RadioRow key={f.file_id} checked={fileId === f.file_id} onSelect={() => setFileId(f.file_id)}>
                   <span className="flex items-center gap-1.5">
-                    <span className="truncate text-callout font-medium text-ink">{f.name}</span>
+                    <span className="truncate text-callout font-medium text-ink" title={f.name}>{f.name}</span>
                     <Badge size="xs">{f.category}</Badge>
                     {f.is_recommended && (
                       <Badge size="xs" tone="accent">
@@ -705,7 +711,7 @@ function BundleModal({ item, onClose, onInstalled }: { item: NexusSearchResultIt
                 >
                   <span className="flex items-center gap-1.5">
                     <Languages className="size-3.5 shrink-0 text-ink-3" />
-                    <span className="truncate text-callout font-medium text-ink">{t.name}</span>
+                    <span className="truncate text-callout font-medium text-ink" title={t.name}>{t.name}</span>
                     <Badge size="xs" plain tone={confidenceTone(t.confidence)}>
                       匹配 {Math.round(t.confidence * 100)}%
                     </Badge>
@@ -805,8 +811,8 @@ function BundleModal({ item, onClose, onInstalled }: { item: NexusSearchResultIt
                       <Badge size="xs" tone={r.status === "installed" ? "accent" : r.status === "blocked" ? "warning" : "danger"}>
                         {r.status === "installed" ? "已装好" : r.status === "blocked" ? "被拦下" : r.status === "dry_run" ? "预览" : "失败"}
                       </Badge>
-                      <span className="num truncate text-ink-2">{r.filename}</span>
-                      <span className="truncate text-ink-3">{r.message}</span>
+                      <span className="num truncate text-ink-2" title={r.filename}>{r.filename}</span>
+                      <span className="truncate text-ink-3" title={r.message}>{r.message}</span>
                     </li>
                   ))}
                 </ul>

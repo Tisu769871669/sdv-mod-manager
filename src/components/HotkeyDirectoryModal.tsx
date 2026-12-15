@@ -200,7 +200,7 @@ export function HotkeyDirectoryModal({ open, onClose, onLoaded }: { open: boolea
                           <button type="button" onClick={() => goRebind(e.suite_key)} className="block max-w-full truncate text-left font-medium text-ink hover:text-accent-ink hover:underline">
                             {e.display_name}
                           </button>
-                          <p className="truncate text-caption text-ink-3">{e.category}</p>
+                          <p className="truncate text-caption text-ink-3" title={e.category}>{e.category}</p>
                         </td>
                         <td className="px-3 py-2">
                           <div className="flex items-center justify-end gap-1.5">

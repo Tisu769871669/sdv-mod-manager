@@ -30,7 +30,7 @@ export function StatusStrip() {
               >
                 {t.done ? <CircleCheck className="size-3.5 shrink-0" /> : <LoaderCircle className="size-3.5 shrink-0 animate-spin text-accent-ink" />}
                 <b className="shrink-0 font-medium">{t.label}</b>
-                <span className="max-w-[240px] truncate">{t.message}</span>
+                <span className="max-w-[240px] truncate" title={t.message}>{t.message}</span>
                 {pct != null && !t.done && (
                   <>
                     <span className="h-1 w-16 shrink-0 overflow-hidden rounded-full bg-fill-3" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100} aria-label={t.label}>

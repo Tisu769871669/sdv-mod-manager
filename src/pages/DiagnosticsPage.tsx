@@ -16,7 +16,7 @@ import type { DependencyGraphResponse, DependencyIssue, DepGraphEdge, DepGraphNo
 import { api, openExternalUrl } from "../lib/tauri-bridge";
 import { useApp, useIntent } from "../lib/app-context";
 import { useAsync } from "../lib/hooks";
-import { cx, formatBeijing, formatBytes, formatMs, formatNumber } from "../lib/format";
+import { cx, formatBeijing, formatBytes, formatMs, formatNumber, textTitle } from "../lib/format";
 import { ISSUE_TYPE } from "../lib/labels";
 import { useToast } from "../components/overlays";
 import { useModActions } from "../components/DisableImpactModal";
@@ -147,7 +147,7 @@ function DepsTab({ graph, focus, setFocus }: { graph: DependencyGraphResponse; f
           </div>
         </div>
       ) : (
-        <ul className="mt-4 grid gap-4 xl:grid-cols-2" data-testid="issue-list">
+        <ul className="mt-4 grid grid-cols-1 gap-4 xl:grid-cols-2" data-testid="issue-list">
           {issues.map((i, idx) => (
             <IssueCard key={`${i.unique_id}-${idx}`} issue={i} graph={graph} nodeById={nodeById} onGraph={() => (nodeById.has(i.unique_id) ? setFocus(i.unique_id) : i.suite_key && setFocus(`suite:${i.suite_key}`), setShowGraph(true))} />
           ))}
@@ -181,8 +181,8 @@ function DepsTab({ graph, focus, setFocus }: { graph: DependencyGraphResponse; f
                           setNodeSearch("");
                         }}
                       >
-                        <span className="truncate text-footnote font-medium text-ink">{n.display_name}</span>
-                        <span className="num truncate text-caption text-ink-3">{n.id}</span>
+                        <span className="truncate text-footnote font-medium text-ink" title={n.display_name}>{n.display_name}</span>
+                        <span className="num truncate text-caption text-ink-3" title={n.id}>{n.id}</span>
                       </button>
                     </li>
                   ))}
@@ -510,7 +510,7 @@ function MiniStat({ label, value, tone }: { label: string; value: ReactNode; ton
   return (
     <div className="card px-3.5 py-2.5">
       <p className="text-caption font-medium text-ink-3">{label}</p>
-      <p className={cx("num mt-0.5 truncate text-title3 font-semibold", tone === "danger" ? "text-danger" : "text-ink")}>{value}</p>
+      <p className={cx("num mt-0.5 truncate text-title3 font-semibold", tone === "danger" ? "text-danger" : "text-ink")} title={textTitle(value)}>{value}</p>
     </div>
   );
 }
@@ -543,7 +543,7 @@ function LoadTimeChart({ report, onOpen }: { report: SmapiLogReport; onOpen: (k:
                 title={`${d.mod_name}\n${d.category ?? "未知分类"}\n加载耗时 ${formatMs(d.load_ms)}（占总耗时 ${share.toFixed(1)}%）`}
               >
                 <span className="num text-right text-caption text-ink-4">{i + 1}</span>
-                <span className="truncate text-caption text-ink">{d.mod_name}</span>
+                <span className="truncate text-caption text-ink" title={d.mod_name}>{d.mod_name}</span>
                 <span className="relative h-3.5">
                   <span
                     className={cx("absolute inset-y-0 left-0 rounded-r-xs transition-colors", hover === i ? "bg-accent-hover" : "bg-accent")}
@@ -598,7 +598,7 @@ function LogCard({
     <div className={cx("rounded-card px-4 py-3", tone === "danger" ? "bg-danger-soft" : tone === "accent" ? "bg-fill" : "bg-warning-soft")}>
       <div className="flex items-center gap-2">
         {tone === "danger" ? <CircleAlert className="size-4 shrink-0 text-danger" /> : tone === "accent" ? <Bell className="size-4 shrink-0 text-ink-3" /> : <TriangleAlert className="size-4 shrink-0 text-warning" />}
-        <span className="min-w-0 truncate text-footnote font-semibold text-ink">{title}</span>
+        <span className="min-w-0 truncate text-footnote font-semibold text-ink" title={title}>{title}</span>
       </div>
       <p className="mt-1.5 text-footnote font-medium text-ink">{hint ?? "这条信息还没有中文解释，可以把原文复制给模组作者或群友看看。"}</p>
       <details className="mt-1">
@@ -687,11 +687,11 @@ function IssueCard({
           <Badge size="xs" tone={meta.tone}>
             {meta.label}
           </Badge>
-          <button type="button" className="min-w-0 truncate text-body font-semibold text-ink hover:underline" onClick={() => i.suite_key && openSuite(i.suite_key)}>
+          <button type="button" className="max-w-full min-w-0 truncate text-body font-semibold text-ink hover:underline" title={i.mod_name} onClick={() => i.suite_key && openSuite(i.suite_key)}>
             {i.mod_name}
           </button>
         </div>
-        <p className="mt-1 text-callout text-ink-2">{explain}</p>
+        <p className="mt-1 text-callout break-words text-ink-2">{explain}</p>
         <div className="mt-3 flex flex-wrap items-center gap-2">
           {fix && (
             <Button
@@ -699,7 +699,8 @@ function IssueCard({
               variant={err ? "tinted" : "secondary"}
               loading={busy}
               disabled={blockedByGame}
-              title={blockedByGame ? "游戏还开着，先退出游戏" : undefined}
+              title={blockedByGame ? "游戏还开着，先退出游戏" : fix.label}
+              className="max-w-full"
               onClick={async () => {
                 setBusy(true);
                 try {
@@ -709,7 +710,7 @@ function IssueCard({
                 }
               }}
             >
-              {fix.label}
+              <span className="min-w-0 truncate">{fix.label}</span>
             </Button>
           )}
           {i.suggested_url && (
@@ -725,7 +726,7 @@ function IssueCard({
         </div>
         <details className="mt-2 text-caption text-ink-3">
           <summary className="cursor-pointer select-none">查看详情</summary>
-          <p className="mt-1">{i.message}</p>
+          <p className="mt-1 break-words">{i.message}</p>
           <p className="num mt-0.5 break-all">
             {i.unique_id}
             {i.target_id ? ` → ${i.target_id}` : ""}

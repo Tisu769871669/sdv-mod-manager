@@ -195,13 +195,13 @@ export default function HomePage() {
               ) : (
                 <ul data-testid="todo-list">
                   {m.todos.map((t) => (
-                    <li key={t.id} className="relative after:absolute after:right-0 after:bottom-0 after:left-[72px] after:h-px after:bg-sep last:after:hidden">
+                    <li key={t.id} className="relative after:absolute after:right-0 after:bottom-0 after:left-[80px] after:h-px after:bg-sep last:after:hidden">
                       <button
                         type="button"
                         onClick={() => (t.url ? openExternalUrl(t.url) : navigate(t.go[0], t.go[1]))}
                         className="group flex h-[48px] w-full items-center gap-4 px-5 text-left transition-colors duration-150 hover:bg-fill"
                       >
-                        <span className={cx("num w-9 shrink-0 text-right text-title3 font-semibold", KIND_NUM[t.kind])}>{t.count}</span>
+                        <span className={cx("num min-w-11 shrink-0 text-right text-title3 font-semibold", KIND_NUM[t.kind])}>{t.count}</span>
                         <span className="min-w-0 flex-1 truncate">
                           <span className="text-callout font-medium text-ink">{t.title.replace(/^\d+\s*/, "")}</span>
                           <span className="ml-2 text-footnote text-ink-3 max-[1250px]:hidden">{t.detail}</span>
@@ -292,7 +292,7 @@ export default function HomePage() {
                     <span className="lift block aspect-[16/10] overflow-hidden rounded-card shadow-card">
                       <ModAvatar suite={s} cover className="transition-transform duration-500 group-hover:scale-[1.03]" />
                     </span>
-                    <span className="mt-2.5 block truncate text-callout font-medium text-ink">{s.display_name}</span>
+                    <span className="mt-2.5 block truncate text-callout font-medium text-ink" title={s.display_name}>{s.display_name}</span>
                     <span className="num mt-0.5 block truncate text-footnote text-ink-3">
                       {s.installed_version} → <span className="text-accent-ink">{s.latest_version ?? "汉化新版"}</span>
                     </span>
@@ -316,7 +316,7 @@ export default function HomePage() {
             <div className="grid grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-3">
               {o.categories.map((cat) => (
                 <button key={cat.name} type="button" onClick={() => navigate("library", { category: cat.name })} className="press rounded-card bg-fill px-4 py-3 text-left transition-colors duration-150 hover:bg-fill-2">
-                  <span className="block truncate text-callout font-medium text-ink">{prettyCategory(cat.name)}</span>
+                  <span className="block truncate text-callout font-medium text-ink" title={prettyCategory(cat.name)}>{prettyCategory(cat.name)}</span>
                   <span className="num mt-0.5 block text-footnote text-ink-3">
                     {cat.total} 个 · {formatBytes(cat.disk_bytes)}
                   </span>
@@ -350,7 +350,7 @@ function Quick({ icon, label, onClick }: { icon: ReactNode; label: string; onCli
       className="group relative flex h-11 w-full items-center gap-3 px-4 text-left text-callout text-ink transition-colors duration-150 after:absolute after:right-0 after:bottom-0 after:left-11 after:h-px after:bg-sep last:after:hidden hover:bg-fill [&_svg]:size-[18px]"
     >
       <span className="text-ink-3 group-hover:text-accent-ink">{icon}</span>
-      <span className="min-w-0 flex-1 truncate">{label}</span>
+      <span className="min-w-0 flex-1 truncate" title={label}>{label}</span>
       <ChevronRight className="!size-4 text-ink-4" />
     </button>
   );

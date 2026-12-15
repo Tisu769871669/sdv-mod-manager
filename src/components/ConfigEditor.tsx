@@ -125,7 +125,7 @@ export function ConfigEditor({ suiteKey }: { suiteKey: string }) {
               title={c.rel_path}
             >
               <span className={cx("size-1.5 shrink-0 rounded-full", c.exists ? (c.unique_id === active ? "bg-canvas" : "bg-ink-3") : "bg-ink-4")} />
-              <span className="truncate">{c.component_name}</span>
+              <span className="truncate" title={c.component_name}>{c.component_name}</span>
               {c.exists && <span className="num text-caption opacity-75">{c.fields.length}</span>}
             </button>
           ))}

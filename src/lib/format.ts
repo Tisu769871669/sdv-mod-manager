@@ -118,3 +118,8 @@ export function nexusModUrl(id: string | null | undefined): string | null {
 export function pluralCount(n: number, unit: string): string {
   return `${formatNumber(n)} ${unit}`;
 }
+
+/** 给 title 属性用：只有纯文本（字符串 / 数字）才能当悬停提示，其他 ReactNode 返回 undefined */
+export function textTitle(n: unknown): string | undefined {
+  return typeof n === "string" || typeof n === "number" ? String(n) : undefined;
+}

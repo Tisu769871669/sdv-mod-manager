@@ -121,9 +121,9 @@ function JobRow({ j, locked, onRollback }: { j: JobRecord; locked: boolean; onRo
     <div className={cx("px-5 py-3", j.status === "rolled_back" && "opacity-60")}>
       <div className="flex items-center gap-3">
         <span className="num w-[64px] shrink-0 text-caption text-ink-2">{formatBeijing(j.created_at).slice(11)}</span>
-        <span className="w-[84px] shrink-0 truncate text-footnote text-ink-3">{t.label}</span>
+        <span className="w-[84px] shrink-0 truncate text-footnote text-ink-3" title={t.label}>{t.label}</span>
         <div className="min-w-0 flex-1">
-          <p className={cx("truncate text-callout text-ink", j.status === "rolled_back" && "line-through decoration-ink-4")}>{j.summary}</p>
+          <p className={cx("truncate text-callout text-ink", j.status === "rolled_back" && "line-through decoration-ink-4")} title={j.summary}>{j.summary}</p>
           <p className="num text-caption text-ink-4">
             {j.job_id} · 影响 {formatNumber(j.affected_count)} 项 · 耗时 {formatMs(j.duration_ms)} · {formatRelative(j.created_at)}
           </p>
@@ -216,8 +216,10 @@ function SnapList({ title, list, legacy }: { title: string; list: import("../lib
                 <Vault className="size-4" />
               </span>
               <div className="min-w-0 flex-1">
-                <p className="flex items-center gap-1.5 truncate text-callout font-medium text-ink">
-                  {s.label}
+                <p className="flex min-w-0 items-center gap-1.5 text-callout font-medium text-ink">
+                  <span className="truncate" title={s.label}>
+                    {s.label}
+                  </span>
                   {legacy && <Badge size="xs">只读</Badge>}
                 </p>
                 <p className="num truncate text-caption text-ink-3">
@@ -284,7 +286,7 @@ function TrashTab() {
                 <Archive className="size-4" />
               </span>
               <div className="min-w-0 flex-1">
-                <p className="truncate text-callout font-medium text-ink">{t.display_name}</p>
+                <p className="truncate text-callout font-medium text-ink" title={t.display_name}>{t.display_name}</p>
                 <p className="text-caption text-ink-3">
                   原分类 <span className="text-ink-2">{t.original_category}</span> · {formatBytes(t.size_bytes)} · 删除于 <span className="num">{formatBeijing(t.deleted_at)}</span>
                 </p>
