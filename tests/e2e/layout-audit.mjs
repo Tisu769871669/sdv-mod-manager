@@ -7,6 +7,7 @@
 //   hscroll        不该出现的横向滚动条（overflow-y:auto 的区域里内容横向超宽；或整个文档超宽）
 //   label-wrap     很短的标签 / 徽标 / 版本号被挤成两行（「已是 / 最新」「2.0. / 6」这类乱码式换行）
 //   tooltip        可见的提示框超出视口或被祖先裁切
+//   pill-wrap      胶囊形（全圆角）的工具条 / 按钮组里的内容被挤成了多行
 // 另外返回 warn（不算失败）：
 //   hscroll-intended   明确声明了 overflow-x-auto 的区域（如分段控件）此刻需要横向滚动
 //   no-title           被省略号截断的文字，自己和祖先都没有 title / aria-label / Tooltip 可看全名
@@ -83,9 +84,10 @@ export function auditLayout() {
   };
 
   const CELL = "td, th, [role=cell], [role=gridcell], [role=columnheader], .card, [role=menuitem], [role=option], [role=tab]";
+  // 省略号只对块级容器里的行内内容生效；写在 flex / grid 容器上的 truncate 只会硬切（文字是匿名弹性项）
   const ellipsisOf = (el) => {
     const s = css(el);
-    return s.textOverflow === "ellipsis" && s.overflowX !== "visible";
+    return s.textOverflow === "ellipsis" && s.overflowX !== "visible" && !/flex|grid/.test(s.display);
   };
   const hasTitle = (el) => {
     for (let a = el, i = 0; a && i < 6; a = a.parentElement, i++) {
@@ -228,6 +230,22 @@ export function auditLayout() {
     const intended = /\boverflow-(x-)?auto\b|\boverflow-(x-)?scroll\b/.test(String(el.className)) || el.hasAttribute("data-hscroll");
     if (!intended) el.setAttribute("data-li", "");
     (intended ? warns : issues).push({ kind: intended ? "hscroll-intended" : "hscroll", where: describe(el), extra: `${el.scrollWidth} > ${el.clientWidth}` });
+  }
+
+  // pill-wrap：全圆角的 flex 容器换行了（典型：absolute + left-1/2 的浮动工具条，可用宽度只有容器的一半）
+  for (const el of all) {
+    if (ignored(el)) continue;
+    const s = css(el);
+    if (!/flex/.test(s.display) || s.flexWrap !== "wrap" || s.flexDirection !== "row") continue;
+    const r = el.getBoundingClientRect();
+    if (r.height < 20 || parseFloat(s.borderTopLeftRadius) < Math.min(r.height / 2, 999) - 1 || !visible(el)) continue;
+    const tops = new Set();
+    for (const c of el.children) {
+      const cr = c.getBoundingClientRect();
+      if (cr.width > 0 && cr.height > 0) tops.add(Math.round(cr.top + cr.height / 2));
+    }
+    const rows = [...tops].sort((a, b) => a - b).filter((t, i, a) => i === 0 || t - a[i - 1] > 6);
+    if (rows.length > 1) push("pill-wrap", el, `${rows.length} 行`);
   }
 
   // tooltip：可见提示框必须完整显示

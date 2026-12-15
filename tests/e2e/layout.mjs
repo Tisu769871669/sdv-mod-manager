@@ -5,6 +5,7 @@
 //     SHOTS_DIR       有问题的场景截图（问题元素描红框）保存到这里；SHOTS_ALL=1 时每个场景都截
 //     LAYOUT_QUICK=1  只跑 1000×720 @1.5 + 思源黑体一组（本地快速回归）
 //     LAYOUT_ONLY     只跑名字包含该子串的场景，例如 LAYOUT_ONLY=汉化
+//     LAYOUT_MATCH    只跑配置名匹配该正则的组，例如 LAYOUT_MATCH='^1280x720@1\.25'（配置名形如 1000x720@1.5-noto）
 //     LAYOUT_JOBS     并行的浏览器上下文数（默认 4）
 // 矩阵：CSS 宽 1000 / 1100 / 1280 × 高 720 / 800 × deviceScaleFactor 1.25 / 1.5 × 中文字体 思源黑体 / 微软雅黑（系统字体）。
 // 每组都把所有页面、页签、抽屉、弹窗、Popover、Toast、顶栏、收起侧栏的悬停提示过一遍，用 layout-audit.mjs 检查：
@@ -29,8 +30,9 @@ const SCALES = [1.25, 1.5];
 const FONTS = ["bundled", "system"];
 const configs = [];
 for (const width of WIDTHS) for (const height of HEIGHTS) for (const dsf of SCALES) for (const font of FONTS) configs.push({ width, height, dsf, font });
-const matrix = quick ? configs.filter((c) => c.width === 1000 && c.height === 720 && c.dsf === 1.5 && c.font === "bundled") : configs;
 const tag = (c) => `${c.width}x${c.height}@${c.dsf}-${c.font === "bundled" ? "noto" : "yahei"}`;
+const match = process.env.LAYOUT_MATCH ? new RegExp(process.env.LAYOUT_MATCH) : null;
+const matrix = quick ? configs.filter((c) => c.width === 1000 && c.height === 720 && c.dsf === 1.5 && c.font === "bundled") : match ? configs.filter((c) => match.test(tag(c))) : configs;
 
 // ── 场景 ──
 // 每个场景从「首页、无弹层」开始，结束时由 reset() 关掉所有弹层。
@@ -76,7 +78,7 @@ const scenes = [
     // 恢复：宽窗口默认展开
     await p.mouse.move(600, 400);
     if ((await p.evaluate(() => innerWidth)) >= 1100 && (await p.getByRole("button", { name: "展开导航" }).count())) await p.getByRole("button", { name: "展开导航" }).click();
-  }],
+  }, { noScroll: true }],
   ["侧栏·收起·键盘焦点提示", async (p) => {
     if (await p.getByRole("button", { name: "收起导航" }).count()) await p.getByRole("button", { name: "收起导航" }).click();
     await settle(p, 400);
@@ -86,7 +88,7 @@ const scenes = [
     await p.getByRole("tooltip").filter({ hasText: "发现新模组" }).first().waitFor({ state: "visible" });
   }, async (p) => {
     if ((await p.evaluate(() => innerWidth)) >= 1100 && (await p.getByRole("button", { name: "展开导航" }).count())) await p.getByRole("button", { name: "展开导航" }).click();
-  }],
+  }, { noScroll: true }],
   ["我的模组·列表", async (p) => {
     await nav(p, "我的模组");
     await p.locator("main [data-row-index]").first().waitFor();
@@ -302,12 +304,13 @@ async function scrollTo(page, y) {
   await page.evaluate(`(() => { const el = ${SCROLLER}; if (el) el.scrollTop = ${y}; })()`);
   await page.waitForTimeout(120);
 }
-async function auditScrolled(page) {
+async function auditScrolled(page, noScroll = false) {
   const seen = new Map();
   const warns = new Map();
   let texts = 0;
   let at = null;
-  const max = await page.evaluate(`(() => { const el = ${SCROLLER}; return el ? { h: el.scrollHeight, c: el.clientHeight } : null; })()`);
+  // 提示框等「一滚动就收起」的场景只审计当前屏
+  const max = noScroll ? null : await page.evaluate(`(() => { const el = ${SCROLLER}; return el ? { h: el.scrollHeight, c: el.clientHeight } : null; })()`);
   const steps = max ? Math.min(6, Math.ceil((max.h - max.c) / (max.c * 0.8))) : 0;
   for (let i = 0; i <= steps; i++) {
     const y = max ? Math.min(max.h - max.c, Math.round(i * max.c * 0.8)) : 0;
@@ -360,18 +363,18 @@ async function runConfig(cfg) {
   await page.evaluate(() => document.fonts.ready);
   await page.waitForTimeout(600);
   const out = [];
-  for (const [name, setup, teardown] of scenes) {
+  for (const [name, setup, teardown, opt = {}] of scenes) {
     const rec = { scene: name, issues: [], warns: [] };
     try {
       await setup(page);
       await page.evaluate(() => document.fonts.ready);
       await settle(page, 250);
-      const r = await auditScrolled(page);
+      const r = await auditScrolled(page, opt.noScroll);
       rec.issues = r.issues;
       rec.warns = r.warns;
       rec.texts = r.texts;
       if (shots && (rec.issues.length || process.env.SHOTS_ALL)) {
-        if (r.at != null) await scrollTo(page, r.at);
+        if (r.at) await scrollTo(page, r.at);
         await page.evaluate(auditLayout);
         await page.evaluate(() => {
           const box = document.createElement("div");
@@ -391,7 +394,7 @@ async function runConfig(cfg) {
           document.getElementById("__layout_marks")?.remove();
           for (const el of document.querySelectorAll("[data-li]")) el.removeAttribute("data-li");
         });
-        await scrollTo(page, 0);
+        if (r.at) await scrollTo(page, 0);
         rec.shot = path.relative(root, file);
       }
     } catch (e) {
