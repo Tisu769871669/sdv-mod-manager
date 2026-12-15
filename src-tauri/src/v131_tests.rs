@@ -387,7 +387,7 @@ fn v131_story_and_backstage_npcs_are_grouped_not_dropped() -> Result {
         })
         .collect();
     cp_pack(&e, "NPC/Story", "Test.StoryPack", json!(changes))?;
-    // 规则 B：Rafseazz.RSVCP 的遗迹之灵 / 树屋女孩；同包还有真角色和 Peaches 型（不可社交但显示名正常）
+    // 规则 B：Rafseazz.RSVCP 的遗迹之灵 / 树屋女孩；同包还有真角色、Peaches 型和 VeiledOne（不可社交、社交页隐藏，但显示名正常）
     cp_pack(
         &e,
         "NPC/RSVCP",
@@ -441,22 +441,23 @@ fn v131_story_and_backstage_npcs_are_grouped_not_dropped() -> Result {
             "{id}"
         );
     }
-    for id in ["RelicSpirit", "TreehouseGirl", "VeiledOne"] {
+    for id in ["RelicSpirit", "TreehouseGirl"] {
         assert_eq!(
             card(id).backstage_kind.as_deref(),
             Some("hidden_npc"),
             "{id}"
         );
     }
-    for id in ["Peaches", "Kiarra", "Sunny"] {
+    // VeiledOne：不可社交 + SocialTab HiddenAlways，但显示名正常 → 普通卡（Round 3：SocialTab 不再参与判定）
+    for id in ["Peaches", "Kiarra", "Sunny", "VeiledOne"] {
         assert_eq!(card(id).backstage_kind, None, "{id} 是普通卡片");
     }
     assert_eq!(card("Peaches").display_name, "桃子精灵");
     assert!(!card("Peaches").can_receive_gifts);
     // 计数：总人数、模组新增不含剧情 / 幕后角色
-    assert_eq!(res.backstage_count, 14);
-    assert_eq!(res.custom_active_count, 3);
-    assert_eq!(res.total_active_npcs, res.vanilla_count + 3);
+    assert_eq!(res.backstage_count, 13);
+    assert_eq!(res.custom_active_count, 4);
+    assert_eq!(res.total_active_npcs, res.vanilla_count + 4);
     // 排在普通卡片之后
     let first_backstage = res
         .items
@@ -495,4 +496,51 @@ fn v131_placeholder_display_name_rule() {
     for raw in ["Peaches", "桃子精灵", "X", "Mr. ?"] {
         assert!(!npc::is_placeholder_display_name(raw), "{raw:?}");
     }
+}
+
+/// Round 3 回归：1.6 里不可送礼的模组 NPC 普遍写 `CanSocialize:false` + `SocialTab:"HiddenAlways"`
+/// （真实 SVE `asNPCs.json` 里的 Peaches、Camilla 等）。它们有正常显示名，是真角色，必须是普通卡
+#[test]
+fn v131_sve_hidden_always_npcs_stay_regular_cards() -> Result {
+    let (_t, mut e) = sandbox()?;
+    let load = |target: &str, from: &str| json!({"Action":"Load","Target":target,"FromFile":from});
+    cp_pack(
+        &e,
+        "大型拓展/SVE",
+        "FlashShifter.StardewValleyExpandedCP",
+        json!([
+            {"Action":"EditData","Target":"Data/Characters","Entries":{
+                "Peaches":{"DisplayName":"{{i18n:Peaches.DisplayName}}","Gender":"Female","Age":"Child",
+                    "HomeRegion":"Other","CanSocialize":false,"SocialTab":"HiddenAlways",
+                    "Home":[{"Id":"Default","Location":"Custom_AdventurerSummit","Tile":{"X":20,"Y":12}}]},
+                "Camilla":{"DisplayName":"Camilla","CanSocialize":"FALSE","SocialTab":"HiddenAlways",
+                    "Home":[{"Id":"Default","Location":"Custom_AuroraVineyard","Tile":{"X":5,"Y":9}}]}
+            }},
+            load("Portraits/Peaches, Characters/Peaches", "assets/Peaches.png"),
+            load("Characters/Dialogue/Peaches", "assets/PeachesDialogue.json"),
+            load("Characters/schedules/Peaches", "assets/PeachesSchedule.json"),
+            load("Portraits/Camilla, Characters/Camilla", "assets/Camilla.png"),
+        ]),
+    )?;
+    file(
+        e.mods().join("大型拓展/SVE/i18n/default.json"),
+        r#"{"Peaches.DisplayName":"Peaches"}"#,
+    )?;
+    e.invalidate_library();
+    let res = e.list_npcs()?;
+    for id in ["Peaches", "Camilla"] {
+        let c = res
+            .items
+            .iter()
+            .find(|c| c.id == id)
+            .unwrap_or_else(|| panic!("{id}"));
+        assert_eq!(c.backstage_kind, None, "{id} 应是普通卡");
+        assert!(!c.can_receive_gifts, "{id}");
+    }
+    let peaches = res.items.iter().find(|c| c.id == "Peaches").unwrap();
+    assert_eq!(peaches.name_en, "Peaches");
+    assert!(peaches.counts.dialogue >= 1 && peaches.counts.schedule >= 1);
+    assert_eq!(res.backstage_count, 0);
+    assert_eq!(res.custom_active_count, 2);
+    Ok(())
 }

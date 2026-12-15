@@ -216,5 +216,5 @@ export const ACTION_WORD: Record<string, string> = {
 /** 剧情 / 幕后角色：短名（卡片、徽标）与说明 */
 export const BACKSTAGE: Record<NpcBackstageKind, { label: string; hint: string }> = {
   story_actor: { label: "剧情角色", hint: "只在剧情或事件里出场：模组只给了立绘或行走图，没有日程、对话、礼物喜好这些日常设定" },
-  hidden_npc: { label: "幕后角色", hint: "模组在幕后用的角色：不能交朋友或送礼，名字也是占位或不出现在社交页" },
+  hidden_npc: { label: "幕后角色", hint: "模组在幕后用的角色：不能交朋友或送礼，名字也只是占位（比如“???”）" },
 };

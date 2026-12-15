@@ -2042,7 +2042,7 @@ pub struct NpcSummaryCard {
     pub disabled_mod_count: u64,
     /// 剧情 / 幕后角色（图鉴默认不显示，也不计入总人数和「模组新增」）：
     /// `story_actor` = 只有立绘 / 行走图贴图，没有角色数据、日程、对话、礼物喜好；
-    /// `hidden_npc` = 有角色数据但不可社交、没有礼物喜好、显示名是占位或社交页永远隐藏。普通角色为 None
+    /// `hidden_npc` = 有角色数据但不可社交、没有礼物喜好、显示名是占位。普通角色为 None
     #[serde(default)]
     pub backstage_kind: Option<String>,
 }

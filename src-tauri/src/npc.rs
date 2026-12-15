@@ -1698,8 +1698,6 @@ struct DiscoveredCharDef {
     can_socialize: Option<bool>,
     /// 这条定义带 DisplayName 时，它是否只是占位（"???"、空串、只有标点）
     placeholder_name: Option<bool>,
-    /// `SocialTab` 为 HiddenAlways
-    social_tab_hidden: bool,
 }
 
 #[derive(Clone)]
@@ -2359,7 +2357,6 @@ fn collect_character_data_changes(
                                     texture_aliases: Vec::new(),
                                     can_socialize: None,
                                     placeholder_name: Some(is_placeholder_display_name(raw_dn)),
-                                    social_tab_hidden: false,
                                 });
                             }
                         }
@@ -2383,7 +2380,6 @@ fn collect_character_data_changes(
                                 texture_aliases: Vec::new(),
                                 can_socialize: None,
                                 placeholder_name: Some(is_placeholder_display_name(raw_dn)),
-                                social_tab_hidden: false,
                             });
                         }
                     }
@@ -2471,9 +2467,6 @@ fn collect_character_data_changes(
                         texture_aliases,
                         can_socialize: parse_explicit_bool(scanner::field(val, "CanSocialize")),
                         placeholder_name: raw_dn.map(is_placeholder_display_name),
-                        social_tab_hidden: scanner::field(val, "SocialTab")
-                            .as_str()
-                            .is_some_and(|t| t.trim().eq_ignore_ascii_case("HiddenAlways")),
                     });
                     data_entries.push((npc_id, touched));
                 }
@@ -2493,7 +2486,6 @@ fn collect_character_data_changes(
                     texture_aliases: Vec::new(),
                     can_socialize: None,
                     placeholder_name: segments.get(11).map(|n| is_placeholder_display_name(n)),
-                    social_tab_hidden: false,
                 });
                 data_entries.push((npc_id, vec!["旧版角色定义 (NPCDispositions)".into()]));
             }
@@ -2530,7 +2522,6 @@ fn collect_character_data_changes(
                                 texture_aliases: Vec::new(),
                                 can_socialize: None,
                                 placeholder_name: Some(is_placeholder_display_name(raw_dn)),
-                                social_tab_hidden: false,
                             });
                         }
                     }
@@ -2868,7 +2859,6 @@ struct RegisteredNpc {
     can_socialize: Option<bool>,
     /// 所有带 DisplayName 的定义都只是占位名
     placeholder_name: Option<bool>,
-    social_tab_hidden: bool,
 }
 
 impl RegisteredNpc {
@@ -2883,7 +2873,6 @@ impl RegisteredNpc {
         if let Some(p) = def.placeholder_name {
             self.placeholder_name = Some(self.placeholder_name.unwrap_or(true) && p);
         }
-        self.social_tab_hidden |= def.social_tab_hidden;
     }
 }
 
@@ -2923,7 +2912,6 @@ impl NpcRegistry {
                     from_char_def: false,
                     can_socialize: None,
                     placeholder_name: None,
-                    social_tab_hidden: false,
                 },
             );
         }
@@ -3593,7 +3581,6 @@ fn build_npc_cache(
                         from_char_def: false,
                         can_socialize: None,
                         placeholder_name: None,
-                        social_tab_hidden: false,
                     },
                 );
             }
@@ -3769,7 +3756,6 @@ fn build_npc_cache(
                     from_char_def: false,
                     can_socialize: None,
                     placeholder_name: None,
-                    social_tab_hidden: false,
                 },
             );
         }
@@ -4300,7 +4286,8 @@ fn build_npc_cache(
 /// - `story_actor`：非原版、没有 Data/Characters / NPCDispositions 定义，也没有日程、礼物喜好、对话，
 ///   只靠 Load / EditImage 了 Portraits 或 Characters 贴图（剧情演员、事件立绘、商店头像）；
 /// - `hidden_npc`：有 Data/Characters 定义，但 CanSocialize 明确为 false、没有礼物喜好，
-///   并且显示名是占位（"???"、空、只有标点）或 SocialTab 为 HiddenAlways（遗迹之灵这类幕后角色）。
+///   并且显示名是占位（"???"、空、只有标点）（遗迹之灵这类幕后角色）。
+///   不看 `SocialTab: HiddenAlways`：1.6 里不可送礼的模组 NPC 普遍这样写（SVE 的 Peaches、Camilla 等），它们是真角色。
 fn backstage_kind(
     reg: &RegisteredNpc,
     on: &NpcEditCounts,
@@ -4319,7 +4306,7 @@ fn backstage_kind(
     if reg.from_char_def
         && reg.can_socialize == Some(false)
         && !gifts
-        && (reg.placeholder_name == Some(true) || reg.social_tab_hidden)
+        && reg.placeholder_name == Some(true)
     {
         return Some("hidden_npc");
     }
