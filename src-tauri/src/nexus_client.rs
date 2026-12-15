@@ -1,8 +1,9 @@
 use super::*;
-use futures_util::{stream, StreamExt, TryStreamExt};
+use futures_util::{stream, StreamExt};
 
-// 批量更新与缩略图同步共用同一个客户端。按 Nexus ID 单独缓存，
+// 批量更新与缩略图同步共用元数据客户端。按 Nexus ID 单独缓存，
 // 避免 SMAPI 刷新按 UniqueID 保存的版本记录时覆盖简介。
+#[derive(Clone)]
 pub struct Client {
     http: reqwest::Client,
     cache: PathBuf,
@@ -118,7 +119,7 @@ pub(super) async fn rest(
         .get(format!("https://api.nexusmods.com/v1/{path}.json"))
         .header("apikey", key)
         .query(query)
-        .send()
+        .send_checked()
         .await?;
     if matches!(r.status().as_u16(), 401 | 403) {
         return Err(AppError::new(
@@ -163,7 +164,7 @@ pub(super) async fn graphql(http: &reqwest::Client, q: String) -> AppResult<Valu
     let mut v: Value = http
         .post("https://api.nexusmods.com/v2/graphql")
         .json(&json!({"query":format!("query {{ {q} }}")}))
-        .send()
+        .send_checked()
         .await?
         .error_for_status()?
         .json()
@@ -189,11 +190,38 @@ pub fn thumb(v: &Value) -> Option<String> {
         .filter(|s| s.starts_with("https://"))
         .map(String::from)
 }
+impl Engine {
+    pub(super) fn fetch_metadata(
+        &self,
+        ids: Vec<String>,
+        files: bool,
+    ) -> AppResult<HashMap<String, Value>> {
+        let (rows, errors) = self.network(metadata_partial(&self.http, ids, files))?;
+        self.http.cache_metadata(&rows)?;
+        if let Some(error) = errors.into_iter().next() {
+            return Err(error);
+        }
+        Ok(rows)
+    }
+}
+#[cfg(test)]
 pub async fn metadata(
+    http: &Client,
+    ids: Vec<String>,
+    files: bool,
+) -> AppResult<HashMap<String, Value>> {
+    let (rows, errors) = metadata_partial(http, ids, files).await?;
+    http.cache_metadata(&rows)?;
+    if let Some(error) = errors.into_iter().next() {
+        return Err(error);
+    }
+    Ok(rows)
+}
+pub(super) async fn metadata_partial(
     http: &Client,
     mut ids: Vec<String>,
     files: bool,
-) -> AppResult<HashMap<String, Value>> {
+) -> AppResult<(HashMap<String, Value>, Vec<AppError>)> {
     ids.sort();
     ids.dedup();
     let chunks = stream::iter(
@@ -201,11 +229,39 @@ pub async fn metadata(
             .map(|batch| metadata_chunk(http, batch, files)),
     )
     .buffer_unordered(4)
-    .try_collect::<Vec<_>>()
-    .await?;
-    let rows = chunks.into_iter().flatten().collect();
-    http.cache_metadata(&rows)?;
-    Ok(rows)
+    .collect::<Vec<_>>()
+    .await;
+    let mut rows = HashMap::new();
+    let mut errors = vec![];
+    for chunk in chunks {
+        match chunk {
+            Ok(data) => rows.extend(data),
+            Err(e) => errors.push(e),
+        }
+    }
+    Ok((rows, errors))
+}
+pub(super) fn newest_file<'a>(rows: &'a [Value], installed: Option<&str>) -> Option<&'a Value> {
+    rows.iter()
+        .filter(|x| {
+            changelog::relevant(x)
+                && int(&x["fileId"]).is_some()
+                && x["version"].as_str().is_some_and(|v| {
+                    v.trim()
+                        .trim_start_matches(['v', 'V'])
+                        .starts_with(|c: char| c.is_ascii_digit())
+                        && installed.is_none_or(|old| deps::newer(v, old))
+                })
+        })
+        .max_by(|a, b| {
+            let (x, y) = (
+                a["version"].as_str().unwrap_or_default(),
+                b["version"].as_str().unwrap_or_default(),
+            );
+            deps::newer(x, y)
+                .cmp(&deps::newer(y, x))
+                .then_with(|| int(&a["fileId"]).cmp(&int(&b["fileId"])))
+        })
 }
 async fn metadata_chunk(
     http: &reqwest::Client,
@@ -236,7 +292,7 @@ async fn metadata_chunk(
                 .filter(|f| changelog::relevant(f))
                 .cloned()
                 .collect();
-            if let Some(file) = active.iter().max_by_key(|x| int(&x["fileId"])) {
+            if let Some(file) = newest_file(&active, None) {
                 m["file"] = file.clone();
             }
             m["files"] = Value::Array(active);
@@ -246,7 +302,11 @@ async fn metadata_chunk(
     Ok(out)
 }
 pub fn fill(t: &mut TranslationPairing, v: &Value) {
-    t.latest_version = v["version"].as_str().map(String::from);
+    t.latest_version = v["file"]["version"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| v["version"].as_str())
+        .map(String::from);
     t.latest_file_id = int(&v["file"]["fileId"]);
     t.latest_file_name = v["file"]["name"].as_str().map(String::from);
     t.endorsements = int(&v["endorsements"]).unwrap_or_default();
@@ -631,7 +691,7 @@ impl Engine {
                 })
             }
         }
-        match block(discover(&self.http, &s)) {
+        match self.network(discover(&self.http, &s)) {
             Ok(v) => candidates.extend(v),
             Err(e) if candidates.is_empty() => return Err(e),
             _ => {}
@@ -646,6 +706,13 @@ impl Engine {
         &mut self,
         p: BatchDiscoverRequest,
     ) -> AppResult<BatchDiscoverResponse> {
+        self.discover_batch_with(p, Self::discover_pairings)
+    }
+    pub(super) fn discover_batch_with(
+        &mut self,
+        p: BatchDiscoverRequest,
+        mut discover: impl FnMut(&mut Self, SuiteKeyPayload) -> AppResult<DiscoverPairingsResponse>,
+    ) -> AppResult<BatchDiscoverResponse> {
         let targets = batch_targets(&self.lib()?.suites, &p);
         let n = targets.len();
         let mut r = BatchDiscoverResponse {
@@ -653,11 +720,18 @@ impl Engine {
             ..Default::default()
         };
         for (suite_key, display_name) in targets {
-            let cs = self
-                .discover_pairings(SuiteKeyPayload {
+            let (cs, error) = match discover(
+                self,
+                SuiteKeyPayload {
                     suite_key: suite_key.clone(),
-                })?
-                .candidates;
+                },
+            ) {
+                Ok(resp) => (resp.candidates, None),
+                Err(e) => (
+                    vec![],
+                    Some(json!({"suite_key":suite_key,"error":e.error,"message":e.message})),
+                ),
+            };
             r.processed += 1;
             r.discovered += !cs.is_empty() as u64;
             self.emit(
@@ -666,7 +740,7 @@ impl Engine {
                 r.processed as _,
                 n,
                 &display_name,
-                None,
+                error,
             );
             r.items.push(BatchDiscoverItem {
                 suite_key,
@@ -712,13 +786,13 @@ impl Engine {
             ..Default::default()
         };
         if t.source_type == "nexus" {
-            let m = block(metadata(&self.http, vec![t.source_id.clone()], true))?;
+            let m = self.fetch_metadata(vec![t.source_id.clone()], true)?;
             if let Some(v) = m.get(&t.source_id) {
                 fill(&mut t, v)
             }
         }
         if t.source_type == "github" {
-            let r = block(github_client::release(
+            let r = self.network(github_client::release(
                 &self.http,
                 &self.cfg.github_token,
                 &t.source_id,
@@ -726,6 +800,8 @@ impl Engine {
             t.latest_version = Some(r.0);
             t.latest_file_name = r.1.and_then(|x| x.rsplit('/').next().map(String::from))
         }
+        let suite = self.suite(&t.suite_key)?;
+        catalog::infer_version(&mut t, &suite);
         self.invalidate_library();
         Ok(self.upsert(t)?.0)
     }
@@ -741,7 +817,12 @@ impl Engine {
         &mut self,
         p: ImportPairingsRequest,
     ) -> AppResult<ImportPairingsResponse> {
-        let ps: Vec<TranslationPairing> = serde_json::from_str(&p.json_content)?;
+        let mut ps: Vec<TranslationPairing> = serde_json::from_str(&p.json_content)?;
+        for t in &mut ps {
+            if let Ok(s) = self.suite(&t.suite_key) {
+                catalog::infer_version(t, &s);
+            }
+        }
         self.invalidate_library();
         self.db.transaction(|| {
             let mut r = ImportPairingsResponse::default();

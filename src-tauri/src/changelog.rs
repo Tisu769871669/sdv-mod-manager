@@ -60,7 +60,7 @@ pub(super) fn latest_note(rows: &[Value]) -> Option<String> {
     (!bullets.is_empty()).then(|| bullets.join("\n"))
 }
 fn newer(v: &str, installed: &str) -> bool {
-    let valid = |s: &str| re!(r"^[vV]?\d+(?:\.\d+){0,3}(?:[-+][\w.-]+)?$").is_match(s);
+    let valid = |s: &str| re!(r"^\s*[vV]?\d+(?:\.\d+){0,3}(?:[a-zA-Z\s+-][\w.+ -]*)?$").is_match(s);
     valid(v) && valid(installed) && deps::newer(v, installed)
 }
 fn entry(version: &str, date: &Value, bullets: Vec<String>) -> Option<ChangelogVersionBlock> {
@@ -172,6 +172,10 @@ impl Engine {
         source: &str,
         entries: Vec<ChangelogVersionBlock>,
     ) -> AppResult<SuiteChangelogResponse> {
+        let summary_zh = self
+            .cached_changelog(s)?
+            .filter(|x| x.entries == entries)
+            .and_then(|x| x.summary_zh);
         let response = SuiteChangelogResponse {
             suite_key: s.suite_key.clone(),
             display_name: s.display_name.clone(),
@@ -179,7 +183,7 @@ impl Engine {
             latest_version: s.latest_version.clone(),
             source: (!entries.is_empty()).then(|| source.into()),
             entries,
-            summary_zh: self.cached_changelog(s)?.and_then(|x| x.summary_zh),
+            summary_zh,
             fetched_at: Some(now()),
         };
         self.db.put("suite_changelogs", &s.suite_key, &response)?;
@@ -220,7 +224,7 @@ impl Engine {
         let mut error = None;
         let installed = &s.installed_version;
         if let Some(n) = &s.nexus_mod_id {
-            match block(nexus_client::graphql(
+            match self.network(nexus_client::graphql(
                 &self.http,
                 nexus_client::files_query(n)?,
             )) {
@@ -236,7 +240,7 @@ impl Engine {
             }
         }
         if let Some(repo) = &s.github_repo {
-            match block(github_client::releases(
+            match self.network(github_client::releases(
                 &self.http,
                 &self.cfg.github_token,
                 repo,
@@ -260,7 +264,7 @@ impl Engine {
                 "games/stardewvalley/mods/{}/changelogs",
                 nexus_client::numeric(n)?
             );
-            let data = block(nexus_client::rest(
+            let data = self.network(nexus_client::rest(
                 &self.http,
                 &self.cfg.nexus_api_key,
                 &path,
@@ -280,7 +284,7 @@ impl Engine {
         &mut self,
         p: TranslateChangelogRequest,
     ) -> AppResult<SuiteChangelogResponse> {
-        let mut response = self.fetch_suite_changelog(FetchChangelogRequest {
+        let response = self.fetch_suite_changelog(FetchChangelogRequest {
             suite_key: p.suite_key,
             force_refresh: false,
         })?;
@@ -303,7 +307,7 @@ impl Engine {
                 &response.display_name,
                 &self.matched_terms(&query, &[])?,
             );
-            block(i18n_engine::send_chat(
+            self.network(i18n_engine::send_chat(
                 &self.http,
                 &self.cfg,
                 &engine,
@@ -316,9 +320,14 @@ impl Engine {
         if bullets.is_empty() {
             return Err(nexus_client::network("未返回有效的更新日志译文"));
         }
-        response.summary_zh = Some(format!("- {}", bullets.join("\n- ")));
+        let mut current: SuiteChangelogResponse =
+            self.db.need("suite_changelogs", &response.suite_key)?;
+        if current.entries != response.entries {
+            return Ok(current);
+        }
+        current.summary_zh = Some(format!("- {}", bullets.join("\n- ")));
         self.db
-            .put("suite_changelogs", &response.suite_key, &response)?;
-        Ok(response)
+            .put("suite_changelogs", &current.suite_key, &current)?;
+        Ok(current)
     }
 }

@@ -109,12 +109,13 @@ pub(super) async fn send_chat(
             if flash {
                 body["thinking"] = json!({"type":"disabled"});
             }
+            config::validate_url(&p.llm_base_url)?;
             let url = format!("{}/chat/completions", p.llm_base_url.trim_end_matches('/'));
             let post = |body: &Value| {
                 http.post(&url)
                     .bearer_auth(&c.llm_api_key)
                     .json(body)
-                    .send()
+                    .send_checked()
             };
             let response = loop {
                 let response = post(&body).await?;
@@ -144,6 +145,7 @@ pub(super) async fn send_chat(
             (response, "/choices/0/message/content")
         }
         "ollama" => {
+            config::validate_url(&p.ollama_base_url)?;
             let mut body = json!({"model":p.ollama_model,"prompt":user,"stream":false});
             if let Some(sys) = system {
                 body["system"] = json!(sys);
@@ -154,14 +156,14 @@ pub(super) async fn send_chat(
                     p.ollama_base_url.trim_end_matches('/')
                 ))
                 .json(&body)
-                .send()
+                .send_checked()
                 .await?;
             (response, "/response")
         }
         "mymemory" => (
             http.get("https://api.mymemory.translated.net/get")
                 .query(&[("q", masked), ("langpair", "en|zh-CN")])
-                .send()
+                .send_checked()
                 .await?,
             "/responseData/translatedText",
         ),
@@ -185,7 +187,7 @@ fn dict(p: &Path) -> AppResult<Value> {
     if !p.try_exists()? {
         return Ok(json!({}));
     }
-    let v = jsonc::read(p)?;
+    let v = sdv_glossary::read_index_dict(p)?;
     if !v.is_object() {
         return Err(invalid());
     }
@@ -197,19 +199,21 @@ impl Engine {
         p: VaultSnapshotRequest,
     ) -> AppResult<VaultSnapshotSummary> {
         let snapshot_id = id();
-        let root = checked(&self.root, &format!("vault/{snapshot_id}"))?;
+        let destination = checked(&self.root, &format!("vault/{snapshot_id}"))?;
+        let temp = tempfile::tempdir_in(checked(&self.root, "vault")?)?;
+        let root = temp.path();
         let mut r = VaultSnapshotSummary {
             snapshot_id,
             label: p.label,
             source: "manager_vault".into(),
             created_at: now(),
-            path: txt(&root),
+            path: txt(&destination),
             ..Default::default()
         };
         let mods = self.mods().to_path_buf();
         for c in self.lib()?.suites.iter().flat_map(|s| &s.components) {
             let src = checked(&mods, &c.rel_path)?;
-            let dst = checked(&root, &c.rel_path)?;
+            let dst = checked(root, &c.rel_path)?;
             for name in ["manifest.json", "config.json", "i18n"] {
                 let p = checked(&src, name)?;
                 if p.is_dir() {
@@ -221,12 +225,15 @@ impl Engine {
             }
             r.mod_count += 1;
         }
-        fs::create_dir_all(&root)?;
-        for f in staging::files(&root)? {
+        for f in staging::files(root)? {
             r.file_count += 1;
             r.size_bytes += f.metadata()?.len()
         }
-        self.db.put("vault_snapshots", &r.snapshot_id, &r)?;
+        fs::rename(root, &destination)?;
+        if let Err(error) = self.db.put("vault_snapshots", &r.snapshot_id, &r) {
+            fs::remove_dir_all(&destination)?;
+            return Err(error);
+        }
         self.invalidate_library();
         Ok(r)
     }
@@ -345,7 +352,7 @@ impl Engine {
             } else {
                 &row.file
             };
-            if !re!(r"(?i)^i18n/zh[\w.-]*\.json$").is_match(file) {
+            if !re!(r"(?i)^i18n/(?:zh(?:[-_][a-z]+)?\.json|zh/[^/\\]+\.json)$").is_match(file) {
                 return Err(unsafe_path());
             }
             let path = checked(self.mods(), &format!("{}/{file}", c.rel_path))?;
@@ -373,19 +380,14 @@ impl Engine {
         let result = changes
             .iter()
             .try_for_each(|(path, value)| {
-                write_json(path, value)?;
+                jsonc::write(path, value)?;
                 written += 1;
                 Ok(())
             })
             .and_then(|()| self.record(&job, "translate", changes.len(), start, None));
         if let Err(error) = result {
-            for (path, backup, existed) in old.into_iter().take(written).rev() {
-                if existed {
-                    fs::rename(backup, path)?;
-                } else {
-                    fs::remove_file(path)?;
-                }
-            }
+            let error = rollback_entries(old, written, error, tmp);
+            self.invalidate_library();
             return Err(error);
         }
         self.invalidate_library();
@@ -401,7 +403,7 @@ impl Engine {
         rows: &[Value],
     ) -> AppResult<HashMap<String, String>> {
         let input = serde_json::to_string(rows)?;
-        let output = block(send_chat(
+        let output = self.network(send_chat(
             &self.http,
             &self.cfg,
             engine,
@@ -547,7 +549,7 @@ impl Engine {
                     let translations = if memory {
                         let (masked, tokens) = protect(&batch[0].en_value);
                         vec![Some(restore(
-                            block(send(&self.http, &self.cfg, &engine, "", &masked))?,
+                            self.network(send(&self.http, &self.cfg, &engine, "", &masked))?,
                             &tokens,
                         )?)]
                     } else {
@@ -594,6 +596,7 @@ impl Engine {
             }
         }
         if !p.dry_run && !r.items.is_empty() {
+            self.invalidate_library();
             self.edit_entries(
                 r.items
                     .iter()
@@ -608,4 +611,29 @@ impl Engine {
         }
         Ok(r)
     }
+}
+
+pub(super) fn rollback_entries(
+    old: Vec<(&PathBuf, PathBuf, bool)>,
+    written: usize,
+    mut error: AppError,
+    tmp: tempfile::TempDir,
+) -> AppError {
+    let mut failures = vec![];
+    for (path, backup, existed) in old.into_iter().take(written).rev() {
+        let result = if existed {
+            fs::rename(&backup, path)
+        } else {
+            fs::remove_file(path)
+        };
+        if let Err(e) = result {
+            failures.push(json!({"path":path,"backup":backup,"error":e.to_string()}));
+        }
+    }
+    if !failures.is_empty() {
+        error.details = Some(
+            json!({"original":error.details,"rollback_errors":failures,"backup_dir":tmp.keep()}),
+        );
+    }
+    error
 }

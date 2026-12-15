@@ -3,6 +3,7 @@ use super::*;
 use winreg::{enums::HKEY_CURRENT_USER, RegKey};
 #[cfg(windows)]
 const KEY: &str = r"Software\Classes\nxm";
+#[cfg(windows)]
 fn command() -> AppResult<String> {
     Ok(format!("\"{}\" \"%1\"", txt(std::env::current_exe()?)))
 }
@@ -77,19 +78,26 @@ impl Engine {
                 "免费账户需要带授权的官方链接",
             ));
         }
-        let url = block(nexus_client::link(
+        if let Some(i) = self.existing_nexus(&n, f)? {
+            return Ok(i);
+        }
+        let _reservation = self.reserve_nexus(&n, f)?;
+        let url = self.network(nexus_client::link(
             &self.http,
             &self.cfg.nexus_api_key,
             &n,
             f,
             &q,
         ))?;
-        let file = block(github_client::download(
-            &self.http,
+        let file = self.network(github_client::download(
+            &self.downloads,
             &url,
             &self.root.join("staging"),
         ))?;
-        let item = self.stage_nxm_download(&n, f, &file)?;
+        self.invalidate_library();
+        let item = self.stage_nxm_download(&n, f, &file).inspect_err(|_| {
+            let _ = fs::remove_file(&file);
+        })?;
         self.emit(
             "nxm_received",
             &item.stage_id,
@@ -99,6 +107,13 @@ impl Engine {
             Some(json!(item)),
         );
         Ok(item)
+    }
+    fn existing_nexus(&mut self, n: &str, f: i64) -> AppResult<Option<StagingItem>> {
+        let Some(i) = self.staged_source(&format!("nexus:{n}:{f}"))? else {
+            return Ok(None);
+        };
+        self.stage_nxm_download(n, f, Path::new(&i.source_path))
+            .map(Some)
     }
     pub(super) fn stage_nxm_download(
         &mut self,
@@ -115,6 +130,6 @@ impl Engine {
             .into_iter()
             .find(|p| p.source_type == "nexus" && p.source_id == n)
             .map(|t| t.suite_key);
-        self.stage(file, None, key)
+        self.stage_source(file, None, key, None, &format!("nexus:{n}:{f}"))
     }
 }

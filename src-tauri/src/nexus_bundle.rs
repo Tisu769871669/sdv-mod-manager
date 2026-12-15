@@ -177,7 +177,7 @@ impl Engine {
             page_size,
             offset,
         )?;
-        let data = block(graphql(&self.http, q))?;
+        let data = self.network(graphql(&self.http, q))?;
         let nodes = data["mods"]["nodes"]
             .as_array()
             .ok_or_else(|| nexus_client::network("Nexus 搜索未返回列表"))?;
@@ -205,11 +205,11 @@ impl Engine {
     ) -> AppResult<NexusModBundleResponse> {
         let n = numeric(&p.mod_id)?;
         let q = format!("{} {}", by_id(n, FIELDS)?, file_query(n)?);
-        let data = block(graphql(&self.http, q))?;
+        let data = self.network(graphql(&self.http, q))?;
         let mod_info = result(&data["mods"]["nodes"][0], &self.lib()?.suites)?;
         let files = files(n, &data["modFiles"]);
         let recommended_file_id = files.first().map(|f| f.file_id);
-        let chinese_translations = block(translations(&self.http, &mod_info))?;
+        let chinese_translations = self.network(translations(&self.http, &mod_info))?;
         Ok(NexusModBundleResponse {
             mod_info,
             files,
@@ -339,19 +339,26 @@ impl Engine {
                 "正在下载 Nexus 文件",
                 None,
             );
-            let url = block(nexus_client::link(
+            if let Some(i) = self.staged_source(&format!("nexus:{n}:{f}"))? {
+                staged.push(self.stage_bundle_file(Path::new(&i.source_path), intent)?);
+                continue;
+            }
+            let _reservation = self.reserve_nexus(n, f)?;
+            let url = self.network(nexus_client::link(
                 &self.http,
                 &self.cfg.nexus_api_key,
                 n,
                 f,
                 &[],
             ))?;
-            let path = block(github_client::download(
-                &self.http,
+            let path = self.network(github_client::download(
+                &self.downloads,
                 &url,
                 &self.root.join("staging"),
             ))?;
-            staged.push(self.stage_bundle_file(&path, intent)?);
+            staged.push(self.stage_bundle_file(&path, intent).inspect_err(|_| {
+                let _ = fs::remove_file(&path);
+            })?);
             self.emit(
                 "download_progress",
                 &intent.bundle_id,
@@ -369,11 +376,25 @@ impl Engine {
         path: &Path,
         intent: &Intent,
     ) -> AppResult<StagingItem> {
-        self.stage_archive(
+        let source = format!("nexus:{}", intent.key()?);
+        if let Some(mut item) = self.staged_source(&source)? {
+            item.target_category = Some(intent.request.target_category.clone());
+            self.describe_bundle(&mut item, intent)?;
+            let dir = self.stage_dir(&item.stage_id)?;
+            self.validate_dictionaries(&mut item, &dir);
+            self.db.transaction(|| {
+                self.db.put("staging_items", &item.stage_id, &item)?;
+                self.db.put("nexus_bundle_stages", &item.stage_id, intent)?;
+                intent.consume_pending(&self.db)
+            })?;
+            return Ok(item);
+        }
+        self.stage_source(
             path,
             Some(intent.request.target_category.clone()),
             None,
             Some(intent),
+            &source,
         )
     }
 
@@ -404,7 +425,7 @@ impl Engine {
                 return Err(AppError::invalid("独立汉化缺少 manifest.json"));
             }
             i.role = "standalone_translation".into();
-        } else {
+        } else if i.role != "mixed_bundle" && i.role != "unknown" || i.manifests_found.is_empty() {
             i.role = "overlay_translation".into();
         }
         i.matched_suite_key = base.map(|s| s.suite_key.clone());
@@ -468,6 +489,7 @@ impl Engine {
             let mut item: StagingItem = self.db.need("staging_items", &id)?;
             if item.status != "installed" {
                 self.describe_bundle(&mut item, &tr)?;
+                self.validate_dictionaries(&mut item, &self.stage_dir(&id)?);
                 self.db.put("staging_items", &id, &item)?;
                 self.emit(
                     "staging_updated",
@@ -534,7 +556,11 @@ impl Engine {
                 .into();
                 t.translation_name = p.translation_name.clone().unwrap_or(t.translation_name);
                 t.translation_url = page(n);
-                t.installed_version = item.detected_version;
+                t.installed_version = if standalone {
+                    item.detected_version
+                } else {
+                    None
+                };
                 t.translation_unique_id = if standalone {
                     action
                         .target_dirs
@@ -549,6 +575,14 @@ impl Engine {
                 } else {
                     None
                 };
+                // 实际安装的文件覆盖此前按本地词典完整性推定的版本，保留用户备注。
+                if t.notes.lines().last() == Some(catalog::ESTIMATE) {
+                    t.notes = t
+                        .notes
+                        .trim_end_matches(catalog::ESTIMATE)
+                        .trim_end()
+                        .to_owned();
+                }
                 t.verified_by_user = true;
                 if t.latest_file_id == Some(f) && t.installed_version.is_none() {
                     t.installed_version = t.latest_version.clone();

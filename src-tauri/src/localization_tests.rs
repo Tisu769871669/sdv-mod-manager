@@ -1,4 +1,59 @@
 use super::*;
+
+#[test]
+fn translation_relocates_component_after_network_rename() -> Result {
+    let (_t, mut e) = setup()?;
+    let mods = e.mods().to_owned();
+    file(mods.join("分类/A/i18n/default.json"), r#"{"k":"Hello"}"#)?;
+    let base = mods.clone();
+    let mock = mock_chat(&mut e, 1, move |_, _| {
+        fs::rename(base.join("分类/A"), base.join("分类/.A")).unwrap();
+        (200, r#"[{"id":"0","zh":"你好"}]"#.into())
+    })?;
+    let state = scheduler::Runtime::shared(e);
+    block(dispatch(state.clone(), "translate_i18n".into(), |e| {
+        e.translate_i18n(fill(false, 1))
+    }))?;
+    mock.join().unwrap()?;
+    assert!(!mods.join("分类/A").exists());
+    assert_eq!(jsonc::read(mods.join("分类/.A/i18n/zh.json"))?["k"], "你好");
+    block(dispatch(state, "toggle_mods".into(), |e| {
+        e.toggle_mods(ToggleModsRequest {
+            enable: true,
+            ..toggle()
+        })
+    }))?;
+    assert!(mods.join("分类/A/manifest.json").is_file());
+    Ok(())
+}
+
+#[test]
+fn changelog_translation_preserves_refreshed_entries() -> Result {
+    let (_t, mut e) = setup()?;
+    let mut log = log_fixture(&e.suite("uid:A")?);
+    log.summary_zh = None;
+    e.db.put("suite_changelogs", "uid:A", &log)?;
+    log.entries[0].bullets = vec!["New release".into()];
+    let root = e.root.clone();
+    let mock = mock_chat(&mut e, 1, move |_, _| {
+        db::Db::open(&root)
+            .unwrap()
+            .put("suite_changelogs", "uid:A", &log)
+            .unwrap();
+        (200, "旧的更新".into())
+    })?;
+    let response = e.translate_suite_changelog(TranslateChangelogRequest {
+        suite_key: "uid:A".into(),
+        engine: "auto".into(),
+        force: true,
+    })?;
+    mock.join().unwrap()?;
+    for current in [response, e.db.need("suite_changelogs", "uid:A")?] {
+        assert_eq!(current.entries[0].bullets, ["New release"]);
+        assert!(current.summary_zh.is_none());
+    }
+    Ok(())
+}
 use sdv_glossary::{local_terms, retrieve_terms, MAX_RETRIEVED_TERMS};
 
 #[test]

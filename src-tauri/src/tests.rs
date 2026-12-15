@@ -1,21 +1,28 @@
 use super::*;
+#[path = "audit_tests.rs"]
+mod audit;
 #[path = "localization_tests.rs"]
 mod localization;
+#[path = "redirect_tests.rs"]
+mod redirects;
+#[path = "scheduler_tests.rs"]
+mod scheduling;
 use std::io::Write;
 type Result = AppResult<()>;
-fn sandbox() -> AppResult<(tempfile::TempDir, Engine)> {
+pub(super) fn sandbox() -> AppResult<(tempfile::TempDir, Engine)> {
     let tmp = tempfile::tempdir()?;
     let p = tmp.path();
-    for dir in ["Mods", "Saves", "logs"] {
+    for dir in ["Mods", "Saves", "logs", "Downloads"] {
         fs::create_dir(p.join(dir))?
     }
-    let cfg = config::Config::new(DetectedPaths {
+    let mut cfg = config::Config::new(DetectedPaths {
         mods_dir: Some(txt(p.join("Mods"))),
         saves_dir: Some(txt(p.join("Saves"))),
         game_dir: Some(txt(p)),
         ..Default::default()
     });
     // 直接注入每例独立的 SDV_MM_DATA_DIR，避免并行测试修改进程全局环境。
+    cfg.public.downloads_dir = txt(p.join("Downloads"));
     let root = config::data_dir(&p.join("test.exe"), Some(p.join("isolated/data")));
     let mut e = Engine::open(root, cfg, p.join("logs"))?;
     e.game_running = || false;
@@ -725,6 +732,14 @@ fn contract_registration() {
         .next()
         .expect("命令");
     let spec = include_str!("../../docs/IPC_CONTRACT.md");
+    for code in [
+        "JOB_RUNNING",
+        "CONTENT_LOSS_GUARD",
+        "NEXUS_VALIDATION_FAILED",
+        "UNSUPPORTED_PLATFORM",
+    ] {
+        assert!(spec.contains(code), "{code}");
+    }
     assert_eq!(
         handlers.split(',').filter(|s| !s.trim().is_empty()).count(),
         85
@@ -2382,6 +2397,7 @@ fn queue_only_includes_base_download_when_base_is_outdated() -> Result {
             &smapi_client::Remote {
                 version: Some(version.into()),
                 file: Some(123),
+                file_version: Some(version.into()),
                 ..Default::default()
             },
         )?;
@@ -2441,6 +2457,11 @@ fn scan_changelog_queue_and_cache() -> Result {
     e.http.cache_metadata(&meta)?;
     let s = e.suite("nexus:3753")?;
     e.db.put("suite_changelogs", &s.suite_key, &log_fixture(&s))?;
+    e.cache_scan_changelogs(std::slice::from_ref(&s), &meta)?;
+    let mut fresh = e.cached_changelog(&s)?.unwrap();
+    assert!(fresh.summary_zh.is_none());
+    fresh.summary_zh = Some("新增鱼类".into());
+    e.db.put("suite_changelogs", &s.suite_key, &fresh)?;
     e.cache_scan_changelogs(std::slice::from_ref(&s), &meta)?;
     let q = e.get_update_queue()?;
     let item = &q.items[0];

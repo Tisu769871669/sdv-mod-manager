@@ -47,7 +47,7 @@ pub fn toggle_path(c: &ModComponent, on: bool) -> AppResult<RenamedPathPair> {
         to: txt(Path::new(&c.rel_path).with_file_name(name)).replace('\\', "/"),
     })
 }
-fn relocate(a: &Path, b: &Path) -> AppResult<()> {
+pub(super) fn relocate(a: &Path, b: &Path) -> AppResult<()> {
     if !a.is_dir() || b.try_exists()? {
         return Err(AppError::invalid(format!(
             "源目录缺失或目标已存在：{}",
@@ -368,7 +368,14 @@ impl Engine {
         let dir = checked(&self.root, &format!("trash/{}", leaf(&t.trash_id)?))?;
         let pending = tempfile::tempdir_in(self.root.join("trash"))?;
         let old = pending.path().join("purge");
-        fs::rename(&dir, &old)?;
+        if let Err(e) = fs::rename(&dir, &old) {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                return Err(e.into());
+            }
+            self.db
+                .transaction(|| self.consume(&t.job_id, Some(&t.trash_id)))?;
+            return ok();
+        }
         if let Err(e) = self
             .db
             .transaction(|| self.consume(&t.job_id, Some(&t.trash_id)))
@@ -438,42 +445,39 @@ impl Engine {
             }
             moves.push((b.clone(), a.clone()))
         }
-        let report = self.execute(&moves, || {
-            self.db.transaction(|| {
-                if rec.job_type == "switch_profile" {
-                    self.db.put("meta", "active", &u.previous_profile)?
+        let report = self.execute_install(&moves, temp, &u.install, || {
+            if rec.job_type == "switch_profile" {
+                self.db.put("meta", "active", &u.previous_profile)?
+            }
+            for s in &u.stages {
+                if self.stage_dir(&s.stage_id)?.is_dir() {
+                    self.db.put("staging_items", &s.stage_id, s)?;
                 }
-                for s in &u.stages {
-                    if self.stage_dir(&s.stage_id)?.is_dir() {
-                        self.db.put("staging_items", &s.stage_id, s)?;
-                    }
-                }
-                // 安装后用户另行编辑的配对保留原样。
-                for (saved, old) in u.bundle_pairings.iter().rev() {
-                    let k = saved.id.to_string();
-                    if self.db.get::<Value>("translation_pairings", &k)? == Some(json!(saved)) {
-                        if let Some(previous) = old {
-                            self.db.put("translation_pairings", &k, previous)?;
-                        } else {
-                            self.db.del("translation_pairings", &k)?;
-                        }
-                    }
-                }
-                self.consume(job, tid)?;
-                self.record(
-                    &id(),
-                    if tid.is_some() {
-                        "restore_trash"
+            }
+            // 安装后用户另行编辑的配对保留原样。
+            for (saved, old) in u.bundle_pairings.iter().rev() {
+                let k = saved.id.to_string();
+                if self.db.get::<Value>("translation_pairings", &k)? == Some(json!(saved)) {
+                    if let Some(previous) = old {
+                        self.db.put("translation_pairings", &k, previous)?;
                     } else {
-                        "rollback"
-                    },
-                    moves.len(),
-                    start,
-                    None,
-                )
-            })
+                        self.db.del("translation_pairings", &k)?;
+                    }
+                }
+            }
+            self.consume(job, tid)?;
+            self.record(
+                &id(),
+                if tid.is_some() {
+                    "restore_trash"
+                } else {
+                    "rollback"
+                },
+                moves.len(),
+                start,
+                None,
+            )
         })?;
-        drop(temp);
         self.invalidate_library();
         Ok(report)
     }

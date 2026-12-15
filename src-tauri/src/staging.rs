@@ -18,6 +18,13 @@ pub fn files(root: &Path) -> AppResult<Vec<PathBuf>> {
     Ok(paths)
 }
 pub fn copy_tree(src: &Path, dst: &Path) -> AppResult<()> {
+    copy_tree_as(src, dst, |s| s)
+}
+pub(super) fn copy_tree_as(
+    src: &Path,
+    dst: &Path,
+    map: impl Fn(String) -> String,
+) -> AppResult<()> {
     fs::create_dir_all(dst)?;
     for entry in walkdir::WalkDir::new(src).min_depth(1) {
         let e = entry.map_err(archive)?;
@@ -26,11 +33,14 @@ pub fn copy_tree(src: &Path, dst: &Path) -> AppResult<()> {
             return Err(unsafe_path());
         }
         let rel = p.strip_prefix(src).map_err(|_| unsafe_path())?;
-        let target = checked(dst, &txt(rel))?;
+        let target = checked(dst, &map(txt(rel).replace('\\', "/")))?;
         fs::create_dir_all(target.parent().ok_or_else(invalid)?)?;
         if e.file_type().is_dir() {
             fs::create_dir_all(target)?;
         } else {
+            if target.try_exists()? {
+                return Err(AppError::invalid("文件名规范化后发生冲突，请核对压缩包"));
+            }
             fs::copy(p, target)?;
         }
     }
@@ -190,6 +200,107 @@ pub fn extract(path: &Path, dst: &Path, seven: &str) -> AppResult<()> {
     }
     Ok(())
 }
+pub(super) fn named(path: &str, c: &ModComponent) -> bool {
+    path.split('/')
+        .any(|part| part.eq_ignore_ascii_case(c.folder_name.trim_start_matches('.')))
+}
+pub(super) fn zh_dictionary(path: &str) -> bool {
+    re!(r"(?i)(?:^|/)(?:zh(?:[-_][a-z]+)?\.json|i18n/zh/[^/]+\.json)$").is_match(path)
+}
+pub(super) fn chinese_default(path: &Path) -> bool {
+    if !path
+        .file_name()
+        .is_some_and(|s| s.eq_ignore_ascii_case("default.json"))
+        || !path
+            .parent()
+            .and_then(Path::file_name)
+            .is_some_and(|s| s.eq_ignore_ascii_case("i18n"))
+    {
+        return false;
+    }
+    let Ok(Value::Object(v)) = jsonc::read(path) else {
+        return false;
+    };
+    !v.is_empty()
+        && v.values()
+            .filter_map(Value::as_str)
+            .filter(|s| re!("[一-鿿]").is_match(s))
+            .count()
+            * 10
+            >= v.len() * 3
+}
+pub(super) fn missing_dll(m: &Path) -> AppResult<bool> {
+    let dir = m.parent().ok_or_else(invalid)?;
+    let v = jsonc::read(m)?;
+    if let Some(dll) = scanner::field(&v, "EntryDll")
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if !checked(dir, dll)?.is_file() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+pub(super) fn renamed_target<'a>(
+    suites: &'a [ModSuite],
+    m: &Path,
+    c: &ModComponent,
+) -> Option<(&'a ModSuite, &'a ModComponent)> {
+    let folder = m.parent()?.file_name()?;
+    let mut hits = suites
+        .iter()
+        .flat_map(|s| s.components.iter().map(move |v| (s, v)))
+        .filter(|(_, v)| {
+            folder.eq_ignore_ascii_case(v.folder_name.trim_start_matches('.'))
+                || v.name.eq_ignore_ascii_case(&c.name)
+        });
+    let hit = hits.next()?;
+    hits.next().is_none().then_some(hit)
+}
+
+pub(super) fn missing_top_level(old: &Path, new: &Path) -> AppResult<Option<String>> {
+    for entry in fs::read_dir(old)? {
+        let entry = entry?;
+        let name = txt(entry.file_name());
+        let kind = entry.file_type()?;
+        if kind.is_file() && name.eq_ignore_ascii_case("config.json")
+            || kind.is_dir() && name.eq_ignore_ascii_case("i18n")
+        {
+            continue;
+        }
+        let dst = checked(new, &name)?;
+        if !(kind.is_dir() && dst.is_dir() || kind.is_file() && dst.is_file()) {
+            return Ok(Some(name));
+        }
+    }
+    Ok(None)
+}
+
+fn dictionaries_only(m: &Path, paths: &[PathBuf]) -> AppResult<bool> {
+    let dir = m.parent().ok_or_else(invalid)?;
+    let mut dictionary = false;
+    for p in paths.iter().filter(|p| p.starts_with(dir) && *p != m) {
+        let r = txt(p.strip_prefix(dir).map_err(|_| invalid())?).replace('\\', "/");
+        if !r.to_lowercase().starts_with("i18n/") && !zh_dictionary(&r) {
+            return Ok(false);
+        }
+        dictionary = true;
+    }
+    Ok(dictionary)
+}
+pub(super) fn owner<'a>(item: &'a StagingItem, path: &str) -> Option<&'a str> {
+    item.manifests_found
+        .iter()
+        .filter_map(|m| {
+            Path::new(path)
+                .starts_with(Path::new(m).parent()?)
+                .then_some(m.as_str())
+        })
+        .max_by_key(|m| m.len())
+}
 pub fn order(role: &str) -> i64 {
     match role {
         "base_update" | "mixed_bundle" => 0,
@@ -209,7 +320,37 @@ impl Engine {
         cat: Option<String>,
         target: Option<String>,
     ) -> AppResult<StagingItem> {
-        self.stage_archive(path, cat, target, None)
+        let key = format!(
+            "path:{}:{}:{}",
+            txt(path),
+            stamp(path)?,
+            path.metadata()?.len()
+        );
+        self.stage_source(path, cat, target, None, &key)
+    }
+    pub(super) fn staged_source(&self, key: &str) -> AppResult<Option<StagingItem>> {
+        let Some(stage) = self.db.get::<String>("staging_sources", key)? else {
+            return Ok(None);
+        };
+        Ok(self
+            .db
+            .get::<StagingItem>("staging_items", &stage)?
+            .filter(|i| {
+                i.status != "installed" && self.stage_dir(&stage).is_ok_and(|d| d.is_dir())
+            }))
+    }
+    pub(super) fn stage_source(
+        &mut self,
+        path: &Path,
+        cat: Option<String>,
+        target: Option<String>,
+        intent: Option<&nexus_bundle::Intent>,
+        key: &str,
+    ) -> AppResult<StagingItem> {
+        if let Some(item) = self.staged_source(key)? {
+            return Ok(item);
+        }
+        self.stage_archive(path, cat, target, intent, key)
     }
     pub(super) fn stage_archive(
         &mut self,
@@ -217,6 +358,7 @@ impl Engine {
         cat: Option<String>,
         target: Option<String>,
         intent: Option<&nexus_bundle::Intent>,
+        source: &str,
     ) -> AppResult<StagingItem> {
         if !path.is_absolute() || !path.is_file() {
             return Err(invalid());
@@ -236,34 +378,59 @@ impl Engine {
         let mut ids = HashSet::new();
         let mut standalone = false;
         let mut fresh = 0;
+        let root = self.mods().to_owned();
         let suites = &self.lib()?.suites;
-        for file in files(&dir)? {
+        let paths = files(&dir)?;
+        let mut incomplete = 0;
+        let mut direct = false;
+        let mut review = None;
+        for file in &paths {
             let rel = txt(file.strip_prefix(&dir).map_err(|_| invalid())?).replace('\\', "/");
             if file
                 .file_name()
                 .is_some_and(|s| s.eq_ignore_ascii_case("manifest.json"))
             {
-                let c = scanner::manifest(&file)?;
+                let c = scanner::manifest(file)?;
                 standalone |= scanner::standalone(&c);
-                item.detected_version.get_or_insert(c.installed_version);
-                if let Some(s) = suites.iter().find(|s| {
-                    s.components
-                        .iter()
-                        .any(|v| v.unique_id.eq_ignore_ascii_case(&c.unique_id))
-                }) {
-                    ids.insert(s.suite_key.clone());
-                    item.direct_cn_warning |= s.direct_cn_risk;
-                    item.target_dirs.extend(
+                item.detected_version
+                    .get_or_insert(c.installed_version.clone());
+                let missing = missing_dll(file)?;
+                let target = suites
+                    .iter()
+                    .find_map(|s| {
                         s.components
                             .iter()
-                            .filter(|v| v.unique_id.eq_ignore_ascii_case(&c.unique_id))
-                            .map(|c| c.rel_path.clone()),
-                    );
+                            .find(|v| v.unique_id.eq_ignore_ascii_case(&c.unique_id))
+                            .map(|v| (s, v))
+                    })
+                    .or_else(|| missing.then(|| renamed_target(suites, file, &c)).flatten());
+                if let Some((s, v)) = target {
+                    if missing || dictionaries_only(file, &paths)? {
+                        incomplete += 1;
+                    } else if !deps::newer(&c.installed_version, &v.installed_version) {
+                        let old = checked(&root, &v.rel_path)?;
+                        let new = file.parent().ok_or_else(invalid)?;
+                        if c.installed_version == v.installed_version
+                            && paths.len() == 2
+                            && old.join("content.json").is_file()
+                            && new.join("content.json").is_file()
+                        {
+                            direct = true;
+                        } else if let Some(name) = missing_top_level(&old, new)? {
+                            review =
+                                Some(format!("新包缺少原组件的 {name}，请核对是否为直改覆盖包"));
+                        }
+                    }
+                    ids.insert(s.suite_key.clone());
+                    item.direct_cn_warning |= s.direct_cn_risk;
+                    item.target_dirs.push(v.rel_path.clone());
+                } else if missing {
+                    review = Some("声明了 EntryDll 但包内缺少该文件，无法唯一匹配已装组件".into());
                 } else {
                     fresh += 1
                 }
                 item.manifests_found.push(rel)
-            } else if re!(r"(?i)(^|/)zh[^/]*\.json$").is_match(&rel) {
+            } else if zh_dictionary(&rel) || chinese_default(file) {
                 item.zh_files_found.push(rel)
             }
         }
@@ -273,24 +440,37 @@ impl Engine {
         if item.manifests_found.len() == 1 {
             item.nested_flattened = item.manifests_found[0].matches('/').count() > 1
         }
-        if ids.len() == 1 {
+        if ids.len() == 1 && item.matched_suite_key.is_none() {
             item.matched_suite_key = ids.iter().next().cloned()
         }
         if item.matched_suite_key.is_none() && !item.zh_files_found.is_empty() {
-            let names = item.zh_files_found.join("/").to_lowercase();
             let mut hits = suites.iter().filter(|s| {
-                s.components.iter().any(|c| {
-                    names.contains(&format!(
-                        "{}/",
-                        c.folder_name.trim_start_matches('.').to_lowercase()
-                    ))
-                })
+                s.components
+                    .iter()
+                    .any(|c| item.zh_files_found.iter().any(|path| named(path, c)))
             });
             if let (Some(s), None) = (hits.next(), hits.next()) {
                 item.matched_suite_key = Some(s.suite_key.clone())
             }
         }
-        item.role = if item.manifests_found.is_empty() {
+        let outside = item
+            .zh_files_found
+            .iter()
+            .filter(|p| owner(&item, p).is_none())
+            .count();
+        item.role = if direct {
+            "overlay_translation"
+        } else if incomplete > 0 {
+            if incomplete == item.manifests_found.len() && !item.zh_files_found.is_empty() {
+                "overlay_translation"
+            } else {
+                item.conflict_note = Some("组件缺少 EntryDll 或仅含语言文件，请核对压缩包".into());
+                "unknown"
+            }
+        } else if !item.manifests_found.is_empty() && outside > 0 {
+            item.conflict_note = Some(format!("含 {outside} 个覆盖汉化文件"));
+            "mixed_bundle"
+        } else if item.manifests_found.is_empty() {
             if item.zh_files_found.is_empty() {
                 "unknown"
             } else {
@@ -317,15 +497,25 @@ impl Engine {
         } else {
             self.describe(&mut item)?;
         }
-        fs::rename(tmp.path(), self.root.join("staging").join(&stage_id))?;
-        self.db.transaction(|| {
+        self.validate_dictionaries(&mut item, &dir);
+        if let Some(reason) = review {
+            item.status = "needs_review".into();
+            item.conflict_note = Some(reason);
+        }
+        let published = checked(&self.root, &format!("staging/{stage_id}"))?;
+        fs::rename(tmp.path(), &published)?;
+        if let Err(error) = self.db.transaction(|| {
             self.db.put("staging_items", &stage_id, &item)?;
+            self.db.put("staging_sources", source, &stage_id)?;
             if let Some(intent) = intent {
                 self.db.put("nexus_bundle_stages", &stage_id, intent)?;
                 intent.consume_pending(&self.db)?;
             }
             Ok(())
-        })?;
+        }) {
+            fs::remove_dir_all(published)?;
+            return Err(error);
+        }
         self.emit(
             "staging_updated",
             &stage_id,
@@ -335,6 +525,14 @@ impl Engine {
             Some(json!(item)),
         );
         Ok(item)
+    }
+    pub(super) fn validate_dictionaries(&mut self, item: &mut StagingItem, dir: &Path) {
+        if item.status == "ready" && !item.zh_files_found.is_empty() {
+            if let Err(error) = self.dictionary_targets(item, dir) {
+                item.status = "needs_review".into();
+                item.conflict_note = Some(error.message);
+            }
+        }
     }
     pub(super) fn describe(&mut self, i: &mut StagingItem) -> AppResult<()> {
         i.order_index = order(&i.role);
@@ -361,10 +559,64 @@ impl Engine {
         Ok(())
     }
     pub fn stage_archive_paths(&mut self, p: StagePathsRequest) -> AppResult<Vec<StagingItem>> {
-        p.paths
-            .iter()
-            .map(|s| self.stage(Path::new(s), p.default_category.clone(), None))
-            .collect()
+        let mut out = vec![];
+        let mut first_error = None;
+        for path in p.paths {
+            if let Some(item) = self.try_archive(
+                Path::new(&path),
+                p.default_category.clone(),
+                Some(&mut first_error),
+            )? {
+                if !out
+                    .iter()
+                    .any(|i: &StagingItem| i.stage_id == item.stage_id)
+                {
+                    out.push(item)
+                }
+            }
+        }
+        if out.is_empty() {
+            if let Some(error) = first_error {
+                return Err(error);
+            }
+        }
+        Ok(out)
+    }
+    fn try_archive(
+        &mut self,
+        path: &Path,
+        cat: Option<String>,
+        manual_error: Option<&mut Option<AppError>>,
+    ) -> AppResult<Option<StagingItem>> {
+        let key = format!("staging_failed:{}", txt(path));
+        let time = stamp(path).ok();
+        if manual_error.is_none() && time.is_some() && self.db.get::<String>("meta", &key)? == time
+        {
+            return Ok(None);
+        }
+        match self.stage(path, cat, None) {
+            Ok(item) => {
+                self.db.0.execute("DELETE FROM meta WHERE id=?", [key])?;
+                Ok(Some(item))
+            }
+            Err(e) => {
+                self.emit(
+                    "staging_updated",
+                    "",
+                    0,
+                    1,
+                    &e.message,
+                    Some(json!({"filename":path.file_name().map(txt),"error":e.error})),
+                );
+                if let Some(stamp) = time {
+                    self.db.put("meta", &key, &stamp)?;
+                }
+                if let Some(first) = manual_error {
+                    first.get_or_insert(e);
+                }
+                Ok(None)
+            }
+        }
     }
     pub fn scan_downloads_folder(&mut self, p: ScanFolderRequest) -> AppResult<Vec<StagingItem>> {
         let dir = p
@@ -372,20 +624,25 @@ impl Engine {
             .unwrap_or_else(|| self.cfg.public.downloads_dir.clone());
         let existing = self.db.all::<StagingItem>("staging_items")?;
         let mut items = vec![];
-        for e in fs::read_dir(dir)? {
-            let e = e?;
+        for entry in fs::read_dir(dir)? {
+            let e = match entry {
+                Ok(e) => e,
+                Err(err) => {
+                    self.emit("staging_updated", "", 0, 1, &err.to_string(), None);
+                    continue;
+                }
+            };
             let path = e.path();
             if matches!(ext(&path).as_str(), "zip" | "7z" | "rar")
-                && e.file_type()?.is_file()
-                && e.metadata()?
-                    .modified()?
-                    .elapsed()
-                    .unwrap_or_default()
-                    .as_secs()
-                    <= p.days.saturating_mul(86400)
+                && e.file_type().is_ok_and(|t| t.is_file())
+                && e.metadata().and_then(|m| m.modified()).is_ok_and(|t| {
+                    t.elapsed().unwrap_or_default().as_secs() <= p.days.saturating_mul(86400)
+                })
                 && !existing.iter().any(|s| s.source_path == txt(&path))
             {
-                items.push(self.stage(&path, None, None)?)
+                if let Some(item) = self.try_archive(&path, None, None)? {
+                    items.push(item)
+                }
             }
         }
         Ok(items)
@@ -399,6 +656,9 @@ impl Engine {
     }
     pub fn update_staging_item(&mut self, p: UpdateStagingRequest) -> AppResult<StagingItem> {
         let mut i: StagingItem = self.db.need("staging_items", &p.stage_id)?;
+        if i.status == "installed" {
+            return Ok(i);
+        }
         if let Some(v) = p.role {
             i.role = v
         }
@@ -410,13 +670,29 @@ impl Engine {
             i.target_category = p.target_category
         }
         self.describe(&mut i)?;
+        self.validate_dictionaries(&mut i, &self.stage_dir(&p.stage_id)?);
         self.db.put("staging_items", &p.stage_id, &i)?;
         Ok(i)
     }
     pub fn remove_staging_item(&self, p: StageIdPayload) -> AppResult<SimpleOk> {
-        let _: StagingItem = self.db.need("staging_items", &p.stage_id)?;
+        let item: StagingItem = self.db.need("staging_items", &p.stage_id)?;
         let dir = self.stage_dir(&p.stage_id)?;
-        fs::remove_dir_all(dir.parent().ok_or_else(invalid)?)?;
+        if let Err(e) = fs::remove_dir_all(dir.parent().ok_or_else(invalid)?) {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                return Err(e.into());
+            }
+        }
+        let source = Path::new(&item.source_path);
+        if source.parent() == Some(self.root.join("staging").as_path()) && source.is_file() {
+            fs::remove_file(checked(
+                &self.root,
+                &format!("staging/{}", txt(source.file_name().ok_or_else(invalid)?)),
+            )?)?;
+        }
+        self.db.0.execute(
+            "DELETE FROM staging_sources WHERE body=?",
+            [serde_json::to_string(&p.stage_id)?],
+        )?;
         self.db
             .0
             .execute("DELETE FROM nexus_bundle_stages WHERE id=?", [&p.stage_id])?;

@@ -81,6 +81,96 @@ pub fn merge(old: &Value, new: &Value, strategy: &str) -> AppResult<Value> {
     }
     Ok(Value::Object(result))
 }
+fn component_path(rel: String) -> String {
+    if rel.eq_ignore_ascii_case("i18n") {
+        return "i18n".into();
+    }
+    if let Some((dir, file)) = rel.split_once('/') {
+        if dir.eq_ignore_ascii_case("i18n") {
+            if file.eq_ignore_ascii_case("zh") || staging::zh_dictionary(&rel) {
+                return rel.to_ascii_lowercase();
+            }
+            return format!("i18n/{file}");
+        }
+    }
+    rel
+}
+fn install_dictionary(
+    written: &mut HashSet<PathBuf>,
+    src: &Path,
+    w: &Path,
+    strategy: &str,
+    r: &mut InstallActionResult,
+) -> AppResult<()> {
+    let name = txt(src.file_name().ok_or_else(invalid)?).to_ascii_lowercase();
+    let name = if name.eq_ignore_ascii_case("default.json")
+        || src
+            .parent()
+            .and_then(Path::file_name)
+            .is_some_and(|s| s.eq_ignore_ascii_case("zh"))
+    {
+        "zh.json"
+    } else {
+        leaf(&name)?
+    };
+    let file = checked(w, &format!("i18n/{name}"))?;
+    fs::create_dir_all(w.join("i18n"))?;
+    let new = sdv_glossary::read_index_dict(src)?;
+    if serde_json::from_slice::<Value>(&fs::read(src)?).is_err() {
+        r.message = "旧格式词典已规范化为 UTF-8 JSON".into();
+    }
+    let old = if file.exists() {
+        sdv_glossary::read_index_dict(&file)?
+    } else {
+        json!({})
+    };
+    // keep_new 只抛弃旧版译文，同一压缩包内的多个分片仍要合并。
+    let first = written.insert(file.clone());
+    let strategy = if !first && strategy == "keep_new" {
+        "merge_missing"
+    } else {
+        strategy
+    };
+    let merged = merge(&old, &new, strategy)?;
+    r.merged_i18n_keys += merged.as_object().map_or(0, |v| v.len() as u64);
+    jsonc::write(&file, &merged)
+}
+fn guard_content(old: &Path, new: &Path) -> AppResult<()> {
+    let manifest = jsonc::read(checked(old, "manifest.json")?)?;
+    let missing_entry = if let Some(entry) = scanner::field(&manifest, "EntryDll")
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        checked(old, entry)?.is_file() && !checked(new, entry)?.is_file()
+    } else {
+        false
+    };
+    fn core(dir: &Path) -> AppResult<bool> {
+        Ok(dir.join("content.json").is_file()
+            || dir.join("assets").is_dir()
+            || staging::files(dir)?
+                .iter()
+                .any(|p| staging::ext(p) == "dll"))
+    }
+    if missing_entry || (core(old)? && !core(new)?) {
+        return Err(AppError::new(
+            "CONTENT_LOSS_GUARD",
+            "新包缺少原组件入口 DLL 或全部核心内容，已阻止替换",
+        ));
+    }
+    let old_version = scanner::manifest(&old.join("manifest.json"))?.installed_version;
+    let new_version = scanner::manifest(&new.join("manifest.json"))?.installed_version;
+    if !deps::newer(&new_version, &old_version) {
+        if let Some(name) = staging::missing_top_level(old, new)? {
+            return Err(AppError::new(
+                "CONTENT_LOSS_GUARD",
+                format!("新包版本未提高且缺少原组件的 {name}，已阻止替换"),
+            ));
+        }
+    }
+    Ok(())
+}
 fn preserve(
     old: &Path,
     dst: &Path,
@@ -95,30 +185,136 @@ fn preserve(
     if strategy == "keep_new" || !old.join("i18n").is_dir() {
         return Ok(());
     }
-    for e in fs::read_dir(old.join("i18n"))? {
-        let e = e?;
-        if !re!(r"(?i)^zh.*\.json$").is_match(&txt(e.file_name())) {
+    for path in staging::files(&old.join("i18n"))? {
+        let rel = txt(path.strip_prefix(old).map_err(|_| invalid())?).replace('\\', "/");
+        if !staging::zh_dictionary(&rel) {
             continue;
         }
-        let file = dst.join("i18n").join(e.file_name());
-        fs::create_dir_all(dst.join("i18n"))?;
+        let file = checked(dst, &component_path(rel))?;
+        fs::create_dir_all(file.parent().ok_or_else(invalid)?)?;
         let new = if file.is_file() {
-            jsonc::read(&file)?
+            sdv_glossary::read_index_dict(&file)?
         } else {
             json!({})
         };
-        let m = merge(&jsonc::read(e.path())?, &new, strategy)?;
+        let m = merge(&sdv_glossary::read_index_dict(&path)?, &new, strategy)?;
         r.merged_i18n_keys += m
             .as_object()
             .into_iter()
             .flatten()
             .filter(|(k, v)| new.get(*k) != Some(*v))
             .count() as u64;
-        write_json(&file, &m)?
+        jsonc::write(&file, &m)?
     }
     Ok(())
 }
 impl Engine {
+    // 混合包在落盘前逐文件定位，避免将多个组件的词典合并进同一目录。
+    pub(super) fn dictionary_targets(
+        &mut self,
+        i: &StagingItem,
+        dir: &Path,
+    ) -> AppResult<Vec<(PathBuf, String, bool)>> {
+        let mut out = vec![];
+        let root = self.mods().to_owned();
+        let suites = &self.lib()?.suites;
+        let roots: HashSet<_> = i
+            .zh_files_found
+            .iter()
+            .filter(|p| staging::owner(i, p).is_none())
+            .filter_map(|p| {
+                let parent = Path::new(p).parent()?;
+                Some(
+                    parent
+                        .ancestors()
+                        .find(|a| {
+                            a.file_name()
+                                .is_some_and(|n| n.eq_ignore_ascii_case("i18n"))
+                        })
+                        .and_then(Path::parent)
+                        .unwrap_or(parent),
+                )
+            })
+            .collect();
+        for path in &i.zh_files_found {
+            let owner = staging::owner(i, path);
+            if owner.is_some() && i.role != "overlay_translation" {
+                continue;
+            }
+            if i.zh_files_found.len() > 1
+                && i.matched_suite_key.as_ref().is_some_and(|key| {
+                    suites.iter().any(|s| {
+                        &s.suite_key != key && s.components.iter().any(|c| staging::named(path, c))
+                    })
+                })
+            {
+                return Err(AppError::invalid("汉化合集包含其他套件，请核对全部目标"));
+            }
+            let src = checked(dir, path)?;
+            let mut choices: Vec<_> = suites
+                .iter()
+                .filter(|s| {
+                    i.matched_suite_key
+                        .as_ref()
+                        .is_none_or(|k| k == &s.suite_key)
+                })
+                .flat_map(|s| s.components.iter().map(move |c| (s, c)))
+                .collect();
+            if let Some(owner) = owner {
+                let m = checked(dir, owner)?;
+                let c = scanner::manifest(&m)?;
+                if staging::missing_dll(&m)?
+                    && !suites
+                        .iter()
+                        .flat_map(|s| &s.components)
+                        .any(|v| v.unique_id.eq_ignore_ascii_case(&c.unique_id))
+                {
+                    let (_, target) =
+                        staging::renamed_target(suites, &m, &c).ok_or_else(invalid)?;
+                    choices.retain(|(_, v)| v.rel_path == target.rel_path);
+                } else {
+                    choices.retain(|(_, v)| v.unique_id.eq_ignore_ascii_case(&c.unique_id));
+                }
+            } else if roots.len() > 1 || choices.len() > 1 || i.matched_suite_key.is_none() {
+                let named: Vec<_> = choices
+                    .iter()
+                    .copied()
+                    .filter(|(_, c)| staging::named(path, c))
+                    .collect();
+                if roots.len() > 1 || !named.is_empty() || i.matched_suite_key.is_none() {
+                    choices = named
+                }
+            }
+            if choices.len() > 1 {
+                let dict = jsonc::read(&src)?;
+                let keys = dict.as_object().ok_or_else(invalid)?;
+                let mut best = 0;
+                let mut winners = vec![];
+                for pair in choices {
+                    let english =
+                        checked(&root, &format!("{}/i18n/default.json", pair.1.rel_path))?;
+                    if !english.is_file() {
+                        continue;
+                    }
+                    let v = jsonc::read(english)?;
+                    let n = keys.keys().filter(|k| v.get(*k).is_some()).count();
+                    if n > best {
+                        best = n;
+                        winners.clear();
+                    }
+                    if n == best && n > 0 {
+                        winners.push(pair)
+                    }
+                }
+                choices = winners;
+            }
+            let [(s, c)] = choices.as_slice() else {
+                return Err(AppError::invalid("无法唯一定位汉化目标组件"));
+            };
+            out.push((src, c.rel_path.clone(), s.direct_cn_risk));
+        }
+        Ok(out)
+    }
     fn plan_item(&mut self, i: &StagingItem, allow: bool) -> AppResult<Vec<Action>> {
         if i.status != "ready" {
             return Err(AppError::invalid("暂存项目需要人工确认"));
@@ -138,6 +334,32 @@ impl Engine {
         if i.role == "overlay_translation" {
             let s = self.suite(i.matched_suite_key.as_deref().ok_or_else(invalid)?)?;
             guard(&s)?;
+            if let [manifest] = i.manifests_found.as_slice() {
+                let m = checked(&dir, manifest)?;
+                let src = m.parent().ok_or_else(invalid)?.join("content.json");
+                if src.is_file() && i.zh_files_found.is_empty() && staging::files(&dir)?.len() == 2
+                {
+                    let c = scanner::manifest(&m)?;
+                    let matches: Vec<_> = s
+                        .components
+                        .iter()
+                        .filter(|v| {
+                            v.unique_id.eq_ignore_ascii_case(&c.unique_id)
+                                && v.installed_version == c.installed_version
+                        })
+                        .collect();
+                    let [target] = matches.as_slice() else {
+                        return Err(invalid());
+                    };
+                    jsonc::read(&src)?;
+                    return Ok(vec![Action {
+                        src,
+                        rel: target.rel_path.clone(),
+                        overlay: true,
+                        replacement: Some("content.json".into()),
+                    }]);
+                }
+            }
             if i.zh_files_found.is_empty()
                 && self
                     .db
@@ -145,38 +367,6 @@ impl Engine {
                     .is_some()
             {
                 return replacement_actions(self.mods(), &dir, &s);
-            }
-            let mut dirs = HashSet::new();
-            for path in &i.zh_files_found {
-                let f = checked(&dir, path)?;
-                let parent = f.parent().ok_or_else(invalid)?;
-                if !dirs.insert(parent.to_path_buf()) {
-                    continue;
-                }
-                let names = path.to_lowercase();
-                let matches: Vec<_> = s
-                    .components
-                    .iter()
-                    .filter(|c| {
-                        names.contains(&format!(
-                            "{}/",
-                            c.folder_name.trim_start_matches('.').to_lowercase()
-                        ))
-                    })
-                    .collect();
-                let c = if matches.len() == 1 {
-                    matches[0]
-                } else if s.components.len() == 1 {
-                    &s.components[0]
-                } else {
-                    return Err(AppError::invalid("无法唯一定位汉化目标组件"));
-                };
-                actions.push(Action {
-                    src: parent.into(),
-                    rel: c.rel_path.clone(),
-                    overlay: true,
-                    replacement: None,
-                })
             }
         } else {
             let standalone_bundle = i.role == "standalone_translation"
@@ -186,6 +376,12 @@ impl Engine {
                     .is_some();
             for path in &i.manifests_found {
                 let m = checked(&dir, path)?;
+                if staging::missing_dll(&m)? {
+                    return Err(AppError::new(
+                        "CONTENT_LOSS_GUARD",
+                        "包内缺少声明的 EntryDll，已阻止整包安装",
+                    ));
+                }
                 let src = m.parent().ok_or_else(invalid)?;
                 let c = scanner::manifest(&m)?;
                 let matches: Vec<_> = self
@@ -231,6 +427,17 @@ impl Engine {
                     replacement: None,
                 })
             }
+        }
+        for (src, rel, risk) in self.dictionary_targets(i, &dir)? {
+            if risk && !allow {
+                return Err(AppError::new("DIRECT_CN_GUARD", "含直改中文内容"));
+            }
+            actions.push(Action {
+                src,
+                rel,
+                overlay: true,
+                replacement: None,
+            });
         }
         if actions.is_empty() {
             return Err(invalid());
@@ -287,6 +494,12 @@ impl Engine {
             {
                 return Err(AppError::invalid("多个压缩包将覆盖同一组件"));
             }
+            for a in actions.iter().filter(|a| !a.overlay) {
+                let dst = checked(self.mods(), &a.rel)?;
+                if dst.exists() {
+                    guard_content(&dst, &a.src)?;
+                }
+            }
             report.results.push(InstallActionResult {
                 stage_id: i.stage_id.clone(),
                 filename: i.filename.clone(),
@@ -322,6 +535,7 @@ impl Engine {
                 "备份并组装新版本",
                 None,
             );
+            let mut written = HashSet::new();
             for a in actions {
                 let dst = checked(self.mods(), &a.rel)?;
                 let w = if let Some(w) = working.get(&a.rel) {
@@ -353,27 +567,35 @@ impl Engine {
                     }
                     fs::copy(&a.src, target)?;
                 } else if a.overlay {
-                    fs::create_dir_all(w.join("i18n"))?;
-                    for e in fs::read_dir(&a.src)? {
-                        let e = e?;
-                        if re!(r"(?i)^zh.*\.json$").is_match(&txt(e.file_name()))
-                            && e.file_type()?.is_file()
+                    install_dictionary(&mut written, &a.src, &w, &strategy, r)?;
+                } else {
+                    staging::copy_tree_as(&a.src, &w, component_path)?;
+                    // 完整更新包也可能带有放错位置的词典，先规整再合并旧译文。
+                    for path in staging::files(&a.src)? {
+                        let rel = txt(path.strip_prefix(&a.src).map_err(|_| invalid())?)
+                            .replace('\\', "/");
+                        let rel = component_path(rel);
+                        let chinese = staging::chinese_default(&path) && dst.join(&rel).is_file();
+                        if chinese
+                            || (staging::zh_dictionary(&rel)
+                                && !rel.to_ascii_lowercase().starts_with("i18n/"))
                         {
-                            let file = w.join("i18n").join(e.file_name());
-                            let new = jsonc::read(e.path())?;
-                            let old = if file.exists() {
-                                jsonc::read(&file)?
+                            install_dictionary(&mut written, &path, &w, &strategy, r)?;
+                            if chinese {
+                                fs::copy(dst.join(&rel), w.join(&rel))?;
                             } else {
-                                json!({})
-                            };
-                            let merged = merge(&old, &new, &strategy)?;
-                            r.merged_i18n_keys += merged.as_object().map_or(0, |v| v.len() as u64);
-                            write_json(&file, &merged)?
+                                fs::remove_file(w.join(&rel))?;
+                            }
                         }
                     }
-                } else {
-                    staging::copy_tree(&a.src, &w)?;
+                    if dst.join("i18n/default.json").is_file()
+                        && !w.join("i18n/default.json").exists()
+                    {
+                        fs::create_dir_all(w.join("i18n"))?;
+                        fs::copy(dst.join("i18n/default.json"), w.join("i18n/default.json"))?;
+                    }
                     if dst.exists() {
+                        guard_content(&dst, &w)?;
                         preserve(&dst, &w, &strategy, self.cfg.public.preserve_config_json, r)?
                     }
                 }
@@ -409,31 +631,29 @@ impl Engine {
             }
             u.changelogs = Some(snapshots);
         }
-        self.execute(&moves, || {
-            self.db.transaction(|| {
-                for i in &u.stages {
-                    let mut done = i.clone();
-                    done.status = "installed".into();
-                    self.db.put("staging_items", &i.stage_id, &done)?
+        self.execute_install(&moves, Some(tmp), &u.install.clone(), || {
+            for i in &u.stages {
+                let mut done = i.clone();
+                done.status = "installed".into();
+                self.db.put("staging_items", &i.stage_id, &done)?
+            }
+            self.commit_bundle_pairings(&report, &mut u)?;
+            if let Some((key, original)) = base {
+                let mut previous: Undo = self.db.need("undo", key)?;
+                if previous.install_root != u.install_root {
+                    return Err(invalid());
                 }
-                self.commit_bundle_pairings(&report, &mut u)?;
-                if let Some((key, original)) = base {
-                    let mut previous: Undo = self.db.need("undo", key)?;
-                    if previous.install_root != u.install_root {
-                        return Err(invalid());
+                for (rel, backup) in u.install.drain(..) {
+                    if !previous.installed_ids.contains_key(&rel) {
+                        previous.install.push((rel, backup));
                     }
-                    for (rel, backup) in u.install.drain(..) {
-                        if !previous.installed_ids.contains_key(&rel) {
-                            previous.install.push((rel, backup));
-                        }
-                    }
-                    previous.installed_ids.extend(u.installed_ids.drain());
-                    previous.bundle_pairings.append(&mut u.bundle_pairings);
-                    previous.stages.push(original.clone());
-                    u = previous;
                 }
-                self.record(&job, "install", u.install.len(), start, Some(&u))
-            })
+                previous.installed_ids.extend(u.installed_ids.drain());
+                previous.bundle_pairings.append(&mut u.bundle_pairings);
+                previous.stages.push(original.clone());
+                u = previous;
+            }
+            self.record(&job, "install", u.install.len(), start, Some(&u))
         })?;
         report.installed_count = report.results.len() as _;
         report.backup_path = Some(txt(backup));

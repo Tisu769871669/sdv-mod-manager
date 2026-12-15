@@ -992,6 +992,7 @@ pub struct JobReport {
 // ── F. Portable Settings ─────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct SettingsPublic {
     pub game_dir: String,
     pub mods_dir: String,
@@ -1488,7 +1489,7 @@ pub struct SaveSuiteSummaryZhRequest {
     pub summary_zh: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ChangelogVersionBlock {
     pub version: String,
     pub uploaded_at: Option<String>,

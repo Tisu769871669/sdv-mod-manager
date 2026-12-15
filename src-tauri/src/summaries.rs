@@ -146,7 +146,7 @@ impl Engine {
             }
         }
         for chunk in ids.chunks(20) {
-            match block(nexus_client::metadata(&self.http, chunk.to_vec(), false)) {
+            match self.fetch_metadata(chunk.to_vec(), false) {
                 Ok(rows) => {
                     let mut urls = vec![];
                     for n in chunk {
@@ -185,21 +185,23 @@ impl Engine {
         let p = &self.cfg.public;
         let configured = |fields: &[&str]| fields.iter().all(|s| !s.trim().is_empty());
         let llm = configured(&[&p.llm_base_url, &p.llm_model, &self.cfg.llm_api_key]);
-        let ollama = configured(&[&p.ollama_base_url, &p.ollama_model]);
+        let ollama = configured(&[&p.ollama_base_url, &p.ollama_model])
+            && config::validate_url(&p.ollama_base_url).is_ok();
         match engine {
             "auto" if llm => Ok("openai_compatible".into()),
             "auto" => {
                 let online = ollama
-                    && block(
-                        self.http
-                            .get(format!(
-                                "{}/api/tags",
-                                p.ollama_base_url.trim_end_matches('/')
-                            ))
-                            .timeout(Duration::from_secs(2))
-                            .send(),
-                    )
-                    .is_ok_and(|r| r.status().is_success());
+                    && self
+                        .network(
+                            self.http
+                                .get(format!(
+                                    "{}/api/tags",
+                                    p.ollama_base_url.trim_end_matches('/')
+                                ))
+                                .timeout(Duration::from_secs(2))
+                                .send_checked(),
+                        )
+                        .is_ok_and(|r| r.status().is_success());
                 Ok(if online { "ollama" } else { "mymemory" }.into())
             }
             "mymemory" => Ok(engine.into()),
@@ -220,10 +222,10 @@ impl Engine {
             }
             let (part, rest) = text.split_at(end);
             text = rest.trim_start();
-            let translated = block(i18n_engine::send(
+            let translated = self.network(i18n_engine::send(
                 &self.http, &self.cfg, "mymemory", "", part,
             ));
-            std::thread::sleep(Duration::from_millis(350));
+            self.network(async { tokio::time::sleep(Duration::from_millis(350)).await });
             parts.push(translated?);
         }
         Ok(parts.join("\n"))
@@ -249,7 +251,7 @@ impl Engine {
             .iter()
             .map(|t| json!({"id":t.key,"name":t.name,"text":t.text}))
             .collect::<Vec<_>>();
-        let output = block(i18n_engine::send_chat(
+        let output = self.network(i18n_engine::send_chat(
             &self.http,
             &self.cfg,
             engine,

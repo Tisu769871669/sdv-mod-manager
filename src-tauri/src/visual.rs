@@ -174,7 +174,7 @@ impl Engine {
         };
         let mut urls = vec![];
         for chunk in ids.chunks(20) {
-            let m = match block(nexus_client::metadata(&self.http, chunk.to_vec(), false)) {
+            let m = match self.fetch_metadata(chunk.to_vec(), false) {
                 Ok(m) => m,
                 Err(_) => {
                     r.failed += chunk.len() as u64;
@@ -205,10 +205,11 @@ impl Engine {
         job: Option<&str>,
     ) -> AppResult<(u64, u64)> {
         let (mut downloaded, mut failed) = (0, 0);
-        let h = &self.http;
+        // 公共图片不携带凭据，允许跳转至 HTTPS CDN，保留原有的总超时。
+        let h = &self.images;
         let total = urls.len();
         let mut results = stream::iter(urls.into_iter().map(|(n, url)| async move {
-            let mut resp = h.get(url).send().await?.error_for_status()?;
+            let mut resp = h.get(url).send_checked().await?.error_for_status()?;
             let mut b = vec![];
             while let Some(chunk) = resp.chunk().await? {
                 if b.len() + chunk.len() > MAX as usize {
@@ -221,7 +222,7 @@ impl Engine {
         }))
         .buffer_unordered(6);
         let mut i = 0;
-        while let Some(result) = block(results.next()) {
+        while let Some(result) = self.network(results.next()) {
             i += 1;
             match result {
                 Ok((name, b)) => match self.thumb_file(&name).and_then(|path| atomic(&path, &b)) {
@@ -242,6 +243,27 @@ impl Engine {
             &self.root,
             &format!("backups/configs/{}.json.bak", safe(&c.unique_id)),
         )
+    }
+    fn rotate_config(&self, c: &ModComponent, path: &Path) -> AppResult<()> {
+        let latest = self.backup_config(c)?;
+        if latest.is_file() {
+            let history = checked(
+                &self.root,
+                &format!("backups/configs/{}.history", safe(&c.unique_id)),
+            )?;
+            fs::create_dir_all(&history)?;
+            let stamp = chrono::Utc::now().format("%Y%m%d%H%M%S%9f");
+            atomic(
+                &history.join(format!("{stamp}-{}.bak", id())),
+                &fs::read(&latest)?,
+            )?;
+            let files = staging::files(&history)?;
+            let excess = files.len().saturating_sub(4);
+            for old in files.into_iter().take(excess) {
+                fs::remove_file(old)?
+            }
+        }
+        atomic(&latest, &fs::read(path)?)
     }
     fn config_file(&self, c: &ModComponent) -> AppResult<ModConfigFile> {
         let dir = checked(self.mods(), &c.rel_path)?;
@@ -315,16 +337,16 @@ impl Engine {
                 obj.as_object_mut().ok_or_else(invalid)?.extend(map);
                 obj
             }
-            (None, Some(raw)) => serde_json::from_str(&raw)?,
+            (None, Some(raw)) => jsonc::parse(raw.into_bytes())?,
             _ => return Err(invalid()),
         };
         if !v.is_object() {
             return Err(invalid());
         }
         if path.is_file() {
-            atomic(&self.backup_config(&c)?, &fs::read(&path)?)?
+            self.rotate_config(&c, &path)?
         }
-        write_json(&path, &v)?;
+        jsonc::write(&path, &v)?;
         self.invalidate_library();
         self.record(&id(), "save_config", 1, start, None)?;
         self.config_file(&c)

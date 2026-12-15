@@ -24,6 +24,8 @@ mod db;
 mod deps;
 pub mod error;
 mod github_client;
+mod http;
+use http::{Redirects, RequestExt};
 mod i18n_engine;
 mod installer;
 mod jsonc;
@@ -35,14 +37,15 @@ mod ops;
 mod options;
 mod preview;
 mod profiles;
+mod recovery;
 mod scanner;
+mod scheduler;
+use scheduler::{dispatch, AppState};
 mod sdv_glossary;
 mod smapi_client;
 mod smapi_log;
 mod staging;
 mod summaries;
-#[cfg(test)]
-mod tests;
 mod visual;
 
 fn txt(p: impl AsRef<Path>) -> String {
@@ -117,12 +120,17 @@ fn block<T>(f: impl std::future::Future<Output = T>) -> T {
     tauri::async_runtime::block_on(f)
 }
 struct Engine {
+    session: Option<scheduler::Session>,
+    #[cfg(test)]
+    events: Mutex<Vec<(String, Option<Value>)>>,
     game_running: fn() -> bool,
     root: PathBuf,
     db: db::Db,
     cfg: config::Config,
     logs: PathBuf,
     http: nexus_client::Client,
+    downloads: reqwest::Client,
+    images: reqwest::Client,
     app: Option<tauri::AppHandle>,
     library: Option<scanner::Library>,
     local_glossary: Option<Vec<(String, String)>>,
@@ -143,12 +151,11 @@ impl Engine {
         }
         let db = db::Db::open(&root)?;
         options::seed_exclusive_groups(&db)?;
-        let http = reqwest::Client::builder()
-            .user_agent("SDV-Mod-Manager/1.0")
-            .timeout(std::time::Duration::from_secs(90))
-            .build()?;
-        Ok(Self {
-            http: nexus_client::Client::new(http, &root),
+        let engine = Self {
+            session: None,
+            downloads: github_client::download_client(std::time::Duration::from_secs(60))?,
+            http: nexus_client::Client::new(Redirects::Api.client()?, &root),
+            images: Redirects::Public.client()?,
             root,
             db,
             cfg,
@@ -156,8 +163,14 @@ impl Engine {
             app: None,
             library: None,
             local_glossary: None,
+            #[cfg(test)]
+            events: Mutex::default(),
             game_running: ops::running,
-        })
+        };
+        engine.recover_installs()?;
+        github_client::clean_downloads(&engine.root.join("staging"));
+        github_client::clean_downloads(Path::new(&engine.cfg.public.downloads_dir));
+        Ok(engine)
     }
     fn invalidate_library(&mut self) {
         self.library = None;
@@ -181,6 +194,11 @@ impl Engine {
         msg: &str,
         data: Option<Value>,
     ) {
+        #[cfg(test)]
+        self.events
+            .lock()
+            .unwrap()
+            .push((kind.into(), data.clone()));
         event(&self.app, kind, job, current, total, msg, data)
     }
 }
@@ -209,27 +227,38 @@ fn event(
     }
 }
 
-// 单写者串行化文件操作和数据库提交，阻塞 I/O 不占用 WebView 线程。
-type AppState = Arc<Mutex<Engine>>;
-async fn dispatch<T: Send + 'static>(
-    state: AppState,
-    f: impl FnOnce(&mut Engine) -> AppResult<T> + Send + 'static,
-) -> AppResult<T> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let mut e = state
-            .lock()
-            .map_err(|_| AppError::new("INTERNAL_ERROR", "任务中断，请重启管理器"))?;
-        f(&mut e)
-    })
-    .await
-    .map_err(|e| AppError::new("INTERNAL_ERROR", e.to_string()))?
+macro_rules! job_key {
+    (scan_mods,$p:ident) => {{
+        if $p.check_remote {
+            "scan_mods"
+        } else {
+            "local:scan_mods"
+        }
+        .to_owned()
+    }};
+    (get_suite_guide,$p:ident) => {{
+        if $p.fetch_remote_summary {
+            "get_suite_guide"
+        } else {
+            "local:get_suite_guide"
+        }
+        .to_owned()
+    }};
+    (ingest_nxm_url,$p:ident) => {{
+        let (n, f, _) = nxm::parse(&$p.nxm_url)?;
+        format!("ingest_nxm_url:{n}:{f}")
+    }};
+    ($name:ident $(,$p:ident)?) => {
+        stringify!($name).to_owned()
+    };
 }
-
+#[cfg(test)]
+mod tests;
 macro_rules! commands {
 ($($name:ident($($p:ident:$ty:ty)?) -> $out:ty;)*)=>{
 $(#[tauri::command]
 async fn $name(state:State<'_,AppState>,$($p:$ty)?)->AppResult<$out>{
-dispatch(state.inner().clone(),move|e|e.$name($($p)?)).await
+dispatch(state.inner().clone(),job_key!($name $(,$p)?),move|e|e.$name($($p)?)).await
 })*
 };
 }
@@ -351,18 +380,13 @@ pub fn run() {
                 std::env::var_os("SDV_MM_DATA_DIR").map(Into::into),
             );
             let path = checked(&root, "settings.json")?;
-            let mut cfg: config::Config = if path.try_exists()? {
-                serde_json::from_slice(&fs::read(&path)?)?
-            } else {
-                config::Config::new(config::detect())
-            };
-            cfg.flags();
+            let cfg = config::Config::load(&path, config::detect)?;
             let mut engine = Engine::open(root, cfg, config::logs())?;
             if !path.try_exists()? {
                 write_json(&path, &engine.cfg)?;
             }
             engine.app = Some(app.handle().clone());
-            app.manage(Arc::new(Mutex::new(engine)));
+            app.manage(scheduler::Runtime::shared(engine));
             receive(app.handle(), std::env::args().collect());
             Ok(())
         })
