@@ -447,7 +447,13 @@ mod tests {
             Some("删除此模组（星露谷 1.5 已修复铅钓竿掉率）。")
         );
         let o = e.get_overview()?;
-        assert_eq!((o.counts.compat_broken_count, o.counts.compat_unofficial_count), (2, 1));
+        assert_eq!(
+            (
+                o.counts.compat_broken_count,
+                o.counts.compat_unofficial_count
+            ),
+            (2, 1)
+        );
         let queue = e.get_update_queue()?;
         let clock = queue
             .items
@@ -455,8 +461,14 @@ mod tests {
             .find(|i| i.display_name == "Clock")
             .expect("unofficial fix is queued");
         assert_eq!(clock.update_kind, "unofficial");
-        assert_eq!(clock.latest_version.as_deref(), Some("1.0.1-unofficial.1-pathoschild"));
-        assert_eq!(clock.base_url.as_deref(), Some("https://smapi.io/mods#24h-clock"));
+        assert_eq!(
+            clock.latest_version.as_deref(),
+            Some("1.0.1-unofficial.1-pathoschild")
+        );
+        assert_eq!(
+            clock.base_url.as_deref(),
+            Some("https://smapi.io/mods#24h-clock")
+        );
         assert_eq!(clock.auto_download_via, None);
         // CP 的远端主版本 2.9.1 是作者发布的正常更新
         let cp = queue.items.iter().find(|i| i.display_name == "CP").unwrap();

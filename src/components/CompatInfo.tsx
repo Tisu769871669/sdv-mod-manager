@@ -38,6 +38,16 @@ function linkHost(url: string) {
   }
 }
 
+/** 按钮文字：英文占位词（unofficial update / unofficial version）换成中文 + 网站名 */
+function linkText(l: CompatLink) {
+  if (l.kind === "page") return `${LINK_LABEL.page}（${linkHost(l.url) || l.label}）`;
+  if (l.kind === "unofficial") {
+    if (/^非官方/.test(l.label)) return l.label;
+    if (/^unofficial (update|version)s?$/i.test(l.label.trim())) return `${LINK_LABEL.unofficial}（${linkHost(l.url) || "外部网站"}）`;
+  }
+  return `${LINK_LABEL[l.kind]}：${l.label}`;
+}
+
 /** 详情抽屉里的兼容说明卡。onChanged 用于翻译后刷新数据。 */
 export function CompatPanel({ suiteKey, compat, onChanged, className }: { suiteKey: string; compat: SmapiCompat; onChanged?: () => void; className?: string }) {
   const toast = useToast();
@@ -85,7 +95,7 @@ export function CompatPanel({ suiteKey, compat, onChanged, className }: { suiteK
               onClick={() => openExternalUrl(l.url)}
             >
               <span className="min-w-0 truncate">
-                {l.kind === "page" ? `${LINK_LABEL.page}（${linkHost(l.url) || l.label}）` : l.kind === "unofficial" && /^非官方/.test(l.label) ? l.label : `${LINK_LABEL[l.kind]}：${l.label}`}
+                {linkText(l)}
               </span>
             </Button>
           ))}
