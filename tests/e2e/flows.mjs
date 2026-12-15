@@ -6,8 +6,10 @@ import { createServer } from "vite";
 import { chromium } from "playwright-core";
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
-const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../..");
+// fileURLToPath：Windows 上 URL.pathname 是 /C:/...，直接拼会变成 C:\C:\... 导致 ENOENT
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const shots = process.env.SHOTS_DIR;
 if (shots) fs.mkdirSync(shots, { recursive: true });
 
@@ -18,6 +20,7 @@ const browser = await chromium.launch({ executablePath: process.env.CHROME_PATH 
 const ctx = await browser.newContext({ viewport: { width: 1366, height: 768 }, locale: "zh-CN", timezoneId: "Asia/Shanghai" });
 const page = await ctx.newPage();
 page.setDefaultTimeout(12000);
+const FIRST_LOAD_MS = Number(process.env.E2E_FIRST_LOAD_MS || 60000);
 const errors = [];
 page.on("pageerror", (e) => errors.push(e.message));
 
@@ -38,7 +41,8 @@ async function flow(name, fn) {
 const nav = (label) => page.getByRole("navigation", { name: "主导航" }).getByRole("button", { name: new RegExp(`^${label}`) }).first().click();
 const toast = (re) => page.getByRole("status").filter({ hasText: re }).first().waitFor({ timeout: 10000 });
 
-await page.goto(url);
+// 首次加载要等 Vite 冷编译，Windows 上会超过平时的操作超时，单独放宽
+await page.goto(url, { timeout: FIRST_LOAD_MS });
 
 await flow("首次启动引导（含填写 N 网会员 Key）", async () => {
   const dlg = page.getByRole("dialog", { name: "首次设置" });

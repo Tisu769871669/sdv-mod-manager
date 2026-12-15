@@ -4,8 +4,10 @@ import { createServer } from "vite";
 import { chromium } from "playwright-core";
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
-const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../..");
+// fileURLToPath：Windows 上 URL.pathname 是 /C:/...，直接拼会变成 C:\C:\... 导致 ENOENT
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const server = await createServer({ root, logLevel: "error", server: { port: 0, host: "127.0.0.1" } });
 await server.listen();
 const url = server.resolvedUrls.local[0];
@@ -14,6 +16,7 @@ const ctx = await browser.newContext({ viewport: { width: 1366, height: 768 }, l
 await ctx.addInitScript(() => localStorage.setItem("sdv.onboarded.v1", "x"));
 const page = await ctx.newPage();
 page.setDefaultTimeout(8000);
+const FIRST_LOAD_MS = Number(process.env.E2E_FIRST_LOAD_MS || 60000);
 const errors = [];
 page.on("pageerror", (e) => errors.push(e.message));
 const results = [];
@@ -48,7 +51,9 @@ const closeDialog = async () => {
   await page.waitForFunction((n) => document.querySelectorAll("[role=dialog][aria-modal=true]").length < n, n);
 };
 
-await page.goto(url);
+// 首次加载要等 Vite 冷编译，Windows 上会超过平时的 8s 操作超时，单独放宽
+await page.goto(url, { timeout: FIRST_LOAD_MS });
+await page.locator("main").first().waitFor({ timeout: FIRST_LOAD_MS });
 await page.waitForTimeout(1200);
 
 // ── 全局外壳 ──

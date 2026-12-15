@@ -6,7 +6,8 @@
 //     LAYOUT_QUICK=1  只跑 1000×720 @1.5 + 思源黑体一组（本地快速回归）
 //     LAYOUT_ONLY     只跑名字包含该子串的场景，例如 LAYOUT_ONLY=汉化
 //     LAYOUT_MATCH    只跑配置名匹配该正则的组，例如 LAYOUT_MATCH='^1280x720@1\.25'（配置名形如 1000x720@1.5-noto）
-//     LAYOUT_JOBS     并行的浏览器上下文数（默认 4）
+//     LAYOUT_JOBS     并行的浏览器上下文数（默认自适应：Windows 取 2，其他系统取 CPU 核数、最多 4）
+//     E2E_FIRST_LOAD_MS  首次打开页面的超时（默认 60000；冷启动 Vite 要现编译，比平时的 8s 操作超时长得多）
 // 矩阵：CSS 宽 1000 / 1100 / 1280 × 高 720 / 800 × deviceScaleFactor 1.25 / 1.5 × 中文字体 思源黑体 / 微软雅黑（系统字体）。
 // 每组都把所有页面、页签、抽屉、弹窗、Popover、Toast、顶栏、收起侧栏的悬停提示过一遍，用 layout-audit.mjs 检查：
 //   文字包围盒相交、truncate 是否真的省略、文字溢出单元格 / 被硬切、短标签被挤成两行、意外横向滚动条、提示框被裁切。
@@ -14,15 +15,21 @@
 import { createServer } from "vite";
 import { chromium } from "playwright-core";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { auditLayout } from "./layout-audit.mjs";
 
-const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../..");
+// fileURLToPath：Windows 上 URL.pathname 是 /C:/...，直接拼会变成 C:\C:\... 导致 ENOENT
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const shots = process.env.SHOTS_DIR;
 if (shots) fs.mkdirSync(shots, { recursive: true });
 const only = process.env.LAYOUT_ONLY;
 const quick = !!process.env.LAYOUT_QUICK;
-const jobs = Number(process.env.LAYOUT_JOBS || 4);
+const cores = typeof os.availableParallelism === "function" ? os.availableParallelism() : os.cpus().length;
+const autoJobs = process.platform === "win32" ? Math.min(2, cores) : Math.min(4, cores);
+const jobs = Math.max(1, Number(process.env.LAYOUT_JOBS) || autoJobs);
+const FIRST_LOAD_MS = Number(process.env.E2E_FIRST_LOAD_MS || 60000);
 
 const WIDTHS = [1000, 1100, 1280];
 const HEIGHTS = [720, 800];
@@ -122,8 +129,35 @@ const scenes = [
   ["我的模组·批量栏", async (p) => {
     await nav(p, "我的模组");
     await p.getByLabel(/搜索我的模组/).fill("CP");
-    await p.locator("main [data-row-index] input[type=checkbox]").nth(0).check({ force: true });
-    await p.locator("main [data-row-index] input[type=checkbox]").nth(1).check({ force: true });
+    await p.locator("main").getByText(/清除筛选（[\d,]+ 个结果）/).waitFor();
+    const rows = p.locator("main [data-row-index]");
+    await rows.nth(1).waitFor();
+    // 行勾选框平时是透明的，只在悬停 / 键盘聚焦 / 已有选中时显示。按用户真实路径操作，不用 force 绕过可见性。
+    const boxShown = (row) =>
+      row.locator("input[type=checkbox]").evaluate((el) => ({
+        opacity: getComputedStyle(el.parentElement).opacity,
+        focused: document.activeElement === el,
+        focusVisible: el.matches(":focus-visible"),
+        outline: getComputedStyle(el).outlineStyle,
+      }));
+    // ① 键盘：从第 2 行的「查看详情」按钮 Shift+Tab 回到它的勾选框，必须看得见（不透明 + focus-visible 描边）
+    const kbFocus = async (row) => {
+      await row.locator("[data-row-focus]").focus();
+      await p.keyboard.press("Shift+Tab");
+      return boxShown(row);
+    };
+    const kb = await kbFocus(rows.nth(1));
+    if (!kb.focused || kb.opacity !== "1" || !kb.focusVisible || kb.outline === "none") throw new Error(`键盘 Tab 到行勾选框时看不见：${JSON.stringify(kb)}`);
+    // ② 鼠标：悬停第 1 行，勾选框淡入后再勾
+    await p.mouse.move(2, 2);
+    await rows.nth(0).hover();
+    const hv = await boxShown(rows.nth(0));
+    if (hv.opacity !== "1") throw new Error(`悬停行后勾选框仍不可见：${JSON.stringify(hv)}`);
+    await rows.nth(0).locator("input[type=checkbox]").check();
+    // ③ 键盘：再 Tab 回第 2 行的勾选框，空格勾上
+    await kbFocus(rows.nth(1));
+    await p.keyboard.press("Space");
+    if (!(await rows.nth(1).locator("input[type=checkbox]").isChecked())) throw new Error("空格没有勾上第 2 行");
     await p.getByRole("toolbar", { name: "批量操作" }).waitFor();
   }, async (p) => {
     const bar = p.getByRole("toolbar", { name: "批量操作" });
@@ -357,9 +391,9 @@ async function runConfig(cfg) {
   page.setDefaultTimeout(8000);
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
-  await page.goto(url);
+  await page.goto(url, { timeout: FIRST_LOAD_MS });
   await page.addStyleTag({ content: NO_MOTION });
-  await page.locator("main").getByRole("heading", { level: 1 }).first().waitFor();
+  await page.locator("main").getByRole("heading", { level: 1 }).first().waitFor({ timeout: FIRST_LOAD_MS });
   await page.evaluate(() => document.fonts.ready);
   await page.waitForTimeout(600);
   const out = [];
@@ -406,7 +440,7 @@ async function runConfig(cfg) {
       if (teardown) await teardown(page);
       await reset(page);
     } catch {
-      await page.goto(url);
+      await page.goto(url, { timeout: FIRST_LOAD_MS });
       await page.addStyleTag({ content: NO_MOTION });
       await page.waitForTimeout(800);
     }
@@ -417,6 +451,15 @@ async function runConfig(cfg) {
 }
 
 const t0 = Date.now();
+// 预热：先用一个页面把 Vite 冷编译（依赖预构建 + 各模块首次转换）跑完，再并行开多组上下文，
+// 否则几组同时首次 goto 会一起排队等编译，在 Windows 上很容易超时。
+{
+  const warm = await browser.newPage();
+  await warm.goto(url, { timeout: FIRST_LOAD_MS });
+  await warm.locator("main").first().waitFor({ timeout: FIRST_LOAD_MS });
+  await warm.close();
+}
+console.log(`并发 ${jobs} 组（${process.env.LAYOUT_JOBS ? "LAYOUT_JOBS 指定" : `自适应：${process.platform}，${cores} 核`}）`);
 const results = [];
 const queue = [...matrix];
 await Promise.all(

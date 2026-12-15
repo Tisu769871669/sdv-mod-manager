@@ -171,6 +171,20 @@ export function auditLayout() {
     if (tops.size > 1 && t.length > 0) {
       const noSpaceToken = !/\s/.test(t) && /[A-Za-z0-9]/.test(t) && t.length <= 24;
       if (t.length <= 6 || noSpaceToken) push("label-wrap", el, `${tops.size} 行`);
+      else {
+        // 元素里混着长短内容（如「功能简介」+ 右侧超长作者串）时，逐个直接文字节点看：短的那段自己被折成多行也算
+        for (const n of el.childNodes) {
+          const nt = n.nodeType === 3 ? n.textContent.replace(/\s+/g, " ").trim() : "";
+          if (!nt || nt.length > 6) continue;
+          const rg = document.createRange();
+          rg.selectNodeContents(n);
+          const nTops = new Set([...rg.getClientRects()].filter((r) => r.width > 0.5 && r.height > 0.5).map((r) => Math.round(r.top)));
+          if (nTops.size > 1) {
+            push("label-wrap", el, `「${nt}」${nTops.size} 行`);
+            break;
+          }
+        }
+      }
     }
     // no-title：截断了但看不到全名
     if (it.ell && el.scrollWidth > el.clientWidth + 1 && !hasTitle(el)) warns.push({ kind: "no-title", where: describe(el) });
