@@ -751,10 +751,15 @@ pub(super) fn apply_sub_target_updates(
                 if sel
                     && matches!(
                         st.match_status.as_str(),
-                        "skipped_not_installed" | "ambiguous"
+                        "skipped_not_installed" | "ambiguous" | "skipped_by_user"
                     )
                 {
                     return Err(AppError::invalid("未安装或未确定目标的子项不能勾选安装"));
+                }
+                // 拿不准装到哪的子项，玩家明确选择「不装」后不再挡住其余子项的安装。
+                if !sel && st.match_status == "ambiguous" {
+                    st.match_status = "skipped_by_user".into();
+                    st.note = Some("你选择了不装这一项".into());
                 }
                 st.selected = sel;
             }

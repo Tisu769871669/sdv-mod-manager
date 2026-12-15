@@ -208,8 +208,9 @@ V1.3 数据字段：`ModSuite.compat: SmapiCompat`（`status` 规范为 `ok` / `
 **新增字段摘要（均向后兼容，Rust 侧带 `#[serde(default)]`）**：
 - `OverviewCounts`：新增 `active_updatable`（未暂缓可更新主计数）、`deferred_updatable`（已暂缓但有更新数）；`base_updatable` / `both_updatable_synced` / `translation_lagging` / `translation_only_update` / `direct_cn_warning` 仅统计未暂缓项。
 - `TranslationPairing`：新增 `installed_file_id`；`SavePairingRequest`：新增 `installed_file_id`、`confirm_installed_version`。
-- `QueueTranslationLink`：新增 `installed_file_id`、`has_update`、`needs_manual_file_selection`、`manual_selection_reason`、`download_status`；`QueueItem`：新增 `download_status`、`base_download_status`；`UpdateQueueResponse`：新增 `active_total`、`deferred_total`。
-- `StagingItem`：新增 `source_key`、`linked_suite_keys`、`sub_targets: StagingSubTarget[]`；`UpdateStagingRequest`：新增 `sub_target_selections`、`sub_target_overrides`。
+- `QueueTranslationLink`：新增 `installed_file_id`、`has_update`、`needs_manual_file_selection`、`manual_selection_reason`、`download_status`；`QueueItem`：新增 `download_status`、`base_download_status`；`UpdateQueueResponse`：新增 `active_total`、`deferred_total`（`active_total` 不含只有非官方修复版的条目；`apply_updates_batch` 也跳过 `update_kind=unofficial` 的条目，不计入待处理）。
+- `StagingItem`：新增 `source_key`、`linked_suite_keys`、`sub_targets: StagingSubTarget[]`；`UpdateStagingRequest`：新增 `sub_target_selections`、`sub_target_overrides`。拿不准（`ambiguous`）的子项在 `sub_target_selections` 里设为 `false` 时改为 `skipped_by_user`，不再挡住其余子项安装；要装它需先用 `sub_target_overrides` 指定目标组件 `rel_path`。
+- `merge_missing`：本地已有中文默认保留并记为措辞差异；但本地那条为空、或与该模组 `i18n/default.json`（新旧包任一）的英文原文相同（即其实没翻译）时，直接采用新版中文，不记为措辞差异。
 - `DownloadBatchResult`：新增 `skipped`（同源已装且仍最新跳过计数）。
 - `InstallActionResult`：新增 `skipped_wording_diff_count`、`wording_diffs: I18nWordingDiffItem[]`；`InstallJobReport`：新增 `skipped_wording_diff_count`。
 - `SettingsPublic` / `UpdateSettingsRequest`：新增 `auto_install_nxm_ready`（收到 N 网 `nxm://` 下载后确定项自动安装，默认 `false`）。

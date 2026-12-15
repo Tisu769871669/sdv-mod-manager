@@ -202,14 +202,54 @@ const scenes = [
     await p.getByLabel("在已装的模组里搜").fill("CP");
     await settle(p, 400);
   }],
-  ["更新与安装·有新版本", async (p) => {
+  ["更新与安装·合并视图", async (p) => {
     await nav(p, "更新与安装");
     await p.getByTestId("update-all").waitFor();
+    await p.getByTestId("review-section").waitFor();
   }],
-  ["更新与安装·待安装", async (p) => {
+  ["更新与安装·仅下载菜单", async (p) => {
     await nav(p, "更新与安装");
-    await tab(p, "待安装");
-    await p.getByText("从下载文件夹找").first().waitFor();
+    await p.waitForFunction(() => !document.querySelector("[data-testid=update-more]")?.disabled);
+    await p.getByTestId("update-more").click();
+    await p.getByRole("menuitem", { name: /仅下载到待安装/ }).waitFor();
+  }, null, { noScroll: true }],
+  ["更新与安装·高级选项", async (p) => {
+    await nav(p, "更新与安装");
+    await p.locator("main").getByText("高级选项").click();
+    await p.locator("main").getByRole("button", { name: /先模拟一遍/ }).waitFor();
+  }, async (p) => {
+    if (await p.locator("main details[open]").filter({ hasText: "高级选项" }).count()) await p.locator("main").getByText("高级选项").click();
+  }, { noScroll: true }],
+  ["更新与安装·合集包确认卡", async (p) => {
+    await nav(p, "更新与安装");
+    const card = p.getByTestId("collection-card");
+    for (const g of ["better", "same", "absent"]) await card.getByTestId(`collection-group-${g}`).locator("summary").click();
+    await card.scrollIntoViewIfNeeded();
+  }],
+  ["更新与安装·一键更新结果条", async (p) => {
+    await nav(p, "更新与安装");
+    await p.waitForFunction(() => !document.querySelector("[data-testid=update-all]")?.disabled);
+    await p.getByTestId("update-all").click();
+    await p.getByTestId("result-bar").waitFor({ timeout: 90000 });
+  }],
+  ["更新与安装·措辞差异对比", async (p) => {
+    // 会员账号：汉化会被直接装上，才会出现「新版措辞不同」
+    await p.evaluate(async () => {
+      const { mockInvoke } = await import("/src/lib/mock-backend.ts");
+      await mockInvoke("update_settings", { nexus_api_key: "premium-demo-key" });
+    });
+    await nav(p, "设置");
+    await nav(p, "更新与安装");
+    await p.waitForFunction(() => !document.querySelector("[data-testid=update-all]")?.disabled);
+    await p.getByTestId("update-all").click();
+    await p.getByTestId("wording-diff-note").waitFor({ timeout: 120000 });
+    await p.getByTestId("wording-diff-note").getByRole("button", { name: "对比一下" }).click();
+    await dialog(p).getByTestId("wording-diffs").waitFor();
+  }, async (p) => {
+    await p.evaluate(async () => {
+      const { mockInvoke } = await import("/src/lib/mock-backend.ts");
+      await mockInvoke("update_settings", { nexus_api_key: "" });
+    });
   }],
   ["问题修复·体检", async (p) => {
     await nav(p, "问题修复");

@@ -1620,7 +1620,9 @@ export type SubTargetMatchStatus =
   | "skipped_not_installed"
   | "skipped_other_pairing"
   | "skipped_identical"
-  | "ambiguous";
+  | "ambiguous"
+  /** 拿不准装到哪的子项，玩家选择不装 */
+  | "skipped_by_user";
 
 export interface StagingSubTarget {
   sub_id: string;

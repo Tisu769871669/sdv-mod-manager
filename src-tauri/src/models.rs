@@ -1819,7 +1819,7 @@ pub struct StagingSubTarget {
     pub matched_suite_name: Option<String>,
     /// 目标组件相对 Mods/ 的路径
     pub target_rel_path: Option<String>,
-    /// 匹配状态：`matched` | `skipped_not_installed` | `skipped_other_pairing` | `skipped_identical` | `ambiguous`
+    /// 匹配状态：`matched` | `skipped_not_installed` | `skipped_other_pairing` | `skipped_identical` | `ambiguous` | `skipped_by_user`（拿不准的子项被玩家选择不装）
     pub match_status: String,
     /// 是否默认勾选安装
     pub selected: bool,

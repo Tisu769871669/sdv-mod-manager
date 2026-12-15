@@ -460,12 +460,18 @@ function poolTranslate(en: string): string {
   return `【机翻】${en}`;
 }
 
+/** 汉化需要手动在 N 网选文件的 NPC 模组（作者没有把汉化上传为主文件） */
+const RODNEY_SEED: SuiteSeed = {
+  name: "Rodney O'Brien", cat: "[1]东斯卡普", author: "LemurKat", ver: "1.2.0", tier: "normal", loc: "overlay_translation", nexus: "20140",
+  comps: [{ id: "LemurKat.Rodney.CP", folder: "ES Rodney O'Brien", kb: 5200, i18n: 60, zh: "partial", cp: "Pathoschild.ContentPatcher" }],
+};
+
 function createState(): State {
   const stress = Stress.stressEnabled();
   if (stress) for (const c of Stress.STRESS_CATALOG) if (!NEXUS_CATALOG.some((x) => x.id === c.id)) NEXUS_CATALOG.push(c);
   const core = stress ? [...CORE_SUITES, ...Stress.STRESS_SUITES] : CORE_SUITES;
   const coreManifests = core.reduce((n, s) => n + s.comps.length, 0);
-  const seeds = [...core, ...buildFillerSuites(585, coreManifests)];
+  const seeds = [...core, RODNEY_SEED, ...buildFillerSuites(585, coreManifests)];
   const used = new Set<string>();
   const suites = seeds.map((s) => suiteFromSeed(s, suiteKeyFor(s, used)));
   const i18n = new Map<string, I18nStore>();
@@ -493,6 +499,12 @@ function createState(): State {
     translation_name: "SVE 简体中文汉化修正补丁", translation_url: "https://www.nexusmods.com/stardewvalley/mods/15462",
     installed_version: "1.15.11-zh.2", latest_version: "1.15.12-zh.1", latest_file_id: 132188, latest_file_name: "SVE_zh_1.15.12.zip",
     updated_at: now(60 * 20), endorsements: 3840, verified_by_user: true, notes: "汉化组每次随本体 48 小时内跟进",
+  });
+  addPair("Rodney O'Brien", {
+    translation_kind: "nexus_overlay", source_type: "nexus", source_id: "20188", translation_unique_id: null,
+    translation_name: "Rodney O'Brien 中文汉化", translation_url: "https://www.nexusmods.com/stardewvalley/mods/20188",
+    installed_version: "1.1.0", latest_version: "1.2.0", latest_file_id: null, latest_file_name: null,
+    updated_at: now(60 * 30), endorsements: 210, verified_by_user: true, notes: "汉化放在「其他文件」里，需要手动挑",
   });
   addPair("East Scarp", {
     translation_kind: "nexus_overlay", source_type: "nexus", source_id: "16120", translation_unique_id: null,
@@ -838,8 +850,60 @@ function seedStaging(st: State) {
     mkStage({ filename: "RSV_Chinese_2.5.17.zip", source_path: `${dl}\\RSV_Chinese_2.5.17.zip`, size_bytes: 3_120_880, role: "standalone_translation", matched_suite_key: rsv.suite_key, matched_suite_name: rsv.display_name, target_category: "[1]里村", detected_version: "2.5.17", manifests_found: ["Yuki.RSVChinese"], zh_files_found: [], nested_flattened: true, direct_cn_warning: false, target_dirs: ["[1]里村/[CP] RSV Chinese"], status: "ready", conflict_note: "已自动拆平嵌套目录 RSV_Chinese/RSV_Chinese/" }),
     mkStage({ filename: "Cornucopia - More Crops-19508-2-1-3.zip", source_path: `${dl}\\Cornucopia - More Crops-19508-2-1-3.zip`, size_bytes: 24_660_100, role: "new_mod", matched_suite_key: null, matched_suite_name: null, target_category: null, detected_version: "2.1.3", manifests_found: ["Cornucopia.MoreCrops", "Cornucopia.MoreCrops.CP"], zh_files_found: ["[CP] Cornucopia More Crops/i18n/zh.json"], nested_flattened: true, direct_cn_warning: false, target_dirs: [], status: "needs_review", conflict_note: "新 Mod：请选择目标中文分类目录" }),
     mkStage({ filename: "Seasonal Villager Outfits-5450-5-3-0.zip", source_path: `${dl}\\Seasonal Villager Outfits-5450-5-3-0.zip`, size_bytes: 131_008_020, role: "base_update", matched_suite_key: svo.suite_key, matched_suite_name: svo.display_name, target_category: svo.category, detected_version: "5.3.0", manifests_found: ["Poltergeister.SeasonalVillagerOutfits"], zh_files_found: [], nested_flattened: false, direct_cn_warning: true, target_dirs: [svo.components[0].rel_path], status: "needs_review", conflict_note: "当前安装为直改 content.json 汉化，覆盖后中文将丢失" }),
+    collectionStage(st),
   ];
   reorderStaging(st);
+}
+
+/** Wildflour / HxW 合集汉化包（N 网 28436）：一个压缩包里 29 个子目录，分别对应不同模组 */
+const COLLECTION_DIRS = [
+  "Atelier Goods", "Atelier Cauldron", "Lurking in the Dark", "Sophia", "Farmers Market Fisher Butcher Set", "Farmers Market Bakery Set",
+  "Bakery Cafe Furniture", "Fairy Garden Indoor Furniture", "Boutique Bakery Furniture", "Seasonal Plants", "Fishing Shack", "Garden Gnomes",
+  "Cottagecore Kitchen", "Witchy Furniture", "Apothecary Set", "Tea Shop", "Potion Shelves", "Moon Garden", "Herbal Remedies", "Magic Brooms",
+  "Crystal Caves Decor", "Autumn Harvest Set", "Winter Lodge", "Spring Picnic", "Summer Beach Set", "Library Set", "Toy Shop", "Flower Shop", "Gift Wrap Set",
+];
+function collectionStage(st: State): StagingItem {
+  const find = (n: string) => st.suites.find((s) => s.display_name.includes(n));
+  const subs = COLLECTION_DIRS.map((dir, i): NonNullable<StagingItem["sub_targets"]>[number] => {
+    const s = find(dir);
+    const base = {
+      sub_id: `sub_${String(i + 1).padStart(2, "0")}`, source_rel: `[CP] ${dir} (Chinese)/i18n/zh.json`, label: dir, kind: "overlay_zh",
+      matched_suite_key: s?.suite_key ?? null, matched_suite_name: s?.display_name ?? null, target_rel_path: s?.components[0]?.rel_path ?? null,
+      diff_summary: null as string | null, added_keys: 0, wording_diff_keys: 0, local_extra_keys: 0, note: null as string | null,
+    };
+    if (dir === "Atelier Cauldron" && s) return { ...base, match_status: "skipped_other_pairing", selected: false, note: "你已经装了独立的「[CP] Atelier Cauldron Chinese Translation Pack」，比合集里的更全" };
+    if (dir === "Sophia" && s) return { ...base, match_status: "skipped_identical", selected: false, diff_summary: "和你本地的中文完全一样" };
+    if (dir === "Lurking in the Dark" && s) return { ...base, match_status: "ambiguous", selected: false, note: "本地有两个文件夹都像是它，没法自动确定装到哪个" };
+    if (s) return { ...base, match_status: "matched", selected: true, added_keys: 12 + (i % 5) * 7, wording_diff_keys: i % 3, diff_summary: `新增 ${12 + (i % 5) * 7} 条中文` };
+    return { ...base, match_status: "skipped_not_installed", selected: false };
+  });
+  const linked = subs.map((x) => x.matched_suite_key).filter((k): k is string => !!k);
+  const fname = "Wildflour HxW Chinese Translation Collection-28436-1-4-0.zip";
+  return mkStage({
+    filename: `9f2c4e1a7b3d5c6e8f0a1b2c3d4e5f60-${fname}`, source_path: `${DATA_DIR}\\staging\\nexus\\175890.zip`, size_bytes: 2_406_880,
+    role: "overlay_translation", matched_suite_key: null, matched_suite_name: null, target_category: null, detected_version: "1.4.0",
+    manifests_found: [], zh_files_found: subs.map((x) => x.source_rel), nested_flattened: true, direct_cn_warning: false,
+    target_dirs: subs.filter((x) => x.selected && x.target_rel_path).map((x) => x.target_rel_path!), status: "needs_review",
+    conflict_note: "合集汉化包：一个压缩包里有 29 个模组的汉化，请确认要装哪些", source_key: "nexus:28436:175890", linked_suite_keys: linked, sub_targets: subs,
+  });
+}
+
+/** 装汉化时（保留本地中文）模拟出几条「新版措辞不同」 */
+function mockWordingDiffs(state: State, s: ModSuite | undefined, rel: string): I18nWordingDiffItem[] {
+  if (!s) return [];
+  const out: I18nWordingDiffItem[] = [];
+  for (const c of s.components) {
+    const store = state.i18n.get(c.unique_id + "@" + i18nKeyPath(c));
+    for (const e of store?.entries ?? []) {
+      if (out.length >= 3) break;
+      if (e.status !== "translated" || !e.zh_value) continue;
+      out.push({
+        suite_key: s.suite_key, suite_name: s.display_name, unique_id: c.unique_id, rel_path: rel || c.rel_path, file: "i18n/zh.json",
+        key: e.key, en_value: e.en_value, kept_zh: e.zh_value, new_zh: e.zh_value.replace(/。$/, "").replace(/^/, "（新版）") + "。",
+      });
+    }
+  }
+  return out;
 }
 
 function mkStage(p: Omit<StagingItem, "stage_id" | "order_index">): StagingItem {
@@ -2465,7 +2529,23 @@ const handlers: Record<string, Handler> = {
     if (p.target_category !== undefined) it.target_category = p.target_category || null;
     if (p.sub_target_selections && it.sub_targets?.length) {
       for (const stItem of it.sub_targets) {
-        if (stItem.sub_id in p.sub_target_selections) stItem.selected = !!p.sub_target_selections[stItem.sub_id];
+        if (!(stItem.sub_id in p.sub_target_selections)) continue;
+        const sel = !!p.sub_target_selections[stItem.sub_id];
+        if (sel && ["skipped_not_installed", "ambiguous", "skipped_by_user"].includes(stItem.match_status)) fail("INVALID_INPUT", "未安装或未确定目标的子项不能勾选安装");
+        if (!sel && stItem.match_status === "ambiguous") {
+          stItem.match_status = "skipped_by_user";
+          stItem.note = "你选择了不装这一项";
+        }
+        stItem.selected = sel;
+      }
+      it.target_dirs = it.sub_targets.filter((x) => x.selected && x.target_rel_path).map((x) => x.target_rel_path!);
+    }
+    if (p.sub_target_overrides && it.sub_targets?.length) {
+      for (const [subId, target] of Object.entries(p.sub_target_overrides)) {
+        const sub = it.sub_targets.find((x) => x.sub_id === subId);
+        const owner = st().suites.find((x) => x.suite_key === target || x.components.some((c) => c.rel_path === target));
+        if (!sub || !owner) fail("NOT_FOUND", "没找到要装到的模组");
+        Object.assign(sub, { matched_suite_key: owner.suite_key, matched_suite_name: owner.display_name, target_rel_path: owner.components[0].rel_path, match_status: "matched", selected: true, note: null, added_keys: 18, diff_summary: "新增 18 条中文" });
       }
       it.target_dirs = it.sub_targets.filter((x) => x.selected && x.target_rel_path).map((x) => x.target_rel_path!);
     }
@@ -2516,6 +2596,19 @@ const handlers: Record<string, Handler> = {
       }
       const s = it.matched_suite_key ? state.suites.find((x) => x.suite_key === it.matched_suite_key) : undefined;
       const preserved = s ? s.components.filter((c) => c.has_config).length : 0;
+      const diffs: I18nWordingDiffItem[] = [];
+      if (!p.dry_run && it.sub_targets?.length) {
+        for (const sub of it.sub_targets.filter((x) => x.selected && x.matched_suite_key)) {
+          const ss = state.suites.find((x) => x.suite_key === sub.matched_suite_key);
+          if (sub.wording_diff_keys > 0) diffs.push(...mockWordingDiffs(state, ss, sub.target_rel_path ?? "").slice(0, sub.wording_diff_keys));
+          for (const tp of state.pairings.filter((x) => x.suite_key === sub.matched_suite_key)) {
+            const prev = [tp.installed_version, tp.installed_file_id] as const;
+            tp.installed_version = tp.latest_version;
+            tp.installed_file_id = tp.latest_file_id;
+            undos.push(() => ([tp.installed_version, tp.installed_file_id] = [prev[0], prev[1] ?? null]));
+          }
+        }
+      }
       const merged = it.zh_files_found.length ? 40 + (hash(it.filename) % 400) : 0;
       if (!p.dry_run) {
         if (it.role === "base_update" && s && it.detected_version) {
@@ -2528,6 +2621,7 @@ const handlers: Record<string, Handler> = {
             s.components.forEach((c) => (c.installed_version = prev));
           });
         } else if ((it.role === "overlay_translation" || it.role === "standalone_translation") && s) {
+          if ((p.i18n_strategy || state.settings.default_i18n_strategy) === "merge_missing") diffs.push(...mockWordingDiffs(state, s, it.target_dirs[0] ?? ""));
           for (const tp of s.translation_pairings) {
             const real = state.pairings.find((x) => x.id === tp.id)!;
             const prev = real.installed_version;
@@ -2565,6 +2659,7 @@ const handlers: Record<string, Handler> = {
       }
       results.push({
         ...base, status: p.dry_run ? "dry_run" : "installed", preserved_configs: preserved, merged_i18n_keys: merged,
+        skipped_wording_diff_count: diffs.length, wording_diffs: diffs,
         message: p.dry_run
           ? `将写入 ${it.target_dirs.length || 1} 个目录${preserved ? `，保留 ${preserved} 个 config.json` : ""}${merged ? `，三路合并 ${merged} 条 i18n 键（${p.i18n_strategy}）` : ""}`
           : `已安装${it.nested_flattened ? "（已自动拆平嵌套目录）" : ""}${preserved ? `，保留 ${preserved} 个 config.json` : ""}${merged ? `，合并 ${merged} 条 i18n 键` : ""}`,
@@ -2572,7 +2667,10 @@ const handlers: Record<string, Handler> = {
     }
     emit("install_progress", items.length, items.length, p.dry_run ? "预演完成" : "事务安装完成", job_id);
     const installed = results.filter((r) => r.status === "installed").length;
+    const allDiffs = results.flatMap((r) => r.wording_diffs ?? []);
+    if (!p.dry_run && allDiffs.length) state.wordingDiffsByJob.set(job_id, allDiffs);
     const report: InstallJobReport = {
+      skipped_wording_diff_count: allDiffs.length,
       job_id, dry_run: p.dry_run, installed_count: p.dry_run ? results.filter((r) => r.status === "dry_run").length : installed,
       blocked_count: results.filter((r) => r.status === "blocked").length, error_count: results.filter((r) => r.status === "error").length,
       backup_path: p.dry_run ? null : `${DATA_DIR}\\backups\\${job_id}.zip`, results,

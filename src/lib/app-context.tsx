@@ -148,6 +148,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const toastRef = useRef(toast);
   toastRef.current = toast;
   const navRef = useRef(navigate);
+  const viewRef = useRef(view);
+  viewRef.current = view;
   navRef.current = navigate;
 
   // ── 全局实时事件订阅（app_event） ──
@@ -186,12 +188,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
       }
       switch (ev.event_type) {
         case "staging_updated":
-          toastRef.current.push({
-            tone: "accent",
-            title: "暂存台已更新",
-            message: ev.message,
-            action: { label: "前往暂存台", onClick: () => navRef.current("updates", { tab: "staging" }) },
-          });
+          // 已经在「更新与安装」页时列表会自己刷新，不再额外弹提示
+          if (viewRef.current !== "updates")
+            toastRef.current.push({
+              tone: "accent",
+              title: "有新的压缩包下载好了",
+              message: "在「更新与安装」里确认一下就能装",
+              action: { label: "去看看", onClick: () => navRef.current("updates", { tab: "staging" }) },
+            });
           bumpRef.current();
           break;
         case "nxm_received":

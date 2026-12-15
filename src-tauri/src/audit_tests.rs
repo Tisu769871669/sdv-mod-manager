@@ -496,6 +496,52 @@ fn multi_mod_zh_collection_splits_sub_targets_even_with_single_hint() -> Result 
     Ok(())
 }
 #[test]
+fn collection_skipping_an_ambiguous_sub_target_unblocks_the_rest() -> Result {
+    let (t, mut e) = sandbox()?;
+    add(&e, "B", "")?;
+    // 两个分类下都有名为 A 的文件夹：合集里的 A 汉化没法自动确定装到哪个
+    for (cat, uid) in [("分类", "A1"), ("其他", "A2")] {
+        file(
+            e.mods().join(format!("{cat}/A/manifest.json")),
+            json!({"Name":"A","UniqueID":uid,"Version":"1.0"}).to_string(),
+        )?;
+    }
+    let p = package(
+        &t,
+        &[
+            ("A/i18n/zh.json", r#"{"a":"甲"}"#),
+            ("B/i18n/zh.json", r#"{"b":"乙"}"#),
+            ("Optional/manifest.json", OPTIONAL),
+        ],
+    )?;
+    let i = e.stage(&p, Some("分类".into()), None)?;
+    let a = i.sub_targets.iter().find(|st| st.label == "A").unwrap();
+    assert_eq!(a.match_status, "ambiguous");
+    assert_eq!(i.status, "needs_review");
+    assert!(apply(&mut e, &i).is_err());
+    let i = e.update_staging_item(UpdateStagingRequest {
+        stage_id: i.stage_id.clone(),
+        sub_target_selections: Some(HashMap::from([(a.sub_id.clone(), false)])),
+        ..Default::default()
+    })?;
+    let a = i.sub_targets.iter().find(|st| st.label == "A").unwrap();
+    assert_eq!(a.match_status, "skipped_by_user");
+    assert_eq!(i.status, "ready");
+    // 不装的子项不能再被直接勾选，只能先手动指定目标
+    assert!(e
+        .update_staging_item(UpdateStagingRequest {
+            stage_id: i.stage_id.clone(),
+            sub_target_selections: Some(HashMap::from([(a.sub_id.clone(), true)])),
+            ..Default::default()
+        })
+        .is_err());
+    apply(&mut e, &i)?;
+    assert!(e.mods().join("分类/B/i18n/zh.json").is_file());
+    assert!(!e.mods().join("分类/A/i18n/zh.json").exists());
+    assert!(!e.mods().join("其他/A/i18n/zh.json").exists());
+    Ok(())
+}
+#[test]
 fn collection_with_missing_component_skips_uninstalled_without_falling_back() -> Result {
     let (t, mut e) = sandbox()?;
     add(&e, "A", "")?;

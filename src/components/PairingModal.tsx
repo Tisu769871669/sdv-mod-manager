@@ -57,8 +57,9 @@ export function PairingModal({
       translation_name: c?.name ?? "",
       translation_url: c?.url ?? "",
       translation_unique_id: null,
-      installed_version: c?.version ?? null,
-      notes: c ? `自动发现：${c.match_reason}（置信度 ${Math.round(c.confidence * 100)}%）` : "",
+      // 候选版本是 N 网模组页上的最新版，不等于你装的版本：留空，由你确认后再填
+      installed_version: null,
+      notes: c ? `自动发现（匹配度 ${Math.round(c.confidence * 100)}%）` : "",
     });
   }, [draft]);
 
@@ -73,6 +74,7 @@ export function PairingModal({
         ...form,
         translation_unique_id: form.translation_unique_id?.trim() || null,
         installed_version: form.installed_version?.trim() || null,
+        confirm_installed_version: !!form.installed_version?.trim(),
         notes: form.notes?.trim() || null,
       });
       toast.success("已绑定双轨汉化", `${p.translation_name} · 最新 ${p.latest_version ?? "—"}`);
@@ -157,8 +159,8 @@ export function PairingModal({
         <Field label="来源 ID" hint="Nexus Mod ID 或 GitHub owner/repo">
           <Input className="num" value={form.source_id} onChange={(e) => set("source_id", e.target.value)} />
         </Field>
-        <Field label="已安装汉化版本（可选）">
-          <Input className="num" value={form.installed_version ?? ""} onChange={(e) => set("installed_version", e.target.value)} />
+        <Field label="已安装汉化版本（可选）" hint="不确定就留空，会按你本地的汉化文件判断">
+          <Input className="num" placeholder="例如 1.2.0" value={form.installed_version ?? ""} onChange={(e) => set("installed_version", e.target.value)} />
         </Field>
         {form.translation_kind === "standalone_mod" && (
           <Field label="独立汉化 UniqueID" className="col-span-2">

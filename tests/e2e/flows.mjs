@@ -1,6 +1,6 @@
 // 前端关键流程端到端验收（浏览器 + 开发环境 IPC mock）
 // 用法：npm run e2e    （可选环境变量 CHROME_PATH 指定 Chromium 可执行文件；SHOTS_DIR 保存每步截图）
-// 自动启动 vite 开发服务器（mock 仅在开发环境存在），依次跑：首次引导 → 检查更新并更新一个模组 → 搜索并连同汉化安装一个模组
+// 自动启动 vite 开发服务器（mock 仅在开发环境存在），依次跑：首次引导 → 一键下载并更新 → 撤销 → 合集汉化包确认卡 → 搜索并连同汉化安装一个模组
 // → 停用 / 撤销 / 启用 → 缺前置一键装 → 日志医生与分享日志 → 兼容状态筛选 → 开始游戏；最后输出性能数据。
 import { createServer } from "vite";
 import { chromium } from "playwright-core";
@@ -63,28 +63,63 @@ await flow("首页回答能不能玩 + 待办清单", async () => {
   if (n < 3) throw new Error(`待办只有 ${n} 条`);
 });
 
-await flow("检查更新 → 更新一个模组", async () => {
+const updCount = async () => Number((await page.getByTestId("update-all").innerText()).match(/（(\d+) 个）/)[1]);
+let beforeUpdate = 0;
+let afterUpdate = 0;
+await flow("一键下载并更新（会员：能确定的直接装好，结果条一句话，不弹窗）", async () => {
   await page.getByRole("button", { name: /检查更新/ }).first().click();
   await toast(/个模组有新版本|都是最新/);
   await nav("更新与安装");
-  // 只读页面里的队列标题（检查更新的 Toast 也写着「N 个模组有新版本」，但不含非官方修复版）
-  const before = Number((await page.locator("main").getByText(/个模组有新版本$/).first().innerText()).match(/\d+/)[0]);
+  await page.waitForFunction(() => { const b = document.querySelector("[data-testid=update-all]"); return b && !b.disabled; });
+  beforeUpdate = await updCount();
   await page.getByTestId("update-all").click();
-  await toast(/GitHub|会员|N 网/);
-  await page.getByRole("tab", { name: /待安装/ }).click();
-  const boxes = page.locator("main input[type=checkbox]:not([disabled])");
-  await boxes.first().waitFor();
-  const count = await boxes.count();
-  for (let i = 1; i < count; i++) if (await boxes.nth(i).isChecked()) await boxes.nth(i).uncheck();
-  await page.getByRole("button", { name: "安装选中的" }).click();
-  await page.getByRole("dialog").getByRole("button", { name: "开始安装" }).click();
-  await page.getByRole("dialog", { name: "安装完成" }).waitFor({ timeout: 15000 });
-  await page.getByRole("dialog", { name: "安装完成" }).getByRole("button", { name: "完成" }).click();
-  await page.getByRole("tab", { name: /有新版本/ }).click();
-  await page.waitForTimeout(600);
-  const after = Number((await page.locator("main").getByText(/个模组有新版本$/).first().innerText()).match(/\d+/)[0]);
-  if (!(after < before)) throw new Error(`可更新数没有减少：${before} → ${after}`);
-  results.at(-1) && (results.lastDetail = `可更新 ${before} → ${after}`);
+  const bar = page.getByTestId("result-bar");
+  await bar.waitFor({ timeout: 90000 });
+  const summary = await page.getByTestId("result-summary").innerText();
+  if (!/^已更新 \d+ 个/.test(summary)) throw new Error(`结果条应写「已更新 N 个」，实际：${summary}`);
+  if (await page.getByRole("dialog").count()) throw new Error("一键更新不应再弹二次确认或全屏报告");
+  // 需要手动选文件的汉化不能静默跳过
+  await bar.getByTestId("result-manual").getByText("需手动选文件").first().waitFor();
+  await bar.getByTestId("result-manual").getByText(/Rodney O'Brien/).first().waitFor();
+  await page.waitForTimeout(500);
+  afterUpdate = await updCount();
+  if (!(afterUpdate < beforeUpdate)) throw new Error(`可更新数没有减少：${beforeUpdate} → ${afterUpdate}`);
+  // 措辞差异：逐条对比 + 采用新版
+  await bar.getByTestId("wording-diff-note").getByRole("button", { name: "对比一下" }).click();
+  const dlg = page.getByRole("dialog", { name: "这次装了什么" });
+  await dlg.getByTestId("wording-diffs").waitFor();
+  await dlg.getByTestId("wording-diff").first().getByRole("button", { name: "采用新版" }).click();
+  await toast(/已采用新版措辞 1 条/);
+  await dlg.getByTestId("wording-diff").first().getByText("已采用新版").waitFor();
+  await dlg.getByRole("button", { name: "知道了" }).click();
+  await dlg.waitFor({ state: "detached" });
+});
+
+await flow("撤销刚才的一键更新", async () => {
+  await page.getByTestId("result-undo").click();
+  await toast(/已撤销这次更新/);
+  await page.getByTestId("result-summary").getByText(/已撤销这次更新/).waitFor();
+  await page.waitForTimeout(500);
+  const n = await updCount();
+  if (!(n > afterUpdate)) throw new Error(`撤销后可更新数应回升：${afterUpdate} → ${n}`);
+  await page.getByRole("button", { name: "关闭结果" }).click();
+});
+
+await flow("合集汉化包确认卡：只装勾选的", async () => {
+  const card = page.getByTestId("collection-card");
+  await card.scrollIntoViewIfNeeded();
+  const what = await card.getByTestId("collection-what").innerText();
+  if (!/包含 29 个模组汉化的合集包，对应你已装的 \d+ 个/.test(what)) throw new Error(`第一段说明不对：${what}`);
+  await card.getByTestId("collection-group-absent").waitFor();
+  // 已有更好的独立汉化默认不勾
+  await card.getByTestId("collection-group-better").locator("summary").click();
+  if (await card.getByTestId("collection-group-better").locator("input[type=checkbox]").first().isChecked()) throw new Error("已有独立汉化的子项不应默认勾选");
+  const btn = card.getByTestId("collection-install");
+  const n = Number((await btn.innerText()).match(/（(\d+) 个）/)[1]);
+  await btn.click();
+  await page.getByTestId("result-summary").getByText(/^已装好 1 个/).waitFor({ timeout: 15000 });
+  if (n !== 1) throw new Error(`应只装勾选的 1 个，按钮显示 ${n}`);
+  await page.getByTestId("collection-card").waitFor({ state: "detached" });
 });
 
 await flow("搜索并安装一个模组（连同汉化）", async () => {

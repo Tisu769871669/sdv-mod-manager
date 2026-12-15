@@ -320,6 +320,12 @@ export default function SettingsPage() {
                 onChange={toggleNxm}
                 icon={<Link2 className="size-3.5 text-ink-3" />}
               />
+              <ToggleRow
+                label="收到 N 网下载后，能确定的自动安装"
+                desc="打开后，从 N 网点下载的更新和汉化，能认出是哪个模组的就直接装好；认不出的仍留在待安装等你确认"
+                checked={!!v("auto_install_nxm_ready")}
+                onChange={(x) => set("auto_install_nxm_ready", x)}
+              />
             </div>
           </Section>
 

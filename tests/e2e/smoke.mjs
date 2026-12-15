@@ -270,23 +270,30 @@ await check("S01-S03", "在已装的模组里找 + 本地无结果转 N 网", as
 
 // ── 更新与安装 ──
 await nav("更新与安装");
-await check("U01-U06", "更新队列：分组 / 一键更新 / 分开下载 / 版本 / 汉化 / 更新日志 / 等汉化开关", async () => {
+await check("U01-U06", "更新页：一键下载并更新 / 仅下载 / 分组 / 版本 / 汉化 / 更新日志 / 等汉化开关 / 已暂缓折叠", async () => {
   await see("① 前置模组");
   await page.getByTestId("update-all").waitFor();
-  await see("分开下载 / 免费账号怎么办");
+  await see(/下载并更新（\d+ 个）/);
+  await page.getByTestId("update-more").click();
+  await page.getByRole("menuitem", { name: /仅下载到待安装/ }).waitFor();
+  await page.keyboard.press("Escape");
   await main.getByRole("switch").first().waitFor();
   await see(/更新内容|拉取更新内容/);
+  await see("需手动选文件", main);
 });
-await check("U07-U12", "待安装：选择/扫描下载文件夹/nxm 开关/粘贴链接/修改角色与分类/模拟/安装报告", async () => {
-  await main.getByRole("tab", { name: /待安装/ }).click();
-  await see("从下载文件夹找");
+await check("U07-U12", "合并视图：需要你确认 / 合集确认卡 / 已下载待装 / 工具条（选择、扫描、粘贴链接）/ 高级选项 / 模拟结果条", async () => {
+  await page.getByTestId("review-section").waitFor();
+  await page.getByTestId("collection-card").waitFor();
+  await page.getByTestId("ready-section").waitFor();
   await main.getByRole("button", { name: /从下载文件夹找/ }).click();
   await page.getByRole("status").first().waitFor();
+  await main.getByRole("button", { name: /粘贴 N 网链接/ }).click();
   await main.getByPlaceholder(/nxm:\/\//).waitFor();
-  await main.locator("select").first().waitFor();
-  await main.getByRole("button", { name: "先模拟一遍" }).click();
-  await see(/模拟结果/, dialog());
-  await closeDialog();
+  await page.keyboard.press("Escape");
+  await main.getByText("高级选项").click();
+  await main.getByRole("button", { name: /先模拟一遍/ }).click();
+  await page.getByTestId("result-summary").getByText(/模拟完成/).waitFor();
+  await main.getByText("高级选项").click();
 });
 
 // ── 问题修复 ──
