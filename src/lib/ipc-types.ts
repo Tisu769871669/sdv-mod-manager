@@ -210,6 +210,10 @@ export interface ModComponent {
   zh_files: string[];
   zh_newer_than_manifest: boolean;
   cjk_in_content_or_manifest: boolean;
+  /** i18n/default.json 本身是中文（直接覆盖了英文原文） */
+  cn_default_json?: boolean;
+  /** i18n/ 与 config.json 之外的 JSON 里直写了玩家可见中文 */
+  cjk_visible_json?: boolean;
   dependencies: DependencyRef[];
 }
 
@@ -1622,7 +1626,11 @@ export type SubTargetMatchStatus =
   | "skipped_identical"
   | "ambiguous"
   /** 拿不准装到哪的子项，玩家选择不装 */
-  | "skipped_by_user";
+  | "skipped_by_user"
+  /** 本地同一独立汉化的版本更新，合集里的是旧版（默认不勾） */
+  | "skipped_older"
+  /** 本地没有、也无法确认本体已装的新增独立汉化（默认不勾） */
+  | "new_standalone";
 
 export interface StagingSubTarget {
   sub_id: string;
@@ -1700,7 +1708,8 @@ export type PendingReviewReasonCode =
   | "manual_file_selection"
   | "game_running"
   | "free_account_manual"
-  | "download_error";
+  | "download_error"
+  | "install_error";
 
 export interface PendingReviewSummary {
   stage_id: string | null;
@@ -1720,6 +1729,8 @@ export interface ApplyUpdatesBatchResponse {
   download_failed_count: number;
   auto_installed_count: number;
   install_job_id: string | null;
+  /** 整批组装失败退回逐项安装时，每个成功项各自的事务 ID */
+  install_job_ids?: string[];
   install_report: InstallJobReport | null;
   pending_items: PendingReviewSummary[];
   pending_stages: StagingItem[];

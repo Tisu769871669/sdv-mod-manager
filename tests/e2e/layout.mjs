@@ -284,7 +284,7 @@ const scenes = [
   ["更新与安装·合集包确认卡", async (p) => {
     await nav(p, "更新与安装");
     const card = p.getByTestId("collection-card");
-    for (const g of ["better", "same", "absent"]) await card.getByTestId(`collection-group-${g}`).locator("summary").click();
+    for (const g of ["fresh", "better", "same", "absent"]) if (await card.getByTestId(`collection-group-${g}`).count()) await card.getByTestId(`collection-group-${g}`).locator("summary").click();
     await card.scrollIntoViewIfNeeded();
   }],
   ["更新与安装·一键更新结果条", async (p) => {

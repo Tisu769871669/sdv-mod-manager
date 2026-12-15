@@ -129,18 +129,97 @@ pub fn merge_with_diffs(
 pub fn merge(old: &Value, new: &Value, strategy: &str) -> AppResult<Value> {
     merge_with_diffs(old, new, strategy, &[]).map(|(v, _)| v)
 }
-/// 读取各目录下的 `i18n/default.json`（英文原文），不存在或读不出的跳过。
+/// 读取各目录下的 `i18n/default.json`（英文原文），不存在、读不出或本身已是中文的跳过。
+/// 玩家用中文覆盖了 default.json 时，它不能当英文参照，否则本地中文会被误判成“未翻译”。
 fn english_dicts(dirs: &[&Path]) -> AppResult<Vec<Value>> {
     let mut out = vec![];
     for d in dirs {
         let p = checked(d, "i18n/default.json")?;
-        if p.is_file() {
+        if p.is_file() && !staging::chinese_default(&p) {
             if let Ok(v) = sdv_glossary::read_index_dict(&p) {
                 out.push(v)
             }
         }
     }
     Ok(out)
+}
+/// 目录里被换成中文的 `i18n/default.json`（与 `staging::chinese_default` 同一判定）。
+fn chinese_default_dict(dir: &Path) -> AppResult<Option<Value>> {
+    let p = checked(dir, "i18n/default.json")?;
+    if !p.is_file() || !staging::chinese_default(&p) {
+        return Ok(None);
+    }
+    Ok(sdv_glossary::read_index_dict(&p)
+        .ok()
+        .filter(Value::is_object))
+}
+/// 把中文 default.json 垫在本地 zh 词典下面：zh 里已有且不是未翻译的条目优先，其余用 default.json 的中文。
+fn layer_chinese_default(cn: &Value, zh: &Value, english: &[Value]) -> Value {
+    let mut out = cn.as_object().cloned().unwrap_or_default();
+    for (k, v) in zh.as_object().into_iter().flatten() {
+        let keep_cn = out.contains_key(k)
+            && (v.is_null() || v.as_str().is_some_and(|s| untranslated(k, s, english)));
+        if !keep_cn {
+            out.insert(k.clone(), v.clone());
+        }
+    }
+    Value::Object(out)
+}
+/// 本体整包更新时要原样带到新目录的运行数据（模组自己写在目录里的存档数据、玩家自己放的立绘）。
+/// 白名单：任意层级名为 `data` / `saves` / `savedata` 的目录下的文件、任意位置的 `*.save`、
+/// 顶层 `Portraits/` 下的图片（Portraiture 这类框架读玩家自放立绘）。程序文件和系统杂项一律不留，
+/// 不做“新包没有的都留”，避免按文件夹扫描的内容包让旧版已删的物品复活。
+fn runtime_data_file(rel: &str) -> bool {
+    let lower = rel.to_ascii_lowercase();
+    let mut parts: Vec<&str> = lower.split('/').collect();
+    let Some(name) = parts.pop() else {
+        return false;
+    };
+    if matches!(name, ".ds_store" | "thumbs.db" | "desktop.ini")
+        || matches!(
+            staging::ext(Path::new(name)).as_str(),
+            "dll" | "pdb" | "exe" | "so" | "dylib"
+        )
+    {
+        return false;
+    }
+    if staging::ext(Path::new(name)) == "save" {
+        return true;
+    }
+    if parts.first() == Some(&"portraits") {
+        return matches!(
+            staging::ext(Path::new(name)).as_str(),
+            "png" | "jpg" | "jpeg"
+        );
+    }
+    parts
+        .iter()
+        .any(|d| matches!(*d, "data" | "saves" | "savedata"))
+}
+/// 把旧目录里新包没有的运行数据拷到新目录（新包有同名文件时以新包为准），返回保留下来的相对路径。
+fn keep_runtime_files(old: &Path, dst: &Path) -> AppResult<Vec<String>> {
+    let mut kept = vec![];
+    for path in staging::files(old)? {
+        let rel = txt(path.strip_prefix(old).map_err(|_| invalid())?).replace('\\', "/");
+        if !runtime_data_file(&rel) {
+            continue;
+        }
+        let target = checked(dst, &rel)?;
+        if target.try_exists()? {
+            continue;
+        }
+        fs::create_dir_all(target.parent().ok_or_else(invalid)?)?;
+        fs::copy(&path, &target)?;
+        kept.push(rel);
+    }
+    Ok(kept)
+}
+fn append_message(r: &mut InstallActionResult, msg: &str) {
+    if r.message.is_empty() {
+        r.message = msg.into();
+    } else {
+        r.message = format!("{}；{msg}", r.message);
+    }
 }
 fn component_path(rel: String) -> String {
     if rel.eq_ignore_ascii_case("i18n") {
@@ -188,7 +267,7 @@ fn record_wording_diffs(
             (None, None, uid)
         }
     };
-    let en = sdv_glossary::read_index_dict(&w.join("i18n/default.json")).ok();
+    let en = english_dicts(&[w]).ok().and_then(|v| v.into_iter().next());
     r.skipped_wording_diff_count += diffs.len() as u64;
     for (key, kept_zh, new_zh) in diffs {
         let en_value = en
@@ -236,7 +315,7 @@ fn install_dictionary(
     if serde_json::from_slice::<Value>(&fs::read(src)?).is_err() {
         r.message = "旧格式词典已规范化为 UTF-8 JSON".into();
     }
-    let old = if file.exists() {
+    let mut old = if file.exists() {
         sdv_glossary::read_index_dict(&file)?
     } else {
         json!({})
@@ -249,6 +328,14 @@ fn install_dictionary(
         strategy
     };
     let english = english_dicts(&[w])?;
+    // 本地中文写在 default.json 里时，它也是“你已有的中文”，与 zh.json 一起作为旧词典参与合并。
+    if first && file_rel == "i18n/zh.json" && strategy != "keep_new" {
+        if let Some(cn) = chinese_default_dict(w)? {
+            if src != w.join("i18n/default.json") {
+                old = layer_chinese_default(&cn, &old, &english);
+            }
+        }
+    }
     let (merged, diffs) = merge_with_diffs(&old, &new, eff_strategy, &english)?;
     if first && eff_strategy == "merge_missing" {
         record_wording_diffs(w, rel, &file_rel, diffs, suites, r);
@@ -305,15 +392,51 @@ fn preserve(
         fs::copy(old.join("config.json"), dst.join("config.json"))?;
         r.preserved_configs += 1
     }
+    let kept = keep_runtime_files(old, dst)?;
+    if !kept.is_empty() {
+        let shown: Vec<&str> = kept.iter().take(5).map(String::as_str).collect();
+        let more = if kept.len() > shown.len() { " 等" } else { "" };
+        append_message(
+            r,
+            &format!(
+                "保留了 {} 个运行数据文件：{}{more}",
+                kept.len(),
+                shown.join("、")
+            ),
+        );
+    }
     if strategy == "keep_new" || !old.join("i18n").is_dir() {
         return Ok(());
     }
+    // 英文参照只用新包的 default.json；旧 default.json 若已是中文，它本身就是要保住的译文。
+    let english = english_dicts(&[dst])?;
+    let mut locals: BTreeMap<String, Value> = BTreeMap::new();
     for path in staging::files(&old.join("i18n"))? {
         let rel = txt(path.strip_prefix(old).map_err(|_| invalid())?).replace('\\', "/");
         if !staging::zh_dictionary(&rel) {
             continue;
         }
-        let target_rel = component_path(rel);
+        let local = sdv_glossary::read_index_dict(&path)?;
+        let entry = locals
+            .entry(component_path(rel))
+            .or_insert_with(|| json!({}));
+        if let (Some(into), Some(from)) = (entry.as_object_mut(), local.as_object()) {
+            into.extend(from.clone());
+        }
+    }
+    // 只有“旧 default.json 是中文、新包 default.json 是英文”才把旧中文转进 zh.json；
+    // 新包 default.json 也是中文（国人原创模组）时直接用新包，免得旧文本盖住作者的新文本。
+    let new_default = checked(dst, "i18n/default.json")?;
+    let new_is_english = new_default.is_file() && !staging::chinese_default(&new_default);
+    if let Some(cn) = chinese_default_dict(old)?.filter(|_| new_is_english) {
+        let zh = locals.remove("i18n/zh.json").unwrap_or_else(|| json!({}));
+        locals.insert(
+            "i18n/zh.json".into(),
+            layer_chinese_default(&cn, &zh, &english),
+        );
+        append_message(r, "本地 default.json 里的中文已并入 i18n/zh.json");
+    }
+    for (target_rel, local) in locals {
         let file = checked(dst, &target_rel)?;
         fs::create_dir_all(file.parent().ok_or_else(invalid)?)?;
         let new = if file.is_file() {
@@ -321,13 +444,7 @@ fn preserve(
         } else {
             json!({})
         };
-        let english = english_dicts(&[old, dst])?;
-        let (m, diffs) = merge_with_diffs(
-            &sdv_glossary::read_index_dict(&path)?,
-            &new,
-            strategy,
-            &english,
-        )?;
+        let (m, diffs) = merge_with_diffs(&local, &new, strategy, &english)?;
         if strategy == "merge_missing" {
             record_wording_diffs(dst, rel_dir, &target_rel, diffs, suites, r);
         }
@@ -809,7 +926,11 @@ impl Engine {
                         let rel = txt(path.strip_prefix(&a.src).map_err(|_| invalid())?)
                             .replace('\\', "/");
                         let rel = component_path(rel);
-                        let chinese = staging::chinese_default(&path) && dst.join(&rel).is_file();
+                        // 新包把中文放进 default.json（汉化整合包）时转成 zh.json、保留原英文；
+                        // 旧 default.json 本来也是中文（国人原创模组）就直接用新包。
+                        let chinese = staging::chinese_default(&path)
+                            && dst.join(&rel).is_file()
+                            && !staging::chinese_default(&dst.join(&rel));
                         if chinese
                             || (staging::zh_dictionary(&rel)
                                 && !rel.to_ascii_lowercase().starts_with("i18n/"))

@@ -431,7 +431,31 @@ pub(super) fn populate_collection_sub_targets(
         if let Some((s, v)) = local_match {
             let local_dir = checked(mods_root, &v.rel_path)?;
             let src_dir = m_path.parent().ok_or_else(invalid)?;
-            if dir_files_identical(src_dir, &local_dir) {
+            if !dir_files_identical(src_dir, &local_dir)
+                && deps::newer(&v.installed_version, &c.installed_version)
+            {
+                // 本地这份独立汉化比合集里的新：默认不勾，也不让自动安装把它降级。
+                sub_targets.push(StagingSubTarget {
+                    sub_id,
+                    source_rel: manifest_rel.clone(),
+                    label,
+                    kind: "standalone_mod".into(),
+                    matched_suite_key: Some(s.suite_key.clone()),
+                    matched_suite_name: Some(s.display_name.clone()),
+                    target_rel_path: Some(v.rel_path.clone()),
+                    match_status: "skipped_older".into(),
+                    selected: false,
+                    diff_summary: Some(format!(
+                        "独立汉化包 {} → {}",
+                        v.installed_version, c.installed_version
+                    )),
+                    note: Some(format!(
+                        "你本地的版本更新（v{}），合集里的是旧版（v{}）",
+                        v.installed_version, c.installed_version
+                    )),
+                    ..Default::default()
+                });
+            } else if dir_files_identical(src_dir, &local_dir) {
                 sub_targets.push(StagingSubTarget {
                     sub_id,
                     source_rel: manifest_rel.clone(),
@@ -480,6 +504,15 @@ pub(super) fn populate_collection_sub_targets(
                             .any(|x| x.unique_id.eq_ignore_ascii_case(&d.unique_id))
                     })
                 });
+            // 只有声明了本体依赖、且这些本体都装了，才默认勾选；否则交给玩家决定。
+            let base_ready = !base_deps.is_empty()
+                && base_deps.iter().all(|d| {
+                    suites.iter().any(|s| {
+                        s.components
+                            .iter()
+                            .any(|x| x.unique_id.eq_ignore_ascii_case(&d.unique_id))
+                    })
+                });
             if base_missing {
                 sub_targets.push(StagingSubTarget {
                     sub_id,
@@ -491,7 +524,7 @@ pub(super) fn populate_collection_sub_targets(
                     note: Some("对应本体模组未安装，自动跳过".into()),
                     ..Default::default()
                 });
-            } else {
+            } else if base_ready {
                 sub_targets.push(StagingSubTarget {
                     sub_id,
                     source_rel: manifest_rel.clone(),
@@ -501,6 +534,20 @@ pub(super) fn populate_collection_sub_targets(
                     selected: true,
                     diff_summary: Some(format!("新增独立汉化子模组 v{}", c.installed_version)),
                     note: None,
+                    ..Default::default()
+                });
+            } else {
+                sub_targets.push(StagingSubTarget {
+                    sub_id,
+                    source_rel: manifest_rel.clone(),
+                    label,
+                    kind: "standalone_mod".into(),
+                    match_status: "new_standalone".into(),
+                    selected: false,
+                    diff_summary: Some(format!("新增独立汉化子模组 v{}", c.installed_version)),
+                    note: Some(
+                        "你本地没有这个汉化，也没法确认它对应的模组装没装，要装请自己勾选".into(),
+                    ),
                     ..Default::default()
                 });
             }
@@ -675,14 +722,28 @@ pub(super) fn refresh_collection_summary(item: &mut StagingItem, suites: &[ModSu
         ));
     } else {
         item.status = "ready".into();
-        item.conflict_note = Some(format!(
+        let mut note = format!(
             "合集包共 {} 项：可更新 {} · 与本地一致 {} · 已有独立汉化 {} · 未安装 {}",
             item.sub_targets.len(),
             matched,
             identical,
             other_pairing,
             not_installed
-        ));
+        );
+        let count = |status: &str| {
+            item.sub_targets
+                .iter()
+                .filter(|st| st.match_status == status)
+                .count()
+        };
+        let (older, fresh) = (count("skipped_older"), count("new_standalone"));
+        if older > 0 {
+            note.push_str(&format!(" · 本地版本更新 {older}"));
+        }
+        if fresh > 0 {
+            note.push_str(&format!(" · 新增待你决定 {fresh}"));
+        }
+        item.conflict_note = Some(note);
     }
 }
 
@@ -799,6 +860,15 @@ pub(super) fn aggregate_row_download_status(
     }
 }
 
+/// 一键更新自动安装的结果（逐项退回时可能有多个事务）
+#[derive(Default)]
+pub(super) struct AutoInstallOutcome {
+    pub installed_count: u64,
+    pub job_ids: Vec<String>,
+    pub report: Option<InstallJobReport>,
+    pub failures: Vec<(StagingItem, AppError)>,
+}
+
 /// 判断一个已暂存项是否能自动安装（返回 `None` 表示确定且安全，返回 `Some((reason_code, reason))` 表示留在待确认）
 pub(super) fn auto_install_block_reason(item: &StagingItem) -> Option<(&'static str, String)> {
     if item.status == "installed" {
@@ -807,7 +877,7 @@ pub(super) fn auto_install_block_reason(item: &StagingItem) -> Option<(&'static 
     if item.direct_cn_warning {
         return Some((
             "direct_cn_warning",
-            "该模组为直改 content.json 汉化，自动更新会覆盖中文，已留待手动确认".into(),
+            "这个模组的中文是直接写进原文件的，自动更新可能把中文冲掉，已留给你确认".into(),
         ));
     }
     if item.status != "ready" {
@@ -826,6 +896,30 @@ pub(super) fn auto_install_block_reason(item: &StagingItem) -> Option<(&'static 
         return Some((
             "needs_review",
             "合集包中有子目录无法唯一匹配，已留待确认".into(),
+        ));
+    }
+    let older = item
+        .sub_targets
+        .iter()
+        .filter(|st| st.match_status == "skipped_older")
+        .count();
+    if older > 0 {
+        return Some((
+            "sub_target_conflict",
+            format!("合集包中有 {older} 个独立汉化比你本地的旧（已默认取消勾选），请确认安装勾选项或直接标为最新"),
+        ));
+    }
+    let fresh = item
+        .sub_targets
+        .iter()
+        .filter(|st| st.match_status == "new_standalone")
+        .count();
+    if fresh > 0 {
+        return Some((
+            "sub_target_conflict",
+            format!(
+                "合集包中有 {fresh} 个你本地没有的独立汉化（已默认取消勾选），要不要装请你决定"
+            ),
         ));
     }
     let other_count = item
@@ -864,11 +958,16 @@ impl Engine {
         Ok(key)
     }
 
-    /// 一次性历史数据迁移：根据已安装的 `staging_items` / `staging_sources` 给配对补写 `installed_file_id` 与版本
+    /// 一次性历史数据迁移：根据已安装的 `staging_items` / `staging_sources` 给配对补写 `installed_file_id` 与版本。
+    /// v2：只有装的正是 `latest_file_id` 时才写最新版本，其余用暂存时读到的版本；并修正 v1 误标为最新的行。
     pub(super) fn migrate_installed_pairings_once(&self) -> AppResult<()> {
-        if self
+        let v1_ran = self
             .db
             .get::<bool>("meta", "migration_pairing_installed_v1")?
+            .unwrap_or(false);
+        if self
+            .db
+            .get::<bool>("meta", "migration_pairing_installed_v2")?
             .unwrap_or(false)
         {
             return Ok(());
@@ -926,9 +1025,6 @@ impl Engine {
 
         self.db.transaction(|| {
             for mut t in pairings.clone() {
-                if t.installed_file_id.is_some() {
-                    continue;
-                }
                 let Some(records) =
                     installed_by_src.get(&(t.source_type.clone(), t.source_id.clone()))
                 else {
@@ -956,21 +1052,44 @@ impl Engine {
                 let Some((fid, item)) = best else {
                     continue;
                 };
-                t.installed_file_id = *fid;
-                if fid.is_none() || t.latest_file_id.is_none() || t.latest_file_id == *fid {
-                    if let Some(v) = t
-                        .latest_version
-                        .clone()
-                        .or_else(|| item.detected_version.clone())
-                    {
+                let is_latest_file = fid.is_some() && t.latest_file_id == *fid;
+                let old = t.clone();
+                if t.installed_file_id.is_none() {
+                    t.installed_file_id = *fid;
+                    let version = if is_latest_file {
+                        t.latest_version
+                            .clone()
+                            .or_else(|| item.detected_version.clone())
+                    } else {
+                        item.detected_version.clone()
+                    };
+                    if let Some(v) = version {
                         t.installed_version = Some(v);
                     }
+                } else if v1_ran
+                    && !is_latest_file
+                    && t.installed_file_id == *fid
+                    && t.installed_version.is_some()
+                    && t.installed_version == t.latest_version
+                {
+                    // v1 曾把“不是最新文件”的旧安装直接写成最新版本：暂存记录里的版本更旧就退回去。
+                    if let (Some(detected), Some(latest)) = (
+                        item.detected_version.as_deref(),
+                        t.latest_version.as_deref(),
+                    ) {
+                        if deps::newer(latest, detected) {
+                            t.installed_version = Some(detected.to_owned());
+                        }
+                    }
+                }
+                if json!(t) == json!(old) {
+                    continue;
                 }
                 t.notes = strip_estimate_note(&t.notes);
                 self.db.put("translation_pairings", &t.id.to_string(), &t)?;
             }
             self.db
-                .put("meta", "migration_pairing_installed_v1", &true)?;
+                .put("meta", "migration_pairing_installed_v2", &true)?;
             Ok(())
         })
     }
@@ -1124,8 +1243,23 @@ impl Engine {
                         .filter(|p| p.source_type == "nexus" && p.source_id == *mod_id)
                         .collect();
                 }
+                // 同一文件的合集包已经装过：玩家没勾（跳过、保留现有、本地更新）的配对算已处理，
+                // 否则它们一直显示“有更新”，每次一键更新都会把整包重新下载一遍。
+                let handled = |p: &TranslationPairing| {
+                    installed_stage.as_ref().is_some_and(|st| {
+                        !st.sub_targets.is_empty()
+                            && st
+                                .sub_targets
+                                .iter()
+                                .filter(|x| x.matched_suite_key.as_deref() == Some(&p.suite_key))
+                                .all(|x| !x.selected)
+                    })
+                };
                 if !tr_matches.is_empty() {
                     let all_latest = tr_matches.iter().all(|p| {
+                        if handled(p) {
+                            return true;
+                        }
                         let same_file = p.installed_file_id == Some(*file_id)
                             || installed_stage.is_some() && p.latest_file_id == Some(*file_id);
                         let suite_up_to_date = suites
@@ -1273,14 +1407,24 @@ impl Engine {
                     touched_suites.insert(s.suite_key.clone());
                 }
             }
+            // 玩家看过、决定不装的子项（保留现有、跳过、本地更新）：只记下“这个文件已处理”，不改版本。
+            let mut declined_suites: HashSet<String> = HashSet::new();
             if !item.sub_targets.is_empty() {
                 for st in &item.sub_targets {
                     if st.selected || st.match_status == "skipped_identical" {
                         if let Some(sk) = &st.matched_suite_key {
                             touched_suites.insert(sk.clone());
                         }
+                    } else if matches!(
+                        st.match_status.as_str(),
+                        "skipped_other_pairing" | "skipped_by_user" | "skipped_older"
+                    ) {
+                        if let Some(sk) = &st.matched_suite_key {
+                            declined_suites.insert(sk.clone());
+                        }
                     }
                 }
+                declined_suites.retain(|k| !touched_suites.contains(k));
             } else if let Some(sk) = &item.matched_suite_key {
                 touched_suites.insert(sk.clone());
             }
@@ -1305,23 +1449,36 @@ impl Engine {
                             || single_source
                     };
                     if !applicable {
+                        if let (true, Some(fid)) =
+                            (declined_suites.contains(&old.suite_key), file_id)
+                        {
+                            let mut t = old.clone();
+                            t.installed_file_id = Some(fid);
+                            if json!(t) != json!(old) {
+                                let saved = self.upsert(t)?.0;
+                                undo.bundle_pairings.push((saved, Some(old)));
+                            }
+                        }
                         continue;
                     }
                     let mut t = old.clone();
                     if let Some(fid) = file_id {
                         t.installed_file_id = Some(fid);
                     }
-                    if file_id.is_none()
-                        || t.latest_file_id.is_none()
-                        || t.latest_file_id == file_id
-                    {
-                        if let Some(ver) = t
-                            .latest_version
+                    // 装的正是最新文件才记最新版本；其余（GitHub、无最新 file_id）优先用包里读到的版本。
+                    let version = if file_id.is_some() && t.latest_file_id == file_id {
+                        t.latest_version
                             .clone()
                             .or_else(|| item.detected_version.clone())
-                        {
-                            t.installed_version = Some(ver);
-                        }
+                    } else if file_id.is_none() || t.latest_file_id.is_none() {
+                        item.detected_version
+                            .clone()
+                            .or_else(|| t.latest_version.clone())
+                    } else {
+                        None
+                    };
+                    if let Some(ver) = version {
+                        t.installed_version = Some(ver);
                     }
                     t.notes = strip_estimate_note(&t.notes);
                     if json!(t) != json!(old) {
@@ -1517,7 +1674,7 @@ impl Engine {
                 value: r.new_zh.clone(),
             })
             .collect();
-        self.edit_entries(updates)?;
+        let job_id = self.write_entries(updates, true)?;
 
         // 若提供了 job_id，同步移除已采用的待选措辞，方便前端逐条处理
         if let Some(job_id) = p.job_id.as_deref().filter(|s| !s.is_empty()) {
@@ -1535,12 +1692,6 @@ impl Engine {
                 self.db.put("install_wording_diffs", job_id, &stored)?;
             }
         }
-        let job_id = self
-            .list_jobs()?
-            .into_iter()
-            .next()
-            .map(|j| j.job_id)
-            .unwrap_or_else(id);
         Ok(AdoptI18nWordingResult {
             job_id,
             adopted_count,
@@ -1757,6 +1908,7 @@ impl Engine {
         let game_running = (self.game_running)();
         let mut auto_installed_count = 0u64;
         let mut install_job_id = None;
+        let mut install_job_ids: Vec<String> = vec![];
         let mut install_report = None;
 
         if game_running || p.download_only {
@@ -1820,15 +1972,26 @@ impl Engine {
             }
 
             if !auto_ids.is_empty() {
-                let report = self.apply_staging(ApplyStagingRequest {
-                    stage_ids: auto_ids,
-                    dry_run: false,
-                    allow_direct_cn_overwrite: false,
-                    i18n_strategy: strategy,
-                })?;
-                auto_installed_count = report.installed_count;
-                install_job_id = Some(report.job_id.clone());
-                install_report = Some(report);
+                let out = self.install_auto_items(auto_ids, &strategy)?;
+                auto_installed_count = out.installed_count;
+                install_job_id = out.job_ids.first().cloned();
+                install_job_ids = out.job_ids;
+                install_report = out.report;
+                for (item, err) in out.failures {
+                    errors.push(err.message.clone());
+                    pending_items.push(PendingReviewSummary {
+                        stage_id: Some(item.stage_id.clone()),
+                        suite_key: item.matched_suite_key.clone(),
+                        display_name: item
+                            .matched_suite_name
+                            .clone()
+                            .unwrap_or_else(|| item.filename.clone()),
+                        reason_code: "install_error".into(),
+                        reason: format!("自动安装没成功，已留在待安装：{}", err.message),
+                        url: None,
+                    });
+                    pending_stages.push(item);
+                }
             }
         }
 
@@ -1877,12 +2040,63 @@ impl Engine {
             download_failed_count,
             auto_installed_count,
             install_job_id,
+            install_job_ids,
             install_report,
             pending_items,
             pending_stages,
             errors,
             overview,
         })
+    }
+
+    /// 一键更新的自动安装：先整批装成一个可撤销事务；整批组装失败（同一组件被两个包覆盖、
+    /// 个别包组装时被拦等）时退回逐项安装，出错的项单独返回，其余照常装。
+    pub(super) fn install_auto_items(
+        &mut self,
+        ids: Vec<String>,
+        strategy: &str,
+    ) -> AppResult<AutoInstallOutcome> {
+        let req = |ids: Vec<String>| ApplyStagingRequest {
+            stage_ids: ids,
+            dry_run: false,
+            allow_direct_cn_overwrite: false,
+            i18n_strategy: strategy.to_owned(),
+        };
+        let mut out = AutoInstallOutcome::default();
+        if let Ok(report) = self.apply_staging(req(ids.clone())) {
+            out.installed_count = report.installed_count;
+            out.job_ids.push(report.job_id.clone());
+            out.report = Some(report);
+            return Ok(out);
+        }
+        for stage_id in ids {
+            match self.apply_staging(req(vec![stage_id.clone()])) {
+                Ok(report) => {
+                    out.installed_count += report.installed_count;
+                    out.job_ids.push(report.job_id.clone());
+                    match &mut out.report {
+                        Some(m) => {
+                            m.installed_count += report.installed_count;
+                            m.skipped_wording_diff_count += report.skipped_wording_diff_count;
+                            m.results.extend(report.results);
+                        }
+                        None => out.report = Some(report),
+                    }
+                }
+                Err(err) => {
+                    let item = self
+                        .db
+                        .get::<StagingItem>("staging_items", &stage_id)?
+                        .unwrap_or_else(|| StagingItem {
+                            stage_id: stage_id.clone(),
+                            filename: stage_id.clone(),
+                            ..Default::default()
+                        });
+                    out.failures.push((item, err));
+                }
+            }
+        }
+        Ok(out)
     }
 
     /// 新增命令：免费账号点击外链下载后，标记（或清除）对应更新队列行的等待浏览器下载状态

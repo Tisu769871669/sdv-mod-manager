@@ -877,6 +877,13 @@ function collectionStage(st: State): StagingItem {
     };
     if (dir === "Atelier Cauldron" && s) return { ...base, match_status: "skipped_other_pairing", selected: false, note: "你已经装了独立的「[CP] Atelier Cauldron Chinese Translation Pack」，比合集里的更全" };
     if (dir === "Sophia" && s) return { ...base, match_status: "skipped_identical", selected: false, diff_summary: "和你本地的中文完全一样" };
+    if (dir === "Fishing Shack" && !s)
+      return {
+        ...base, kind: "standalone_mod", source_rel: `[CP] ${dir} 中文/manifest.json`, matched_suite_key: "uid:mock.FishingShackZH", matched_suite_name: "[CP] Fishing Shack 中文",
+        target_rel_path: "[1]汉化/[CP] Fishing Shack 中文", match_status: "skipped_older", selected: false, diff_summary: "独立汉化包 1.3.0 → 1.2.0", note: "你本地的版本更新（v1.3.0），合集里的是旧版（v1.2.0）",
+      };
+    if (dir === "Gift Wrap Set" && !s)
+      return { ...base, kind: "standalone_mod", source_rel: `[CP] ${dir} 中文/manifest.json`, match_status: "new_standalone", selected: false, diff_summary: "新增独立汉化子模组 v1.0.0", note: "你本地没有这个汉化，也没法确认它对应的模组装没装，要装请自己勾选" };
     if (dir === "Lurking in the Dark" && s) return { ...base, match_status: "ambiguous", selected: false, note: "本地有两个文件夹都像是它，没法自动确定装到哪个" };
     if (s) return { ...base, match_status: "matched", selected: true, added_keys: 12 + (i % 5) * 7, wording_diff_keys: i % 3, diff_summary: `新增 ${12 + (i % 5) * 7} 条中文` };
     return { ...base, match_status: "skipped_not_installed", selected: false };
@@ -2669,7 +2676,7 @@ const handlers: Record<string, Handler> = {
           : `已安装${it.nested_flattened ? "（已自动拆平嵌套目录）" : ""}${preserved ? `，保留 ${preserved} 个 config.json` : ""}${merged ? `，合并 ${merged} 条 i18n 键` : ""}`,
       });
     }
-    emit("install_progress", items.length, items.length, p.dry_run ? "预演完成" : "事务安装完成", job_id);
+    emit("install_progress", items.length, items.length, p.dry_run ? "预演完成" : "安装完成", job_id);
     const installed = results.filter((r) => r.status === "installed").length;
     const allDiffs = results.flatMap((r) => r.wording_diffs ?? []);
     if (!p.dry_run && allDiffs.length) state.wordingDiffsByJob.set(job_id, allDiffs);

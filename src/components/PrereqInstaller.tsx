@@ -63,7 +63,7 @@ export function usePrereqInstaller(nxmRegistered: boolean, premium: boolean) {
     try {
       const r = await api.installMissingDeps({
         target_category: category,
-        items: items.map((i) => ({ key: i.key, name: i.name, nexus_mod_id: i.nexus_mod_id, file_id: i.file_id, github_repo: i.source === "github" || !i.file_id ? i.github_repo : null })),
+        items: items.map((i) => ({ key: i.key, name: i.name, nexus_mod_id: i.nexus_mod_id, file_id: i.file_id, github_repo: i.source === "github" ? i.github_repo : null })),
       });
       setResult(r);
       if (r.installed_count) {

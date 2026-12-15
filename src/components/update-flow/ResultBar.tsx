@@ -30,6 +30,7 @@ const PENDING_LABEL: Record<string, string> = {
   direct_cn_warning: "会覆盖现有汉化",
   game_running: "游戏开着，没装",
   download_error: "没下载成功",
+  install_error: "没装上，留在待安装",
 };
 
 export function ResultBar({

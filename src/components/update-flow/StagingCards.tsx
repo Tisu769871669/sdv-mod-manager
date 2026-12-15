@@ -204,11 +204,12 @@ export function ReviewCard({
   );
 }
 
-type GroupKey = "suggest" | "better" | "same" | "absent" | "unsure";
+type GroupKey = "suggest" | "fresh" | "better" | "same" | "absent" | "unsure";
 const GROUPS: { key: GroupKey; title: string; hint: string }[] = [
   { key: "suggest", title: "建议更新", hint: "你装了这些模组，合集里的汉化比你本地的新" },
   { key: "unsure", title: "拿不准", hint: "本地有好几个像它的文件夹，选一个装到哪，或者不装" },
-  { key: "better", title: "已有更好的独立汉化（默认不勾）", hint: "你另外装了专门的汉化，一般不用合集里的" },
+  { key: "fresh", title: "新增的独立汉化（默认不勾）", hint: "你本地没有这些汉化，要装请自己勾选" },
+  { key: "better", title: "已有更好的独立汉化（默认不勾）", hint: "你另外装了专门的汉化，或本地版本更新，一般不用合集里的" },
   { key: "same", title: "和本地一致", hint: "和你现在的中文一样，不用装" },
   { key: "absent", title: "你没装（自动忽略）", hint: "合集里有，但你没装这些模组" },
 ];
@@ -217,7 +218,10 @@ function groupOf(st: StagingSubTarget): GroupKey {
     case "matched":
       return "suggest";
     case "skipped_other_pairing":
+    case "skipped_older":
       return "better";
+    case "new_standalone":
+      return "fresh";
     case "skipped_identical":
       return "same";
     case "skipped_not_installed":
@@ -254,7 +258,8 @@ export function CollectionCard({
     for (const s of subs) m.set(groupOf(s), [...(m.get(groupOf(s)) ?? []), s]);
     return m;
   }, [subs]);
-  const checkable = (s: StagingSubTarget) => s.match_status === "matched" || s.match_status === "skipped_other_pairing";
+  const checkable = (s: StagingSubTarget) =>
+    s.match_status === "matched" || s.match_status === "skipped_other_pairing" || s.match_status === "skipped_older" || s.match_status === "new_standalone";
   const chosen = subs.filter((s) => checkable(s) && checks[s.sub_id]).length;
 
   const installChecked = async () => {

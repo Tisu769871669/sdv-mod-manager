@@ -195,6 +195,21 @@ struct FileInfo {
     mtime: u128,
     size: u64,
 }
+/// 扫描直写中文时单个 JSON 的大小上限（更大的多是地图或数据表，不读）。
+const MAX_SCAN_JSON: u64 = 4 << 20;
+/// JSON 值里是否有玩家看得到的中文：不看注释，跳过 `LogName` 和 `ConfigSchema`（只给配置界面和日志看）。
+pub(super) fn visible_cjk(v: &Value) -> bool {
+    match v {
+        Value::String(s) => cjk(s),
+        Value::Array(xs) => xs.iter().any(visible_cjk),
+        Value::Object(m) => m.iter().any(|(k, v)| {
+            !k.eq_ignore_ascii_case("LogName")
+                && !k.eq_ignore_ascii_case("ConfigSchema")
+                && visible_cjk(v)
+        }),
+        _ => false,
+    }
+}
 fn parse_one(root: &Path, dir: &Path, files: &[&FileInfo]) -> AppResult<Cached> {
     let rel = txt(dir.strip_prefix(root).map_err(|_| invalid())?).replace('\\', "/");
     let v = jsonc::read(dir.join("manifest.json"))?;
@@ -206,17 +221,21 @@ fn parse_one(root: &Path, dir: &Path, files: &[&FileInfo]) -> AppResult<Cached> 
     c.rel_path = rel;
     let time = files
         .iter()
-        .find(|f| f.path.ends_with("manifest.json"))
+        .find(|f| f.path == dir.join("manifest.json"))
         .map_or(0, |f| f.mtime);
     let mut zh = HashSet::new();
     for f in files {
         let r = txt(f.path.strip_prefix(dir).map_err(|_| invalid())?).replace('\\', "/");
-        match r.to_ascii_lowercase().as_str() {
+        let lower = r.to_ascii_lowercase();
+        match lower.as_str() {
             "content.json" => {
                 c.cjk_in_content_or_manifest |= cjk(&String::from_utf8_lossy(&fs::read(&f.path)?))
             }
             "config.json" => c.has_config = true,
-            "i18n/default.json" => c.has_i18n_default = true,
+            "i18n/default.json" => {
+                c.has_i18n_default = true;
+                c.cn_default_json = staging::chinese_default(&f.path);
+            }
             x if x.starts_with("i18n/") && staging::zh_dictionary(x) => {
                 c.has_i18n_zh = true;
                 c.zh_files.push(r);
@@ -226,6 +245,16 @@ fn parse_one(root: &Path, dir: &Path, files: &[&FileInfo]) -> AppResult<Cached> 
                 }
             }
             _ => {}
+        }
+        // i18n/ 与 config.json 之外的 JSON（含 content.json、manifest、assets/Data 子文件）里直写的玩家可见中文。
+        if !c.cjk_visible_json
+            && !lower.starts_with("i18n/")
+            && lower != "config.json"
+            && f.size <= MAX_SCAN_JSON
+        {
+            if let Ok(v) = jsonc::read(&f.path) {
+                c.cjk_visible_json = visible_cjk(&v);
+            }
         }
     }
     let missing = if let Ok(Value::Object(m)) = jsonc::read(dir.join("i18n/default.json")) {
@@ -296,19 +325,27 @@ fn group(mut mods: Vec<Cached>) -> Vec<ModSuite> {
             let repo = cs.iter().find_map(|x| source(x, "github"));
             let direct: Vec<_> = cs
                 .iter()
-                .filter(|x| x.cjk_in_content_or_manifest && !x.has_i18n_zh)
+                .filter(|x| x.cjk_visible_json && !x.has_i18n_zh)
                 .collect();
-            let native = !direct.is_empty()
-                && direct.iter().all(|x| {
-                    cjk(&x.author)
-                        || re!(r"^[一-鿿]+（[a-zA-Z ]+）$").is_match(&x.name)
-                        || (cjk(&x.name)
-                            && x.normalized_update_keys.is_empty()
-                            && !re!("[a-zA-Z]").is_match(&x.name))
-                });
+            let is_native = |x: &ModComponent| {
+                cjk(&x.author)
+                    || re!(r"^[一-鿿]+（[a-zA-Z ]+）$").is_match(&x.name)
+                    || (cjk(&x.name)
+                        && x.normalized_update_keys.is_empty()
+                        && !re!("[a-zA-Z]").is_match(&x.name))
+            };
+            let native = !direct.is_empty() && direct.iter().all(|x| is_native(x));
+            // 中文直接写进原文件：i18n/default.json 被换成中文且没有 zh.json，
+            // 或者有 zh.json 但 content.json / manifest 里也直写了中文。更新本体都会冲掉这些中文。
+            let cn_default_only = cs
+                .iter()
+                .any(|x| x.cn_default_json && !x.has_i18n_zh && !is_native(x));
+            let mixed_direct = cs
+                .iter()
+                .any(|x| x.has_i18n_zh && x.cjk_visible_json && !is_native(x));
             let mode = if standalone(c) {
                 "standalone_translation_mod"
-            } else if !direct.is_empty() && !native {
+            } else if (!direct.is_empty() && !native) || cn_default_only {
                 "direct_content_cn"
             } else if cs.iter().any(|x| x.zh_newer_than_manifest) {
                 "overlay_translation"
@@ -342,7 +379,8 @@ fn group(mut mods: Vec<Cached>) -> Vec<ModSuite> {
                 disk_bytes: cs.iter().map(|c| c.disk_bytes).sum(),
                 priority_tier: tier(c),
                 localization_mode: mode.into(),
-                direct_cn_risk: mode == "direct_content_cn",
+                direct_cn_risk: mode == "direct_content_cn"
+                    || (mode != "standalone_translation_mod" && mixed_direct),
                 nexus_mod_id: nexus.map(String::from),
                 github_repo: repo.map(String::from),
                 update_source: nexus
@@ -436,12 +474,10 @@ impl Engine {
             for d in f.path.ancestors().skip(1).take_while(|d| *d != root) {
                 if let Some((size, paths)) = dirs.get_mut(d) {
                     *size += f.size;
+                    // 组件内所有 JSON 都参与指纹与解析：直写中文也可能藏在 assets/、Data/ 的子文件里。
                     if f.path
                         .extension()
                         .is_some_and(|n| n.eq_ignore_ascii_case("json"))
-                        && (f.path.parent() == Some(d)
-                            || f.path.parent() == Some(d.join("i18n").as_path())
-                            || f.path.parent() == Some(d.join("i18n/zh").as_path()))
                     {
                         paths.push(f)
                     }
@@ -464,8 +500,8 @@ impl Engine {
                 .map(|f| format!("{}:{}:{}", txt(&f.path), f.mtime, f.size))
                 .collect::<Vec<_>>()
                 .join("|");
-            // 指纹缓存新增简介，旧记录需重新解析一次。
-            let fingerprint = format!("v4|{fingerprint}");
+            // 指纹缓存新增简介与中文 default.json 标记，旧记录需重新解析一次。
+            let fingerprint = format!("v5|{fingerprint}");
             let cached: Option<String> = q
                 .query_row(
                     rusqlite::params![txt(dir), fingerprint, bytes as i64],

@@ -246,7 +246,7 @@ export function ShareLogButton({ logPath }: { logPath: string | null }) {
         ) : (
           <div className="space-y-3 text-callout text-ink-2">
             <p>会把这份游戏日志上传到 smapi.io（SMAPI 官方的日志分析网站），得到一个分享链接。拿到链接的人都能看到日志全文，网站说明日志会保存约 30 天。</p>
-            <p className="rounded-ctl bg-warning-soft px-3 py-2 text-footnote">注意：日志里的文件路径可能带着你的电脑用户名（例如 C:\Users\你的名字\…），以及你装了哪些模组。</p>
+            <p className="rounded-ctl bg-warning-soft px-3 py-2 text-footnote">注意：日志里的文件路径可能带着你的电脑用户名（例如 C:\Users\你的名字\…），以及你装了哪些模组。日志里也可能还有你自定义文件夹的名字（例如 D:\小明的文档），这部分不会自动隐藏。</p>
             <Checkbox checked={redact} onChange={setRedact} label="上传前隐藏电脑用户名（推荐）" />
             <Checkbox checked={agree} onChange={setAgree} label="我知道上传后，拿到链接的人都能看到这份日志" />
           </div>

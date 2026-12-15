@@ -141,7 +141,7 @@ fn one_time_migration_backfills_installed_pairings_from_staging_history() -> Res
     e.db.put("staging_sources", "nexus:53016:184508", &"hist_stage_1")?;
     // 清除迁移标记以模拟旧库首次升级打开
     e.db.0.execute(
-        "DELETE FROM meta WHERE id='migration_pairing_installed_v1'",
+        "DELETE FROM meta WHERE id='migration_pairing_installed_v2'",
         [],
     )?;
 
@@ -157,7 +157,7 @@ fn one_time_migration_backfills_installed_pairings_from_staging_history() -> Res
     assert_eq!(
         reopened
             .db
-            .get::<bool>("meta", "migration_pairing_installed_v1")?,
+            .get::<bool>("meta", "migration_pairing_installed_v2")?,
         Some(true)
     );
     Ok(())

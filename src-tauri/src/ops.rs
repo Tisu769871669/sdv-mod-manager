@@ -34,6 +34,18 @@ pub struct Undo {
     pub changelogs: Option<Vec<Value>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bundle_pairings: Vec<(TranslationPairing, Option<TranslationPairing>)>,
+    /// 「采用新版措辞」改过的词典：撤销时核对内容后换回备份
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub i18n_files: Vec<I18nFileUndo>,
+}
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct I18nFileUndo {
+    /// 相对 Mods 目录的词典路径
+    pub rel: String,
+    /// 相对数据目录的改动前备份；原本没有这个文件时为空
+    pub backup: Option<String>,
+    /// 采用后写入的内容
+    pub written: String,
 }
 pub fn toggle_path(c: &ModComponent, on: bool) -> AppResult<RenamedPathPair> {
     let name = if on {
@@ -445,7 +457,11 @@ impl Engine {
             }
             moves.push((b.clone(), a.clone()))
         }
-        let report = self.execute_install(&moves, temp, &u.install, || {
+        let files = tid.is_none() && !u.i18n_files.is_empty();
+        if files {
+            self.restore_i18n_files(&u)?;
+        }
+        let result = self.execute_install(&moves, temp, &u.install, || {
             if rec.job_type == "switch_profile" {
                 self.db.put("meta", "active", &u.previous_profile)?
             }
@@ -473,11 +489,15 @@ impl Engine {
                 } else {
                     "rollback"
                 },
-                moves.len(),
+                moves.len() + u.i18n_files.len(),
                 start,
                 None,
             )
-        })?;
+        });
+        if result.is_err() && files {
+            self.reapply_i18n_files(&u);
+        }
+        let report = result?;
         self.invalidate_library();
         Ok(report)
     }

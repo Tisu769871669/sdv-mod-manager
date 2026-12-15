@@ -342,6 +342,15 @@ impl Engine {
         &mut self,
         rows: Vec<UpdateI18nEntryRequest>,
     ) -> AppResult<SimpleOk> {
+        self.write_entries(rows, false)?;
+        ok()
+    }
+    /// 写入 i18n 词条并记一笔 `translate` 事务；`undoable` 时把改动前的文件备份进事务，可整体撤销。
+    pub(super) fn write_entries(
+        &mut self,
+        rows: Vec<UpdateI18nEntryRequest>,
+        undoable: bool,
+    ) -> AppResult<String> {
         self.guard()?;
         let start = Instant::now();
         let mut changes = BTreeMap::new();
@@ -387,14 +396,88 @@ impl Engine {
                 written += 1;
                 Ok(())
             })
-            .and_then(|()| self.record(&job, "translate", changes.len(), start, None));
+            .and_then(|()| {
+                let undo = if undoable {
+                    Some(self.i18n_undo(&job, &old)?)
+                } else {
+                    None
+                };
+                self.record(&job, "translate", changes.len(), start, undo.as_ref())
+            });
         if let Err(error) = result {
             let error = rollback_entries(old, written, error, tmp);
             self.invalidate_library();
             return Err(error);
         }
         self.invalidate_library();
-        ok()
+        Ok(job)
+    }
+    /// 把改动前的词典存进 `backups/<job>/i18n/`，记下改动后的内容用于撤销前核对。
+    fn i18n_undo(&self, job: &str, old: &[(&PathBuf, PathBuf, bool)]) -> AppResult<ops::Undo> {
+        let dir = checked(&self.root, &format!("backups/{job}/i18n"))?;
+        fs::create_dir_all(&dir)?;
+        let mut files = vec![];
+        for (i, (path, backup, existed)) in old.iter().enumerate() {
+            let rel =
+                txt(path.strip_prefix(self.mods()).map_err(|_| unsafe_path())?).replace('\\', "/");
+            let saved = if *existed {
+                let keep = dir.join(format!("{i}.json"));
+                fs::copy(backup, &keep)?;
+                Some(
+                    txt(keep.strip_prefix(&self.root).map_err(|_| unsafe_path())?)
+                        .replace('\\', "/"),
+                )
+            } else {
+                None
+            };
+            files.push(ops::I18nFileUndo {
+                rel,
+                backup: saved,
+                written: fs::read_to_string(path)?,
+            });
+        }
+        Ok(ops::Undo {
+            install_root: Some(self.mods().to_owned()),
+            i18n_files: files,
+            ..Default::default()
+        })
+    }
+    /// 撤销「采用新版措辞」：先核对文件仍是当时写入的内容，再换回备份（原本没有的文件删除）。
+    pub(super) fn restore_i18n_files(&self, u: &ops::Undo) -> AppResult<()> {
+        if u.install_root.as_deref() != Some(self.mods()) {
+            return Err(AppError::invalid("当前 Mods 路径与写入时不同"));
+        }
+        let mut plan = vec![];
+        for f in &u.i18n_files {
+            let path = checked(self.mods(), &f.rel)?;
+            if fs::read_to_string(&path).ok().as_deref() != Some(f.written.as_str()) {
+                return Err(AppError::invalid(format!(
+                    "{} 在采用之后又被改过，为免丢掉后来的改动，不能直接撤销",
+                    f.rel
+                )));
+            }
+            let backup = match &f.backup {
+                Some(b) => Some(fs::read(checked(&self.root, b)?)?),
+                None => None,
+            };
+            plan.push((path, backup));
+        }
+        for (path, backup) in plan {
+            match backup {
+                Some(bytes) => visual::atomic(&path, &bytes)?,
+                None => fs::remove_file(&path)?,
+            }
+        }
+        Ok(())
+    }
+    /// 撤销的数据库部分失败时，把文件改回采用后的内容。
+    pub(super) fn reapply_i18n_files(&self, u: &ops::Undo) {
+        for f in &u.i18n_files {
+            if let Ok(path) = checked(self.mods(), &f.rel) {
+                let _ = fs::create_dir_all(path.parent().unwrap_or(self.mods()));
+                let _ = visual::atomic(&path, f.written.as_bytes());
+            }
+        }
     }
     pub fn update_i18n_entry(&mut self, p: UpdateI18nEntryRequest) -> AppResult<SimpleOk> {
         self.edit_entries(vec![p])

@@ -481,18 +481,24 @@ fn multi_mod_zh_collection_splits_sub_targets_even_with_single_hint() -> Result 
     assert_eq!(i.status, "ready");
     assert!(i.matched_suite_key.is_none());
     assert_eq!(i.sub_targets.len(), 4);
-    assert!(i
-        .sub_targets
-        .iter()
-        .all(|st| st.match_status == "matched" && st.selected));
+    // 三个覆盖汉化照常勾选；只写了 ContentPackFor 的独立汉化没法确认本体，默认不勾、拦下自动安装
+    for st in &i.sub_targets {
+        if st.kind == "standalone_mod" {
+            assert_eq!(st.match_status, "new_standalone");
+            assert!(!st.selected);
+        } else {
+            assert!(st.match_status == "matched" && st.selected, "{}", st.sub_id);
+        }
+    }
+    assert!(update_flow::auto_install_block_reason(&i).is_some());
     apply(&mut e, &i)?;
     for (path, _) in &entries[..3] {
         assert!(e.mods().join("分类").join(path).is_file())
     }
-    assert!(e
+    assert!(!e
         .mods()
         .join("分类/Cauldron Chinese/manifest.json")
-        .is_file());
+        .exists());
     Ok(())
 }
 #[test]
@@ -1470,5 +1476,792 @@ fn github_download_releases_engine_and_publishes_stage() -> Result {
     let stage = block(dispatch(state, "list_staging".into(), |e| e.list_staging()))?;
     assert_eq!(stage.items.len(), 1);
     assert_eq!(again.staged_items[0].stage_id, stage.items[0].stage_id);
+    Ok(())
+}
+
+// ── V1.3 写盘复审修复轮（B1 / Q3 / Q4 / I1–I5 / M1 / M3–M5 及实机补充）──
+
+fn v13_manifest(e: &Engine, rel: &str, m: Value) -> Result {
+    file(e.mods().join(rel).join("manifest.json"), m.to_string())
+}
+
+/// B1：旧 default.json 是中文、新包是英文 → 旧中文并入 zh.json，default.json 用新包英文；识别为直改中文、拦下自动安装
+#[test]
+fn v13_b1_chinese_default_json_survives_base_update() -> Result {
+    let (t, mut e) = sandbox()?;
+    v13_manifest(
+        &e,
+        "分类/A",
+        json!({"Name":"A","Author":"Dev","UniqueID":"A","Version":"1.0"}),
+    )?;
+    file(e.mods().join("分类/A/content.json"), "{}")?;
+    file(
+        e.mods().join("分类/A/i18n/default.json"),
+        r#"{"k1":"酿酒桶","k2":"木桶"}"#,
+    )?;
+    e.invalidate_library();
+    let s = e.suite("uid:A")?;
+    assert_eq!(s.localization_mode, "direct_content_cn");
+    assert!(s.direct_cn_risk);
+    let zip = package(
+        &t,
+        &[
+            (
+                "A/manifest.json",
+                r#"{"Name":"A","Author":"Dev","UniqueID":"A","Version":"2.0"}"#,
+            ),
+            ("A/content.json", "{}"),
+            (
+                "A/i18n/default.json",
+                r#"{"k1":"Keg","k2":"Cask","k3":"New"}"#,
+            ),
+        ],
+    )?;
+    let item = e.stage(&zip, None, Some("uid:A".into()))?;
+    let (code, reason) = update_flow::auto_install_block_reason(&item).expect("应拦下自动安装");
+    assert_eq!(code, "direct_cn_warning");
+    assert!(reason.contains("直接写进原文件"));
+    // 玩家确认后安装：中文进 zh.json，英文 default.json 用新包
+    let r = e.apply_staging(ApplyStagingRequest {
+        stage_ids: vec![item.stage_id],
+        allow_direct_cn_overwrite: true,
+        ..Default::default()
+    })?;
+    let i18n = e.mods().join("分类/A/i18n");
+    assert_eq!(
+        jsonc::read(i18n.join("default.json"))?,
+        json!({"k1":"Keg","k2":"Cask","k3":"New"})
+    );
+    // 新增的 k3 没有中文，SMAPI 会回落到英文 default.json
+    assert_eq!(
+        jsonc::read(i18n.join("zh.json"))?,
+        json!({"k1":"酿酒桶","k2":"木桶"})
+    );
+    assert!(r.results[0].message.contains("default.json 里的中文已并入"));
+    Ok(())
+}
+
+/// B1：国人原创模组（新旧 default.json 都是中文）直接用新包，不生成 zh.json，作者新文本不被旧文本盖住
+#[test]
+fn v13_b1_native_chinese_mod_uses_new_package_text() -> Result {
+    let (t, mut e) = sandbox()?;
+    v13_manifest(
+        &e,
+        "分类/L",
+        json!({"Name":"洛天依","Author":"奇异兔","UniqueID":"LuoTianYiMod.Qiyitu","Version":"1.0"}),
+    )?;
+    file(e.mods().join("分类/L/content.json"), "{}")?;
+    file(
+        e.mods().join("分类/L/i18n/default.json"),
+        r#"{"k":"旧文本"}"#,
+    )?;
+    e.invalidate_library();
+    let s = e.suite("uid:LuoTianYiMod.Qiyitu")?;
+    assert!(!s.direct_cn_risk, "国人原创按 native 规则不拦");
+    let zip = package(
+        &t,
+        &[
+            (
+                "L/manifest.json",
+                r#"{"Name":"洛天依","Author":"奇异兔","UniqueID":"LuoTianYiMod.Qiyitu","Version":"2.0"}"#,
+            ),
+            ("L/content.json", "{}"),
+            ("L/i18n/default.json", r#"{"k":"作者新文本","k2":"新增"}"#),
+        ],
+    )?;
+    let item = e.stage(&zip, None, Some("uid:LuoTianYiMod.Qiyitu".into()))?;
+    assert!(update_flow::auto_install_block_reason(&item).is_none());
+    apply(&mut e, &item)?;
+    let i18n = e.mods().join("分类/L/i18n");
+    assert_eq!(
+        jsonc::read(i18n.join("default.json"))?,
+        json!({"k":"作者新文本","k2":"新增"})
+    );
+    assert!(!i18n.join("zh.json").exists());
+    Ok(())
+}
+
+/// B1：旧目录同时有 zh.json 和中文 default.json，新包带英文 default.json 和自己的 zh.json → 三方合并
+#[test]
+fn v13_b1_three_way_merge_with_existing_zh() -> Result {
+    let (t, mut e) = sandbox()?;
+    v13_manifest(
+        &e,
+        "分类/F",
+        json!({"Name":"F","UniqueID":"F","Version":"1.0"}),
+    )?;
+    file(e.mods().join("分类/F/content.json"), "{}")?;
+    file(
+        e.mods().join("分类/F/i18n/default.json"),
+        r#"{"k1":"默认一","k2":"默认二"}"#,
+    )?;
+    file(e.mods().join("分类/F/i18n/zh.json"), r#"{"k1":"本地一"}"#)?;
+    e.invalidate_library();
+    let zip = package(
+        &t,
+        &[
+            (
+                "F/manifest.json",
+                r#"{"Name":"F","UniqueID":"F","Version":"2.0"}"#,
+            ),
+            ("F/content.json", "{}"),
+            (
+                "F/i18n/default.json",
+                r#"{"k1":"One","k2":"Two","k3":"Three"}"#,
+            ),
+            ("F/i18n/zh.json", r#"{"k1":"新一","k3":"新三"}"#),
+        ],
+    )?;
+    let item = e.stage(&zip, None, Some("uid:F".into()))?;
+    apply(&mut e, &item)?;
+    let zh = jsonc::read(e.mods().join("分类/F/i18n/zh.json"))?;
+    assert_eq!(zh, json!({"k1":"本地一","k2":"默认二","k3":"新三"}));
+    Ok(())
+}
+
+/// Q4：default.json 本身是中文时不能当英文参照——本地 zh 与它相同也不算“未翻译”
+#[test]
+fn v13_q4_chinese_default_is_not_an_english_reference() -> Result {
+    let (t, mut e) = sandbox()?;
+    v13_manifest(
+        &e,
+        "分类/W",
+        json!({"Name":"W","UniqueID":"W","Version":"1.0"}),
+    )?;
+    file(
+        e.mods().join("分类/W/i18n/default.json"),
+        r#"{"k":"四季农场"}"#,
+    )?;
+    file(e.mods().join("分类/W/i18n/zh.json"), r#"{"k":"四季农场"}"#)?;
+    e.invalidate_library();
+    let zip = package(&t, &[("W/i18n/zh.json", r#"{"k":"合集新译名"}"#)])?;
+    let item = e.stage(&zip, None, Some("uid:W".into()))?;
+    let r = apply(&mut e, &item)?;
+    assert_eq!(
+        jsonc::read(e.mods().join("分类/W/i18n/zh.json"))?["k"],
+        "四季农场"
+    );
+    assert_eq!(r.skipped_wording_diff_count, 1);
+    Ok(())
+}
+
+/// Q3：有 zh.json 但 content.json 或 assets/Data 子 JSON 里直写了玩家可见中文 → 直改风险；LogName、ConfigSchema、注释不算
+#[test]
+fn v13_q3_visible_chinese_outside_i18n_is_direct_risk() -> Result {
+    let (_t, mut e) = sandbox()?;
+    let cases = [
+        (
+            "Content",
+            "content.json",
+            r#"{"Changes":[{"Action":"EditData","Entries":{"x":"直写中文"}}]}"#,
+            true,
+        ),
+        (
+            "Asset",
+            "assets/dialogue.json",
+            r#"{"Intro":"你好呀"}"#,
+            true,
+        ),
+        ("Data", "Data/Shops.json", r#"[{"Name":"商店"}]"#, true),
+        (
+            "LogOnly",
+            "content.json",
+            r#"{"Changes":[{"LogName":"中文日志名","Action":"Load"}]}"#,
+            false,
+        ),
+        (
+            "Schema",
+            "content.json",
+            r#"{"ConfigSchema":{"A":{"Description":"中文说明"}},"Changes":[]}"#,
+            false,
+        ),
+        (
+            "Comment",
+            "content.json",
+            "{\n// 译者：中文注释\n\"Changes\":[]}",
+            false,
+        ),
+    ];
+    for (name, rel, body, _) in &cases {
+        v13_manifest(
+            &e,
+            &format!("分类/{name}"),
+            json!({"Name":name,"Author":"Dev","UniqueID":name,"Version":"1.0"}),
+        )?;
+        file(
+            e.mods().join(format!("分类/{name}/i18n/zh.json")),
+            r#"{"k":"中文"}"#,
+        )?;
+        file(e.mods().join(format!("分类/{name}/{rel}")), body)?;
+    }
+    e.invalidate_library();
+    for (name, _, _, risky) in cases {
+        assert_eq!(
+            e.suite(&format!("uid:{name}"))?.direct_cn_risk,
+            risky,
+            "{name}"
+        );
+    }
+    Ok(())
+}
+
+fn v13_collection_with_local_translation(e: &Engine, local: &str) -> Result {
+    v13_manifest(
+        e,
+        "分类/Base",
+        json!({"Name":"Base","UniqueID":"x.Base","Version":"1.0","EntryDll":"Base.dll"}),
+    )?;
+    file(e.mods().join("分类/Base/Base.dll"), "dll")?;
+    v13_manifest(
+        e,
+        "汉化/BaseZH",
+        json!({"Name":"Base ZH","Author":"T","UniqueID":"x.BaseZH","Version":local,
+        "ContentPackFor":{"UniqueID":"Pathoschild.ContentPatcher"},"Dependencies":[{"UniqueID":"x.Base"}]}),
+    )?;
+    file(
+        e.mods().join("汉化/BaseZH/content.json"),
+        r#"{"Changes":[{"LogName":"本地精校"}]}"#,
+    )?;
+    for m in ["M1", "M2"] {
+        v13_manifest(
+            e,
+            &format!("分类/{m}"),
+            json!({"Name":m,"UniqueID":format!("x.{m}"),"Version":"1.0"}),
+        )?;
+        file(
+            e.mods().join(format!("分类/{m}/i18n/default.json")),
+            r#"{"a":"Apple"}"#,
+        )?;
+    }
+    Ok(())
+}
+const V13_PACK_ZH: &str = r#"{"Name":"Base ZH","Author":"T","UniqueID":"x.BaseZH","Version":"1.0","ContentPackFor":{"UniqueID":"Pathoschild.ContentPatcher"},"Dependencies":[{"UniqueID":"x.Base"}]}"#;
+
+/// I1：合集里的独立汉化比本地旧 → skipped_older、默认不勾、拦下自动安装，装勾选项也不会降级
+#[test]
+fn v13_i1_collection_never_downgrades_newer_local_translation() -> Result {
+    let (t, mut e) = sandbox()?;
+    v13_collection_with_local_translation(&e, "3.0")?;
+    let zip = package(
+        &t,
+        &[
+            ("Pack/BaseZH/manifest.json", V13_PACK_ZH),
+            (
+                "Pack/BaseZH/content.json",
+                r#"{"Changes":[{"LogName":"合集旧版"}]}"#,
+            ),
+            ("Pack/M1/i18n/zh.json", r#"{"a":"苹果"}"#),
+            ("Pack/M2/i18n/zh.json", r#"{"a":"苹果"}"#),
+        ],
+    )?;
+    let item = e.stage_source(&zip, None, None, None, "nexus:999:1")?;
+    let st = item
+        .sub_targets
+        .iter()
+        .find(|s| s.kind == "standalone_mod")
+        .unwrap();
+    assert_eq!(st.match_status, "skipped_older");
+    assert!(!st.selected);
+    assert!(st.note.as_deref().unwrap().contains("你本地的版本更新"));
+    assert_eq!(
+        update_flow::auto_install_block_reason(&item).unwrap().0,
+        "sub_target_conflict"
+    );
+    apply(&mut e, &item)?;
+    let v = scanner::manifest(&e.mods().join("汉化/BaseZH/manifest.json"))?.installed_version;
+    assert_eq!(v, "3.0");
+    Ok(())
+}
+
+/// I2：本地没有、只写 ContentPackFor 的新增独立汉化默认不勾；声明了本体依赖且本体已装的才默认勾选
+#[test]
+fn v13_i2_new_standalone_translation_needs_player_choice() -> Result {
+    let (t, mut e) = sandbox()?;
+    for m in ["M1", "M2", "Owned"] {
+        v13_manifest(
+            &e,
+            &format!("分类/{m}"),
+            json!({"Name":m,"UniqueID":format!("x.{m}"),"Version":"1.0"}),
+        )?;
+    }
+    let zip = package(
+        &t,
+        &[
+            (
+                "Pack/[CP] NotInstalled 汉化/manifest.json",
+                r#"{"Name":"NI ZH","UniqueID":"x.NIZH","Version":"1.0","ContentPackFor":{"UniqueID":"Pathoschild.ContentPatcher"}}"#,
+            ),
+            (
+                "Pack/[CP] NotInstalled 汉化/content.json",
+                r#"{"Changes":[]}"#,
+            ),
+            (
+                "Pack/[CP] Owned 汉化/manifest.json",
+                r#"{"Name":"Owned ZH","UniqueID":"x.OwnedZH","Version":"1.0","ContentPackFor":{"UniqueID":"Pathoschild.ContentPatcher"},"Dependencies":[{"UniqueID":"x.Owned"}]}"#,
+            ),
+            ("Pack/[CP] Owned 汉化/content.json", r#"{"Changes":[]}"#),
+            ("Pack/M1/i18n/zh.json", r#"{"a":"苹果"}"#),
+            ("Pack/M2/i18n/zh.json", r#"{"a":"苹果"}"#),
+        ],
+    )?;
+    let item = e.stage_source(&zip, None, None, None, "nexus:998:1")?;
+    let ni = item
+        .sub_targets
+        .iter()
+        .find(|s| s.label.contains("NotInstalled"))
+        .unwrap();
+    assert_eq!(ni.match_status, "new_standalone");
+    assert!(!ni.selected);
+    let owned = item
+        .sub_targets
+        .iter()
+        .find(|s| s.label.contains("Owned"))
+        .unwrap();
+    assert_eq!(owned.match_status, "matched");
+    assert!(owned.selected);
+    assert!(update_flow::auto_install_block_reason(&item).is_some());
+    let r = apply(&mut e, &item)?;
+    assert!(!r.results[0]
+        .target_dirs
+        .iter()
+        .any(|d| d.contains("NotInstalled")));
+    assert!(r.results[0]
+        .target_dirs
+        .iter()
+        .any(|d| d.contains("Owned 汉化")));
+    Ok(())
+}
+
+fn v13_history(e: &Engine, source_key: &str, detected: &str, suite: &str) -> Result {
+    e.db.put(
+        "staging_items",
+        "old",
+        &StagingItem {
+            stage_id: "old".into(),
+            filename: "old.zip".into(),
+            role: "overlay_translation".into(),
+            matched_suite_key: Some(suite.into()),
+            status: "installed".into(),
+            source_key: Some(source_key.into()),
+            detected_version: Some(detected.into()),
+            ..Default::default()
+        },
+    )
+}
+
+/// I3：迁移只在装的正是最新文件时写最新版本；GitHub / 无 latest_file_id 用暂存时的版本；v1 写错的行退回
+#[test]
+fn v13_i3_pairing_migration_uses_detected_version() -> Result {
+    let pairing = |id: i64,
+                   suite: &str,
+                   st: &str,
+                   sid: &str,
+                   inst: &str,
+                   latest_fid: Option<i64>,
+                   inst_fid: Option<i64>| TranslationPairing {
+        id,
+        suite_key: suite.into(),
+        translation_kind: "nexus_overlay".into(),
+        source_type: st.into(),
+        source_id: sid.into(),
+        translation_name: "汉化".into(),
+        installed_version: Some(inst.into()),
+        latest_version: Some("2.0".into()),
+        latest_file_id: latest_fid,
+        installed_file_id: inst_fid,
+        ..Default::default()
+    };
+    // GitHub 来源（没有 file_id）
+    let (_t, e) = sandbox()?;
+    e.db.put(
+        "translation_pairings",
+        "1",
+        &pairing(1, "uid:G", "github", "zh/g", "1.0", None, None),
+    )?;
+    v13_history(
+        &e,
+        "github:https://github.com/zh/g/releases/download/v1.0/g.zip",
+        "1.0",
+        "uid:G",
+    )?;
+    e.db.del("meta", "migration_pairing_installed_v2")?;
+    e.migrate_installed_pairings_once()?;
+    assert_eq!(
+        e.list_pairings()?[0].installed_version.as_deref(),
+        Some("1.0")
+    );
+    // N 网但 latest_file_id 为空
+    let (_t, e) = sandbox()?;
+    e.db.put(
+        "translation_pairings",
+        "2",
+        &pairing(2, "nexus:100", "nexus", "200", "0.9", None, None),
+    )?;
+    v13_history(&e, "nexus:200:111", "1.0", "nexus:100")?;
+    e.db.del("meta", "migration_pairing_installed_v2")?;
+    e.migrate_installed_pairings_once()?;
+    let p = &e.list_pairings()?[0];
+    assert_eq!(
+        (p.installed_version.as_deref(), p.installed_file_id),
+        (Some("1.0"), Some(111))
+    );
+    // 装的正是最新文件：写最新版本
+    let (_t, e) = sandbox()?;
+    e.db.put(
+        "translation_pairings",
+        "3",
+        &pairing(3, "nexus:100", "nexus", "200", "0.9", Some(111), None),
+    )?;
+    v13_history(&e, "nexus:200:111", "1.0", "nexus:100")?;
+    e.db.del("meta", "migration_pairing_installed_v2")?;
+    e.migrate_installed_pairings_once()?;
+    assert_eq!(
+        e.list_pairings()?[0].installed_version.as_deref(),
+        Some("2.0")
+    );
+    // v1 已跑过、把旧安装写成了最新：v2 退回暂存时的版本
+    let (_t, e) = sandbox()?;
+    e.db.put(
+        "translation_pairings",
+        "4",
+        &pairing(4, "nexus:100", "nexus", "200", "2.0", None, Some(111)),
+    )?;
+    v13_history(&e, "nexus:200:111", "1.0", "nexus:100")?;
+    e.db.put("meta", "migration_pairing_installed_v1", &true)?;
+    e.db.del("meta", "migration_pairing_installed_v2")?;
+    e.migrate_installed_pairings_once()?;
+    assert_eq!(
+        e.list_pairings()?[0].installed_version.as_deref(),
+        Some("1.0")
+    );
+    // 重复执行不再改动
+    e.db.put(
+        "translation_pairings",
+        "4",
+        &pairing(4, "nexus:100", "nexus", "200", "2.0", None, Some(111)),
+    )?;
+    e.migrate_installed_pairings_once()?;
+    assert_eq!(
+        e.list_pairings()?[0].installed_version.as_deref(),
+        Some("2.0")
+    );
+    Ok(())
+}
+
+/// I4：GitHub 前置包里的 UniqueID 对不上就不装
+#[test]
+fn v13_i4_github_dependency_must_contain_the_wanted_mod() -> Result {
+    let (t, mut e) = sandbox()?;
+    let zip = package(
+        &t,
+        &[
+            (
+                "Other/manifest.json",
+                r#"{"Name":"Other Mod","UniqueID":"spacechase0.Other","Version":"1.0","EntryDll":"O.dll"}"#,
+            ),
+            ("Other/O.dll", "dll"),
+        ],
+    )?;
+    let item = e.stage_source(
+        &zip,
+        Some("[1]前置".into()),
+        None,
+        None,
+        "github:https://github.com/a/b/releases/download/v1/o.zip",
+    )?;
+    let reason = e
+        .dep_mismatch(&item, "spacechase0.jsonassets", "a/b")?
+        .expect("应判为不匹配");
+    assert!(reason.contains("Other Mod") && reason.contains("已取消安装"));
+    assert!(e.dep_mismatch(&item, "SPACECHASE0.OTHER", "a/b")?.is_none());
+    Ok(())
+}
+
+/// I5：本体更新按白名单保留运行数据（data/ saves/ savedata/ *.save、Portraits/ 立绘），旧版资源和杂项不留
+#[test]
+fn v13_i5_base_update_keeps_runtime_data_by_whitelist() -> Result {
+    let (t, mut e) = sandbox()?;
+    v13_manifest(
+        &e,
+        "分类/D",
+        json!({"Name":"D","UniqueID":"D","Version":"1.0","EntryDll":"D.dll"}),
+    )?;
+    for (rel, body) in [
+        ("D.dll", "dll"),
+        ("config.json", r#"{"a":1}"#),
+        ("data/Farm_123456.json", r#"{"progress":42}"#),
+        ("data/Farm_123456_SaveData.save", "save"),
+        ("Saves/Farm_1.json", "{}"),
+        ("savedata/seenrecipes/a.json", "{}"),
+        ("Portraits/Sophia/Sophia.png", "png"),
+        ("assets/removed.png", "old"),
+        ("Objects/Old/object.json", "{}"),
+        (".DS_Store", "x"),
+        ("data/shared.json", r#"{"old":true}"#),
+    ] {
+        file(e.mods().join("分类/D").join(rel), body)?;
+    }
+    let zip = package(
+        &t,
+        &[
+            (
+                "D/manifest.json",
+                r#"{"Name":"D","UniqueID":"D","Version":"1.1","EntryDll":"D.dll"}"#,
+            ),
+            ("D/D.dll", "dll2"),
+            ("D/data/shared.json", r#"{"new":true}"#),
+        ],
+    )?;
+    let item = e.stage(&zip, None, Some("uid:D".into()))?;
+    let r = apply(&mut e, &item)?;
+    let d = e.mods().join("分类/D");
+    for kept in [
+        "config.json",
+        "data/Farm_123456.json",
+        "data/Farm_123456_SaveData.save",
+        "Saves/Farm_1.json",
+        "savedata/seenrecipes/a.json",
+        "Portraits/Sophia/Sophia.png",
+    ] {
+        assert!(d.join(kept).is_file(), "{kept}");
+    }
+    for dropped in ["assets/removed.png", "Objects/Old/object.json", ".DS_Store"] {
+        assert!(!d.join(dropped).exists(), "{dropped}");
+    }
+    assert_eq!(
+        jsonc::read(d.join("data/shared.json"))?,
+        json!({"new":true})
+    );
+    assert!(
+        r.results[0].message.contains("保留了 5 个运行数据文件"),
+        "{}",
+        r.results[0].message
+    );
+    Ok(())
+}
+
+/// M1：「采用新版措辞」可撤销；采用后又被改过则拒绝撤销
+#[test]
+fn v13_m1_adopt_wording_can_be_rolled_back() -> Result {
+    let (_t, mut e) = sandbox()?;
+    v13_manifest(
+        &e,
+        "分类/A",
+        json!({"Name":"A","UniqueID":"A","Version":"1.0"}),
+    )?;
+    let zh = e.mods().join("分类/A/i18n/zh.json");
+    let original = "{\n // 译者注\n \"k1\": \"旧\",\n \"k2\": \"保留\",\n}\n";
+    file(&zh, original)?;
+    let entry = || AdoptWordingEntry {
+        unique_id: "A".into(),
+        file: "i18n/zh.json".into(),
+        key: "k1".into(),
+        new_zh: "新".into(),
+    };
+    let r = e.adopt_i18n_wording(AdoptI18nWordingRequest {
+        entries: vec![entry()],
+        ..Default::default()
+    })?;
+    assert_eq!(jsonc::read(&zh)?, json!({"k1":"新","k2":"保留"}));
+    let job: JobRecord = e.db.need("jobs", &r.job_id)?;
+    assert!(job.can_rollback);
+    undo(&mut e, Some(r.job_id.clone()))?;
+    assert_eq!(fs::read_to_string(&zh)?, original);
+    // 采用后又手动改过：不能撤销，文件保持玩家后来的内容
+    let r = e.adopt_i18n_wording(AdoptI18nWordingRequest {
+        entries: vec![entry()],
+        ..Default::default()
+    })?;
+    file(&zh, r#"{"k1":"玩家后来改的"}"#)?;
+    assert!(e.rollback_job(JobIdPayload { job_id: r.job_id }).is_err());
+    assert_eq!(jsonc::read(&zh)?["k1"], "玩家后来改的");
+    Ok(())
+}
+
+/// M3：整批组装失败时逐项安装，出错的项单独返回，其余照常装好
+#[test]
+fn v13_m3_auto_install_falls_back_to_each_item() -> Result {
+    let (t, mut e) = sandbox()?;
+    add(&e, "A", "")?;
+    add(&e, "B", "")?;
+    let a = package(
+        &t,
+        &[(
+            "A/manifest.json",
+            r#"{"Name":"A","UniqueID":"A","Version":"2.0"}"#,
+        )],
+    )?;
+    let b = package(
+        &t,
+        &[(
+            "B/manifest.json",
+            r#"{"Name":"B","UniqueID":"B","Version":"2.0"}"#,
+        )],
+    )?;
+    let ia = e.stage(&a, None, Some("uid:A".into()))?;
+    let ib = e.stage(&b, None, Some("uid:B".into()))?;
+    // 让 B 的暂存目录丢失：整批组装会失败
+    fs::remove_dir_all(e.stage_dir(&ib.stage_id)?)?;
+    let out = e.install_auto_items(
+        vec![ia.stage_id.clone(), ib.stage_id.clone()],
+        "merge_missing",
+    )?;
+    assert_eq!(out.installed_count, 1);
+    assert_eq!(out.job_ids.len(), 1);
+    assert_eq!(out.failures.len(), 1);
+    assert_eq!(out.failures[0].0.stage_id, ib.stage_id);
+    assert_eq!(e.suite("uid:A")?.installed_version, "2.0");
+    assert_eq!(e.suite("uid:B")?.installed_version, "1.0");
+    Ok(())
+}
+
+/// M4：合集包已装过同一文件时，玩家没勾（保留现有、跳过、本地更新）的配对不再触发整包重下
+#[test]
+fn v13_m4_declined_sub_targets_do_not_force_redownload() -> Result {
+    let (_t, mut e) = sandbox()?;
+    let pairing = |id: i64, suite: &str, inst_fid: Option<i64>| TranslationPairing {
+        id,
+        suite_key: suite.into(),
+        translation_kind: "nexus_overlay".into(),
+        source_type: "nexus".into(),
+        source_id: "500".into(),
+        translation_name: "合集".into(),
+        latest_version: Some("2.0".into()),
+        latest_file_id: Some(9),
+        installed_file_id: inst_fid,
+        ..Default::default()
+    };
+    e.db.put("translation_pairings", "1", &pairing(1, "uid:A", Some(9)))?;
+    e.db.put("translation_pairings", "2", &pairing(2, "uid:B", None))?;
+    let st = |suite: &str, status: &str, selected: bool| StagingSubTarget {
+        sub_id: format!("zh:{suite}"),
+        matched_suite_key: Some(suite.into()),
+        match_status: status.into(),
+        selected,
+        kind: "overlay_zh".into(),
+        ..Default::default()
+    };
+    let stage = StagingItem {
+        stage_id: "coll".into(),
+        filename: "coll.zip".into(),
+        role: "mixed_bundle".into(),
+        status: "installed".into(),
+        source_key: Some("nexus:500:9".into()),
+        sub_targets: vec![
+            st("uid:A", "matched", true),
+            st("uid:B", "skipped_other_pairing", false),
+        ],
+        ..Default::default()
+    };
+    e.db.put("staging_items", "coll", &stage)?;
+    e.db.put("staging_sources", "nexus:500:9", &"coll")?;
+    let src = github_client::Source::Nexus("500".into(), 9);
+    assert!(e.is_source_installed_and_latest(&[], &src)?);
+    // 同一作者发了新文件（file 10）仍要下载
+    let newer = github_client::Source::Nexus("500".into(), 10);
+    assert!(!e.is_source_installed_and_latest(&[], &newer)?);
+    Ok(())
+}
+
+/// M5：日志脱敏——短中文名只在路径里替换、UNC 路径、与角色名相同的用户名不做全文替换
+#[test]
+fn v13_m5_redaction_rules() {
+    let out = smapi_log::redact(
+        r"C:\Users\小明\AppData and Farmer 小明 joined",
+        Some("小明"),
+    );
+    assert!(out.contains(r"C:\Users\<用户名>\AppData"));
+    assert!(out.contains("Farmer 小明 joined"));
+    let out = smapi_log::redact(r"saved at D:\Games\小明\Saves", Some("小明"));
+    assert!(out.contains(r"D:\Games\<用户名>\Saves"));
+    let out = smapi_log::redact(r"\\DESKTOP-XM\Users\xm\share", None);
+    assert_eq!(out, r"\\DESKTOP-XM\Users\<用户名>\share");
+    let out = smapi_log::redact(
+        r"C:\Users\Abigail\AppData; Abigail gift taste loaded",
+        Some("Abigail"),
+    );
+    assert!(out.contains(r"C:\Users\<用户名>\AppData"));
+    assert!(out.contains("Abigail gift taste loaded"));
+    let out = smapi_log::redact("player xiaoming here", Some("xiaoming"));
+    assert_eq!(out, "player <用户名> here");
+}
+
+/// 实机补充：GBK 日志正常解码；内容包名里的所有格单引号不截断
+#[test]
+fn v13_log_gbk_and_possessive_pack_names() {
+    let (gbk, _, _) = encoding_rs::GBK.encode("[SMAPI] 已加载 星露谷 模组");
+    assert_eq!(smapi_log::decode_log(&gbk), "[SMAPI] 已加载 星露谷 模组");
+    assert_eq!(smapi_log::decode_log("正常 UTF-8".as_bytes()), "正常 UTF-8");
+    let hit = smapi_log::classify_entry(
+        "error",
+        "Content Patcher",
+        "Ignored Bog's Swampy Fish Ponds > Load Ponds: file doesn't exist",
+        "",
+        false,
+    )
+    .unwrap();
+    assert_eq!(hit.mods, ["Bog's Swampy Fish Ponds"]);
+    let hit = smapi_log::classify_entry(
+        "warn",
+        "Content Patcher",
+        "Can't apply patch \"Sharogg's Tilesheets > EditMap\": the token '{{Foo}}' is invalid",
+        "",
+        false,
+    )
+    .unwrap();
+    assert_eq!(hit.mods, ["Sharogg's Tilesheets"]);
+    let hit = smapi_log::classify_entry(
+        "warn",
+        "Content Patcher",
+        "content pack 'Bog's Swampy Fish Ponds' has an invalid token '{{X}}'",
+        "",
+        false,
+    )
+    .unwrap();
+    assert_eq!(hit.mods, ["Bog's Swampy Fish Ponds"]);
+}
+
+/// 实机补充：座位占位槽、Fake 假人、原版角色替身不单独成卡，真实模组 NPC 不受影响
+#[test]
+fn v13_npc_placeholders_fakes_and_vanilla_doubles_are_not_cards() -> Result {
+    let (_t, mut e) = sandbox()?;
+    v13_manifest(
+        &e,
+        "拓展/Pack",
+        json!({"Name":"Pack","UniqueID":"Test.Pack","Version":"1.0","ContentPackFor":{"UniqueID":"Pathoschild.ContentPatcher"}}),
+    )?;
+    let mut entries = serde_json::Map::new();
+    for id in [
+        "SEAT1",
+        "SEAT17",
+        "ScarlettFake",
+        "rokugin.collectorcp_FakeDrone",
+        "MarlonFay",
+        "MorrisJoja",
+        "GuntherSilvian",
+        "SVE_Henchman",
+        "AngelOfStars.Mrqifriendable_TheMrQi",
+    ] {
+        entries.insert(id.into(), json!({"DisplayName": id, "CanSocialize": false}));
+    }
+    for id in ["Lavril", "Samantha", "Fakhri"] {
+        entries.insert(
+            id.into(),
+            json!({"DisplayName": id, "BirthSeason": "Spring", "CanSocialize": true}),
+        );
+    }
+    file(
+        e.mods().join("拓展/Pack/content.json"),
+        json!({"Format":"2.0.0","Changes":[{"Action":"EditData","Target":"Data/Characters","Entries":entries}]}).to_string(),
+    )?;
+    e.invalidate_library();
+    let list = e.list_npcs()?;
+    let custom: Vec<&str> = list
+        .items
+        .iter()
+        .filter(|i| i.source != "vanilla")
+        .map(|i| i.id.as_str())
+        .collect();
+    assert_eq!(custom, ["Fakhri", "Lavril", "Samantha"], "{custom:?}");
     Ok(())
 }

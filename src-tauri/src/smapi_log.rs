@@ -78,10 +78,25 @@ pub(super) fn classify_skipped(name: &str, reason: &str) -> Option<Hit> {
     hit("skipped_other", m, vec![])
 }
 
+/// 取 Content Patcher 报错里的内容包名。名字里可能带所有格单引号（`Bog's Swampy Fish Ponds`），
+/// 所以 `content pack '…'` 只在后面跟空白、标点或行尾的单引号处结束。
 fn content_pack(msg: &str) -> Option<String> {
-    re!(r#"(?:Ignored |patch "|content pack ')([^>"']+?)(?: > |')"#)
+    re!(r#"Ignored ([^>"\n]+?) > |patch "([^>"\n]+?) > |content pack '([^\n]+?)'(?:[\s:,.;)]|$)"#)
         .captures(msg)
-        .map(|c| c[1].trim().to_owned())
+        .and_then(|c| c.get(1).or_else(|| c.get(2)).or_else(|| c.get(3)))
+        .map(|m| m.as_str().trim().to_owned())
+}
+
+/// 读日志原文：SMAPI 日志是 UTF-8；整份几乎都解不成 UTF-8 时（老系统的 GBK 日志）按 GBK 解码。
+pub(super) fn decode_log(bytes: &[u8]) -> String {
+    let lossy = String::from_utf8_lossy(bytes);
+    let bad = lossy.matches('\u{FFFD}').count();
+    let non_ascii = lossy.chars().filter(|c| !c.is_ascii()).count();
+    if bad > 0 && bad * 2 > non_ascii {
+        let (text, _, _) = encoding_rs::GBK.decode(bytes);
+        return text.into_owned();
+    }
+    lossy.into_owned()
 }
 
 /// 运行期的报错 / 警告 / 提醒（`msg` 为首行，`detail` 为后续堆栈行）。
@@ -515,7 +530,7 @@ fn records(text: &str) -> Vec<Record> {
 
 pub fn parse(path: &Path, ss: &[ModSuite]) -> AppResult<SmapiLogReport> {
     let data = fs::read(path)?;
-    let mut r = parse_text(&String::from_utf8_lossy(&data), ss);
+    let mut r = parse_text(&decode_log(&data), ss);
     r.log_path = txt(path);
     r.modified_at = Some(stamp(path)?);
     Ok(r)
@@ -828,17 +843,54 @@ fn merge(
     out
 }
 
-/// 上传前隐藏日志里的电脑用户名（Windows `Users\名字`、macOS/Linux `/Users/名字`、`/home/名字`）。
+/// 用户名和原版角色名或常见英文词相同时，全文替换会把日志里的正常内容也换掉，只在路径里替换。
+fn common_word(name: &str) -> bool {
+    const WORDS: &[&str] = &[
+        "admin",
+        "administrator",
+        "user",
+        "users",
+        "player",
+        "steam",
+        "deck",
+        "guest",
+        "owner",
+        "test",
+        "home",
+        "default",
+        "public",
+        "game",
+        "farmer",
+        "pc",
+        "windows",
+        "mod",
+        "mods",
+    ];
+    WORDS.iter().any(|w| w.eq_ignore_ascii_case(name))
+        || npc::VANILLA_NPCS
+            .iter()
+            .any(|n| n.name_en.eq_ignore_ascii_case(name) || n.id.eq_ignore_ascii_case(name))
+}
+
+/// 上传前隐藏日志里的电脑用户名（Windows `Users\名字`、UNC `\\电脑\Users\名字`、macOS/Linux `/Users/名字`、`/home/名字`）。
+/// 已知的用户名不足 3 个字或与角色名、常见词相同时，只替换路径里的那一段，不做全文替换。
 pub(super) fn redact(text: &str, extra: Option<&str>) -> String {
-    let mut out =
-        re!(r"(?i)([A-Z]:[\\/]+(?:Users|Documents and Settings)[\\/]+)([^\\/\r\n:*?<>|]+)")
-            .replace_all(text, "${1}<用户名>")
-            .into_owned();
+    let mut out = re!(
+        r"(?i)((?:[A-Z]:|\\\\[^\\/\s]+)[\\/]+(?:Users|Documents and Settings)[\\/]+)([^\\/\r\n:*?<>|]+)"
+    )
+    .replace_all(text, "${1}<用户名>")
+    .into_owned();
     out = re!(r"(/(?:Users|home)/)([^/\s]+)")
         .replace_all(&out, "${1}<用户名>")
         .into_owned();
-    if let Some(name) = extra.map(str::trim).filter(|n| n.chars().count() >= 3) {
-        out = out.replace(name, "<用户名>");
+    if let Some(name) = extra.map(str::trim).filter(|n| !n.is_empty()) {
+        if name.chars().count() >= 3 && !common_word(name) {
+            out = out.replace(name, "<用户名>");
+        } else if let Ok(path_part) =
+            regex::Regex::new(&format!(r"([\\/]){}([\\/\r\n]|$)", regex::escape(name)))
+        {
+            out = path_part.replace_all(&out, "${1}<用户名>${2}").into_owned();
+        }
     }
     out
 }
@@ -921,7 +973,7 @@ impl Engine {
         if log.size_bytes > LIMIT {
             return Err(AppError::invalid("日志超过 30 MB，请改用网页手动上传"));
         }
-        let raw = String::from_utf8_lossy(&fs::read(&log.path)?).into_owned();
+        let raw = decode_log(&fs::read(&log.path)?);
         let user = std::env::var("USERNAME")
             .or_else(|_| std::env::var("USER"))
             .ok();

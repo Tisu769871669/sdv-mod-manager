@@ -174,6 +174,12 @@ pub struct ModComponent {
     pub zh_files: Vec<String>,
     pub zh_newer_than_manifest: bool,
     pub cjk_in_content_or_manifest: bool,
+    /// `i18n/default.json` 本身是中文（玩家或汉化包直接覆盖了英文原文）
+    #[serde(default)]
+    pub cn_default_json: bool,
+    /// i18n/ 与 config.json 之外的 JSON 值里直写了玩家可见的中文（不含注释、LogName、ConfigSchema）
+    #[serde(default)]
+    pub cjk_visible_json: bool,
     pub dependencies: Vec<DependencyRef>,
 }
 
@@ -1938,6 +1944,9 @@ pub struct ApplyUpdatesBatchResponse {
     pub download_failed_count: u64,
     pub auto_installed_count: u64,
     pub install_job_id: Option<String>,
+    /// 整批组装失败退回逐项安装时，每个成功项各自的事务 ID（正常情况下只有一个）
+    #[serde(default)]
+    pub install_job_ids: Vec<String>,
     pub install_report: Option<InstallJobReport>,
     pub pending_items: Vec<PendingReviewSummary>,
     pub pending_stages: Vec<StagingItem>,

@@ -339,7 +339,14 @@ impl Engine {
         })
     }
 
-    fn install_github_dep(&mut self, repo: &str, category: &str) -> AppResult<()> {
+    /// 从 GitHub 发布页装前置。`unique_id` 已知时先核对压缩包里的 manifest，
+    /// 对不上（多模组仓库的最新发布是别的模组）就删掉暂存并返回给玩家看的原因，不安装。
+    fn install_github_dep(
+        &mut self,
+        repo: &str,
+        category: &str,
+        unique_id: Option<&str>,
+    ) -> AppResult<Option<String>> {
         let (_, asset) = self.network(github_client::release(
             &self.http,
             &self.cfg.github_token,
@@ -361,6 +368,14 @@ impl Engine {
                     })?
             }
         };
+        if let Some(uid) = unique_id {
+            if let Some(reason) = self.dep_mismatch(&item, uid, repo)? {
+                let _ = self.remove_staging_item(StageIdPayload {
+                    stage_id: item.stage_id.clone(),
+                });
+                return Ok(Some(reason));
+            }
+        }
         let report = self.apply_staging(ApplyStagingRequest {
             stage_ids: vec![item.stage_id],
             ..Default::default()
@@ -373,7 +388,38 @@ impl Engine {
                 .unwrap_or_else(|| "安装没有完成".into());
             return Err(AppError::invalid(msg));
         }
-        Ok(())
+        Ok(None)
+    }
+
+    /// 暂存包里没有要找的 UniqueID 时返回原因。
+    pub(super) fn dep_mismatch(
+        &self,
+        item: &StagingItem,
+        unique_id: &str,
+        repo: &str,
+    ) -> AppResult<Option<String>> {
+        let dir = self.stage_dir(&item.stage_id)?;
+        let mut found = vec![];
+        for rel in &item.manifests_found {
+            if let Ok(c) = scanner::manifest(&checked(&dir, rel)?) {
+                if c.unique_id.eq_ignore_ascii_case(unique_id) {
+                    return Ok(None);
+                }
+                found.push(if c.name.is_empty() {
+                    c.unique_id
+                } else {
+                    c.name
+                });
+            }
+        }
+        let inside = if found.is_empty() {
+            "里面没有模组清单".to_owned()
+        } else {
+            format!("里面是「{}」", found.join("、"))
+        };
+        Ok(Some(format!(
+            "GitHub 仓库 {repo} 最新发布的压缩包不是这个前置（{inside}），可能是一个仓库放了好几个模组。为免装错，已取消安装，请在发布页手动找对应的文件"
+        )))
     }
 
     pub fn install_missing_deps(
@@ -421,8 +467,17 @@ impl Engine {
                     }
                 })
             } else if let Some(repo) = &t.github_repo {
-                self.install_github_dep(repo, &p.target_category)
-                    .map(|_| ("installed", "已从 GitHub 下载并装好".to_owned(), None))
+                let uid = (!t.key.starts_with("nexus:")).then_some(t.key.as_str());
+                self.install_github_dep(repo, &p.target_category, uid).map(
+                    |mismatch| match mismatch {
+                        None => ("installed", "已从 GitHub 下载并装好".to_owned(), None),
+                        Some(reason) => (
+                            "open_page",
+                            reason,
+                            Some(format!("https://github.com/{repo}/releases")),
+                        ),
+                    },
+                )
             } else if let Some(n) = &t.nexus_mod_id {
                 Ok((
                     "open_page",
