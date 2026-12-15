@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { FileArchive, PackageOpen } from "lucide-react";
+import { PackageOpen } from "lucide-react";
 import { api, isTauriRuntime, subscribeNativeDragDrop } from "../lib/tauri-bridge";
 import { useApp } from "../lib/app-context";
 import { useToast } from "./overlays";
@@ -24,7 +24,7 @@ export function DropOverlay() {
     const archives = paths.filter((p) => ARCHIVE_RE.test(p));
     const { toast: t, navigate: nav, bump: b, settings: st } = ctx.current;
     if (archives.length === 0) {
-      t.warning("未识别到 Mod 压缩包", "仅支持 .zip / .7z / .rar 格式");
+      t.warning("未识别到模组压缩包", "仅支持 .zip / .7z / .rar 格式");
       return;
     }
     setImporting(true);
@@ -32,9 +32,9 @@ export function DropOverlay() {
       const items = await api.stageArchivePaths({ paths: archives, default_category: st?.default_new_mod_category ?? null });
       t.push({
         tone: "success",
-        title: `已导入 ${items.length} 个压缩包到暂存台`,
+        title: `已导入 ${items.length} 个压缩包到待安装`,
         message: items.map((i) => i.filename).slice(0, 3).join("、") + (items.length > 3 ? " 等" : ""),
-        action: { label: "前往暂存台", onClick: () => nav("updates", { tab: "staging" }) },
+        action: { label: "前往待安装", onClick: () => nav("updates", { tab: "staging" }) },
       });
       nav("updates", { tab: "staging" });
       b();
@@ -111,28 +111,25 @@ export function DropOverlay() {
 
   if (!active && !importing) return null;
   return (
-    <div className="pointer-events-none fixed inset-0 z-[100] flex animate-fade-in items-center justify-center bg-[#2b2620]/35 p-10 backdrop-blur-[3px]">
-      <div className="paper relative flex w-full max-w-[620px] animate-pop-in flex-col items-center rounded-[28px] border-[3px] border-dashed border-pine bg-canvas/95 px-10 py-12 text-center shadow-raised">
-        <div className="absolute inset-3 rounded-[20px] border border-pine-line/70" />
-        <div className="relative mb-5 flex size-20 items-center justify-center rounded-[22px] bg-pine text-white shadow-[0_10px_30px_-8px_rgba(47,107,79,0.6)]">
-          <PackageOpen className="size-10" />
-          <span className="absolute -right-2 -bottom-2 flex size-8 items-center justify-center rounded-xl border-2 border-canvas bg-amber text-white">
-            <FileArchive className="size-4" />
-          </span>
+    <div className="pointer-events-none fixed inset-0 z-[100] flex animate-fade-in items-center justify-center bg-scrim p-10 backdrop-blur-[3px]">
+      <div className="material-float relative flex w-full max-w-[620px] animate-pop-in flex-col items-center rounded-sheet px-10 py-12 text-center shadow-sheet">
+        <div className="absolute inset-3 rounded-card border-2 border-dashed border-accent/50" />
+        <div className="relative mb-5 flex size-16 items-center justify-center rounded-card bg-[linear-gradient(160deg,color-mix(in_srgb,var(--c-accent)_70%,var(--color-on-accent)),var(--c-accent))] text-on-accent shadow-accent">
+          <PackageOpen className="size-8" />
         </div>
-        <p className="relative text-[20px] font-semibold tracking-tight text-ink">
-          {importing ? "正在导入暂存台…" : "松开鼠标即可导入 Mod 压缩包到暂存台"}
+        <p className="relative text-title2 font-semibold text-ink">
+          {importing ? "正在导入待安装…" : "松开鼠标即可导入模组压缩包到待安装"}
         </p>
-        <p className="relative mt-2 text-[13px] text-ink-soft">支持多选与自动拆平嵌套目录 · .zip / .7z / .rar</p>
-        <p className="relative mt-1 text-[12px] text-ink-mute">自动识别：本体更新 → 独立汉化 → 覆盖汉化 → 新 Mod，安装前可逐项确认</p>
+        <p className="relative mt-2 text-footnote text-ink-2">支持多选与自动拆平嵌套目录 · .zip / .7z / .rar</p>
+        <p className="relative mt-1 text-caption text-ink-3">自动识别：本体更新 → 独立汉化 → 覆盖汉化 → 新模组，安装前可逐项确认</p>
         {names.length > 0 && (
           <div className="relative mt-5 flex max-w-full flex-wrap justify-center gap-1.5">
             {names.slice(0, 6).map((n) => (
-              <span key={n} className="num max-w-[260px] truncate rounded-lg border border-pine-line bg-pine-soft px-2 py-1 text-[11.5px] text-pine">
+              <span key={n} className="num max-w-[260px] truncate rounded-sm bg-fill-2 px-2 py-1 text-caption text-ink-2">
                 {n}
               </span>
             ))}
-            {names.length > 6 && <span className="text-[12px] text-ink-mute">+{names.length - 6}</span>}
+            {names.length > 6 && <span className="text-caption text-ink-3">+{names.length - 6}</span>}
           </div>
         )}
       </div>

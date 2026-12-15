@@ -433,7 +433,7 @@ function poolTranslate(en: string): string {
 function createState(): State {
   const core = CORE_SUITES;
   const coreManifests = core.reduce((n, s) => n + s.comps.length, 0);
-  const seeds = [...core, ...buildFillerSuites(445, coreManifests)];
+  const seeds = [...core, ...buildFillerSuites(585, coreManifests)];
   const used = new Set<string>();
   const suites = seeds.map((s) => suiteFromSeed(s, suiteKeyFor(s, used)));
   const i18n = new Map<string, I18nStore>();
@@ -631,7 +631,7 @@ function createState(): State {
 
   // 封面：核心 Mod 已有 Nexus 缩略图 URL（演示用 SVG data URL），部分已缓存到本地
   suites.forEach((s, i) => {
-    if (i < CORE_SUITES.length && s.nexus_mod_id) {
+    if (s.nexus_mod_id && (i < CORE_SUITES.length || hash(s.suite_key) % 100 < 62)) {
       s.thumbnail_url = sceneSvg(s.suite_key);
       if (i % 3 === 0) st.cachedThumbs.add(s.suite_key);
     }

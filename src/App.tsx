@@ -2,16 +2,18 @@ import { lazy, Suspense, type ReactNode } from "react";
 import { AppProvider, useApp, type ViewId } from "./lib/app-context";
 import { ConfirmProvider, ToastProvider } from "./components/overlays";
 import { ModActionsProvider } from "./components/DisableImpactModal";
-import { CommandBar } from "./components/CommandBar";
-import { NavRail } from "./components/NavRail";
-import { StatusBar } from "./components/StatusBar";
 import { DropOverlay } from "./components/DropOverlay";
 import { ModDetailDrawer } from "./components/ModDetailDrawer";
 import { ErrorBoundary } from "./components/ErrorBoundary";
-import { LoadingBlock } from "./components/ui";
-import LibraryPage from "./pages/LibraryPage";
+import { HotkeyDirectoryModal } from "./components/HotkeyDirectoryModal";
+import { Shell } from "./next/Shell";
+import { PageSkeleton } from "./components/ui";
+import { CommandPalette } from "./next/CommandPalette";
+import { Onboarding } from "./next/Onboarding";
+import { setUi, useUi } from "./next/ui-store";
+import HomePage from "./next/HomePage";
+import LibraryPage from "./next/LibraryPage";
 
-const OverviewPage = lazy(() => import("./pages/OverviewPage"));
 const SearchHubPage = lazy(() => import("./pages/SearchHubPage"));
 const DiagnosticsPage = lazy(() => import("./pages/DiagnosticsPage"));
 const UpdatesStagingPage = lazy(() => import("./pages/UpdatesStagingPage"));
@@ -21,7 +23,7 @@ const HistoryTrashPage = lazy(() => import("./pages/HistoryTrashPage"));
 const SettingsPage = lazy(() => import("./pages/SettingsPage"));
 
 const PAGES: Record<ViewId, () => ReactNode> = {
-  overview: () => <OverviewPage />,
+  overview: () => <HomePage />,
   library: () => <LibraryPage />,
   search: () => <SearchHubPage />,
   diagnostics: () => <DiagnosticsPage />,
@@ -32,23 +34,22 @@ const PAGES: Record<ViewId, () => ReactNode> = {
   settings: () => <SettingsPage />,
 };
 
-function Shell() {
+function Root() {
   const { view } = useApp();
+  const ui = useUi();
   return (
-    <div className="flex h-screen w-screen flex-col overflow-hidden bg-canvas text-ink">
-      <CommandBar />
-      <div className="flex min-h-0 flex-1">
-        <NavRail />
-        <main className="paper flex min-w-0 flex-1 flex-col overflow-hidden">
-          <ErrorBoundary key={view}>
-            <Suspense fallback={<LoadingBlock rows={6} />}>{PAGES[view]()}</Suspense>
-          </ErrorBoundary>
-        </main>
-      </div>
-      <StatusBar />
+    <>
+      <Shell>
+        <ErrorBoundary key={view}>
+          <Suspense fallback={<PageSkeleton />}>{PAGES[view]()}</Suspense>
+        </ErrorBoundary>
+      </Shell>
       <ModDetailDrawer />
       <DropOverlay />
-    </div>
+      <CommandPalette />
+      <HotkeyDirectoryModal open={ui.hotkeys} onClose={() => setUi({ hotkeys: false })} />
+      <Onboarding />
+    </>
   );
 }
 
@@ -58,7 +59,7 @@ export default function App() {
       <ConfirmProvider>
         <AppProvider>
           <ModActionsProvider>
-            <Shell />
+            <Root />
           </ModActionsProvider>
         </AppProvider>
       </ConfirmProvider>

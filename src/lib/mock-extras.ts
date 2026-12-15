@@ -10,34 +10,120 @@ function hash(s: string): number {
   return h >>> 0;
 }
 
-const PALETTES: [string, string, string, string][] = [
-  ["#f6d7a7", "#e9a86a", "#5f8f5a", "#2f6b4f"],
-  ["#cfe3f0", "#9cc2dc", "#6f9e6a", "#3b6e4d"],
-  ["#f8e3c4", "#f0b58a", "#c97b4a", "#7a4f3a"],
-  ["#e6dcf0", "#b9a6d6", "#7a9b6e", "#4d6b4a"],
-  ["#fbe9d0", "#f3c27a", "#9bb065", "#58733f"],
-  ["#dcecf2", "#a9d0db", "#5b9a8b", "#2e6660"],
-];
 
-/** 生成温暖田园风格的 SVG 封面（data URL），模拟 Nexus 缩略图。 */
+/**
+ * 模拟 Nexus 缩略图：生成「游戏截图」风格的像素场景（农田 / 室内 / 小镇水边），
+ * 16:9、硬边像素、低饱和真实配色——比扁平插画更接近玩家实际看到的模组截图。仅开发环境 mock 使用。
+ */
 export function sceneSvg(seed: string, label?: string): string {
+  const cacheKey = `${seed}|${label ?? ""}`;
+  const hit = sceneCache.get(cacheKey);
+  if (hit) return hit;
   const h = hash(seed);
-  const [sky1, sky2, hill1, hill2] = PALETTES[h % PALETTES.length];
-  const sunX = 40 + (h % 140);
-  const sunY = 34 + ((h >>> 5) % 20);
-  const hillA = 92 + ((h >>> 8) % 20);
-  const hillB = 112 + ((h >>> 12) % 16);
-  const trees = Array.from({ length: 4 + (h % 4) }, (_, i) => {
-    const x = 12 + ((h >>> (i + 3)) % 216);
-    const y = hillB - 6 + ((h >>> (i + 7)) % 18);
-    const r = 7 + ((h >>> (i + 2)) % 6);
-    return `<circle cx="${x}" cy="${y}" r="${r}" fill="${hill2}" opacity="0.9"/><rect x="${x - 1.5}" y="${y + r - 3}" width="3" height="7" fill="#6b4b2e"/>`;
-  }).join("");
+  let r = h || 1;
+  const rnd = () => {
+    r ^= r << 13;
+    r ^= r >>> 17;
+    r ^= r << 5;
+    return ((r >>> 0) % 1000) / 1000;
+  };
+  const W = 32;
+  const H = 18;
+  const T = 6;
+  const kind = h % 3;
+  const grass = ["#5f8a3c", "#6a9442", "#56803a", "#729b48"];
+  const soil = ["#7a5634", "#6e4c2e", "#83603b"];
+  const wood = ["#9c6b3f", "#a5744a", "#8f6238", "#b07d50"];
+  const water = ["#3d7fa6", "#4789b0", "#3a7499"];
+  const path = ["#b9a27a", "#c2ab83", "#ae976f"];
+  const wall = ["#d9c7a3", "#cfbd98"];
+  const cells: string[][] = [];
+  for (let y = 0; y < H; y++) {
+    const row: string[] = [];
+    for (let x = 0; x < W; x++) {
+      const p = <T,>(a: T[]) => a[Math.floor(rnd() * a.length)];
+      let c: string;
+      if (kind === 0) {
+        // 农田：草地 + 一块耕地 + 小路
+        const inField = x > 4 && x < 20 && y > 5 && y < 15;
+        c = inField ? (y % 2 ? p(soil) : rnd() < 0.55 ? "#4e7d2f" : p(soil)) : x === 22 || x === 23 ? p(path) : p(grass);
+      } else if (kind === 1) {
+        // 室内：墙 + 木地板 + 地毯
+        const rug = x > 10 && x < 22 && y > 9 && y < 15;
+        c = y < 5 ? p(wall) : rug ? (x + y) % 4 === 0 ? "#8f3f3a" : "#a2504a" : p(wood);
+      } else {
+        // 小镇水边：草地 + 河 + 石板路
+        const river = y > 10 + Math.round(Math.sin(x / 4) * 1.5) && y < 15 + Math.round(Math.sin(x / 4) * 1.5);
+        c = river ? p(water) : y === 6 || y === 7 ? p(path) : p(grass);
+      }
+      row.push(c);
+    }
+    cells.push(row);
+  }
+  // 横向合并同色像素，记录成矩形（之后一次性画进 canvas，产出 PNG——和真实 N 网缩略图一样是位图，解码一次后浏览器会缓存）
+  const ops: [number, number, number, number, string][] = [];
+  for (let y = 0; y < H; y++) {
+    let x0 = 0;
+    for (let x = 1; x <= W; x++) {
+      if (x === W || cells[y][x] !== cells[y][x0]) {
+        ops.push([x0 * T, y * T, (x - x0) * T, T, cells[y][x0]]);
+        x0 = x;
+      }
+    }
+  }
+  // 点缀物件：树 / 家具 / 房子
+  const n = 4 + (h % 5);
+  for (let i = 0; i < n; i++) {
+    const x = Math.floor(rnd() * (W - 3)) * T;
+    const y = Math.floor(rnd() * (H - 4)) * T;
+    if (kind === 1) ops.push([x, Math.max(30, y), T * 3, T * 2, "#6d4a2c"], [x, Math.max(30, y), T * 3, 3, "#8a6440"]);
+    else ops.push([x + T, y + T * 2, T, T * 2, "#5a3d24"], [x, y, T * 3, T * 2, "#2f5b2a"], [x + 3, y + 3, T, 3, "#41733a"]);
+  }
+  if (kind !== 1) ops.push([120 + (h % 40), 12, 36, 18, "#8c4a3a"], [120 + (h % 40), 30, 36, 18, "#d8c29c"], [132 + (h % 40), 36, 10, 12, "#6b4630"]);
+  const png = rasterize(ops, label);
+  if (png) {
+    sceneCache.set(cacheKey, png);
+    return png;
+  }
+  const rects = ops.map(([x, y, w, hh, f]) => `<rect x="${x}" y="${y}" width="${w}" height="${hh}" fill="${f}"/>`).join("");
   const text = label
-    ? `<text x="120" y="168" text-anchor="middle" font-family="sans-serif" font-size="15" font-weight="700" fill="#fff" opacity="0.92">${label.replace(/[<&>"]/g, "")}</text>`
+    ? `<rect x="0" y="86" width="192" height="22" fill="#000" opacity="0.35"/><text x="96" y="101" text-anchor="middle" font-family="sans-serif" font-size="11" font-weight="600" fill="#fff">${label.replace(/[<&>"]/g, "")}</text>`
     : "";
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 180"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${sky2}"/><stop offset="1" stop-color="${sky1}"/></linearGradient></defs><rect width="240" height="180" fill="url(#g)"/><circle cx="${sunX}" cy="${sunY}" r="16" fill="#fff6dc" opacity="0.9"/><path d="M0 ${hillA} Q 60 ${hillA - 26} 120 ${hillA} T 240 ${hillA - 6} V180 H0Z" fill="${hill1}"/><path d="M0 ${hillB} Q 80 ${hillB - 18} 150 ${hillB + 4} T 240 ${hillB} V180 H0Z" fill="${hill2}"/>${trees}<path d="M0 150 H240 V180 H0Z" fill="#000" opacity="0.18"/>${text}</svg>`;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 108" shape-rendering="crispEdges">${rects}<rect width="192" height="108" fill="url(#v)"/>${text}<defs><radialGradient id="v" cx="50%" cy="45%" r="75%"><stop offset="60%" stop-color="#000" stop-opacity="0"/><stop offset="100%" stop-color="#000" stop-opacity="0.28"/></radialGradient></defs></svg>`;
   return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+}
+
+const sceneCache = new Map<string, string>();
+function rasterize(ops: [number, number, number, number, string][], label?: string): string | null {
+  if (typeof document === "undefined") return null;
+  const c = document.createElement("canvas");
+  c.width = 192;
+  c.height = 108;
+  const g = c.getContext("2d");
+  if (!g) return null;
+  for (const [x, y, w, h, f] of ops) {
+    g.fillStyle = f;
+    g.fillRect(x, y, w, h);
+  }
+  const v = g.createRadialGradient(96, 49, 0, 96, 49, 110);
+  v.addColorStop(0.6, "rgba(0,0,0,0)");
+  v.addColorStop(1, "rgba(0,0,0,0.28)");
+  g.fillStyle = v;
+  g.fillRect(0, 0, 192, 108);
+  if (label) {
+    g.fillStyle = "rgba(0,0,0,0.35)";
+    g.fillRect(0, 86, 192, 22);
+    g.fillStyle = "#fff";
+    g.font = "600 11px sans-serif";
+    g.textAlign = "center";
+    g.fillText(label, 96, 101);
+  }
+  // 转成 blob: 短链接（和真实后端返回图片地址一样是短字符串），避免几百 KB 的 data URL 在 mock 的深拷贝里拖慢列表
+  const b64 = c.toDataURL("image/png").split(",")[1];
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return URL.createObjectURL(new Blob([bytes], { type: "image/png" }));
 }
 
 type Cfg = { data: Record<string, unknown>; labels: Record<string, [string, string | null]> };

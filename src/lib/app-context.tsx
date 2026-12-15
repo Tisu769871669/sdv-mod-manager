@@ -81,7 +81,7 @@ const Ctx = createContext<AppCtx | null>(null);
 
 export function AppProvider({ children }: { children: ReactNode }) {
   const toast = useToast();
-  const [view, setView] = useState<ViewId>("library");
+  const [view, setView] = useState<ViewId>("overview");
   const [intent, setIntent] = useState<AppCtx["intent"]>(null);
   const nonce = useRef(0);
   const [health, setHealth] = useState<HealthStatus | null>(null);
@@ -187,7 +187,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       switch (ev.event_type) {
         case "staging_updated":
           toastRef.current.push({
-            tone: "info",
+            tone: "accent",
             title: "暂存台已更新",
             message: ev.message,
             action: { label: "前往暂存台", onClick: () => navRef.current("updates", { tab: "staging" }) },

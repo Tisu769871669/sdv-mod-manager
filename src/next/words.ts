@@ -1,0 +1,41 @@
+// 给玩家看的「人话」标签
+import type { ModSuite } from "../lib/ipc-types";
+import type { Tone } from "../components/ui";
+
+export function zhLabel(s: ModSuite): { label: string; tone: Tone; hint: string } | null {
+  switch (s.localization_mode) {
+    case "builtin_i18n":
+      return { label: "自带中文", tone: "neutral", hint: "作者自带中文翻译" };
+    case "overlay_translation":
+      return { label: "已装汉化", tone: "neutral", hint: "中文来自单独下载的汉化文件" };
+    case "standalone_translation_mod":
+      return { label: "汉化包", tone: "neutral", hint: "这是给别的模组用的汉化" };
+    case "native_cn":
+      return { label: "中文模组", tone: "neutral", hint: "作者原版就是中文" };
+    case "direct_content_cn":
+      return { label: "汉化易丢失", tone: "warning", hint: "汉化直接改了原文件，更新本体会把中文覆盖掉" };
+    default:
+      return null;
+  }
+}
+
+export interface StatusChip {
+  label: string;
+  tone: Tone;
+  hint?: string;
+}
+
+export function statusChips(s: ModSuite): StatusChip[] {
+  const out: StatusChip[] = [];
+  if (s.missing_dep_count > 0) out.push({ label: `缺 ${s.missing_dep_count} 个前置`, tone: "danger", hint: "缺少它依赖的模组，进游戏不会生效" });
+  if (s.smapi_log_error_count > 0) out.push({ label: "上次报错", tone: "danger", hint: `上次游戏中报错 ${s.smapi_log_error_count} 次` });
+  if (s.dual_track_status === "translation_lagging") out.push({ label: "有新版 · 汉化未跟上", tone: "warning" });
+  else if (s.has_base_update) out.push({ label: `有新版 ${s.latest_version ?? ""}`.trim(), tone: "accent" });
+  else if (s.dual_track_status === "translation_only_update") out.push({ label: "汉化有新版", tone: "accent" });
+  if (s.deferred_until_translation) out.push({ label: "暂缓更新", tone: "neutral", hint: "等汉化跟上再更新" });
+  return out;
+}
+
+export function stateWord(s: ModSuite) {
+  return s.enabled_state === "enabled" ? "已启用" : s.enabled_state === "partial" ? "部分启用" : "已停用";
+}

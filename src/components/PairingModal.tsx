@@ -4,7 +4,7 @@ import type { PairingCandidate, SavePairingRequest, SourceType, TranslationKind 
 import { api } from "../lib/tauri-bridge";
 import { SOURCE_TYPE, TRANSLATION_KIND } from "../lib/labels";
 import { Modal, ModalIcon, useToast } from "./overlays";
-import { Button, Field } from "./ui";
+import { Button, Field, Input, Select } from "./ui";
 
 export interface PairingDraft {
   suite_key: string;
@@ -91,12 +91,12 @@ export function PairingModal({
       onClose={onClose}
       width="max-w-xl"
       icon={
-        <ModalIcon tone="mist">
+        <ModalIcon tone="accent">
           <Link2 className="size-4" />
         </ModalIcon>
       }
       title={draft.candidate ? "确认绑定汉化候选" : "手动绑定双轨汉化"}
-      subtitle={draft.suite_name ? `本体：${draft.suite_name}` : "选择本体 Mod 与汉化来源"}
+      subtitle={draft.suite_name ? `本体：${draft.suite_name}` : "选择本体模组与汉化来源"}
       footer={
         <>
           <Button variant="ghost" onClick={onClose}>
@@ -110,63 +110,63 @@ export function PairingModal({
     >
       <div className="grid grid-cols-2 gap-3">
         {!draft.suite_name && suites && (
-          <Field label="本体 Mod" className="col-span-2">
-            <select className="field" value={form.suite_key} onChange={(e) => set("suite_key", e.target.value)}>
+          <Field label="本体模组" className="col-span-2">
+            <Select value={form.suite_key} onChange={(e) => set("suite_key", e.target.value)}>
               <option value="">选择 Mod…</option>
               {suites.map((s) => (
                 <option key={s.suite_key} value={s.suite_key}>
                   {s.display_name}
                 </option>
               ))}
-            </select>
+            </Select>
           </Field>
         )}
         <Field label="汉化页面链接" className="col-span-2" hint="粘贴 Nexus / GitHub 链接可自动识别来源与 ID">
-          <input
-            className="field"
+          <Input
+            
             value={form.translation_url}
             placeholder="https://www.nexusmods.com/stardewvalley/mods/12345"
             onChange={(e) => {
-              const url = e.target.value;
-              const src = parseSource(url);
-              setForm((f) => ({ ...f, translation_url: url, ...(src ?? {}) }));
+            const url = e.target.value;
+            const src = parseSource(url);
+            setForm((f) => ({ ...f, translation_url: url, ...(src ?? {}) }));
             }}
           />
         </Field>
         <Field label="汉化名称" className="col-span-2">
-          <input className="field" value={form.translation_name} onChange={(e) => set("translation_name", e.target.value)} placeholder="例如：SVE 简体中文汉化" />
+          <Input value={form.translation_name} onChange={(e) => set("translation_name", e.target.value)} placeholder="例如：SVE 简体中文汉化" />
         </Field>
         <Field label="汉化类型">
-          <select className="field" value={form.translation_kind} onChange={(e) => set("translation_kind", e.target.value as TranslationKind)}>
+          <Select value={form.translation_kind} onChange={(e) => set("translation_kind", e.target.value as TranslationKind)}>
             {(Object.keys(TRANSLATION_KIND) as TranslationKind[]).map((k) => (
               <option key={k} value={k}>
                 {TRANSLATION_KIND[k]}
               </option>
             ))}
-          </select>
+          </Select>
         </Field>
         <Field label="来源">
-          <select className="field" value={form.source_type} onChange={(e) => set("source_type", e.target.value as SourceType)}>
+          <Select value={form.source_type} onChange={(e) => set("source_type", e.target.value as SourceType)}>
             {(Object.keys(SOURCE_TYPE) as SourceType[]).map((k) => (
               <option key={k} value={k}>
                 {SOURCE_TYPE[k]}
               </option>
             ))}
-          </select>
+          </Select>
         </Field>
         <Field label="来源 ID" hint="Nexus Mod ID 或 GitHub owner/repo">
-          <input className="field num" value={form.source_id} onChange={(e) => set("source_id", e.target.value)} />
+          <Input className="num" value={form.source_id} onChange={(e) => set("source_id", e.target.value)} />
         </Field>
         <Field label="已安装汉化版本（可选）">
-          <input className="field num" value={form.installed_version ?? ""} onChange={(e) => set("installed_version", e.target.value)} />
+          <Input className="num" value={form.installed_version ?? ""} onChange={(e) => set("installed_version", e.target.value)} />
         </Field>
         {form.translation_kind === "standalone_mod" && (
           <Field label="独立汉化 UniqueID" className="col-span-2">
-            <input className="field num" value={form.translation_unique_id ?? ""} onChange={(e) => set("translation_unique_id", e.target.value)} />
+            <Input className="num" value={form.translation_unique_id ?? ""} onChange={(e) => set("translation_unique_id", e.target.value)} />
           </Field>
         )}
         <Field label="备注" className="col-span-2">
-          <input className="field" value={form.notes ?? ""} onChange={(e) => set("notes", e.target.value)} />
+          <Input value={form.notes ?? ""} onChange={(e) => set("notes", e.target.value)} />
         </Field>
       </div>
     </Modal>

@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   ArrowDownToLine,
   CircleAlert,
@@ -9,7 +9,6 @@ import {
   FlaskConical,
   FolderSearch,
   GitFork as Github,
-  HardDriveDownload,
   Layers,
   Link2,
   MessageSquareText,
@@ -30,54 +29,42 @@ import { DUAL_TRACK, I18N_STRATEGY, PRIORITY, STAGE_ROLE, STAGE_STATUS, TIER_ORD
 import { Modal, ModalIcon, useConfirm, useToast } from "../components/overlays";
 import { ModAvatar } from "../components/ModAvatar";
 import { QueueChangelogPanel } from "../components/ChangelogPanel";
-import {
-  Badge,
-  Button,
-  Checkbox,
-  EmptyState,
-  ErrorState,
-  IconButton,
-  LoadingBlock,
-  SourcePill,
-  SubTabs,
-  Toggle,
-  VersionJump,
-  ViewHeader,
-} from "../components/ui";
+import { Badge, Button, Checkbox, EmptyState, ErrorState, IconButton, Input, LoadingBlock, Segmented, Select, SourcePill, Switch, VersionJump, ViewHeader } from "../components/ui";
 
 type Tab = "queue" | "staging";
 
 export default function UpdatesStagingPage() {
   const { overview } = useApp();
   const [tab, setTab] = useState<Tab>("queue");
+  const [focusKey, setFocusKey] = useState<string | null>(null);
   useIntent("updates", (i) => {
     if (i.tab === "queue" || i.tab === "staging") setTab(i.tab);
+    setFocusKey(i.suiteKey ?? null);
   });
   const c = overview?.counts;
   return (
     <>
       <ViewHeader
-        title="双轨更新与暂存台"
-        icon={<HardDriveDownload className="size-[18px]" />}
-        description="本体 + 汉化双轨同步更新 · 拖拽 / nxm:// / GitHub 自动下载 → 暂存台 → 事务安装（可回滚）"
+        title="更新与安装"
+        description="模组和它的汉化会成对更新；下载好的压缩包在「待安装」里确认一下就能装，装坏了也能撤销"
       >
-        <SubTabs
+        <Segmented
           value={tab}
           onChange={setTab}
           items={[
-            { value: "queue", label: "分级更新队列", icon: <CloudDownload className="size-3.5" />, count: c ? c.base_updatable + c.translation_only_update : undefined },
-            { value: "staging", label: "安装暂存台", icon: <PackageOpen className="size-3.5" />, count: c?.staged_archives },
+            { value: "queue", label: "有新版本", icon: <CloudDownload className="size-3.5" />, count: c ? c.base_updatable + c.translation_only_update : undefined },
+            { value: "staging", label: "待安装", icon: <PackageOpen className="size-3.5" />, count: c?.staged_archives },
           ]}
         />
       </ViewHeader>
-      {tab === "queue" ? <QueueTab onGoStaging={() => setTab("staging")} /> : <StagingTab />}
+      {tab === "queue" ? <QueueTab focusKey={focusKey} onGoStaging={() => setTab("staging")} /> : <StagingTab />}
     </>
   );
 }
 
 // ─────────────────────────── 分级更新队列 ───────────────────────────
 
-function QueueTab({ onGoStaging }: { onGoStaging: () => void }) {
+function QueueTab({ onGoStaging, focusKey }: { onGoStaging: () => void; focusKey: string | null }) {
   const { version, bump, overview, openSuite } = useApp();
   const toast = useToast();
   const queue = useAsync(() => api.getUpdateQueue(), [version]);
@@ -106,8 +93,8 @@ function QueueTab({ onGoStaging }: { onGoStaging: () => void }) {
       toast.push({
         tone: r.failed ? "warning" : "success",
         title: `GitHub 自动下载完成：${r.succeeded} 成功${r.failed ? ` / ${r.failed} 失败` : ""}`,
-        message: r.errors.join("；") || `${r.staged_items.length} 个归档已进入暂存台`,
-        action: r.staged_items.length ? { label: "前往暂存台", onClick: onGoStaging } : undefined,
+        message: r.errors.join("；") || `${r.staged_items.length} 个归档已进入待安装`,
+        action: r.staged_items.length ? { label: "前往待安装", onClick: onGoStaging } : undefined,
       });
       bump();
     } catch (e) {
@@ -124,8 +111,8 @@ function QueueTab({ onGoStaging }: { onGoStaging: () => void }) {
       toast.push({
         tone: "success",
         title: `Nexus Premium 批量下载：${r.succeeded} 成功`,
-        message: `${r.staged_items.length} 个归档已进入暂存台`,
-        action: { label: "前往暂存台", onClick: onGoStaging },
+        message: `${r.staged_items.length} 个归档已进入待安装`,
+        action: { label: "前往待安装", onClick: onGoStaging },
       });
       bump();
     } catch (e) {
@@ -133,7 +120,7 @@ function QueueTab({ onGoStaging }: { onGoStaging: () => void }) {
         toast.push({
           tone: "warning",
           title: "免费账户请使用 nxm:// 流程",
-          message: "逐个点击下方「本体直达」/「汉化直达」，在 Nexus 页面点「Mod Manager Download」，本程序会自动接管 nxm:// 并下载到暂存台。",
+          message: "逐个点击下方「本体直达」/「汉化直达」，在 Nexus 页面点「Mod Manager Download」，本程序会自动接管 nxm:// 并下载到待安装。",
           duration: 9000,
           action: { label: "去注册 nxm:// 协议", onClick: onGoStaging },
         });
@@ -143,39 +130,62 @@ function QueueTab({ onGoStaging }: { onGoStaging: () => void }) {
     }
   };
 
+  const updateAll = async () => {
+    if (ghCount > 0) await github();
+    if (nexusTargets.length > 0 && premium) await nexus();
+    else if (nexusTargets.length > 0)
+      toast.push({
+        tone: "accent",
+        title: `还有 ${nexusTargets.length} 个在 N 网上，需要你点一下下载`,
+        message: "N 网免费账号不能自动批量下载。点每一行的「去 N 网下载」，在网页上点「Mod Manager Download」就行。",
+        duration: 10000,
+      });
+  };
+  useEffect(() => {
+    if (!focusKey || !queue.data) return;
+    const t = window.setTimeout(() => document.querySelector(`[data-queue-key="${CSS.escape(focusKey)}"]`)?.scrollIntoView({ block: "center", behavior: "smooth" }), 80);
+    return () => window.clearTimeout(t);
+  }, [focusKey, queue.data]);
+
   const defer = async (i: QueueItem, v: boolean) => {
     try {
       await api.setSuiteDefer({ suite_key: i.suite_key, deferred: v });
       bump();
     } catch (e) {
-      toast.error("设置暂缓失败", e);
+      toast.error("没能设置", e);
     }
   };
 
   if (queue.error && !queue.data) return <ErrorState error={queue.error} onRetry={queue.reload} />;
   if (!queue.data) return <LoadingBlock rows={8} />;
   return (
-    <div className="scroll-thin min-h-0 flex-1 overflow-y-auto p-5">
-      <div className="card mb-4 flex flex-wrap items-center gap-3 px-4 py-3">
+    <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-8 pt-1 pb-8">
+      <div className="card mb-5 flex flex-wrap items-center gap-4 px-5 py-4">
         <div className="min-w-0 flex-1">
-          <p className="text-[13.5px] font-semibold text-ink">
-            共 <span className="num text-mist">{queue.data.total}</span> 项待更新 · 按 前置 → 扩展 → 常规 → 美化 顺序安装最安全
+          <p className="text-title3 font-semibold text-ink">
+            <span className="num">{queue.data.total}</span> 个模组有新版本
           </p>
-          <p className="mt-0.5 text-[11.5px] text-ink-mute">本体与配对汉化成对下载，暂存台会自动按 本体 → 独立汉化 → 覆盖汉化 排序安装</p>
+          <p className="mt-0.5 text-footnote text-ink-3">会按「前置 → 大型扩展 → 功能 → 美化」的顺序装，最不容易出错；模组和它的汉化会成对下载。</p>
         </div>
-        <Button variant="secondary" icon={<Github className="size-4" />} loading={ghBusy} disabled={ghCount === 0} onClick={github}>
-          GitHub 全自动下载 <span className="num text-ink-mute">{ghCount}</span>
+        <Button size="lg" variant="primary" icon={<ArrowDownToLine className="size-4" />} loading={ghBusy || nxBusy} disabled={ghCount === 0 && nexusTargets.length === 0} onClick={updateAll} data-testid="update-all">
+          一键下载全部更新
         </Button>
-        <div className="flex flex-col items-end">
-          <Button variant={premium ? "amber" : "secondary"} icon={<ArrowDownToLine className="size-4" />} loading={nxBusy} disabled={nexusTargets.length === 0} onClick={nexus}>
-            Nexus Premium 批量下载 <span className="num opacity-75">{nexusTargets.length}</span>
-          </Button>
-          {!premium && <span className="mt-0.5 text-[10.5px] text-ink-mute">免费账户：将引导走 nxm:// 手动流程</span>}
-        </div>
+        <details className="w-full text-footnote text-ink-3">
+          <summary className="cursor-pointer select-none">分开下载 / 免费账号怎么办</summary>
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <Button size="sm" variant="secondary" icon={<Github className="size-4" />} loading={ghBusy} disabled={ghCount === 0} onClick={github}>
+              只下载 GitHub 上的 <span className="num opacity-70">{ghCount}</span>
+            </Button>
+            <Button size="sm" variant={premium ? "primary" : "secondary"} icon={<ArrowDownToLine className="size-4" />} loading={nxBusy} disabled={nexusTargets.length === 0} onClick={nexus}>
+              N 网会员批量下载 <span className="num opacity-70">{nexusTargets.length}</span>
+            </Button>
+            {!premium && <span>N 网免费账号不能批量下载：点每一行的「去 N 网下载」，在网页上点「Mod Manager Download」，下载好会自动出现在「待安装」里。</span>}
+          </div>
+        </details>
       </div>
 
       {queue.data.groups.length === 0 ? (
-        <EmptyState icon={<CircleCheck className="size-5" />} title="全部已是最新" description="点击顶部「检查更新」重新查询 SMAPI / Nexus / GitHub" />
+        <EmptyState icon={<CircleCheck className="size-5" />} title="所有模组都是最新的" description="可以点右上角「检查更新」再查一次" />
       ) : (
         TIER_ORDER.map((tier) => {
           const g = queue.data!.groups.find((x) => x.priority_tier === tier);
@@ -184,13 +194,13 @@ function QueueTab({ onGoStaging }: { onGoStaging: () => void }) {
           return (
             <section key={tier} className="mb-5">
               <div className="mb-2 flex items-baseline gap-2 px-1">
-                <h3 className="text-[14px] font-semibold text-ink">{meta.groupTitle}</h3>
-                <span className="num text-[12px] text-ink-mute">{g.items.length}</span>
-                <span className="text-[11.5px] text-ink-faint">{meta.groupHint}</span>
+                <h3 className="text-title3 font-semibold text-ink">{meta.groupTitle}</h3>
+                <span className="num text-caption text-ink-3">{g.items.length}</span>
+                <span className="text-caption text-ink-4">{meta.groupHint}</span>
               </div>
-              <div className="card divide-y divide-line">
+              <div className="card divide-y divide-sep">
                 {g.items.map((i) => (
-                  <QueueRow key={i.suite_key} item={i} onOpen={() => openSuite(i.suite_key)} onDefer={(v) => defer(i, v)} />
+                  <QueueRow key={i.suite_key} item={i} focused={focusKey === i.suite_key} onOpen={() => openSuite(i.suite_key)} onDefer={(v) => defer(i, v)} />
                 ))}
               </div>
             </section>
@@ -201,44 +211,46 @@ function QueueTab({ onGoStaging }: { onGoStaging: () => void }) {
   );
 }
 
-function QueueRow({ item: i, onOpen, onDefer }: { item: QueueItem; onOpen: () => void; onDefer: (v: boolean) => void }) {
+function QueueRow({ item: i, onOpen, onDefer, focused }: { item: QueueItem; onOpen: () => void; onDefer: (v: boolean) => void; focused?: boolean }) {
   const dual = DUAL_TRACK[i.dual_track_status];
   const via = i.auto_download_via;
   return (
-    <div className={cx("flex items-start gap-3 px-4 py-3", i.deferred_until_translation && "bg-amber-soft/25")}>
+    <div data-queue-key={i.suite_key} className={cx("flex items-start gap-3.5 px-5 py-3.5 transition-colors", focused && "bg-accent-soft ring-2 ring-accent ring-inset")}>
       <button type="button" onClick={onOpen}>
         <ModAvatar suite={{ suite_key: i.suite_key, display_name: i.display_name, category: i.category }} size="md" />
       </button>
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-1.5">
-          <button type="button" onClick={onOpen} className="truncate text-[13.5px] font-semibold text-ink hover:text-pine hover:underline">
+          <button type="button" onClick={onOpen} className="truncate text-body font-medium text-ink hover:underline">
             {i.display_name}
           </button>
-          <Badge size="xs" tone={dual.tone} title={dual.hint}>
-            {dual.label}
-          </Badge>
+          {dual.tone !== "neutral" || i.dual_track_status === "translation_only_update" ? (
+            <Badge size="xs" tone={dual.tone} title={dual.hint}>
+              {dual.label}
+            </Badge>
+          ) : null}
           {i.direct_cn_risk && (
-            <Badge size="xs" tone="clay" icon={<ShieldAlert className="size-3" />} title="直改 content.json 汉化，更新本体会覆盖中文">
-              直改汉化风险
+            <Badge size="xs" tone="danger" icon={<ShieldAlert className="size-3" />} title="汉化直接改在原文件里，更新本体会把中文覆盖掉">
+              汉化会被覆盖
             </Badge>
           )}
-          {via === "github" && <Badge size="xs" tone="stone" icon={<Github className="size-3" />}>可自动</Badge>}
-          {via === "nexus_premium" && <Badge size="xs" tone="amber">Premium 直链</Badge>}
-          {via === "nxm_manual" && <Badge size="xs" tone="stone">nxm:// 手动</Badge>}
+          {via === "github" && <Badge size="xs" plain icon={<Github className="size-3" />}>可自动下载</Badge>}
+          {via === "nexus_premium" && <Badge size="xs" plain>会员可直下</Badge>}
+          {via === "nxm_manual" && <Badge size="xs" plain>需在 N 网点下载</Badge>}
         </div>
-        <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px]">
-          <span className="flex items-center gap-1 text-ink-mute">
-            本体 <VersionJump from={i.installed_version} to={i.latest_version} />
+        <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-caption">
+          <span className="flex items-center gap-1 text-ink-3">
+            版本 <VersionJump from={i.installed_version} to={i.latest_version} />
           </span>
-          <span className="text-ink-faint">{i.category}</span>
+          <span className="text-ink-4">{i.category}</span>
           {(i.base_direct_file_url || i.base_url) && (
             <button
               type="button"
               onClick={() => openExternalUrl(i.base_direct_file_url ?? i.base_url!)}
-              className="inline-flex items-center gap-1 rounded-md border border-pine-line bg-pine-soft px-1.5 py-px text-[11px] font-medium text-pine hover:bg-[#d9e9df]"
+              className="inline-flex items-center gap-1 text-caption font-medium text-accent-ink hover:underline"
             >
               <ExternalLink className="size-3" />
-              {i.base_direct_file_url ? "本体直达文件" : "本体页面"}
+              去 N 网下载
             </button>
           )}
         </div>
@@ -248,24 +260,24 @@ function QueueRow({ item: i, onOpen, onDefer }: { item: QueueItem; onOpen: () =>
               const lag = !!t.latest_version && t.latest_version !== t.installed_version;
               return (
                 <div key={t.pairing_id}>
-                  <div className="flex flex-wrap items-center gap-2 text-[12px]">
-                    <span className="text-ink-faint">└ 汉化</span>
+                  <div className="flex flex-wrap items-center gap-2 text-caption">
+                    <span className="text-ink-4">└ 配套汉化</span>
                     <SourcePill source={t.source_type} />
-                    <span className="truncate text-ink-soft">{t.name}</span>
-                    <VersionJump from={t.installed_version} to={t.latest_version} tone="amber" />
-                    {!lag && <span className="text-[11px] text-amber-ink">（汉化尚未跟进）</span>}
+                    <span className="truncate text-ink-2">{t.name}</span>
+                    <VersionJump from={t.installed_version} to={t.latest_version} tone="warning" />
+                    {!lag && <span className="text-caption text-warning">（汉化还没出新版）</span>}
                     <button
                       type="button"
                       onClick={() => openExternalUrl(t.direct_file_url ?? t.url)}
-                      className="inline-flex items-center gap-1 rounded-md border border-mist-line bg-mist-soft px-1.5 py-px text-[11px] font-medium text-mist"
+                      className="inline-flex items-center gap-1 text-caption font-medium text-accent-ink hover:underline"
                     >
                       <ExternalLink className="size-3" />
-                      {t.direct_file_url ? "汉化直达文件" : "汉化页面"}
+                      下载汉化
                     </button>
                   </div>
                   {t.changelog_note?.trim() && (
                     <p
-                      className="mt-0.5 ml-[42px] flex w-fit max-w-[calc(100%-42px)] items-center gap-1 rounded-md bg-pine-soft/70 px-1.5 py-0.5 text-[11.5px] text-pine"
+                      className="mt-0.5 ml-[42px] flex w-fit max-w-[calc(100%-42px)] items-center gap-1 rounded-xs bg-fill px-1.5 py-0.5 text-caption text-ink-2"
                       title={t.changelog_note}
                       data-testid="translation-changelog-note"
                     >
@@ -280,15 +292,15 @@ function QueueRow({ item: i, onOpen, onDefer }: { item: QueueItem; onOpen: () =>
         )}
         {i.latest_version && i.latest_version !== i.installed_version && <QueueChangelogPanel key={`${i.suite_key}@${i.latest_version}`} item={i} />}
       </div>
-      <label className="flex shrink-0 items-center gap-1.5 pt-1 text-[11.5px] text-ink-mute" title="本体更新但汉化未跟进时暂缓">
-        暂缓
-        <Toggle size="sm" tone="amber" checked={i.deferred_until_translation} onChange={onDefer} />
+      <label className="flex shrink-0 items-center gap-1.5 pt-1 text-footnote text-ink-3" title="开着的话先不更新，等汉化出了新版再一起更新">
+        等汉化再更新
+        <Switch size="sm" checked={i.deferred_until_translation} onChange={onDefer} />
       </label>
     </div>
   );
 }
 
-// ─────────────────────────── 安装暂存台 ───────────────────────────
+// ─────────────────────────── 安装待安装 ───────────────────────────
 
 const ROLES: StagingRole[] = ["base_update", "standalone_translation", "overlay_translation", "mixed_bundle", "new_mod", "unknown"];
 
@@ -341,10 +353,10 @@ function StagingTab() {
     run("scan", async () => {
       try {
         const r = await api.scanDownloadsFolder({ folder: null, days: 7 });
-        toast.success(r.length ? `从下载目录导入 ${r.length} 个新压缩包` : "下载目录中没有新的 Mod 压缩包", staging.data?.watch_dir);
+        toast.success(r.length ? `从下载目录导入 ${r.length} 个新压缩包` : "下载目录中没有新的模组压缩包", staging.data?.watch_dir);
         bump();
       } catch (e) {
-        toast.error("扫描下载目录失败", e);
+        toast.error("没能读取下载文件夹", e);
       }
     });
 
@@ -363,7 +375,7 @@ function StagingTab() {
     run("ingest", async () => {
       try {
         const it = await api.ingestNxmUrl({ nxm_url: nxmUrl.trim() });
-        toast.success("nxm:// 下载已进入暂存台", it.filename);
+        toast.success("nxm:// 下载已进入待安装", it.filename);
         setNxmUrl("");
         bump();
       } catch (e) {
@@ -393,12 +405,12 @@ function StagingTab() {
     run(dry ? "dry" : "apply", async () => {
       if (!dry) {
         const ok = await confirm({
-          title: `事务安装 ${sel.size} 个暂存项？`,
+          title: `安装选中的 ${sel.size} 个压缩包？`,
           message: (
             <div className="space-y-1.5">
-              <p>安装前将自动打包 Vault 备份到 ./data/backups/，任何失败将整体回滚。</p>
+              <p>装之前会自动备份；中途出任何问题都会整体退回原样，装完也能在「后悔药」里撤销。</p>
               <p>
-                顺序：本体 → 独立汉化 → 覆盖汉化 → 新 Mod · {settings?.preserve_config_json !== false ? "保留 config.json" : "覆盖 config.json"} · i18n 策略：
+                {settings?.preserve_config_json !== false ? "会保留你改过的模组设置" : "会用新版的默认设置"} · 汉化：
                 <b>{I18N_STRATEGY[strat].label}</b>
               </p>
             </div>
@@ -415,49 +427,49 @@ function StagingTab() {
           bump();
         }
       } catch (e) {
-        toast.error(dry ? "预演失败" : "事务安装失败", e);
+        toast.error(dry ? "模拟没成功" : "安装没成功", e);
       }
     });
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="scroll-thin min-h-0 flex-1 overflow-y-auto p-5">
+      <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-8 pt-1 pb-8">
         {/* 入口区 */}
         <div className="grid gap-3 xl:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)]">
-          <div className="rounded-2xl border-2 border-dashed border-pine-line bg-pine-soft/40 px-5 py-4">
+          <div className="rounded-card border border-dashed border-sep-strong px-5 py-4">
             <div className="flex items-center gap-3">
-              <div className="flex size-11 items-center justify-center rounded-xl bg-pine text-white">
+              <div className="flex size-10 items-center justify-center rounded-ctl bg-fill-2 text-ink-2">
                 <FileArchive className="size-5" />
               </div>
               <div className="min-w-0 flex-1">
-                <p className="text-[14px] font-semibold text-ink">把 .zip / .7z / .rar 拖进窗口任意位置即可导入</p>
-                <p className="text-[11.5px] text-ink-mute">自动识别角色、匹配已安装 Mod、拆平嵌套目录、检测直改汉化风险</p>
+                <p className="text-callout font-semibold text-ink">把下载好的 .zip / .7z / .rar 拖进窗口任意位置</p>
+                <p className="text-caption text-ink-3">会自动认出是哪个模组的更新、还是汉化，套了好几层文件夹也会自动理顺</p>
               </div>
             </div>
             <div className="mt-3 flex flex-wrap items-center gap-2">
               <Button size="sm" variant="primary" icon={<FileArchive className="size-3.5" />} loading={busy === "pick"} onClick={pick}>
-                选择压缩包 (.zip/.7z/.rar)
+                选择压缩包
               </Button>
               <Button size="sm" variant="secondary" icon={<FolderSearch className="size-3.5" />} loading={busy === "scan"} onClick={scanDl}>
-                扫描下载目录
+                从下载文件夹找
               </Button>
-              <span className="num truncate text-[11px] text-ink-mute" title={staging.data?.watch_dir}>
+              <span className="num truncate text-caption text-ink-3" title={staging.data?.watch_dir}>
                 {staging.data?.watch_dir}
-                {staging.data?.watch_enabled ? " · 自动监听中" : ""}
+                {staging.data?.watch_enabled ? " · 正在自动留意新下载" : ""}
               </span>
             </div>
           </div>
           <div className="card px-4 py-3">
             <div className="flex items-center gap-2">
-              <Link2 className="size-4 text-mist" />
-              <p className="text-[13px] font-semibold text-ink">nxm:// 协议接管</p>
-              <Badge size="xs" tone={overview?.nxm_registered ? "pine" : "stone"} dot>
+              <Link2 className="size-4 text-ink-3" />
+              <p className="text-footnote font-semibold text-ink">N 网「Mod Manager Download」按钮</p>
+              <Badge size="xs" plain>
                 {overview?.nxm_registered ? "已注册（HKCU 便携）" : "未注册"}
               </Badge>
               <span className="flex-1" />
-              <Toggle checked={!!overview?.nxm_registered} loading={busy === "nxm"} onChange={toggleNxm} label="注册 / 卸载 nxm:// 协议" />
+              <Switch checked={!!overview?.nxm_registered} loading={busy === "nxm"} onChange={toggleNxm} label="注册 / 卸载 nxm:// 协议" />
             </div>
-            <p className="mt-1 text-[11.5px] text-ink-mute">注册后在 Nexus 点「Mod Manager Download」会自动唤起本程序下载到暂存台。也可手动粘贴：</p>
+            <p className="mt-1 text-caption text-ink-3">打开后，在 N 网点「Mod Manager Download」会直接下载到这里。也可以手动粘贴链接：</p>
             <form
               className="mt-2 flex gap-1.5"
               onSubmit={(e) => {
@@ -465,13 +477,13 @@ function StagingTab() {
                 if (nxmUrl.trim()) ingest();
               }}
             >
-              <input
-                className="field num h-8 text-[11.5px]"
+              <Input
+                mono fieldSize="sm"
                 placeholder="nxm://stardewvalley/mods/3753/files/132010?key=…&expires=…&user_id=…"
                 value={nxmUrl}
                 onChange={(e) => setNxmUrl(e.target.value)}
               />
-              <Button size="sm" variant="mist" type="submit" disabled={!nxmUrl.trim()} loading={busy === "ingest"}>
+              <Button size="sm" variant="tinted" type="submit" disabled={!nxmUrl.trim()} loading={busy === "ingest"}>
                 导入
               </Button>
             </form>
@@ -480,11 +492,11 @@ function StagingTab() {
 
         {/* 暂存列表 */}
         <section className="card mt-4">
-          <div className="flex items-center gap-2 border-b border-line px-4 py-2.5">
-            <h3 className="text-[13px] font-semibold text-ink">
-              暂存归档 <span className="num text-ink-mute">{pendingItems.length}</span>
+          <div className="flex items-center gap-2 border-b border-sep px-4 py-2.5">
+            <h3 className="text-footnote font-semibold text-ink">
+              下载好待安装 <span className="num text-ink-3">{pendingItems.length}</span>
             </h3>
-            <span className="text-[11.5px] text-ink-faint">安装顺序：① 本体 → ② 独立汉化 → ③ 覆盖汉化 → ⑤ 新 Mod</span>
+            <span className="text-caption text-ink-4">会按 模组 → 汉化 → 新模组 的顺序装</span>
             <span className="flex-1" />
             <IconButton label="刷新" onClick={staging.reload}>
               <RefreshCw className={cx("size-4", staging.loading && "animate-spin")} />
@@ -495,9 +507,9 @@ function StagingTab() {
           ) : !staging.data ? (
             <LoadingBlock rows={4} />
           ) : items.length === 0 ? (
-            <EmptyState icon={<PackageOpen className="size-5" />} title="暂存台是空的" description="拖入压缩包、扫描下载目录，或通过 nxm:// / GitHub 自动下载" />
+            <EmptyState icon={<PackageOpen className="size-5" />} title="没有待安装的压缩包" description="拖入压缩包、扫描下载目录，或通过 nxm:// / GitHub 自动下载" />
           ) : (
-            <div className="divide-y divide-line">
+            <div className="divide-y divide-sep">
               {items.map((it) => {
                 const role = STAGE_ROLE[it.role];
                 const st = STAGE_STATUS[it.status];
@@ -517,7 +529,7 @@ function StagingTab() {
                       />
                     </div>
                     <div className="flex w-9 shrink-0 flex-col items-center pt-0.5">
-                      <span className="num flex size-7 items-center justify-center rounded-lg bg-linen text-[12px] font-semibold text-ink-soft" title="安装顺序">
+                      <span className="num flex size-7 items-center justify-center rounded-sm bg-fill text-caption font-semibold text-ink-2" title="安装顺序">
                         {it.order_index}
                       </span>
                     </div>
@@ -526,66 +538,66 @@ function StagingTab() {
                         <Badge size="xs" tone={role.tone}>
                           {role.step} {role.label}
                         </Badge>
-                        <span className="num truncate text-[12.5px] font-semibold text-ink" title={it.source_path}>
+                        <span className="num truncate text-footnote font-semibold text-ink" title={it.source_path}>
                           {it.filename}
                         </span>
-                        <span className="num text-[11px] text-ink-faint">{formatBytes(it.size_bytes)}</span>
+                        <span className="num text-caption text-ink-4">{formatBytes(it.size_bytes)}</span>
                         <Badge size="xs" tone={st.tone} dot>
                           {st.label}
                         </Badge>
-                        {it.nested_flattened && <Badge size="xs" tone="mist" icon={<Layers className="size-3" />}>已拆平嵌套</Badge>}
+                        {it.nested_flattened && <Badge size="xs" tone="accent" icon={<Layers className="size-3" />}>多层文件夹已理顺</Badge>}
                         {it.direct_cn_warning && (
-                          <Badge size="xs" tone="clay" icon={<TriangleAlert className="size-3" />}>
-                            直改汉化将被覆盖
+                          <Badge size="xs" tone="danger" icon={<TriangleAlert className="size-3" />}>
+                            会覆盖掉现有汉化
                           </Badge>
                         )}
-                        {it.detected_version && <span className="num text-[11px] text-pine">v{it.detected_version}</span>}
+                        {it.detected_version && <span className="num text-caption text-accent-ink">v{it.detected_version}</span>}
                       </div>
                       <div className="mt-2 grid grid-cols-1 gap-2 md:grid-cols-3">
-                        <select className="field h-8 text-[12px]" disabled={installed} value={it.role} onChange={(e) => update(it, { role: e.target.value as StagingRole })}>
+                        <Select fieldSize="sm" disabled={installed} value={it.role} onChange={(e) => update(it, { role: e.target.value as StagingRole })}>
                           {ROLES.map((r) => (
                             <option key={r} value={r}>
-                              角色：{STAGE_ROLE[r].step} {STAGE_ROLE[r].label}
+                              这是：{STAGE_ROLE[r].label}
                             </option>
                           ))}
-                        </select>
-                        <select
-                          className="field h-8 text-[12px]"
+                        </Select>
+                        <Select
+                          fieldSize="sm"
                           disabled={installed || it.role === "new_mod"}
                           value={it.matched_suite_key ?? ""}
                           onChange={(e) => update(it, { matched_suite_key: e.target.value || null })}
                         >
-                          <option value="">{it.role === "new_mod" ? "（新 Mod，无需匹配）" : "匹配已安装 Mod…"}</option>
+                          <option value="">{it.role === "new_mod" ? "（新模组，不用选）" : "是哪个已装模组的？"}</option>
                           {(suites.data?.items ?? []).map((s) => (
                             <option key={s.suite_key} value={s.suite_key}>
                               {s.display_name}
                             </option>
                           ))}
-                        </select>
-                        <select
-                          className={cx("field h-8 text-[12px]", it.role === "new_mod" && !it.target_category && "border-amber bg-amber-soft/40")}
+                        </Select>
+                        <Select
+                          fieldSize="sm" modified={it.role === "new_mod" && !it.target_category}
                           disabled={installed}
                           value={it.target_category ?? ""}
                           onChange={(e) => update(it, { target_category: e.target.value || null })}
                         >
-                          <option value="">{it.role === "new_mod" ? "⚠ 选择目标中文分类…" : "目标分类（随匹配 Mod）"}</option>
+                          <option value="">{it.role === "new_mod" ? "⚠ 装到哪个分类？" : "分类（跟原模组一样）"}</option>
                           {categories.map((c) => (
                             <option key={c} value={c}>
                               {c}
                             </option>
                           ))}
-                        </select>
+                        </Select>
                       </div>
-                      <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-ink-mute">
+                      <div className="mt-1.5 flex flex-wrap gap-x-3 gap-y-0.5 text-caption text-ink-3">
                         {it.manifests_found.length > 0 && <span className="num">manifest：{it.manifests_found.join("、")}</span>}
-                        {it.zh_files_found.length > 0 && <span className="num text-mist">zh：{it.zh_files_found.length} 个</span>}
+                        {it.zh_files_found.length > 0 && <span className="num text-accent-ink">zh：{it.zh_files_found.length} 个</span>}
                         {it.target_dirs.length > 0 && <span className="num truncate">→ {it.target_dirs.slice(0, 2).join("、")}{it.target_dirs.length > 2 ? " …" : ""}</span>}
                       </div>
                       {it.conflict_note && (
-                        <p className={cx("mt-1 text-[11.5px]", it.direct_cn_warning || it.status === "needs_review" ? "text-amber-ink" : "text-ink-soft")}>ℹ {it.conflict_note}</p>
+                        <p className={cx("mt-1 text-caption", it.direct_cn_warning || it.status === "needs_review" ? "text-warning" : "text-ink-2")}>ℹ {it.conflict_note}</p>
                       )}
                     </div>
-                    <IconButton label="移出暂存台" onClick={() => remove(it)}>
+                    <IconButton label="从待安装里移除" onClick={() => remove(it)}>
                       <Trash2 className="size-4" />
                     </IconButton>
                   </div>
@@ -597,27 +609,27 @@ function StagingTab() {
       </div>
 
       {/* 安装操作栏 */}
-      <div className="flex shrink-0 flex-wrap items-center gap-3 border-t border-line bg-surface px-5 py-2.5">
-        <span className="text-[12.5px] text-ink-soft">
+      <div className="flex shrink-0 flex-wrap items-center gap-3 border-t border-sep bg-surface px-5 py-2.5">
+        <span className="text-footnote text-ink-2">
           已选 <b className="num text-ink">{sel.size}</b> 项
         </span>
-        <label className="flex items-center gap-1.5 text-[12px] text-ink-mute">
-          i18n 合并策略
-          <select className="field h-8 w-[170px] text-[12px]" value={strat} onChange={(e) => setStrategy(e.target.value as I18nStrategy)} title={I18N_STRATEGY[strat].hint}>
+        <label className="flex items-center gap-1.5 text-caption text-ink-3">
+          汉化怎么处理
+          <Select fieldSize="sm" className="w-[170px]" value={strat} onChange={(e) => setStrategy(e.target.value as I18nStrategy)} title={I18N_STRATEGY[strat].hint}>
             {(Object.keys(I18N_STRATEGY) as I18nStrategy[]).map((k) => (
               <option key={k} value={k}>
                 {I18N_STRATEGY[k].label} · {k}
               </option>
             ))}
-          </select>
+          </Select>
         </label>
-        {hasDirect && <Checkbox tone="clay" checked={allowDirect} onChange={setAllowDirect} label={<span className="text-[12px] text-clay-ink">允许覆盖直改汉化</span>} />}
+        {hasDirect && <Checkbox checked={allowDirect} onChange={setAllowDirect} label={<span className="text-caption text-danger">允许覆盖（会丢掉直接改在原文件里的汉化）</span>} />}
         <span className="flex-1" />
         <Button variant="secondary" icon={<FlaskConical className="size-4" />} disabled={sel.size === 0} loading={busy === "dry"} onClick={() => apply(true)}>
-          预演 Dry-Run
+          先模拟一遍
         </Button>
         <Button variant="primary" icon={<PackageCheck className="size-4" />} disabled={sel.size === 0} loading={busy === "apply"} onClick={() => apply(false)}>
-          事务安装
+          安装选中的
         </Button>
       </div>
 
@@ -635,14 +647,14 @@ function InstallReportModal({ report, onClose, onHistory }: { report: InstallJob
       onClose={onClose}
       width="max-w-2xl"
       tone={ok ? "default" : "warning"}
-      icon={<ModalIcon tone={report.dry_run ? "mist" : ok ? "pine" : "amber"}>{report.dry_run ? <FlaskConical className="size-4" /> : <PackageCheck className="size-4" />}</ModalIcon>}
-      title={report.dry_run ? "预演报告（未写入任何文件）" : "事务安装报告"}
-      subtitle={`事务 ${report.job_id}${report.backup_path ? ` · 备份 ${report.backup_path}` : ""}`}
+      icon={<ModalIcon tone={report.dry_run ? "accent" : ok ? "accent" : "warning"}>{report.dry_run ? <FlaskConical className="size-4" /> : <PackageCheck className="size-4" />}</ModalIcon>}
+      title={report.dry_run ? "模拟结果（还没真的装）" : "安装完成"}
+      subtitle={`操作 ${report.job_id}${report.backup_path ? ` · 备份 ${report.backup_path}` : ""}`}
       footer={
         <>
           {!report.dry_run && (
             <Button variant="ghost" onClick={onHistory}>
-              查看事务 / 回滚
+              装坏了？去撤销
             </Button>
           )}
           <Button variant="primary" onClick={onClose}>
@@ -652,41 +664,41 @@ function InstallReportModal({ report, onClose, onHistory }: { report: InstallJob
       }
     >
       <div className="mb-3 grid grid-cols-3 gap-2">
-        <div className="rounded-xl border border-pine-line bg-pine-soft px-3 py-2">
-          <p className="text-[11px] text-pine">{report.dry_run ? "可安装" : "已安装"}</p>
-          <p className="num text-[22px] font-semibold text-pine">{formatNumber(report.installed_count)}</p>
+        <div className="rounded-card bg-fill px-3.5 py-2.5">
+          <p className="text-caption text-ink-3">{report.dry_run ? "可以装" : "已装好"}</p>
+          <p className="num text-title2 font-semibold text-ink">{formatNumber(report.installed_count)}</p>
         </div>
-        <div className="rounded-xl border border-amber-line bg-amber-soft px-3 py-2">
-          <p className="text-[11px] text-amber-ink">被拦截</p>
-          <p className="num text-[22px] font-semibold text-amber-ink">{report.blocked_count}</p>
+        <div className="rounded-card bg-fill px-3.5 py-2.5">
+          <p className="text-caption text-ink-3">被拦下</p>
+          <p className={cx("num text-title2 font-semibold", report.blocked_count ? "text-warning" : "text-ink")}>{report.blocked_count}</p>
         </div>
-        <div className="rounded-xl border border-clay-line bg-clay-soft px-3 py-2">
-          <p className="text-[11px] text-clay-ink">错误</p>
-          <p className="num text-[22px] font-semibold text-clay">{report.error_count}</p>
+        <div className="rounded-card bg-fill px-3.5 py-2.5">
+          <p className="text-caption text-ink-3">错误</p>
+          <p className={cx("num text-title2 font-semibold", report.error_count ? "text-danger" : "text-ink")}>{report.error_count}</p>
         </div>
       </div>
       <ul className="space-y-1.5">
         {report.results.map((r) => (
-          <li key={r.stage_id} className="rounded-lg border border-line bg-canvas px-3 py-2">
+          <li key={r.stage_id} className="rounded-sm px-3 py-2 bg-fill">
             <div className="flex items-center gap-2">
               {r.status === "installed" || r.status === "dry_run" ? (
-                <CircleCheck className="size-4 shrink-0 text-pine" />
+                <CircleCheck className="size-4 shrink-0 text-success" />
               ) : r.status === "blocked" ? (
-                <ShieldAlert className="size-4 shrink-0 text-amber" />
+                <ShieldAlert className="size-4 shrink-0 text-warning" />
               ) : (
-                <CircleAlert className="size-4 shrink-0 text-clay" />
+                <CircleAlert className="size-4 shrink-0 text-danger" />
               )}
               <Badge size="xs" tone={STAGE_ROLE[r.role].tone}>
                 {STAGE_ROLE[r.role].label}
               </Badge>
-              <span className="num min-w-0 truncate text-[12.5px] font-medium text-ink">{r.filename}</span>
-              <span className="ml-auto flex shrink-0 gap-2 text-[10.5px] text-ink-mute">
-                {r.preserved_configs > 0 && <span>保留 config {r.preserved_configs}</span>}
-                {r.merged_i18n_keys > 0 && <span>合并 i18n {r.merged_i18n_keys}</span>}
+              <span className="num min-w-0 truncate text-footnote font-medium text-ink">{r.filename}</span>
+              <span className="ml-auto flex shrink-0 gap-2 text-caption text-ink-3">
+                {r.preserved_configs > 0 && <span>保留了 {r.preserved_configs} 个设置文件</span>}
+                {r.merged_i18n_keys > 0 && <span>保住了 {r.merged_i18n_keys} 条中文</span>}
               </span>
             </div>
-            <p className="mt-1 pl-6 text-[11.5px] text-ink-soft">{r.message}</p>
-            {r.target_dirs.length > 0 && <p className="num mt-0.5 truncate pl-6 text-[10.5px] text-ink-faint">→ {r.target_dirs.join("、")}</p>}
+            <p className="mt-1 pl-6 text-caption text-ink-2">{r.message}</p>
+            {r.target_dirs.length > 0 && <p className="num mt-0.5 truncate pl-6 text-caption text-ink-4">→ {r.target_dirs.join("、")}</p>}
           </li>
         ))}
       </ul>

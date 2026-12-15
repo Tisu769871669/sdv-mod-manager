@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Archive, Clock, History, PackageCheck, Plus, RotateCcw, Trash2, Undo2, Vault } from "lucide-react";
+import { Archive, Clock, PackageCheck, Plus, RotateCcw, Trash2, Undo2, Vault } from "lucide-react";
 import type { JobRecord } from "../lib/ipc-types";
 import { api } from "../lib/tauri-bridge";
 import { useApp, useIntent } from "../lib/app-context";
@@ -7,7 +7,7 @@ import { useAsync } from "../lib/hooks";
 import { cx, formatBeijing, formatBeijingDate, formatBytes, formatMs, formatNumber, formatRelative } from "../lib/format";
 import { JOB_STATUS, JOB_TYPE } from "../lib/labels";
 import { useConfirm, useToast } from "../components/overlays";
-import { Badge, Button, EmptyState, ErrorState, LoadingBlock, Segmented, SubTabs, ViewHeader } from "../components/ui";
+import { Badge, Button, EmptyState, ErrorState, Input, LoadingBlock, Segmented, ViewHeader } from "../components/ui";
 import { JobChangelogList, JobChangelogToggle, parseJobChangelogs } from "../components/ChangelogPanel";
 
 type Tab = "jobs" | "vault" | "trash";
@@ -21,14 +21,14 @@ export default function HistoryTrashPage() {
   const jobs = useAsync(() => api.listJobs(), [version]);
   return (
     <>
-      <ViewHeader title="时光机与回收站" icon={<History className="size-[18px]" />} description="所有写操作均为可回滚事务 · Vault 里程碑快照 · 软卸载回收站（./data/）">
-        <SubTabs
+      <ViewHeader title="后悔药" description="做过的每一步都能撤销；卸载的模组在回收站里；大更新前可以存个里程碑">
+        <Segmented
           value={tab}
           onChange={setTab}
           items={[
-            { value: "jobs", label: "操作事务与回滚", icon: <Undo2 className="size-3.5" />, count: jobs.data?.length },
-            { value: "vault", label: "Vault 里程碑快照", icon: <Vault className="size-3.5" /> },
-            { value: "trash", label: "软卸载回收站", icon: <Trash2 className="size-3.5" />, count: overview?.counts.trash_count },
+            { value: "jobs", label: "做过的操作", icon: <Undo2 className="size-3.5" />, count: jobs.data?.length },
+            { value: "vault", label: "里程碑存档", icon: <Vault className="size-3.5" /> },
+            { value: "trash", label: "回收站", icon: <Trash2 className="size-3.5" />, count: overview?.counts.trash_count },
           ]}
         />
       </ViewHeader>
@@ -55,16 +55,16 @@ function JobsTab({ jobs, error, reload }: { jobs: JobRecord[] | undefined; error
 
   const rollback = async (j: JobRecord) => {
     const ok = await confirm({
-      title: "回滚此操作？",
+      title: "撤销此操作？",
       tone: "danger",
-      confirmText: "回滚",
+      confirmText: "撤销",
       message: (
         <div className="space-y-1.5">
           <p>
             <b>{j.summary}</b>
           </p>
           <p>
-            执行于 {formatBeijing(j.created_at)}，影响 {j.affected_count} 项。回滚会原样恢复该事务前的文件状态（自身也会记录为一条「回滚」事务）。
+            执行于 {formatBeijing(j.created_at)}，影响 {j.affected_count} 项。撤销会原样恢复该操作前的文件状态（自身也会记录为一条「撤销」操作）。
           </p>
         </div>
       ),
@@ -72,10 +72,10 @@ function JobsTab({ jobs, error, reload }: { jobs: JobRecord[] | undefined; error
     if (!ok) return;
     try {
       const r = await api.rollbackJob({ job_id: j.job_id });
-      toast.success("回滚完成", r.message);
+      toast.success("撤销完成", r.message);
       bump();
     } catch (e) {
-      toast.error("回滚失败", e);
+      toast.error("撤销失败", e);
     }
   };
 
@@ -83,7 +83,7 @@ function JobsTab({ jobs, error, reload }: { jobs: JobRecord[] | undefined; error
   if (!jobs) return <LoadingBlock rows={8} />;
   const types = [...new Set(jobs.map((j) => j.job_type))];
   return (
-    <div className="scroll-thin min-h-0 flex-1 overflow-y-auto p-5">
+    <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-8 pt-1 pb-8">
       <div className="mb-3 flex items-center gap-2">
         <Segmented
           size="sm"
@@ -92,15 +92,15 @@ function JobsTab({ jobs, error, reload }: { jobs: JobRecord[] | undefined; error
           items={[{ value: "all" as const, label: "全部", count: jobs.length }, ...types.map((t) => ({ value: t, label: JOB_TYPE[t].label, count: jobs.filter((j) => j.job_type === t).length }))]}
         />
         <span className="flex-1" />
-        <span className="text-[11.5px] text-ink-faint">时间均为北京时间（UTC+8）</span>
+        <span className="text-caption text-ink-4">时间均为北京时间（UTC+8）</span>
       </div>
       {grouped.length === 0 ? (
-        <EmptyState icon={<Clock className="size-5" />} title="没有事务记录" />
+        <EmptyState icon={<Clock className="size-5" />} title="没有操作记录" />
       ) : (
         grouped.map(([date, list]) => (
           <section key={date} className="mb-4">
-            <h3 className="num mb-1.5 px-1 text-[12px] font-semibold text-ink-mute">{date}</h3>
-            <div className="card divide-y divide-line">
+            <h3 className="num mb-2 px-1 text-footnote font-medium text-ink-3">{date}</h3>
+            <div className="card divide-y divide-sep">
               {list.map((j) => (
                 <JobRow key={j.job_id} j={j} locked={gameRunning} onRollback={() => rollback(j)} />
               ))}
@@ -118,28 +118,26 @@ function JobRow({ j, locked, onRollback }: { j: JobRecord; locked: boolean; onRo
   const logs = useMemo(() => parseJobChangelogs(j), [j]);
   const [open, setOpen] = useState(false);
   return (
-    <div className={cx("px-4 py-2.5", j.status === "rolled_back" && "opacity-60")}>
+    <div className={cx("px-5 py-3", j.status === "rolled_back" && "opacity-60")}>
       <div className="flex items-center gap-3">
-        <span className="num w-[64px] shrink-0 text-[12px] text-ink-soft">{formatBeijing(j.created_at).slice(11)}</span>
-        <Badge size="xs" tone={t.tone}>
-          {t.label}
-        </Badge>
+        <span className="num w-[64px] shrink-0 text-caption text-ink-2">{formatBeijing(j.created_at).slice(11)}</span>
+        <span className="w-[84px] shrink-0 truncate text-footnote text-ink-3">{t.label}</span>
         <div className="min-w-0 flex-1">
-          <p className={cx("truncate text-[13px] text-ink", j.status === "rolled_back" && "line-through decoration-ink-faint")}>{j.summary}</p>
-          <p className="num text-[10.5px] text-ink-faint">
+          <p className={cx("truncate text-callout text-ink", j.status === "rolled_back" && "line-through decoration-ink-4")}>{j.summary}</p>
+          <p className="num text-caption text-ink-4">
             {j.job_id} · 影响 {formatNumber(j.affected_count)} 项 · 耗时 {formatMs(j.duration_ms)} · {formatRelative(j.created_at)}
           </p>
           {logs.length > 0 && <JobChangelogToggle count={logs.length} open={open} onToggle={() => setOpen((v) => !v)} />}
         </div>
-        <Badge size="xs" tone={st.tone} dot>
+        <Badge size="xs" tone={st.tone} plain={st.tone === "neutral"}>
           {st.label}
         </Badge>
         <Button size="xs" variant="secondary" icon={<RotateCcw className="size-3" />} disabled={!j.can_rollback || locked} onClick={onRollback}>
-          回滚此操作
+          撤销此操作
         </Button>
       </div>
       {open && logs.length > 0 && (
-        <div className="mt-2 ml-[76px]">
+        <div className="mt-2 ml-[172px]">
           <JobChangelogList logs={logs} />
         </div>
       )}
@@ -170,20 +168,20 @@ function VaultTab() {
   const manager = list.filter((s) => s.source === "manager_vault");
   const legacy = list.filter((s) => s.source === "sdvmodtool_legacy");
   return (
-    <div className="scroll-thin min-h-0 flex-1 overflow-y-auto p-5">
+    <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-8 pt-1 pb-8">
       <form
-        className="card mb-4 flex items-center gap-2 px-4 py-3"
+        className="card mb-6 flex items-center gap-3 px-5 py-4"
         onSubmit={(e) => {
           e.preventDefault();
           if (label.trim()) void create();
         }}
       >
-        <PackageCheck className="size-5 text-pine" />
+        <PackageCheck className="size-5 text-ink-3" />
         <div className="min-w-0 flex-1">
-          <p className="text-[13px] font-semibold text-ink">创建命名里程碑快照</p>
-          <p className="text-[11.5px] text-ink-mute">全量保存 i18n / config.json / manifest，大版本更新前强烈推荐</p>
+          <p className="text-callout font-medium text-ink">创建命名里程碑快照</p>
+          <p className="text-caption text-ink-3">全量保存 i18n / config.json / manifest，大版本更新前强烈推荐</p>
         </div>
-        <input className="field h-9 w-[280px]" placeholder="例如：SVE 1.15.12 更新前" value={label} onChange={(e) => setLabel(e.target.value)} />
+        <Input className="w-[280px]" placeholder="例如：SVE 1.15.12 更新前" value={label} onChange={(e) => setLabel(e.target.value)} />
         <Button type="submit" variant="primary" icon={<Plus className="size-4" />} loading={busy} disabled={!label.trim()}>
           打快照
         </Button>
@@ -194,7 +192,7 @@ function VaultTab() {
         <LoadingBlock rows={4} />
       ) : (
         <>
-          <SnapList title="管理器 Vault 快照" list={manager} />
+          <SnapList title="管理器 里程碑存档" list={manager} />
           <SnapList title="历史 SDVModTool 快照（只读识别）" list={legacy} legacy />
         </>
       )}
@@ -205,27 +203,27 @@ function VaultTab() {
 function SnapList({ title, list, legacy }: { title: string; list: import("../lib/ipc-types").VaultSnapshotSummary[]; legacy?: boolean }) {
   return (
     <section className="mb-5">
-      <h3 className="mb-1.5 px-1 text-[12.5px] font-semibold text-ink-mute">
+      <h3 className="mb-2.5 px-1 text-title3 font-semibold text-ink">
         {title} <span className="num">{list.length}</span>
       </h3>
       {list.length === 0 ? (
-        <p className="rounded-xl border border-dashed border-line-strong px-4 py-5 text-center text-[12px] text-ink-mute">暂无快照</p>
+        <p className="rounded-card bg-fill px-4 py-5 text-center text-footnote text-ink-3">暂无快照</p>
       ) : (
-        <div className="grid grid-cols-1 gap-2.5 lg:grid-cols-2">
+        <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
           {list.map((s) => (
-            <div key={s.snapshot_id} className={cx("card flex items-center gap-3 px-4 py-3", legacy && "bg-canvas")}>
-              <span className={cx("flex size-9 shrink-0 items-center justify-center rounded-xl border", legacy ? "border-line bg-linen text-ink-mute" : "border-pine-line bg-pine-soft text-pine")}>
+            <div key={s.snapshot_id} className={cx("flex items-center gap-3 px-4 py-3", legacy ? "rounded-card bg-fill" : "card")}>
+              <span className="flex size-9 shrink-0 items-center justify-center rounded-sm bg-fill-2 text-ink-2">
                 <Vault className="size-4" />
               </span>
               <div className="min-w-0 flex-1">
-                <p className="flex items-center gap-1.5 truncate text-[13px] font-semibold text-ink">
+                <p className="flex items-center gap-1.5 truncate text-callout font-medium text-ink">
                   {s.label}
                   {legacy && <Badge size="xs">只读</Badge>}
                 </p>
-                <p className="num truncate text-[11px] text-ink-mute">
+                <p className="num truncate text-caption text-ink-3">
                   {formatBeijing(s.created_at)} · {formatNumber(s.mod_count)} Mod · {formatNumber(s.file_count)} 文件 · {formatBytes(s.size_bytes)}
                 </p>
-                <p className="num truncate text-[10.5px] text-ink-faint" title={s.path}>
+                <p className="num truncate text-caption text-ink-4" title={s.path}>
                   {s.path}
                 </p>
               </div>
@@ -272,31 +270,31 @@ function TrashTab() {
   if (!trash.data) return <LoadingBlock rows={4} />;
   const total = trash.data.reduce((n, t) => n + t.size_bytes, 0);
   return (
-    <div className="scroll-thin min-h-0 flex-1 overflow-y-auto p-5">
-      <p className="mb-3 text-[12px] text-ink-mute">
-        共 <span className="num">{trash.data.length}</span> 条 · 占用 <span className="num">{formatBytes(total)}</span> · 软卸载的 Mod 保存在便携 ./data/trash/，可原样还原到原分类目录
+    <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-8 pt-1 pb-8">
+      <p className="mb-3 text-caption text-ink-3">
+        共 <span className="num">{trash.data.length}</span> 条 · 占用 <span className="num">{formatBytes(total)}</span> · 卸载的模组保存在便携 ./data/trash/，可原样还原到原分类目录
       </p>
       {trash.data.length === 0 ? (
         <EmptyState icon={<Trash2 className="size-5" />} title="回收站是空的" />
       ) : (
-        <div className="card divide-y divide-line">
+        <div className="card divide-y divide-sep">
           {trash.data.map((t) => (
-            <div key={t.trash_id} className="flex items-start gap-3 px-4 py-3">
-              <span className="flex size-9 shrink-0 items-center justify-center rounded-xl border border-clay-line bg-clay-soft text-clay">
+            <div key={t.trash_id} className="flex items-start gap-3 px-5 py-3.5">
+              <span className="flex size-9 shrink-0 items-center justify-center rounded-sm bg-fill-2 text-ink-2">
                 <Archive className="size-4" />
               </span>
               <div className="min-w-0 flex-1">
-                <p className="truncate text-[13.5px] font-semibold text-ink">{t.display_name}</p>
-                <p className="text-[11.5px] text-ink-mute">
-                  原分类 <b className="text-amber-ink">{t.original_category}</b> · {formatBytes(t.size_bytes)} · 删除于 <span className="num">{formatBeijing(t.deleted_at)}</span>
+                <p className="truncate text-callout font-medium text-ink">{t.display_name}</p>
+                <p className="text-caption text-ink-3">
+                  原分类 <span className="text-ink-2">{t.original_category}</span> · {formatBytes(t.size_bytes)} · 删除于 <span className="num">{formatBeijing(t.deleted_at)}</span>
                 </p>
                 {t.original_paths.map((p) => (
-                  <p key={p} className="num truncate text-[10.5px] text-ink-faint" title={p}>
+                  <p key={p} className="num truncate text-caption text-ink-4" title={p}>
                     {p}
                   </p>
                 ))}
               </div>
-              <Button size="xs" variant="soft" icon={<RotateCcw className="size-3" />} disabled={gameRunning} onClick={() => restore(t.trash_id, t.display_name)}>
+              <Button size="xs" variant="secondary" icon={<RotateCcw className="size-3" />} disabled={gameRunning} onClick={() => restore(t.trash_id, t.display_name)}>
                 原样还原
               </Button>
               <Button size="xs" variant="danger-ghost" icon={<Trash2 className="size-3" />} onClick={() => purge(t.trash_id, t.display_name, t.size_bytes)}>

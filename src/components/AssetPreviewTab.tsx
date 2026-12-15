@@ -8,12 +8,12 @@ import type { Tone } from "../lib/labels";
 import { Badge, Chip, EmptyState, ErrorState, LoadingBlock, SearchBox, Segmented, Skeleton, Spinner } from "./ui";
 
 export const PREVIEW_KIND: Record<string, { label: string; tone: Tone }> = {
-  portrait: { label: "人物立绘", tone: "plum" },
-  building_at: { label: "AT 建筑贴图", tone: "amber" },
-  fashion_sense: { label: "Fashion Sense 穿搭", tone: "clay" },
-  ui_sprite: { label: "UI 与像素贴图", tone: "mist" },
-  map_cover: { label: "地图封面", tone: "pine" },
-  mixed: { label: "综合素材", tone: "stone" },
+  portrait: { label: "人物立绘", tone: "neutral" },
+  building_at: { label: "AT 建筑贴图", tone: "warning" },
+  fashion_sense: { label: "Fashion Sense 穿搭", tone: "danger" },
+  ui_sprite: { label: "UI 与像素贴图", tone: "accent" },
+  map_cover: { label: "地图封面", tone: "accent" },
+  mixed: { label: "综合素材", tone: "neutral" },
 };
 
 const BATCH = 20;
@@ -89,7 +89,7 @@ export function ImageLightbox({ image, onClose }: { image: LightboxImage | null;
       onClose={onClose}
       width="max-w-[880px]"
       icon={
-        <ModalIcon tone="mist">
+        <ModalIcon tone="accent">
           <Maximize2 className="size-4" />
         </ModalIcon>
       }
@@ -109,22 +109,22 @@ export function ImageLightbox({ image, onClose }: { image: LightboxImage | null;
               { value: "fit", label: "适应" },
             ]}
           />
-          <Chip mono className="!h-6 !text-[11.5px]">
+          <Chip mono className="!h-6 !text-caption">
             {image.width} × {image.height}
           </Chip>
           {image.isPortraitSheet && rows > 0 && (
-            <Badge size="xs" tone="plum">
+            <Badge size="xs" tone="neutral">
               表情表 · 2 列 × {rows} 行（{rows * 2} 个表情）
             </Badge>
           )}
           {image.isPixelArt && (
-            <Badge size="xs" tone="mist">
+            <Badge size="xs" tone="accent">
               像素画 · 锐利缩放
             </Badge>
           )}
-          {image.sizeBytes != null && <span className="num ml-auto text-[11.5px] text-ink-mute">{formatBytes(image.sizeBytes)}</span>}
+          {image.sizeBytes != null && <span className="num ml-auto text-caption text-ink-3">{formatBytes(image.sizeBytes)}</span>}
         </div>
-        <div className="checker scroll-thin flex max-h-[58vh] min-h-[240px] overflow-auto rounded-xl border border-line p-4" data-testid="lightbox-stage">
+        <div className="checker scroll-thin flex max-h-[58vh] min-h-[240px] overflow-auto rounded-card border border-sep p-4" data-testid="lightbox-stage">
           <img
             src={image.src}
             alt={image.title}
@@ -134,7 +134,7 @@ export function ImageLightbox({ image, onClose }: { image: LightboxImage | null;
           />
         </div>
         {image.relPath && (
-          <p className="num truncate rounded-lg bg-canvas px-2.5 py-1.5 text-[11.5px] text-ink-mute select-text" title={image.relPath}>
+          <p className="num truncate rounded-sm bg-canvas px-2.5 py-1.5 text-caption text-ink-3 select-text" title={image.relPath}>
             {image.relPath}
           </p>
         )}
@@ -289,7 +289,7 @@ export function AssetPreviewTab({ suiteKey }: { suiteKey: string }) {
   if (error && !data) return <ErrorState error={error} title="读取素材清单失败" onRetry={() => setTick((t) => t + 1)} className="m-4" />;
   if (!data) return <LoadingBlock rows={4} label="正在扫描 PNG 素材…" />;
 
-  const kind = PREVIEW_KIND[data.preview_kind] ?? { label: data.preview_kind, tone: "stone" as Tone };
+  const kind = PREVIEW_KIND[data.preview_kind] ?? { label: data.preview_kind, tone: "neutral" as Tone };
   const cover = data.local_cover_data_url ?? data.cover_url;
   const isMap = data.preview_kind === "map_cover";
   const portraitGrid = data.preview_kind === "portrait";
@@ -298,11 +298,11 @@ export function AssetPreviewTab({ suiteKey }: { suiteKey: string }) {
   return (
     <div className="space-y-3.5 p-4" data-testid="asset-preview-tab">
       {cover && (
-        <div className={cx("relative overflow-hidden rounded-xl border border-line bg-linen shadow-card", isMap ? "h-[210px]" : "h-[150px]")}>
+        <div className={cx("relative overflow-hidden rounded-card bg-fill shadow-card", isMap ? "h-[210px]" : "h-[150px]")}>
           <img src={cover} alt={`${data.display_name} 封面`} className="size-full object-cover" draggable={false} />
-          <div className="absolute inset-x-0 bottom-0 flex items-end justify-between gap-2 bg-gradient-to-t from-[#2b2620]/70 to-transparent px-3.5 pt-8 pb-2.5">
-            <p className="truncate text-[13px] font-semibold text-white drop-shadow">{data.display_name}</p>
-            <span className="shrink-0 rounded bg-white/85 px-1.5 text-[10.5px] font-semibold text-ink">{data.local_cover_data_url ? "本地预览图" : "Nexus 封面"}</span>
+          <div className="absolute inset-x-0 bottom-0 flex items-end justify-between gap-2 bg-gradient-to-t from-overlay to-transparent px-3.5 pt-8 pb-2.5">
+            <p className="truncate text-footnote font-semibold text-on-media drop-shadow">{data.display_name}</p>
+            <span className="shrink-0 rounded-xs bg-on-media/85 px-1.5 text-caption font-semibold text-ink">{data.local_cover_data_url ? "本地预览图" : "Nexus 封面"}</span>
           </div>
         </div>
       )}
@@ -311,7 +311,7 @@ export function AssetPreviewTab({ suiteKey }: { suiteKey: string }) {
         <Badge tone={kind.tone} icon={<Images className="size-3" />}>
           {kind.label}
         </Badge>
-        <span className="num text-[12px] text-ink-mute">
+        <span className="num text-caption text-ink-3">
           共 {formatNumber(data.total_png_count)} 张 PNG
           {data.items.length < data.total_png_count && ` · 可预览 ${formatNumber(data.items.length)} 张`}
         </span>
@@ -330,12 +330,12 @@ export function AssetPreviewTab({ suiteKey }: { suiteKey: string }) {
                 aria-selected={active}
                 onClick={() => setGroup(g.name)}
                 className={cx(
-                  "inline-flex h-7 items-center gap-1 rounded-full border px-2.5 text-[12px] font-medium transition-colors",
-                  active ? "border-pine bg-pine text-white" : "border-line bg-surface text-ink-soft hover:border-line-strong hover:text-ink",
+                  "press inline-flex h-7 items-center gap-1.5 rounded-full px-3 text-footnote transition-colors duration-150",
+                  active ? "bg-ink font-medium text-canvas" : "text-ink-2 hover:bg-fill-2 hover:text-ink",
                 )}
               >
                 {g.name ?? "全部"}
-                <span className={cx("num text-[10.5px]", active ? "text-white/80" : "text-ink-faint")}>{g.count}</span>
+                <span className={cx("num text-caption", active ? "opacity-70" : "text-ink-4")}>{g.count}</span>
               </button>
             );
           })}
@@ -347,8 +347,8 @@ export function AssetPreviewTab({ suiteKey }: { suiteKey: string }) {
       {data.items.length === 0 ? (
         <EmptyState
           icon={<ImageOff className="size-5" />}
-          title="这个 Mod 没有可预览的 PNG 素材"
-          description="多为纯代码 Mod 或前置框架；美化类 Mod 的贴图会在这里按分组展示"
+          title="这个模组没有可预览的 PNG 素材"
+          description="多为纯代码模组或前置框架；美化类模组的贴图会在这里按分组展示"
         />
       ) : items.length === 0 ? (
         <EmptyState icon={<ImageIcon className="size-5" />} title="没有匹配的素材" />
@@ -362,12 +362,12 @@ export function AssetPreviewTab({ suiteKey }: { suiteKey: string }) {
               type="button"
               onClick={() => setLightbox(it)}
               title={it.rel_path}
-              className="group overflow-hidden rounded-xl border border-line bg-surface text-left shadow-card transition-all hover:-translate-y-0.5 hover:border-line-strong hover:shadow-raised"
+              className="group overflow-hidden rounded-card bg-surface text-left shadow-card transition-all hover:-translate-y-0.5 hover:border-sep-strong hover:shadow-float"
             >
               <AssetThumb src={images[it.asset_id]} isPortraitSheet={it.is_portrait_sheet} isPixelArt={it.is_pixel_art} alt={it.label} />
-              <div className="border-t border-line px-2 py-1.5">
-                <p className="truncate text-[11.5px] font-medium text-ink">{it.label}</p>
-                <p className="num truncate text-[10px] text-ink-mute">
+              <div className="border-t border-sep px-2 py-1.5">
+                <p className="truncate text-caption font-medium text-ink">{it.label}</p>
+                <p className="num truncate text-caption text-ink-3">
                   {it.width}×{it.height}
                   {it.is_portrait_sheet ? " · 表情表" : it.is_pixel_art ? " · 像素" : ""}
                 </p>
