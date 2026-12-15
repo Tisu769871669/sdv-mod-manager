@@ -24,12 +24,15 @@
      ```
    - 标准错误码：
      - `GAME_RUNNING`：星露谷或 SMAPI 运行中，拒绝修改 `Mods/` 或恢复存档
+     - `JOB_RUNNING`：同类任务或冲突写入正在进行，本次请求未执行，待任务结束后可重试。只读网络查询允许重叠，极速扫描与本地写入排队执行。
+     - `CONTENT_LOSS_GUARD`：新包缺少声明的入口 DLL、原组件核心内容，或版本未提高却缺少原有顶层文件或目录，已阻止整包替换。顶层检查排除 `config.json` 和 `i18n/`。
      - `NOT_FOUND`：目标 Suite / Pairing / Profile / Stage / Job / Trash 不存在
      - `INVALID_INPUT`：参数校验失败或路径非法
      - `PATH_TRAVERSAL`：归档含非法路径穿越或符号链接逃逸
      - `DIRECT_CN_GUARD`：高危直改 `content.json` 汉化被保护拦截（需用户勾选允许覆盖）
      - `NEXUS_KEY_REQUIRED` / `NEXUS_DENIED` / `PREMIUM_REQUIRED`：Nexus API 权限限制
-     - `UNSUPPORTED_PLATFORM`：非 Windows 平台调用注册表等 Windows 专属操作
+     - `NEXUS_VALIDATION_FAILED`：保存设置时 Nexus 密钥未通过联网验证，账户模式降为 `free`，其余设置仍保存。此警告通过 `scan_progress` 的 `data.warning` 发送。
+     - `UNSUPPORTED_PLATFORM`：非 Windows 平台无法执行 Windows 专属操作，例如注册或注销 nxm 协议。
      - `ARCHIVE_ERROR` / `NETWORK_ERROR` / `IO_ERROR` / `DB_ERROR` / `INTERNAL_ERROR`
 4. **时间格式**：所有时间戳均为 ISO-8601 UTC 字符串（如 `"2026-12-14T09:00:00Z"`）；前端统一按**北京时间（Asia/Shanghai, UTC+8）**展示。
 

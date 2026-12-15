@@ -1489,7 +1489,7 @@ pub struct SaveSuiteSummaryZhRequest {
     pub summary_zh: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ChangelogVersionBlock {
     pub version: String,
     pub uploaded_at: Option<String>,

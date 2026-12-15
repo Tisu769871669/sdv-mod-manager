@@ -46,8 +46,6 @@ mod smapi_client;
 mod smapi_log;
 mod staging;
 mod summaries;
-#[cfg(test)]
-mod tests;
 mod visual;
 
 fn txt(p: impl AsRef<Path>) -> String {
@@ -228,6 +226,22 @@ fn event(
 }
 
 macro_rules! job_key {
+    (scan_mods,$p:ident) => {{
+        if $p.check_remote {
+            "scan_mods"
+        } else {
+            "local:scan_mods"
+        }
+        .to_owned()
+    }};
+    (get_suite_guide,$p:ident) => {{
+        if $p.fetch_remote_summary {
+            "get_suite_guide"
+        } else {
+            "local:get_suite_guide"
+        }
+        .to_owned()
+    }};
     (ingest_nxm_url,$p:ident) => {{
         let (n, f, _) = nxm::parse(&$p.nxm_url)?;
         format!("ingest_nxm_url:{n}:{f}")
@@ -236,6 +250,8 @@ macro_rules! job_key {
         stringify!($name).to_owned()
     };
 }
+#[cfg(test)]
+mod tests;
 macro_rules! commands {
 ($($name:ident($($p:ident:$ty:ty)?) -> $out:ty;)*)=>{
 $(#[tauri::command]

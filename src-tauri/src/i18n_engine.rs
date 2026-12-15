@@ -596,6 +596,7 @@ impl Engine {
             }
         }
         if !p.dry_run && !r.items.is_empty() {
+            self.invalidate_library();
             self.edit_entries(
                 r.items
                     .iter()

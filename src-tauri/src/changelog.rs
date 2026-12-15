@@ -172,6 +172,10 @@ impl Engine {
         source: &str,
         entries: Vec<ChangelogVersionBlock>,
     ) -> AppResult<SuiteChangelogResponse> {
+        let summary_zh = self
+            .cached_changelog(s)?
+            .filter(|x| x.entries == entries)
+            .and_then(|x| x.summary_zh);
         let response = SuiteChangelogResponse {
             suite_key: s.suite_key.clone(),
             display_name: s.display_name.clone(),
@@ -179,7 +183,7 @@ impl Engine {
             latest_version: s.latest_version.clone(),
             source: (!entries.is_empty()).then(|| source.into()),
             entries,
-            summary_zh: self.cached_changelog(s)?.and_then(|x| x.summary_zh),
+            summary_zh,
             fetched_at: Some(now()),
         };
         self.db.put("suite_changelogs", &s.suite_key, &response)?;
@@ -280,7 +284,7 @@ impl Engine {
         &mut self,
         p: TranslateChangelogRequest,
     ) -> AppResult<SuiteChangelogResponse> {
-        let mut response = self.fetch_suite_changelog(FetchChangelogRequest {
+        let response = self.fetch_suite_changelog(FetchChangelogRequest {
             suite_key: p.suite_key,
             force_refresh: false,
         })?;
@@ -316,9 +320,14 @@ impl Engine {
         if bullets.is_empty() {
             return Err(nexus_client::network("未返回有效的更新日志译文"));
         }
-        response.summary_zh = Some(format!("- {}", bullets.join("\n- ")));
+        let mut current: SuiteChangelogResponse =
+            self.db.need("suite_changelogs", &response.suite_key)?;
+        if current.entries != response.entries {
+            return Ok(current);
+        }
+        current.summary_zh = Some(format!("- {}", bullets.join("\n- ")));
         self.db
-            .put("suite_changelogs", &response.suite_key, &response)?;
-        Ok(response)
+            .put("suite_changelogs", &current.suite_key, &current)?;
+        Ok(current)
     }
 }

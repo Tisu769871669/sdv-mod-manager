@@ -2,6 +2,97 @@ use super::*;
 use std::cell::RefCell;
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 
+#[test]
+fn every_ipc_command_has_an_explicit_scheduling_policy() -> AppResult<()> {
+    let (_temp, engine) = crate::tests::sandbox()?;
+    let state = Runtime::shared(engine);
+    let source = include_str!("lib.rs");
+    let registered: HashSet<_> = source
+        .split_once("generate_handler![")
+        .unwrap()
+        .1
+        .split(']')
+        .next()
+        .unwrap()
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    let commands: HashSet<_> = source
+        .split_once("commands! {")
+        .unwrap()
+        .1
+        .split('}')
+        .next()
+        .unwrap()
+        .lines()
+        .filter_map(|line| line.split_once('(').map(|(name, _)| name.trim()))
+        .collect();
+    assert_eq!(registered, commands);
+    assert_eq!(commands.len(), 85);
+    for name in commands {
+        let read_only = matches!(
+            name,
+            "list_suite_preview_assets"
+                | "read_preview_images"
+                | "get_exclusive_comparison"
+                | "list_all_hotkeys"
+                | "list_exclusive_groups"
+                | "suggest_exclusive_candidates"
+                | "get_avatar_batch"
+                | "get_mod_configs"
+                | "get_health"
+                | "get_overview"
+                | "detect_game_paths"
+                | "list_suites"
+                | "get_suite_detail"
+                | "preview_disable_impact"
+                | "list_all_tags"
+                | "list_trash"
+                | "get_dependency_graph"
+                | "list_smapi_logs"
+                | "parse_smapi_log"
+                | "list_profiles"
+                | "list_saves"
+                | "list_save_backups"
+                | "get_update_queue"
+                | "list_pairings"
+                | "export_pairings"
+                | "list_staging"
+                | "list_vault_snapshots"
+                | "get_i18n_diff"
+                | "list_jobs"
+                | "get_settings"
+        );
+        // These local operations only read Mods and serialize other effects under the engine lock.
+        let local = matches!(
+            name,
+            "save_suite_note"
+                | "save_exclusive_group"
+                | "delete_exclusive_group"
+                | "set_suite_avatar"
+                | "set_suite_tags"
+                | "purge_trash"
+                | "open_path_in_explorer"
+                | "create_profile"
+                | "update_profile"
+                | "delete_profile"
+                | "backup_save"
+                | "restore_save_backup"
+                | "launch_game"
+                | "register_nxm_protocol"
+                | "unregister_nxm_protocol"
+        );
+        let tracked = Running::start(&state, name.into())?.is_some();
+        assert_ne!(
+            network_job(name) || changes_mods(name) || tracked,
+            read_only || local,
+            "{name}"
+        );
+    }
+    Ok(())
+}
+
 pub(super) type AppState = Arc<Runtime>;
 pub(super) struct Runtime {
     engine: Arc<AsyncMutex<Engine>>,
@@ -69,28 +160,34 @@ impl Engine {
     }
 }
 
-fn network_job(name: &str) -> bool {
+fn read_only_network(name: &str) -> bool {
     matches!(
         name,
-        "download_auto_github"
-            | "download_nexus_premium"
-            | "ingest_nxm_url"
-            | "install_nexus_bundle"
-            | "scan_mods"
-            | "discover_pairings"
-            | "discover_pairings_batch"
-            | "save_pairing"
-            | "update_settings"
-            | "sync_suite_summaries"
-            | "translate_suite_summaries"
+        "discover_pairings"
             | "fetch_suite_changelog"
-            | "translate_suite_changelog"
             | "search_nexus_mods"
             | "get_nexus_mod_bundle"
             | "get_suite_guide"
-            | "sync_nexus_thumbnails"
-            | "translate_i18n"
     )
+}
+fn network_job(name: &str) -> bool {
+    read_only_network(name)
+        || matches!(
+            name,
+            "download_auto_github"
+                | "download_nexus_premium"
+                | "ingest_nxm_url"
+                | "install_nexus_bundle"
+                | "scan_mods"
+                | "discover_pairings_batch"
+                | "save_pairing"
+                | "update_settings"
+                | "sync_suite_summaries"
+                | "translate_suite_summaries"
+                | "translate_suite_changelog"
+                | "sync_nexus_thumbnails"
+                | "translate_i18n"
+        )
 }
 fn changes_mods(name: &str) -> bool {
     matches!(
@@ -103,6 +200,8 @@ fn changes_mods(name: &str) -> bool {
             | "restore_trash"
             | "move_suite_category"
             | "switch_profile"
+            | "create_playthrough_profile"
+            | "create_category_folder"
             | "select_exclusive_option"
             | "translate_i18n"
             | "update_i18n_entry"
@@ -133,7 +232,7 @@ impl Running {
     fn start(state: &AppState, key: String) -> AppResult<Option<Self>> {
         let name = key.split(':').next().unwrap_or_default();
         let track = name == "nexus"
-            || network_job(name)
+            || network_job(name) && !read_only_network(name)
             || changes_mods(name)
             || matches!(
                 name,
@@ -182,7 +281,8 @@ pub(super) async fn dispatch<T: Send + 'static>(
     f: impl FnOnce(&mut Engine) -> AppResult<T> + Send + 'static,
 ) -> AppResult<T> {
     let job = Running::start(&state, key.clone())?;
-    tauri::async_runtime::spawn_blocking(move || {
+    let engine = state.engine.clone();
+    let joined = tauri::async_runtime::spawn_blocking(move || {
         let _job = job;
         let name = key.split(':').next().unwrap_or_default();
         let mut shared = state.engine.clone().blocking_lock_owned();
@@ -216,6 +316,12 @@ pub(super) async fn dispatch<T: Send + 'static>(
         }
         result
     })
-    .await
-    .map_err(|e| AppError::new("INTERNAL_ERROR", e.to_string()))?
+    .await;
+    match joined {
+        Ok(result) => result,
+        Err(error) => {
+            engine.lock().await.invalidate_library();
+            Err(AppError::new("INTERNAL_ERROR", error.to_string()))
+        }
+    }
 }
