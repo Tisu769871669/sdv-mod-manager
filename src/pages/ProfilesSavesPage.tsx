@@ -1134,7 +1134,7 @@ function SaveCard({ save: s, profiles }: { save: SaveGameInfo; profiles: ModProf
             <span className="max-w-[40%] shrink-0 truncate text-footnote text-ink-2" title={s.farmer_name}>
               · {s.farmer_name}
             </span>
-            <span className="num min-w-0 flex-1 truncate text-caption text-ink-4" title={s.folder_name}>
+            <span className="num min-w-16 shrink truncate text-caption text-ink-4" title={s.folder_name}>
               {s.folder_name}
             </span>
           </div>
