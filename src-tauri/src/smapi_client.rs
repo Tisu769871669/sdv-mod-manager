@@ -24,7 +24,12 @@ pub(super) fn decode(row: &Value) -> Remote {
     let u = field(row, "suggestedUpdate");
     let main = field(m, "main");
     let unofficial = field(m, "unofficial");
-    let text = |v: &Value| v.as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from);
+    let text = |v: &Value| {
+        v.as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+    };
     let unofficial_url = text(field(unofficial, "url"));
     // 兼容列表给出的非官方修复版不是作者发布的新版，不能当作本体更新去 N 网下载。
     let suggested_unofficial = text(field(u, "url")).is_some_and(|url| {
@@ -32,7 +37,11 @@ pub(super) fn decode(row: &Value) -> Remote {
     });
     let search = format!(
         "{} {} {} {}",
-        if suggested_unofficial { &Value::Null } else { field(u, "url") },
+        if suggested_unofficial {
+            &Value::Null
+        } else {
+            field(u, "url")
+        },
         field(m, "modPageUrl"),
         field(main, "url"),
         field(m, "updateKeys")
@@ -70,10 +79,16 @@ pub(super) fn decode(row: &Value) -> Remote {
         message: text(field(m, "compatibilitySummary")),
         name: text(field(m, "name")),
         broke_in: text(field(m, "brokeIn")),
-        unofficial_version: text(field(unofficial, "version"))
-            .or_else(|| suggested_unofficial.then(|| text(field(u, "version"))).flatten()),
-        unofficial_url: unofficial_url
-            .or_else(|| suggested_unofficial.then(|| text(field(u, "url"))).flatten()),
+        unofficial_version: text(field(unofficial, "version")).or_else(|| {
+            suggested_unofficial
+                .then(|| text(field(u, "version")))
+                .flatten()
+        }),
+        unofficial_url: unofficial_url.or_else(|| {
+            suggested_unofficial
+                .then(|| text(field(u, "url")))
+                .flatten()
+        }),
         suggested_unofficial,
         ..Default::default()
     }

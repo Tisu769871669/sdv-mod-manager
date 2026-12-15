@@ -388,13 +388,10 @@ impl Engine {
                 priority_tier: tier.into(),
                 items: vec![],
             };
-            for s in suites
-                .iter()
-                .filter(|s| {
-                    s.priority_tier == tier
-                        && (s.has_base_update || paired_update(s) || s.compat.has_unofficial_update)
-                })
-            {
+            for s in suites.iter().filter(|s| {
+                s.priority_tier == tier
+                    && (s.has_base_update || paired_update(s) || s.compat.has_unofficial_update)
+            }) {
                 // 只有非官方修复版时不走自动下载，指向兼容列表给出的修复版页面。
                 let unofficial_only = !s.has_base_update && !paired_update(s);
                 let via = if unofficial_only {
@@ -438,7 +435,12 @@ impl Engine {
                     } else {
                         s.latest_version.clone()
                     },
-                    update_kind: if unofficial_only { "unofficial" } else { "official" }.into(),
+                    update_kind: if unofficial_only {
+                        "unofficial"
+                    } else {
+                        "official"
+                    }
+                    .into(),
                     unofficial_url: s.compat.unofficial_url.clone(),
                     unofficial_version: s.compat.unofficial_version.clone(),
                     dual_track_status: s.dual_track_status.clone(),

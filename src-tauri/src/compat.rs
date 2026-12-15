@@ -54,9 +54,15 @@ pub fn plain(summary: &str) -> String {
 pub fn links(summary: &str, status: &str) -> Vec<CompatLink> {
     let mut out: Vec<CompatLink> = vec![];
     let text = summary.to_lowercase();
-    let suggests_other = ["instead", "consider using", "replaced by", "alternative", "use "]
-        .iter()
-        .any(|k| text.contains(k));
+    let suggests_other = [
+        "instead",
+        "consider using",
+        "replaced by",
+        "alternative",
+        "use ",
+    ]
+    .iter()
+    .any(|k| text.contains(k));
     for c in re!(r"\[([^\]]+)\]\(([^)\s]*)\)").captures_iter(summary) {
         let label = plain(&c[1]);
         let raw = c[2].trim();
@@ -117,11 +123,13 @@ pub fn explain(status: &str, links: &[CompatLink], broke_in: Option<&str>) -> St
         "ok" => "兼容：最新版可以正常使用。".to_owned(),
         "optional" => "能用：要下载作者页面上的「可选文件」版本才兼容。".to_owned(),
         "workaround" => format!("有问题{since}：直接用会出错，需要按说明处理或换用别的模组。"),
-        "unofficial" => format!(
-            "原版已不能用{since}：作者没更新，但有网友做的非官方修复版，可以先用它。"
-        ),
+        "unofficial" => {
+            format!("原版已不能用{since}：作者没更新，但有网友做的非官方修复版，可以先用它。")
+        }
         "broken" => format!("已损坏{since}：游戏更新后不能用了，作者还没修。"),
-        "abandoned" => format!("已停更{since}：作者不再维护，以后也不太会修好，建议删掉或换用别的模组。"),
+        "abandoned" => {
+            format!("已停更{since}：作者不再维护，以后也不太会修好，建议删掉或换用别的模组。")
+        }
         "obsolete" => "已过时：游戏或别的模组已经自带这个功能了，建议删掉。".to_owned(),
         _ => "官方兼容列表里没有它的记录，没法判断能不能用。".to_owned(),
     };
@@ -216,14 +224,18 @@ impl Engine {
         &mut self,
         p: TranslateCompatRequest,
     ) -> AppResult<TranslateCompatResult> {
-        let selected = p.suite_keys.map(|ks| ks.into_iter().collect::<HashSet<_>>());
+        let selected = p
+            .suite_keys
+            .map(|ks| ks.into_iter().collect::<HashSet<_>>());
         let mut texts = BTreeMap::<String, String>::new();
         let mut r = TranslateCompatResult {
             engine_used: self.resolve_engine(&p.engine)?,
             ..Default::default()
         };
         for s in &self.lib()?.suites {
-            if selected.as_ref().is_some_and(|ks| !ks.contains(&s.suite_key))
+            if selected
+                .as_ref()
+                .is_some_and(|ks| !ks.contains(&s.suite_key))
                 || !needs_translation(&s.compat)
             {
                 continue;
@@ -233,7 +245,12 @@ impl Engine {
         }
         let mut targets = vec![];
         for (text, name) in texts {
-            if !p.force && self.db.get::<String>("compat_summaries_zh", &text)?.is_some() {
+            if !p.force
+                && self
+                    .db
+                    .get::<String>("compat_summaries_zh", &text)?
+                    .is_some()
+            {
                 r.cached_count += 1;
                 continue;
             }
@@ -286,7 +303,12 @@ mod tests {
             serde_json::from_str(include_str!("../../tests/fixtures/smapi_api_compat.json"))
                 .unwrap();
         rows.iter()
-            .map(|r| (r["id"].as_str().unwrap().to_owned(), smapi_client::decode(r)))
+            .map(|r| {
+                (
+                    r["id"].as_str().unwrap().to_owned(),
+                    smapi_client::decode(r),
+                )
+            })
             .collect()
     }
 
@@ -320,18 +342,27 @@ mod tests {
         assert_eq!(unofficial.status, "unofficial");
         assert!(unofficial.suggested_is_unofficial);
         assert!(unofficial.has_unofficial_update);
-        assert_eq!(unofficial.unofficial_url.as_deref(), Some("https://smapi.io/mods#24h-clock"));
+        assert_eq!(
+            unofficial.unofficial_url.as_deref(),
+            Some("https://smapi.io/mods#24h-clock")
+        );
         // 非官方建议版本不能冒充作者新版
         assert_eq!(rows["Lajna.24hClock"].version.as_deref(), Some("1.0.0"));
-        assert!(unofficial.links.iter().any(|l| l.kind == "unofficial"
-            && l.url.starts_with("https://community.playstarbound.com/")));
+        assert!(unofficial
+            .links
+            .iter()
+            .any(|l| l.kind == "unofficial"
+                && l.url.starts_with("https://community.playstarbound.com/")));
         let alt = unofficial
             .links
             .iter()
             .find(|l| l.label == "24H Clock Language")
             .unwrap();
         assert_eq!(alt.kind, "alternative");
-        assert_eq!(alt.url, "https://www.nexusmods.com/stardewvalley/mods/20794");
+        assert_eq!(
+            alt.url,
+            "https://www.nexusmods.com/stardewvalley/mods/20794"
+        );
         assert!(unofficial.explain_zh.contains("非官方修复版"));
 
         let workaround = get("pepoluan.24h");
@@ -341,7 +372,10 @@ mod tests {
         assert_eq!(workaround.links[0].kind, "alternative");
         assert!(workaround.explain_zh.contains("可以换用：24h Clock"));
         assert!(workaround.explain_zh.contains("星露谷 1.6"));
-        assert_eq!(plain(workaround.summary.as_deref().unwrap()), "use 24h Clock instead.");
+        assert_eq!(
+            plain(workaround.summary.as_deref().unwrap()),
+            "use 24h Clock instead."
+        );
 
         let broken = get("GrumpyCrouton.AccessibleTiles");
         assert!(broken.is_problem && !broken.suggested_is_unofficial);

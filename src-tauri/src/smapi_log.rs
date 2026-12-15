@@ -251,12 +251,22 @@ fn describe(rule: &str, names: &[String], targets: &[String], count: u64) -> Tex
             "update_mod",
         ),
         "smapi_too_old" | "smapi_update_available" => (
-            if rule == "smapi_too_old" { "error" } else { "info" },
+            if rule == "smapi_too_old" {
+                "error"
+            } else {
+                "info"
+            },
             "SMAPI 版本太旧".to_owned(),
             if rule == "smapi_too_old" {
-                format!("{m} 需要 SMAPI {} 或更新版本，当前的 SMAPI 太旧，所以没加载。", targets.first().map(String::as_str).unwrap_or("新"))
+                format!(
+                    "{m} 需要 SMAPI {} 或更新版本，当前的 SMAPI 太旧，所以没加载。",
+                    targets.first().map(String::as_str).unwrap_or("新")
+                )
             } else {
-                format!("SMAPI 出了新版 {}。", targets.first().map(String::as_str).unwrap_or_default())
+                format!(
+                    "SMAPI 出了新版 {}。",
+                    targets.first().map(String::as_str).unwrap_or_default()
+                )
             },
             "SMAPI 本身版本落后。".to_owned(),
             "去 smapi.io 下载最新版 SMAPI，运行安装程序覆盖安装即可，模组不用动。".to_owned(),
@@ -265,7 +275,10 @@ fn describe(rule: &str, names: &[String], targets: &[String], count: u64) -> Tex
         "game_too_old" => (
             "error",
             "游戏版本太旧".to_owned(),
-            format!("{m} 需要星露谷 {} 或更新版本。", targets.first().map(String::as_str).unwrap_or_default()),
+            format!(
+                "{m} 需要星露谷 {} 或更新版本。",
+                targets.first().map(String::as_str).unwrap_or_default()
+            ),
             "游戏本体不是最新版。".to_owned(),
             "在 Steam 里把星露谷更新到最新版（不要选测试版以外的旧版本分支）。".to_owned(),
             "update_game",
@@ -325,7 +338,10 @@ fn describe(rule: &str, names: &[String], targets: &[String], count: u64) -> Tex
         "asset_conflict" => (
             "error",
             "两个模组抢着替换同一个资源".to_owned(),
-            format!("{m} 都想整个替换「{}」，SMAPI 只好两个都不用，改用原版。", targets.first().map(String::as_str).unwrap_or("同一资源")),
+            format!(
+                "{m} 都想整个替换「{}」，SMAPI 只好两个都不用，改用原版。",
+                targets.first().map(String::as_str).unwrap_or("同一资源")
+            ),
             format!("{m} 互相冲突。"),
             "两个里只留一个：停用其中一个即可。".to_owned(),
             "disable_conflict",
@@ -375,13 +391,17 @@ fn describe(rule: &str, names: &[String], targets: &[String], count: u64) -> Tex
             "模组设置文件坏了".to_owned(),
             format!("{m} 的设置文件 config.json 格式有误，读不出来。"),
             format!("{m} 的 config.json 被改坏了。"),
-            "打开它的设置页检查一下；改不好就把 config.json 删掉，进一次游戏会自动重建。".to_owned(),
+            "打开它的设置页检查一下；改不好就把 config.json 删掉，进一次游戏会自动重建。"
+                .to_owned(),
             "open_config",
         ),
         "event_error" => (
             "error",
             "模组在游戏里反复报错".to_owned(),
-            format!("{m} 在游戏运行时（{}）出错{times}。", targets.first().map(String::as_str).unwrap_or("游戏事件")),
+            format!(
+                "{m} 在游戏运行时（{}）出错{times}。",
+                targets.first().map(String::as_str).unwrap_or("游戏事件")
+            ),
             format!("问题出在 {m}。"),
             "先更新这个模组；还在报错就暂时停用它，并把日志发给作者。".to_owned(),
             "update_mod",
@@ -529,7 +549,12 @@ pub(super) fn parse_text(text: &str, ss: &[ModSuite]) -> SmapiLogReport {
     let mut date = None;
     let mut hits: Vec<(Hit, u64, String)> = vec![];
     for rec in records(text) {
-        let (time, level, src, msg) = (rec.time.as_str(), rec.level.as_str(), rec.src.as_str(), rec.msg.as_str());
+        let (time, level, src, msg) = (
+            rec.time.as_str(),
+            rec.level.as_str(),
+            rec.src.as_str(),
+            rec.msg.as_str(),
+        );
         if let Some(v) = re!(r"^SMAPI ([\w.-]+) with Stardew Valley (\d+(?:\.\d+)+)").captures(msg)
         {
             r.smapi_version = Some(v[1].into());
@@ -732,7 +757,11 @@ fn merge(
         let display: Vec<String> = issue
             .mod_names
             .iter()
-            .map(|n| lookup(n).map(|s| s.display_name.clone()).unwrap_or(n.clone()))
+            .map(|n| {
+                lookup(n)
+                    .map(|s| s.display_name.clone())
+                    .unwrap_or(n.clone())
+            })
             .collect();
         let mut targets = issue.target_ids.clone();
         let mut fix_keys = vec![];
@@ -801,9 +830,10 @@ fn merge(
 
 /// 上传前隐藏日志里的电脑用户名（Windows `Users\名字`、macOS/Linux `/Users/名字`、`/home/名字`）。
 pub(super) fn redact(text: &str, extra: Option<&str>) -> String {
-    let mut out = re!(r"(?i)([A-Z]:[\\/]+(?:Users|Documents and Settings)[\\/]+)([^\\/\r\n:*?<>|]+)")
-        .replace_all(text, "${1}<用户名>")
-        .into_owned();
+    let mut out =
+        re!(r"(?i)([A-Z]:[\\/]+(?:Users|Documents and Settings)[\\/]+)([^\\/\r\n:*?<>|]+)")
+            .replace_all(text, "${1}<用户名>")
+            .into_owned();
     out = re!(r"(/(?:Users|home)/)([^/\s]+)")
         .replace_all(&out, "${1}<用户名>")
         .into_owned();
@@ -818,7 +848,9 @@ pub(super) fn form_encode(s: &str) -> String {
     let mut out = String::with_capacity(s.len() * 2);
     for b in s.bytes() {
         match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'*' => out.push(b as char),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'*' => {
+                out.push(b as char)
+            }
             b' ' => out.push('+'),
             _ => out.push_str(&format!("%{b:02X}")),
         }
@@ -828,8 +860,8 @@ pub(super) fn form_encode(s: &str) -> String {
 
 /// smapi.io 上传成功后用 302 跳到 `/log/<id>`。
 pub(super) fn share_url(location: &str) -> Option<String> {
-    let id = re!(r"^(?:https://smapi\.io)?/log/([A-Za-z0-9]+)(?:[?#].*)?$")
-        .captures(location.trim())?;
+    let id =
+        re!(r"^(?:https://smapi\.io)?/log/([A-Za-z0-9]+)(?:[?#].*)?$").captures(location.trim())?;
     Some(format!("https://smapi.io/log/{}", &id[1]))
 }
 
@@ -961,16 +993,70 @@ mod tests {
     }
     fn report() -> SmapiLogReport {
         let ss = vec![
-            suite("uid:better.crops", "Better Crops", "Better.Crops", true, false),
-            suite("uid:spacecore", "SpaceCore", "spacechase0.SpaceCore", false, false),
-            suite("uid:cp", "Content Patcher", "Pathoschild.ContentPatcher", true, true),
-            suite("uid:tractor", "Tractor Mod", "Pathoschild.TractorMod", true, true),
-            suite("uid:lookup", "Lookup Anything", "Pathoschild.LookupAnything", true, false),
-            suite("uid:gmcm", "Generic Mod Config Menu", "spacechase0.GenericModConfigMenu", true, false),
+            suite(
+                "uid:better.crops",
+                "Better Crops",
+                "Better.Crops",
+                true,
+                false,
+            ),
+            suite(
+                "uid:spacecore",
+                "SpaceCore",
+                "spacechase0.SpaceCore",
+                false,
+                false,
+            ),
+            suite(
+                "uid:cp",
+                "Content Patcher",
+                "Pathoschild.ContentPatcher",
+                true,
+                true,
+            ),
+            suite(
+                "uid:tractor",
+                "Tractor Mod",
+                "Pathoschild.TractorMod",
+                true,
+                true,
+            ),
+            suite(
+                "uid:lookup",
+                "Lookup Anything",
+                "Pathoschild.LookupAnything",
+                true,
+                false,
+            ),
+            suite(
+                "uid:gmcm",
+                "Generic Mod Config Menu",
+                "spacechase0.GenericModConfigMenu",
+                true,
+                false,
+            ),
             suite("uid:spam", "Event Spam Mod", "Some.EventSpam", true, false),
-            suite("uid:portraits", "Pretty Portraits", "Some.PrettyPortraits", true, false),
-            suite("uid:pplus", "Portrait Plus", "Some.PortraitPlus", true, false),
-            suite("uid:cozy", "Cozy Farmhouse", "Some.CozyFarmhouse", true, false),
+            suite(
+                "uid:portraits",
+                "Pretty Portraits",
+                "Some.PrettyPortraits",
+                true,
+                false,
+            ),
+            suite(
+                "uid:pplus",
+                "Portrait Plus",
+                "Some.PortraitPlus",
+                true,
+                false,
+            ),
+            suite(
+                "uid:cozy",
+                "Cozy Farmhouse",
+                "Some.CozyFarmhouse",
+                true,
+                false,
+            ),
         ];
         parse_text(
             include_str!("../../tests/fixtures/smapi_logs/smapi-4x-problems.txt"),
@@ -981,7 +1067,12 @@ mod tests {
         r.issues
             .iter()
             .find(|i| i.rule_id == rule)
-            .unwrap_or_else(|| panic!("缺少规则 {rule}: {:#?}", r.issues.iter().map(|i| &i.rule_id).collect::<Vec<_>>()))
+            .unwrap_or_else(|| {
+                panic!(
+                    "缺少规则 {rule}: {:#?}",
+                    r.issues.iter().map(|i| &i.rule_id).collect::<Vec<_>>()
+                )
+            })
     }
 
     #[test]
@@ -1015,7 +1106,10 @@ mod tests {
             assert!(!i.title_zh.is_empty() && !i.what_zh.is_empty() && !i.fix_zh.is_empty());
             assert!(!i.fix_kind.is_empty(), "{rule}");
             // 说明面向玩家，不出现内部规则编号
-            assert!(!i.what_zh.contains('_') && !i.fix_zh.contains('_'), "{rule}");
+            assert!(
+                !i.what_zh.contains('_') && !i.fix_zh.contains('_'),
+                "{rule}"
+            );
         }
 
         // 前置 SpaceCore 装了但被停用、EPU 没装：不能一概说「启用」。
@@ -1024,7 +1118,10 @@ mod tests {
         assert_eq!(missing.fix_kind, "install_dependency");
         assert_eq!(
             missing.target_ids,
-            ["spacechase0.SpaceCore", "Cherry.ExpandedPreconditionsUtility"]
+            [
+                "spacechase0.SpaceCore",
+                "Cherry.ExpandedPreconditionsUtility"
+            ]
         );
         assert!(missing.cause_zh.contains("「SpaceCore」"));
 
@@ -1059,9 +1156,14 @@ mod tests {
             .filter(|i| i.rule_id == "mod_needs_update")
             .collect();
         assert_eq!(outdated.len(), 2);
-        let tractor = outdated.iter().find(|i| i.suite_keys == ["uid:tractor"]).unwrap();
+        let tractor = outdated
+            .iter()
+            .find(|i| i.suite_keys == ["uid:tractor"])
+            .unwrap();
         assert_eq!(tractor.fix_kind, "update_mod");
-        assert!(outdated.iter().any(|i| i.mod_names == ["Old Fishing Overhaul"]));
+        assert!(outdated
+            .iter()
+            .any(|i| i.mod_names == ["Old Fishing Overhaul"]));
 
         let harmony = issue(&r, "harmony_failed");
         assert_eq!(harmony.suite_keys, ["uid:lookup"]);
@@ -1086,7 +1188,10 @@ mod tests {
         // 报错排在提醒之前
         assert_eq!(r.issues.last().unwrap().severity, "info");
         // 异常堆栈并入原文，方便复制求助
-        assert!(r.errors.iter().any(|e| e.message.contains("MissingMethodException")));
+        assert!(r
+            .errors
+            .iter()
+            .any(|e| e.message.contains("MissingMethodException")));
         assert!(r.skipped_mods.iter().all(|m| m.zh_hint.is_some()));
         assert_eq!(
             r.skipped_mods
@@ -1103,7 +1208,13 @@ mod tests {
     fn disabled_dependency_becomes_enable_fix() {
         let ss = vec![
             suite("uid:a", "Mod A", "A.Mod", true, false),
-            suite("uid:core", "SpaceCore", "spacechase0.SpaceCore", false, false),
+            suite(
+                "uid:core",
+                "SpaceCore",
+                "spacechase0.SpaceCore",
+                false,
+                false,
+            ),
         ];
         let r = parse_text(
             "[10:00:00 ERROR SMAPI]    Skipped mods\n[10:00:00 ERROR SMAPI]       - Mod A 1.0.0 because it requires mods which aren't installed (spacechase0.SpaceCore).",
@@ -1118,13 +1229,23 @@ mod tests {
     #[test]
     fn skipped_reasons_map_to_rules() {
         for (reason, rule) in [
-            ("its dependencies have a circular reference: A => B => A).", "circular_dependency"),
-            ("its manifest.json file couldn't be parsed.", "broken_manifest"),
+            (
+                "its dependencies have a circular reference: A => B => A).",
+                "circular_dependency",
+            ),
+            (
+                "its manifest.json file couldn't be parsed.",
+                "broken_manifest",
+            ),
             ("its folder is empty.", "broken_manifest"),
             ("it's marked malicious", "malicious_mod"),
             ("something unexpected", "skipped_other"),
         ] {
-            assert_eq!(classify_skipped("X", reason).unwrap().rule, rule, "{reason}");
+            assert_eq!(
+                classify_skipped("X", reason).unwrap().rule,
+                rule,
+                "{reason}"
+            );
         }
         let json = classify_entry(
             "error",

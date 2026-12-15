@@ -221,8 +221,10 @@ fn conflicts(a: &str, b: &str) -> bool {
             a,
             "scan_mods" | "translate_i18n" | "install_nexus_bundle" | "install_missing_deps"
         ) && changes_mods(b)
-        || matches!(a, "scan_mods" | "install_nexus_bundle" | "install_missing_deps")
-            && matches!(b, "save_pairing" | "delete_pairing" | "import_pairings")
+        || matches!(
+            a,
+            "scan_mods" | "install_nexus_bundle" | "install_missing_deps"
+        ) && matches!(b, "save_pairing" | "delete_pairing" | "import_pairings")
         || matches!(a, "install_nexus_bundle" | "install_missing_deps")
             && matches!(
                 b,

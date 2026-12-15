@@ -303,8 +303,10 @@ impl Engine {
                     }
                 }
             }
-            let installed_nexus: HashSet<String> =
-                suites.iter().filter_map(|s| s.nexus_mod_id.clone()).collect();
+            let installed_nexus: HashSet<String> = suites
+                .iter()
+                .filter_map(|s| s.nexus_mod_id.clone())
+                .collect();
             let h = &self.http;
             let session = &*self;
             expand(
@@ -494,7 +496,10 @@ mod tests {
         assert!(ja.found);
         assert_eq!(ja.name, "Json Assets");
         assert_eq!(ja.nexus_mod_id.as_deref(), Some("1720"));
-        assert_eq!(ja.github_repo.as_deref(), Some("spacechase0/StardewValleyMods"));
+        assert_eq!(
+            ja.github_repo.as_deref(),
+            Some("spacechase0/StardewValleyMods")
+        );
         assert_eq!(ja.source.as_deref(), Some("nexus"));
         assert_eq!(ja.compat_status, "ok");
         assert_eq!(ja.latest_version.as_deref(), Some("1.11.11"));
@@ -503,7 +508,10 @@ mod tests {
         let k = fake.key.clone();
         apply_smapi(&mut fake, &rows[&k]);
         assert!(!fake.found);
-        assert!(fake.not_found_reason.unwrap().contains("Totally.Fake.ModId.Xyz"));
+        assert!(fake
+            .not_found_reason
+            .unwrap()
+            .contains("Totally.Fake.ModId.Xyz"));
 
         let mut ef = item("Entoarox.EntoaroxFramework");
         let k = ef.key.clone();
@@ -517,7 +525,10 @@ mod tests {
             &json!({"id":"x.y","metadata":{"id":["x.y"],"name":"X","gitHubRepo":"a/b"},"errors":[]}),
         );
         assert_eq!(gh.source.as_deref(), Some("github"));
-        assert_eq!(gh.page_url.as_deref(), Some("https://github.com/a/b/releases"));
+        assert_eq!(
+            gh.page_url.as_deref(),
+            Some("https://github.com/a/b/releases")
+        );
         let mut none = item("x.z");
         apply_smapi(
             &mut none,
@@ -529,9 +540,10 @@ mod tests {
     #[test]
     fn nested_requirements_are_resolved_and_deduplicated() {
         let rows = rows();
-        let nexus: Value =
-            serde_json::from_str(include_str!("../../tests/fixtures/nexus_prereq_graphql.json"))
-                .unwrap();
+        let nexus: Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/nexus_prereq_graphql.json"
+        ))
+        .unwrap();
         let data = nexus["data"].clone();
         let mut ja = item("spacechase0.JsonAssets");
         let k = ja.key.clone();
@@ -564,10 +576,18 @@ mod tests {
         );
         assert!(errors.is_empty());
         assert_eq!(calls, 1);
-        assert_eq!(items.len(), 2, "{:?}", items.iter().map(|i| &i.name).collect::<Vec<_>>());
+        assert_eq!(
+            items.len(),
+            2,
+            "{:?}",
+            items.iter().map(|i| &i.name).collect::<Vec<_>>()
+        );
         let ja = &items[0];
         assert_eq!(ja.file_id, Some(145905));
-        assert_eq!(ja.direct_file_url, Some(nexus_client::direct("1720", 145905)));
+        assert_eq!(
+            ja.direct_file_url,
+            Some(nexus_client::direct("1720", 145905))
+        );
         let epu = &items[1];
         assert_eq!(epu.file_id, Some(160649));
         assert!(epu.required_by.contains(&"Json Assets".to_owned()));
@@ -595,13 +615,22 @@ mod tests {
             &mut errors,
         );
         let names: Vec<_> = items.iter().map(|i| i.name.as_str()).collect();
-        assert_eq!(names, ["Json Assets", "Expanded Preconditions Utility", "SpaceCore"]);
-        assert!(items.iter().all(|i| i.nexus_mod_id.as_deref() != Some("2400")));
+        assert_eq!(
+            names,
+            ["Json Assets", "Expanded Preconditions Utility", "SpaceCore"]
+        );
+        assert!(items
+            .iter()
+            .all(|i| i.nexus_mod_id.as_deref() != Some("2400")));
         assert_eq!(items[1].reason, "transitive");
         assert_eq!(items[1].depth, 1);
         assert_eq!(items[1].file_id, Some(160649));
         // SpaceCore 不在录制夹具里：保留为可在 N 网页面手动下载的条目
         assert_eq!(items[2].file_id, None);
-        assert!(items[2].page_url.as_deref().unwrap().ends_with("/mods/1348"));
+        assert!(items[2]
+            .page_url
+            .as_deref()
+            .unwrap()
+            .ends_with("/mods/1348"));
     }
 }
