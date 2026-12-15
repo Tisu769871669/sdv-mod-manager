@@ -27,6 +27,11 @@ interface Cmd {
   suite?: ModSuite;
 }
 
+/** 页面的额外搜索词（玩家可能这么叫它） */
+const PAGE_KEYWORDS: Partial<Record<ViewId, string>> = {
+  npcs: "npc 角色 人物 村民 立绘 头像 美化 换装 图鉴 对话 日程 冲突",
+};
+
 export function CommandPalette() {
   const { palette } = useUi();
   if (!palette) return null;
@@ -52,6 +57,7 @@ function Palette({ onClose }: { onClose: () => void }) {
       id: `page:${v}`,
       group: "页面",
       label: NAV_LABEL[v],
+      keywords: PAGE_KEYWORDS[v],
       icon: <ArrowRight className="size-4" />,
       run: go(v),
     }));

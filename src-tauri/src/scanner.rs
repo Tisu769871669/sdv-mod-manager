@@ -566,6 +566,7 @@ impl Engine {
         library.ms = ms;
         library.time = now();
         self.local_glossary = None;
+        self.npc_cache = None;
         self.library = Some(library);
         // 为历史遗留的多目标汉化合集包补全逐目录匹配结果
         let _ = self.reanalyze_pending_collections();

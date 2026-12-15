@@ -29,7 +29,7 @@ fn every_ipc_command_has_an_explicit_scheduling_policy() -> AppResult<()> {
         .filter_map(|line| line.split_once('(').map(|(name, _)| name.trim()))
         .collect();
     assert_eq!(registered, commands);
-    assert_eq!(commands.len(), 93);
+    assert_eq!(commands.len(), 95);
     for name in commands {
         let read_only = matches!(
             name,
@@ -63,6 +63,8 @@ fn every_ipc_command_has_an_explicit_scheduling_policy() -> AppResult<()> {
                 | "get_i18n_diff"
                 | "list_jobs"
                 | "get_settings"
+                | "list_npcs"
+                | "get_npc_detail"
         );
         // These local operations only read Mods and serialize other effects under the engine lock.
         let local = matches!(
@@ -135,6 +137,7 @@ impl Engine {
             app: guard.app.clone(),
             library: guard.library.clone(),
             local_glossary: guard.local_glossary.clone(),
+            npc_cache: guard.npc_cache.clone(),
             session: Some(Session {
                 state,
                 guard: RefCell::new(Some(guard)),
@@ -334,6 +337,7 @@ pub(super) async fn dispatch<T: Send + 'static>(
             "scan_mods" if result.is_ok() => {
                 shared.library = task.library;
                 shared.local_glossary = None;
+                shared.npc_cache = None;
             }
             "save_pairing"
             | "translate_i18n"

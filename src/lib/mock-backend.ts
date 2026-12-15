@@ -158,6 +158,9 @@ import type {
   QueueDownloadStatus,
   I18nWordingDiffItem,
   PendingReviewSummary,
+  NpcDetailRequest,
+  NpcDetailResponse,
+  NpcListResponse,
 } from "./ipc-types";
 import {
   buildFillerSuites,
@@ -189,6 +192,7 @@ import type {
   UploadSmapiLogResponse,
 } from "./ipc-types";
 import { buildingSvg, configFor, farmMapSvg, fashionSvg, iconSvg, NPC_LOOK, portraitSheetSvg, sceneSvg, toFields, uiSpriteSvg } from "./mock-extras";
+import { mockGetNpcDetail, mockListNpcs } from "./mock-npcs";
 
 // ─────────────────────────── helpers ───────────────────────────
 
@@ -3622,6 +3626,17 @@ const handlers: Record<string, Handler> = {
     if (next === "idle") state.queueDownloadStates.delete(key);
     else state.queueDownloadStates.set(key, next);
     return { ok: true };
+  },
+  // P. V1.3 NPC 图鉴与美化改动透视
+  list_npcs: (): NpcListResponse => {
+    const state = st();
+    return mockListNpcs(state.suites, state.assets);
+  },
+  get_npc_detail: (p: NpcDetailRequest): NpcDetailResponse => {
+    const state = st();
+    const detail = mockGetNpcDetail(state.suites, state.assets, p);
+    if (!detail) fail("NOT_FOUND", `未找到 NPC：${p.npc_id}`);
+    return detail;
   },
 };
 

@@ -21,6 +21,7 @@ const WorkshopPage = lazy(() => import("./pages/WorkshopPage"));
 const ProfilesSavesPage = lazy(() => import("./pages/ProfilesSavesPage"));
 const HistoryTrashPage = lazy(() => import("./pages/HistoryTrashPage"));
 const SettingsPage = lazy(() => import("./pages/SettingsPage"));
+const NpcGalleryPage = lazy(() => import("./pages/NpcGalleryPage"));
 
 const PAGES: Record<ViewId, () => ReactNode> = {
   overview: () => <HomePage />,
@@ -32,6 +33,7 @@ const PAGES: Record<ViewId, () => ReactNode> = {
   profiles: () => <ProfilesSavesPage />,
   history: () => <HistoryTrashPage />,
   settings: () => <SettingsPage />,
+  npcs: () => <NpcGalleryPage />,
 };
 
 function Root() {

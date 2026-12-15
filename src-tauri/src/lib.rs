@@ -43,6 +43,7 @@ mod recovery;
 mod scanner;
 mod scheduler;
 use scheduler::{dispatch, AppState};
+mod npc;
 mod sdv_glossary;
 mod smapi_client;
 mod smapi_log;
@@ -137,6 +138,7 @@ struct Engine {
     app: Option<tauri::AppHandle>,
     library: Option<scanner::Library>,
     local_glossary: Option<Vec<(String, String)>>,
+    npc_cache: Option<Arc<npc::NpcCache>>,
 }
 impl Engine {
     fn open(root: PathBuf, cfg: config::Config, logs: PathBuf) -> AppResult<Self> {
@@ -166,6 +168,7 @@ impl Engine {
             app: None,
             library: None,
             local_glossary: None,
+            npc_cache: None,
             #[cfg(test)]
             events: Mutex::default(),
             game_running: ops::running,
@@ -181,6 +184,7 @@ impl Engine {
     fn invalidate_library(&mut self) {
         self.library = None;
         self.local_glossary = None;
+        self.npc_cache = None;
     }
     fn mods(&self) -> &Path {
         Path::new(&self.cfg.public.mods_dir)
@@ -362,6 +366,8 @@ apply_updates_batch(payload:ApplyUpdatesBatchRequest)->ApplyUpdatesBatchResponse
 mark_staging_pairings_up_to_date(payload:MarkStagingPairingsRequest)->MarkStagingPairingsResult;
 adopt_i18n_wording(payload:AdoptI18nWordingRequest)->AdoptI18nWordingResult;
 mark_queue_download_waiting(payload:QueueDownloadTrackRequest)->SimpleOk;
+list_npcs()->NpcListResponse;
+get_npc_detail(payload:NpcDetailRequest)->NpcDetailResponse;
 }
 fn receive(app: &tauri::AppHandle, args: Vec<String>) {
     if let Some(w) = app.get_webview_window("main") {
@@ -497,7 +503,9 @@ pub fn run() {
             apply_updates_batch,
             mark_staging_pairings_up_to_date,
             adopt_i18n_wording,
-            mark_queue_download_waiting
+            mark_queue_download_waiting,
+            list_npcs,
+            get_npc_detail
         ])
         .run(tauri::generate_context!())
         .expect("无法启动 SDV Mod Manager")

@@ -363,11 +363,14 @@ export function Drawer({
   onClose,
   children,
   width = "w-[680px]",
+  label = "模组详情",
 }: {
   open: boolean;
   onClose: () => void;
   children: ReactNode;
   width?: string;
+  /** 读屏器念的抽屉名称 */
+  label?: string;
 }) {
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
@@ -398,7 +401,7 @@ export function Drawer({
         ref={asideRef}
         tabIndex={-1}
         role="dialog"
-        aria-label="模组详情"
+        aria-label={label}
         className={cx(
           "material-float relative my-2 mr-2 flex h-[calc(100%-16px)] max-w-[94vw] animate-slide-in flex-col overflow-hidden rounded-sheet shadow-sheet outline-none",
           width,

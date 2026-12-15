@@ -1955,3 +1955,176 @@ pub struct QueueDownloadTrackRequest {
     /// `waiting_browser`（默认）或 `idle`（清除标记）
     pub status: Option<String>,
 }
+
+// ── P. V1.3 NPC 图鉴与美化改动透视 ──
+
+/// NPC 头像引用：优先当前推测生效的立绘模组（通过 read_preview_images 按需读取），
+/// 无立绘模组的原版角色回落为纯 Rust 解码原版 Content/Portraits/*.xnb 得到的 PNG Data URL。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct NpcAvatarRef {
+    /// "mod" | "vanilla"
+    pub source: String,
+    /// source == "mod" 时所属模组套件 key（供 read_preview_images 使用）
+    pub suite_key: Option<String>,
+    /// source == "mod" 时所属模组显示名
+    pub suite_name: Option<String>,
+    /// source == "mod" 时相对于 Mods/ 的安全资源 ID（供 read_preview_images 使用）
+    pub asset_id: Option<String>,
+    /// source == "vanilla"（或开发 Mock）时直接内联的 PNG/SVG Data URL
+    pub data_url: Option<String>,
+    pub width: u32,
+    pub height: u32,
+    /// 是否为 2 列 × N 行立绘表情表（前端可用 PortraitCrop 左上角 1:1 裁出默认表情）
+    pub is_portrait_sheet: bool,
+    pub is_pixel_art: bool,
+}
+
+/// 单个 NPC 在 7 类改动上的模组数量统计
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct NpcEditCounts {
+    /// 立绘（Portraits/*、Portraiture、HD Portraits）
+    pub portrait: u64,
+    /// 外观行走图（Characters/*）
+    pub appearance: u64,
+    /// 对话（Characters/Dialogue/*、MarriageDialogue* 等）
+    pub dialogue: u64,
+    /// 日程（Characters/schedules/*）
+    pub schedule: u64,
+    /// 角色数据（Data/Characters、Data/NPCDispositions）
+    pub character_data: u64,
+    /// 礼物喜好（Data/NPCGiftTastes）
+    pub gift_tastes: u64,
+    /// 事件脚本提及（Data/Events/*，粗略匹配）
+    pub events: u64,
+}
+
+/// list_npcs 返回的单个 NPC 卡片摘要
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct NpcSummaryCard {
+    /// 规范化内部角色 ID（用于 get_npc_detail 查询，如 "Abigail"、"Sophia"、"AminaSBV"）
+    pub id: String,
+    /// 主显示名（优先中文名，无中文则回落英文显示名）
+    pub display_name: String,
+    /// 英文显示名（如 "Abigail"、"Professor Snail"、"Sophia"）
+    pub name_en: String,
+    /// 中文显示名（如 "阿比盖尔"、"索菲亚"，无汉化时为 None）
+    pub name_zh: Option<String>,
+    /// 来源类型："vanilla" | "mod"
+    pub source: String,
+    /// 模组新增角色的来源套件 key（原版为 None）
+    pub source_suite_key: Option<String>,
+    /// 模组新增角色的来源模组名称（原版为 None）
+    pub source_suite_name: Option<String>,
+    /// 来源本身是否处于启用态（原版恒为 true；仅由已停用模组新增的角色为 false）
+    pub source_enabled: bool,
+    /// 是否可送礼（原版不可送礼配角或 Data/Characters 标记不可社交/送礼的角色为 false）
+    pub can_receive_gifts: bool,
+    /// 卡片头像引用（优先当前生效立绘模组，其次原版 XNB 解码，否则 None）
+    pub avatar: Option<NpcAvatarRef>,
+    /// 已启用模组在各类别上的改动数
+    pub counts: NpcEditCounts,
+    /// 已停用模组在各类别上的改动数
+    pub disabled_counts: NpcEditCounts,
+    /// 是否存在资源冲突（同一资源被多个已启用模组同时 Load）
+    pub has_conflict: bool,
+    /// 影响该 NPC 的已启用模组（Suite）总数
+    pub enabled_mod_count: u64,
+    /// 影响该 NPC 的已停用模组（Suite）总数
+    pub disabled_mod_count: u64,
+}
+
+/// list_npcs 顶层响应
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct NpcListResponse {
+    /// 全部识别到的 NPC 卡片列表
+    pub items: Vec<NpcSummaryCard>,
+    /// 当前启用模组组下的有效 NPC 总数（原版 + 已启用模组新增）
+    pub total_active_npcs: u64,
+    /// 原版 NPC 数量
+    pub vanilla_count: u64,
+    /// 模组新增 NPC 数量（已启用来源）
+    pub custom_active_count: u64,
+    /// 仅存在于已停用模组中的新增 NPC 数量
+    pub custom_disabled_count: u64,
+    /// 存在 Load 冲突的 NPC 数量
+    pub conflict_npc_count: u64,
+    /// 本次构建或命中缓存的耗时（毫秒）
+    pub scan_ms: u64,
+    /// 是否命中扫描指纹缓存
+    pub from_cache: bool,
+}
+
+/// get_npc_detail 请求参数
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct NpcDetailRequest {
+    pub npc_id: String,
+}
+
+/// 某个类别下单个模组对该 NPC 的改动条目
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct NpcModEditItem {
+    pub suite_key: String,
+    pub display_name: String,
+    pub category: String,
+    /// 触及此 NPC 的组件是否处于启用状态
+    pub enabled: bool,
+    /// 是否为新增该 NPC 的本体模组
+    pub is_source_mod: bool,
+    /// 改动方式摘要（如 ["EditImage"]、["Load"]、["Portraiture"]、["HDPortraits"]）
+    pub actions: Vec<String>,
+    /// 命中的具体资源目标列表（如 ["Portraits/Abigail", "Portraits/Abigail_Beach"]）
+    pub targets: Vec<String>,
+    /// 中文改动说明
+    pub summary: String,
+    /// Content Patcher Priority 标签（如 "Default"、"High"、"Low"、"Portraiture"）
+    pub priority: String,
+    /// 是否带 When 条件或含动态未完全展开 token（标“按条件生效”）
+    pub is_conditional: bool,
+    /// 条件简要说明（无则为 None）
+    pub condition_note: Option<String>,
+    /// 是否与其他已启用模组在同一目标上重复 Load 产生冲突
+    pub has_conflict: bool,
+    /// 产生 Load 冲突的具体目标资源列表
+    pub conflict_targets: Vec<String>,
+    /// 在立绘/外观类别中，按框架优先级、CP Priority 与加载顺序推测为当前最终生效的那一个
+    pub is_effective_winner: bool,
+    /// 是否为尽力而为的粗略匹配（如 Data/Events/* 事件脚本提及）
+    pub is_rough: bool,
+    /// 美化预览图片引用列表（配合 suite_key 直接调用 read_preview_images）
+    pub preview_assets: Vec<PreviewAssetItem>,
+}
+
+/// 按类别分组的改动区块
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct NpcEditCategoryGroup {
+    /// 类别键："portrait" | "appearance" | "dialogue" | "schedule" | "character_data" | "gift_tastes" | "events"
+    pub kind: String,
+    /// 类别中文标题
+    pub label_zh: String,
+    /// 该类别是否为粗略匹配（events 为 true）
+    pub is_rough: bool,
+    /// 该类别下是否存在 Load 冲突
+    pub has_conflict: bool,
+    /// 推测当前最终生效的模组 suite_key（针对立绘与外观类别）
+    pub effective_suite_key: Option<String>,
+    /// 已启用模组数
+    pub enabled_count: u64,
+    /// 已停用模组数
+    pub disabled_count: u64,
+    /// 涉及的模组列表（已启用排前，推测生效与冲突项优先，停用项排后）
+    pub items: Vec<NpcModEditItem>,
+}
+
+/// get_npc_detail 返回的单个 NPC 完整详情
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct NpcDetailResponse {
+    /// 角色卡片基础摘要
+    pub npc: NpcSummaryCard,
+    /// 原版默认立绘 Data URL（仅原版角色且成功从 Content/Portraits/*.xnb 解码时提供）
+    pub vanilla_portrait_data_url: Option<String>,
+    pub vanilla_portrait_width: u32,
+    pub vanilla_portrait_height: u32,
+    pub vanilla_is_portrait_sheet: bool,
+    /// 按 7 大类别分组的改动详情列表
+    pub groups: Vec<NpcEditCategoryGroup>,
+}

@@ -134,6 +134,9 @@ import type {
   AdoptI18nWordingRequest,
   AdoptI18nWordingResult,
   QueueDownloadTrackRequest,
+  NpcDetailRequest,
+  NpcDetailResponse,
+  NpcListResponse,
 } from "./ipc-types";
 
 export function isTauriRuntime(): boolean {
@@ -443,4 +446,8 @@ export const api = {
     invokeCommand<AdoptI18nWordingResult>("adopt_i18n_wording", payload),
   markQueueDownloadWaiting: (payload: QueueDownloadTrackRequest) =>
     invokeCommand<SimpleOk>("mark_queue_download_waiting", payload),
+  // P. V1.3 NPC Gallery & Aesthetic Edit Inspector
+  listNpcs: () => invokeCommand<NpcListResponse>("list_npcs"),
+  getNpcDetail: (payload: NpcDetailRequest) =>
+    invokeCommand<NpcDetailResponse>("get_npc_detail", payload),
 };
