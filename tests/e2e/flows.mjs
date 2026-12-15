@@ -134,6 +134,36 @@ await flow("处理一个缺前置提示", async () => {
   if (v !== want) throw new Error(`搜索框应为「${want}」，实际「${v}」`);
 });
 
+await flow("角色图鉴：筛选有冲突 → 打开详情 → 停用一个美化模组", async () => {
+  await nav("角色图鉴");
+  const gallery = page.getByTestId("npc-gallery");
+  await gallery.locator("[data-row-index]").first().waitFor();
+  await gallery.getByRole("tab", { name: /^有冲突/ }).click();
+  const cards = gallery.locator("[data-row-index] [data-row-focus]");
+  await cards.first().waitFor();
+  const labels = await cards.evaluateAll((els) => els.map((e) => e.getAttribute("aria-label")));
+  if (!labels.length || labels.some((l) => !l.includes("有冲突"))) throw new Error(`「有冲突」筛选结果不对：${labels.join(" / ")}`);
+  await cards.first().click();
+  const d = page.getByRole("dialog", { name: "角色详情" });
+  await d.getByTestId("npc-conflict").first().waitFor();
+  const text = await d.getByTestId("npc-conflict").first().innerText();
+  if (!/都想整个替换这个角色的.+游戏只会用其中一个/.test(text)) throw new Error(`冲突说明不是大白话：${text}`);
+  // 停用一个正在生效的美化模组（走 toggle_mods；有下游依赖时会先弹停用影响预检）
+  const look = d.getByTestId("npc-look").filter({ has: page.getByRole("switch", { checked: true }) }).first();
+  const sw = look.getByRole("switch");
+  const name = (await sw.getAttribute("aria-label")).replace(/^停用 /, "");
+  await sw.click();
+  const impact = page.getByRole("dialog", { name: /个模组依赖/ });
+  if (await impact.waitFor({ timeout: 1500 }).then(() => true, () => false)) await impact.getByRole("button", { name: "只停用这一个" }).click();
+  await toast(new RegExp(`已停用：${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
+  await page.waitForFunction((n) => [...document.querySelectorAll('[role=dialog] [role=switch]')].some((el) => el.getAttribute("aria-label") === `启用 ${n}` && el.getAttribute("aria-checked") === "false"), name);
+  // 撤销，恢复原状
+  await page.locator("[data-toast-action]").filter({ hasText: "撤销" }).first().click();
+  await toast(/已撤销/);
+  await page.keyboard.press("Escape");
+  await d.waitFor({ state: "detached" });
+});
+
 await flow("开始游戏", async () => {
   await nav("首页");
   await page.getByTestId("home-play").click();
@@ -232,6 +262,59 @@ await flow("性能：我的模组首屏 / 搜索延迟 / 滚动帧", async () =>
     gaps.sort((a, b) => a - b);
     return { frames: gaps.length, avgFrameMs: +(gaps.reduce((a, b) => a + b, 0) / gaps.length).toFixed(1), p95FrameMs: +gaps[Math.floor(gaps.length * 0.95)].toFixed(1), maxFrameMs: +gaps.at(-1).toFixed(1) };
   });
+});
+
+await flow("角色图鉴：316 人压力数据下虚拟滚动 + 头像按可见区懒加载", async () => {
+  const sctx = await browser.newContext({ viewport: { width: 1000, height: 720 }, deviceScaleFactor: 1.5, locale: "zh-CN", timezoneId: "Asia/Shanghai" });
+  await sctx.addInitScript(() => {
+    localStorage.setItem("sdv.onboarded.v1", "x");
+    localStorage.setItem("sdv.mock.npcStress", "1");
+  });
+  const p = await sctx.newPage();
+  p.on("pageerror", (e) => errors.push(e.message));
+  try {
+    await p.goto(url, { timeout: FIRST_LOAD_MS });
+    await p.getByRole("navigation", { name: "主导航" }).getByRole("button", { name: /^角色图鉴/ }).first().click();
+    const grid = p.getByTestId("npc-gallery");
+    await grid.locator("[data-row-index]").first().waitFor();
+    const total = Number(await grid.locator("[data-row-index]").first().getAttribute("aria-setsize"));
+    if (total < 300) throw new Error(`压力数据只有 ${total} 人`);
+    await p.waitForFunction(() => window.__npcImageStats?.images > 0);
+    await p.waitForTimeout(600);
+    const first = await p.evaluate(() => ({ ...window.__npcImageStats, rendered: document.querySelectorAll("[data-testid=npc-gallery] [data-row-index]").length }));
+    if (first.rendered >= total / 3) throw new Error(`没有虚拟化：渲染了 ${first.rendered}/${total} 张卡片`);
+    if (first.images > first.rendered) throw new Error(`首屏读了 ${first.images} 张图，比渲染的卡片（${first.rendered}）还多`);
+    // 一路滚到底：滚动帧 + 最后一屏的头像也能出来
+    const scroll = await p.evaluate(async () => {
+      const el = document.querySelector("[data-testid=npc-gallery] [role=list]").closest("[style*=overflow]");
+      const gaps = [];
+      let last = performance.now();
+      await new Promise((r) => {
+        const tick = (t) => {
+          gaps.push(t - last);
+          last = t;
+          el.scrollTop += 160;
+          if (el.scrollTop + el.clientHeight >= el.scrollHeight - 2) r();
+          else requestAnimationFrame(tick);
+        };
+        requestAnimationFrame(tick);
+      });
+      gaps.shift();
+      gaps.sort((a, b) => a - b);
+      return { frames: gaps.length, avgFrameMs: +(gaps.reduce((a, b) => a + b, 0) / gaps.length).toFixed(1), p95FrameMs: +gaps[Math.floor(gaps.length * 0.95)].toFixed(1) };
+    });
+    await p.waitForFunction(() => {
+      const cells = [...document.querySelectorAll("[data-testid=npc-gallery] [data-row-index]")];
+      const lastCell = cells.sort((a, b) => Number(b.dataset.rowIndex) - Number(a.dataset.rowIndex))[0];
+      return lastCell && !lastCell.querySelector(".animate-pulse");
+    });
+    const end = await p.evaluate(() => ({ ...window.__npcImageStats }));
+    perf.npcGallery = { total, firstScreen: first, afterScrollToEnd: end, scroll };
+    if (end.images >= total) throw new Error(`滚到底读了 ${end.images} 张，懒加载没生效（总 ${total} 人）`);
+    if (end.calls > Math.ceil(end.images / 2) + 20) throw new Error(`请求没有合并成批：${end.calls} 次请求读 ${end.images} 张`);
+  } finally {
+    await sctx.close();
+  }
 });
 
 console.log("\n性能数据：", JSON.stringify(perf, null, 2));

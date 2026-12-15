@@ -14,6 +14,7 @@ import type {
   PreviewAssetItem,
 } from "./ipc-types";
 import { portraitSheetSvg } from "./mock-extras";
+import { LONG_ZH, NO_SPACE, stressEnabled } from "./mock-stress";
 
 export interface MockAssetSpecSink {
   set(
@@ -119,6 +120,89 @@ const CUSTOM_SEEDS: CustomNpcSeed[] = [
   // 仅存在于已停用模组中的新增角色演示
   { id: "ArthurIF2", name_en: "Arthur", name_zh: "亚瑟（旧农场看守）", source_nexus_or_uid: "1531", giftable: false },
 ];
+
+// ── 压力数据：300+ 人（贴近真实 341 人：原版 46 + 模组新增 295），验证虚拟滚动与头像懒加载 ──
+// 开启方式：全局极端数据（?stress / localStorage sdv.mock.stress=1），或只开角色压力数据（?npcstress / localStorage sdv.mock.npcStress=1）
+function npcStressEnabled(): boolean {
+  if (stressEnabled()) return true;
+  try {
+    if (typeof location !== "undefined" && new URLSearchParams(location.search).has("npcstress")) return true;
+    return typeof localStorage !== "undefined" && localStorage.getItem("sdv.mock.npcStress") === "1";
+  } catch {
+    return false;
+  }
+}
+
+const STRESS_SOURCES: [string, number][] = [
+  ["3753", 41], // SVE：加上上面 7 人共 48
+  ["7286", 54], // 里村：加上上面 6 人共 60
+  ["5787", 22], // 东斯卡普
+  ["11092", 38], // 阳莓村
+  ["10889", 24],
+  ["9312", 30],
+  ["19834", 26],
+  ["20750", 18],
+  ["29007", 24], // 超长中文名模组（仅 ?stress 时存在，不存在的来源会被跳过）
+];
+const SYL = ["Al", "Bri", "Cas", "Dor", "El", "Fen", "Gal", "Hal", "Ix", "Jun", "Kel", "Lor", "Mae", "Nor", "Os", "Per", "Quin", "Ros", "Sil", "Tam", "Ul", "Vel", "Wyn", "Yar", "Zan"];
+const END = ["a", "en", "ia", "or", "us", "ette", "wyn", "ric", "elle", "o", "an", "is"];
+const ZH1 = ["阿", "贝", "卡", "黛", "艾", "菲", "格", "海", "伊", "珍", "凯", "洛", "梅", "诺", "奥", "佩", "昆", "罗", "希", "塔", "乌", "薇", "温", "雅", "赞"];
+const ZH2 = ["娜", "恩", "雅", "尔", "斯", "特", "温", "瑞", "儿", "欧", "安", "丝"];
+
+function stressSeeds(): CustomNpcSeed[] {
+  const out: CustomNpcSeed[] = [];
+  let i = 0;
+  for (const [src, n] of STRESS_SOURCES) {
+    for (let k = 0; k < n; k++, i++) {
+      const a = i % SYL.length;
+      const b = Math.floor(i / SYL.length) % END.length;
+      let en = `${SYL[a]}${END[b]}`;
+      let zh: string | null = `${ZH1[a]}${ZH2[b]}`;
+      if (i % 11 === 3) zh = null; // 无中文译名，回落英文
+      if (i === 7) en = NO_SPACE; // 超长无空格英文名
+      if (i === 8) zh = LONG_ZH; // 超长中文名
+      out.push({ id: `MockNpc${String(i).padStart(3, "0")}`, name_en: en, name_zh: zh, source_nexus_or_uid: src, giftable: i % 6 !== 0 });
+    }
+  }
+  return out;
+}
+
+/** 压力数据里的一部分角色：被立绘包美化、或两个模组抢日程（冲突） */
+function stressExtras(npcId: string): RawRule[] {
+  const m = /^MockNpc(\d+)$/.exec(npcId);
+  if (!m) return [];
+  const i = Number(m[1]);
+  const rules: RawRule[] = [];
+  if (i % 5 === 0)
+    rules.push({
+      suiteMatcher: "8762",
+      kind: "portrait",
+      actions: ["EditImage"],
+      targets: [`Portraits/${npcId}`],
+      summary: "替换默认立绘",
+      priority: "High",
+      priorityRank: 100,
+      frameworkRank: 1,
+      isConditional: false,
+      conditionNote: null,
+      variants: [{ rel: `assets/Portraits/${npcId}_DSV.png`, label: `${npcId} · DSV`, hd: true, sheet: true }],
+    });
+  if (i % 9 === 4)
+    rules.push({
+      suiteMatcher: "20750",
+      kind: "schedule",
+      actions: ["Load"],
+      targets: [`Characters/schedules/${npcId}`],
+      loadTargets: [`characters/schedules/${npcId.toLowerCase()}`],
+      summary: "修改每日行动日程",
+      priority: "Default",
+      priorityRank: 0,
+      frameworkRank: 1,
+      isConditional: false,
+      conditionNote: null,
+    });
+  return rules;
+}
 
 const KIND_META: { kind: NpcEditKind; label_zh: string; is_rough: boolean }[] = [
   { kind: "portrait", label_zh: "立绘", is_rough: false },
@@ -605,6 +689,7 @@ function rulesForNpc(npcId: string, isVanilla: boolean, sourceHint: string | nul
     );
   }
 
+  rules.push(...stressExtras(npcId));
   return rules;
 }
 
@@ -833,7 +918,7 @@ function buildAllMockNpcs(suites: ModSuite[], assetsSink: MockAssetSpecSink) {
       sourceHint: null,
       giftable: v.giftable,
     })),
-    ...CUSTOM_SEEDS.map((c) => ({
+    ...(npcStressEnabled() ? [...CUSTOM_SEEDS, ...stressSeeds().filter((c) => findSuiteByHint(suites, c.source_nexus_or_uid))] : CUSTOM_SEEDS).map((c) => ({
       id: c.id,
       name_en: c.name_en,
       name_zh: c.name_zh,

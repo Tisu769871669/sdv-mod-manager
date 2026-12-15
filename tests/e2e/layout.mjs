@@ -92,7 +92,7 @@ const scenes = [
     await navBtn(p, "首页").focus();
     await p.keyboard.press("Tab");
     await p.keyboard.press("Tab");
-    await p.getByRole("tooltip").filter({ hasText: "发现新模组" }).first().waitFor({ state: "visible" });
+    await p.getByRole("tooltip").filter({ hasText: "角色图鉴" }).first().waitFor({ state: "visible" });
   }, async (p) => {
     if ((await p.evaluate(() => innerWidth)) >= 1100 && (await p.getByRole("button", { name: "展开导航" }).count())) await p.getByRole("button", { name: "展开导航" }).click();
   }, { noScroll: true }],
@@ -182,6 +182,67 @@ const scenes = [
     const d = p.getByRole("dialog", { name: "模组详情" });
     await d.getByRole("tab", { name: /^汉化/ }).click();
     await settle(p, 400);
+  }],
+  ["角色图鉴·网格", async (p) => {
+    await nav(p, "角色图鉴");
+    await p.getByTestId("npc-gallery").locator("[data-row-index]").first().waitFor();
+  }],
+  ["角色图鉴·被美化过+来源筛选", async (p) => {
+    await nav(p, "角色图鉴");
+    await p.locator("main").getByRole("tab", { name: /^被美化过/ }).click();
+    await p.locator("main").getByRole("group", { name: "按来源模组筛选" }).getByRole("button").nth(2).click();
+    await p.getByTestId("npc-gallery").locator("[data-row-index]").first().waitFor();
+  }, async (p) => {
+    await p.locator("main").getByRole("button", { name: /^清除筛选/ }).click();
+  }],
+  ["角色图鉴·极端名字+显示已停用", async (p) => {
+    await nav(p, "角色图鉴");
+    await p.locator("main").getByRole("switch", { name: "显示已停用模组" }).click();
+    await p.getByLabel("搜索角色").fill("a");
+    await p.getByTestId("npc-gallery").locator("[data-row-index]").first().waitFor();
+  }, async (p) => {
+    await p.getByLabel("搜索角色").fill("");
+    await p.locator("main").getByRole("switch", { name: "显示已停用模组" }).click();
+  }],
+  ["角色图鉴·原版角色详情", async (p) => {
+    await nav(p, "角色图鉴");
+    await p.getByLabel("搜索角色").fill("Abigail");
+    await p.getByTestId("npc-gallery").locator("[data-row-focus]").first().click();
+    const d = p.getByRole("dialog", { name: "角色详情" });
+    await d.getByTestId("npc-conflict").first().waitFor();
+    // 技术详情也展开审一遍（里面是资源路径这类长串）
+    await d.locator("details").evaluateAll((els) => els.forEach((e) => (e.open = true)));
+    await settle(p, 400);
+  }, async (p) => {
+    await p.getByLabel("搜索角色").fill("");
+  }],
+  ["角色图鉴·模组新增角色详情（超长名）", async (p) => {
+    await nav(p, "角色图鉴");
+    await p.getByLabel("搜索角色").fill("SuperLong");
+    await p.getByTestId("npc-gallery").locator("[data-row-focus]").first().click();
+    await p.getByRole("dialog", { name: "角色详情" }).getByText("原版游戏里没有这个角色").waitFor();
+    await settle(p, 400);
+  }, async (p) => {
+    await p.getByLabel("搜索角色").fill("");
+  }],
+  ["角色图鉴·超长中文名详情", async (p) => {
+    await nav(p, "角色图鉴");
+    await p.getByLabel("搜索角色").fill("超长中文");
+    await p.getByTestId("npc-gallery").locator("[data-row-focus]").first().click();
+    await p.getByRole("dialog", { name: "角色详情" }).getByTestId("npc-group-portrait").waitFor();
+    await settle(p, 400);
+  }, async (p) => {
+    await p.getByLabel("搜索角色").fill("");
+  }],
+  ["角色图鉴·立绘灯箱", async (p) => {
+    await nav(p, "角色图鉴");
+    await p.getByLabel("搜索角色").fill("Haley");
+    await p.getByTestId("npc-gallery").locator("[data-row-focus]").first().click();
+    const d = p.getByRole("dialog", { name: "角色详情" });
+    await d.getByRole("button", { name: "看全部表情" }).first().click();
+    await p.getByTestId("lightbox-stage").waitFor();
+  }, async (p) => {
+    await p.getByLabel("搜索角色").fill("");
   }],
   ["发现新模组·N网结果", async (p) => {
     await nav(p, "发现新模组");

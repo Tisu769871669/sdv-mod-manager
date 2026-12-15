@@ -384,7 +384,7 @@ fn decode_xnb_inner(bytes: &[u8], header_only: bool) -> AppResult<(u32, u32, Vec
     }
     let mut rgba = cur.take(data_len)?.to_vec();
     // XNA SurfaceFormat.Color 默认使用预乘 Alpha，还原为标准直通 RGBA 以保证透明边缘清晰
-    for px in rgba.chunks_exact_mut(4) {
+    for px in rgba.as_chunks_mut::<4>().0 {
         let a = u32::from(px[3]);
         if a > 0 && a < 255 {
             px[0] = ((u32::from(px[0]) * 255 + a / 2) / a).min(255) as u8;
@@ -1605,10 +1605,12 @@ fn extract_event_script_commands(script: &str, out: &mut HashSet<String>) {
             let tokens: Vec<&str> = trimmed.split_whitespace().collect();
             if tokens.len() >= 4 && tokens.len().is_multiple_of(4) {
                 let looks_like_coords = tokens
-                    .chunks_exact(4)
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
                     .all(|c| c[1].parse::<i32>().is_ok() && c[2].parse::<i32>().is_ok());
                 if looks_like_coords {
-                    for chunk in tokens.chunks_exact(4) {
+                    for chunk in tokens.as_chunks::<4>().0 {
                         if !chunk[0].eq_ignore_ascii_case("farmer") {
                             push_clean_actor(chunk[0], out);
                         }
@@ -2598,6 +2600,78 @@ impl NpcRegistry {
     }
 }
 
+impl NpcRegistry {
+    /// 名字是否为某个已识别角色（规范 ID、别名或英文显示名）加后缀 / 前缀得到的变体；取最长且唯一的那个角色
+    fn variant_owner(&self, name: &str) -> Option<String> {
+        let mut best: Option<(usize, &str)> = None;
+        let mut tie = false;
+        let names_en = self.by_id.iter().map(|(k, r)| (r.name_en.to_ascii_lowercase(), k.as_str()));
+        let aliases = self.aliases.iter().map(|(a, k)| (a.clone(), k.as_str()));
+        for (known, canon) in aliases.chain(names_en) {
+            if !is_name_variant_of(name, &known) {
+                continue;
+            }
+            match best {
+                Some((len, c)) if known.len() < len || (known.len() == len && c == canon) => {}
+                Some((len, _)) if known.len() == len => tie = true,
+                _ => {
+                    best = Some((known.len(), canon));
+                    tie = false;
+                }
+            }
+        }
+        if tie {
+            return None;
+        }
+        best.map(|(_, c)| c.to_owned())
+    }
+}
+
+/// `name` 是否为 `known_lower`（小写、纯字母数字、≥ 3 个字符）加后缀或前缀得到的贴图名：
+/// 后缀式 Known + 大写 / 数字 / 分隔符（ClaireJoja、AriMarket、Abigail2）；
+/// 前缀式 前缀 + 分隔符或驼峰边界 + Known（WinterIndoor_LuoTianYi、TempMadDog）。
+/// 驼峰边界避免把 Samantha 当成 Sam 的变体。
+fn is_name_variant_of(name: &str, known_lower: &str) -> bool {
+    let k = known_lower.len();
+    let n = name.as_bytes();
+    if k < 3 || n.len() <= k || !known_lower.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return false;
+    }
+    let is_sep = |b: u8| matches!(b, b'_' | b'-' | b'.' | b' ');
+    if name.get(..k).is_some_and(|h| h.eq_ignore_ascii_case(known_lower)) {
+        let next = n[k];
+        if is_sep(next)
+            || next.is_ascii_digit()
+            || (next.is_ascii_uppercase() && !n[k - 1].is_ascii_uppercase())
+        {
+            return true;
+        }
+    }
+    let start = n.len() - k;
+    if name.get(start..).is_some_and(|t| t.eq_ignore_ascii_case(known_lower)) {
+        let prev = n[start - 1];
+        if is_sep(prev)
+            || (n[start].is_ascii_uppercase() && (prev.is_ascii_lowercase() || prev.is_ascii_digit()))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// 剧情临时演员贴图：Temp / Tmp 开头，后面紧跟大写、数字或分隔符（TempMadDog、Tmp_Guard；不含 Tempest）
+fn is_temp_actor(name: &str) -> bool {
+    let n = name.as_bytes();
+    ["temp", "tmp"].iter().any(|p| {
+        let k = p.len();
+        n.len() > k
+            && name.get(..k).is_some_and(|h| h.eq_ignore_ascii_case(p))
+            && (matches!(n[k], b'_' | b'-' | b'.')
+                || n[k].is_ascii_digit()
+                || (n[k].is_ascii_uppercase() && n[1..k].iter().all(u8::is_ascii_lowercase)))
+    })
+}
+
 fn tier_weight(tier: &str) -> u8 {
     match tier {
         "expansion" => 3,
@@ -3191,7 +3265,18 @@ fn build_npc_cache(game_dir: &Path, mods_root: &Path, suites: &[ModSuite], finge
             name.to_ascii_lowercase(),
         )
     });
-    for (comp, raw_name, is_portrait) in load_candidates {
+    // 分两轮：第一轮先注册基础名；名字形如「另一个候选名 + 后缀 / 前缀」的（如 WinterIndoor_LuoTianYi、TempMadDog2）
+    // 推迟到第二轮，那时基础角色已注册，可以直接归为它的外观 / 立绘变体
+    let candidate_bases: Vec<String> = load_candidates
+        .iter()
+        .map(|(_, n, _)| strip_common_variant_suffix(n).to_ascii_lowercase())
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let mut deferred = Vec::new();
+    for pass in 0..2 {
+    let batch = if pass == 0 { std::mem::take(&mut load_candidates) } else { std::mem::take(&mut deferred) };
+    for (comp, raw_name, is_portrait) in batch {
         if excluded_keys.contains(&raw_name.to_ascii_lowercase())
             || registry.match_asset_subject(raw_name).is_some()
         {
@@ -3203,6 +3288,25 @@ fn build_npc_cache(game_dir: &Path, mods_root: &Path, suites: &[ModSuite], finge
             || is_non_npc_asset(base_name)
             || registry.match_asset_subject(base_name).is_some()
         {
+            continue;
+        }
+        // 没在 Data/Characters 里声明、只 Load 了贴图，且名字是「已识别角色名 + 后缀 / 前缀」的
+        // （AriMarket、ClaireJoja、MateoMine、WinterIndoor_LuoTianYi）是该角色的换装或场景立绘，不单独成卡
+        if let Some(owner) = registry.variant_owner(base_name) {
+            registry.aliases.insert(key, owner);
+            continue;
+        }
+        if pass == 0
+            && candidate_bases
+                .iter()
+                .any(|b| *b != key && is_name_variant_of(base_name, b))
+        {
+            deferred.push((comp, raw_name, is_portrait));
+            continue;
+        }
+        // 剧情临时演员（TempMadDog、Tmp_Guard 等）不成卡
+        if is_temp_actor(base_name) {
+            excluded_keys.insert(key);
             continue;
         }
         // 过滤商店柜台画像、空白占位图、农夫立绘，以及既无立绘又无对话/日程/送礼行为的纯行走图道具或野生动物
@@ -3241,6 +3345,7 @@ fn build_npc_cache(game_dir: &Path, mods_root: &Path, suites: &[ModSuite], finge
                 can_receive_gifts: true,
             },
         );
+    }
     }
     registry.rebuild_prefix_index();
 
@@ -3528,7 +3633,7 @@ fn build_npc_cache(game_dir: &Path, mods_root: &Path, suites: &[ModSuite], finge
     let mut details = HashMap::with_capacity(registry.by_id.len());
 
     let mut reg_list: Vec<(String, RegisteredNpc)> = registry.by_id.into_iter().collect();
-    reg_list.sort_by(|a, b| a.1.id.to_ascii_lowercase().cmp(&b.1.id.to_ascii_lowercase()));
+    reg_list.sort_by_key(|a| a.1.id.to_ascii_lowercase());
 
     for (npc_key, reg) in reg_list {
         let mut counts = NpcEditCounts::default();
@@ -4612,6 +4717,175 @@ mod unit_tests {
         let susan = res.items.iter().find(|i| i.id == "Susan").expect("Susan");
         assert_eq!(susan.display_name, "苏珊");
         assert!(!res.items.iter().any(|i| i.id.contains("Passersby") || i.id.contains("CableCar")));
+        Ok(())
+    }
+
+    #[test]
+    fn name_variant_and_temp_actor_rules() {
+        // 后缀式（驼峰 / 数字 / 分隔符边界）
+        assert!(is_name_variant_of("ClaireJoja", "claire"));
+        assert!(is_name_variant_of("AriMarket", "ari"));
+        assert!(is_name_variant_of("Abigail2", "abigail"));
+        assert!(is_name_variant_of("Leah_Wedding", "leah"));
+        // 前缀式
+        assert!(is_name_variant_of("WinterIndoor_LuoTianYi", "luotianyi"));
+        assert!(is_name_variant_of("TempMadDog", "maddog"));
+        // 不是变体：小写续写、名字太短、完全相同
+        assert!(!is_name_variant_of("Samantha", "sam"));
+        assert!(!is_name_variant_of("Alexander", "alex"));
+        assert!(!is_name_variant_of("QiBoss", "qi"));
+        assert!(!is_name_variant_of("Claire", "claire"));
+        assert!(!is_name_variant_of("Mateo", "teo"));
+        assert!(is_temp_actor("TempMadDog"));
+        assert!(is_temp_actor("Tmp_Guard"));
+        assert!(is_temp_actor("temp2"));
+        assert!(!is_temp_actor("Tempest"));
+        assert!(!is_temp_actor("Temp"));
+    }
+
+    /// 夹具：仿照真实报告里的误报（阳莓村 / SVE / 剑与魔法 / 洛天依 / 熊之家），
+    /// 只 Load 贴图、没在 Data/Characters 里声明、名字是「已识别角色名 + 后缀 / 前缀」的换装或场景立绘，
+    /// 以及 Temp* 临时剧情演员，都不应单独成卡。
+    #[test]
+    fn load_only_outfit_and_scene_variants_fold_into_known_npcs() -> AppResult<()> {
+        let (_tmp, mut e) = sandbox()?;
+        let cp_mod = |dir: &str, name: &str, uid: &str, changes: Value| -> AppResult<()> {
+            let root = e.mods().join(dir);
+            write_file(
+                root.join("manifest.json"),
+                json!({
+                    "Name": name,
+                    "UniqueID": uid,
+                    "Version": "1.0.0",
+                    "ContentPackFor": { "UniqueID": "Pathoschild.ContentPatcher" }
+                })
+                .to_string(),
+            )?;
+            write_file(root.join("assets/p.png"), sample_png(128, 192)?)?;
+            write_file(root.join("assets/d.json"), "{}")?;
+            write_file(
+                root.join("content.json"),
+                json!({ "Format": "2.0.0", "Changes": changes }).to_string(),
+            )
+        };
+        let load = |targets: &str| json!({ "Action": "Load", "Target": targets, "FromFile": "assets/p.png" });
+        let talk = |npc: &str| {
+            json!({ "Action": "Load", "Target": format!("Characters/Dialogue/{npc}"), "FromFile": "assets/d.json" })
+        };
+
+        // 阳莓村：内部 ID 带 SBV 后缀、显示名为 Ari / Ezra / Silas；市场、换衣、铁匠铺场景立绘只 Load 贴图
+        cp_mod(
+            "大型拓展/FakeSunberry",
+            "Fake Sunberry Village",
+            "Test.FakeSBV",
+            json!([
+                { "Action": "EditData", "Target": "Data/Characters", "Entries": {
+                    "AriSBV": { "DisplayName": "Ari" },
+                    "EzraSBV": { "DisplayName": "Ezra" },
+                    "SilasSBV": { "DisplayName": "Silas" }
+                } },
+                load("Portraits/AriSBV, Portraits/EzraSBV, Portraits/SilasSBV"),
+                load("Portraits/AriMarket, Portraits/EzraClothes, Portraits/SilasBlacksmith"),
+                load("Characters/EzraClothes"),
+                talk("EzraClothes"),
+                // 真正的新角色：只 Load 立绘 + 对话，名字不是任何已识别角色的变体
+                load("Portraits/Sunny, Characters/Sunny"),
+                talk("Sunny"),
+            ]),
+        )?;
+        // SVE：克莱尔的 Joja / 剧院立绘、苹果儿的难过表情
+        cp_mod(
+            "大型拓展/FakeSVE",
+            "Fake SVE",
+            "Test.FakeSVE",
+            json!([
+                { "Action": "EditData", "Target": "Data/Characters", "Entries": {
+                    "Claire": { "DisplayName": "Claire" },
+                    "Apples": { "DisplayName": "Apples" }
+                } },
+                load("Portraits/Claire, Portraits/ClaireJoja, Portraits/ClaireTheater, Portraits/ApplesSad"),
+            ]),
+        )?;
+        // 剑与魔法：矿洞场景立绘
+        cp_mod(
+            "大型拓展/FakeSwordSorcery",
+            "Fake Sword and Sorcery",
+            "Test.FakeSS",
+            json!([
+                { "Action": "EditData", "Target": "Data/Characters", "Entries": {
+                    "Mateo": { "DisplayName": "Mateo" },
+                    "Cirrus": { "DisplayName": "Cirrus" }
+                } },
+                load("Portraits/MateoMine, Portraits/CirrusMine"),
+            ]),
+        )?;
+        // 洛天依：本身就是只靠 Load 新增的角色，冬季室内立绘用「前缀_角色名」命名
+        cp_mod(
+            "NPC扩充/FakeLuoTianYi",
+            "Fake LuoTianYi",
+            "Test.FakeLTY",
+            json!([
+                load("Portraits/LuoTianYi, Characters/LuoTianYi"),
+                talk("LuoTianYi"),
+                load("Portraits/WinterIndoor_LuoTianYi"),
+            ]),
+        )?;
+        // 熊之家：剧情临时演员
+        cp_mod(
+            "NPC扩充/FakeBearFamily",
+            "Fake Bear Family",
+            "Test.FakeBear",
+            json!([
+                load("Portraits/TempMadDog, Portraits/TempMadDog2, Characters/TempMadDogAngry"),
+                talk("TempMadDogAngry"),
+                // 原版角色的换装 / 名字只是以原版名开头的新角色
+                load("Portraits/LeahWedding, Portraits/Samantha"),
+            ]),
+        )?;
+
+        let res = e.list_npcs()?;
+        let mut custom: Vec<&str> = res
+            .items
+            .iter()
+            .filter(|c| c.source == "mod")
+            .map(|c| c.id.as_str())
+            .collect();
+        custom.sort_unstable();
+        println!("custom NPC cards = {} → {:?}", custom.len(), custom);
+        // 改动前这份夹具会识别出 23 个「模组新增角色」，其中 13 个是换装 / 场景立绘或临时演员（AriMarket、ClaireJoja、
+        // WinterIndoor_LuoTianYi、TempMadDog…）；改动后只剩 10 个真角色（Samantha 不是 Sam 的变体，保留）
+        assert_eq!(
+            custom,
+            ["AriSBV", "Apples", "Cirrus", "Claire", "EzraSBV", "LuoTianYi", "Mateo", "Samantha", "SilasSBV", "Sunny"]
+                .iter()
+                .copied()
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(res.custom_active_count, 10);
+        assert_eq!(res.vanilla_count, VANILLA_NPCS.len() as u64);
+
+        // 变体贴图归入原角色的立绘改动，而不是丢掉
+        let card = |id: &str| res.items.iter().find(|c| c.id == id).expect(id);
+        assert_eq!(card("Claire").counts.portrait, 1);
+        let claire = e.get_npc_detail(NpcDetailRequest { npc_id: "Claire".into() })?;
+        let claire_portraits = claire
+            .groups
+            .iter()
+            .find(|g| g.kind == "portrait")
+            .expect("Claire 立绘分组");
+        let claire_targets: Vec<&str> = claire_portraits.items.iter().flat_map(|i| i.targets.iter().map(String::as_str)).collect();
+        assert!(claire_targets.contains(&"Portraits/ClaireJoja"), "{claire_targets:?}");
+        assert!(claire_targets.contains(&"Portraits/ClaireTheater"));
+        let lty = e.get_npc_detail(NpcDetailRequest { npc_id: "LuoTianYi".into() })?;
+        assert!(lty
+            .groups
+            .iter()
+            .flat_map(|g| &g.items)
+            .any(|i| i.targets.iter().any(|t| t == "Portraits/WinterIndoor_LuoTianYi")));
+        assert!(card("EzraSBV").counts.appearance >= 1, "EzraClothes 行走图应归入 Ezra 的外观");
+        assert!(card("Leah").counts.portrait >= 1, "LeahWedding 应归入原版莉亚的立绘");
         Ok(())
     }
 

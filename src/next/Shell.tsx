@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   BookMarked,
+  BookUser,
   Boxes,
   ChevronDown,
   CircleArrowDown,
@@ -55,6 +56,7 @@ export const NAV_LABEL: Record<ViewId, string> = {
   workshop: "汉化中心",
   history: "后悔药",
   settings: "设置",
+  npcs: "角色图鉴",
 };
 
 export const SEASON_SWATCH: Record<Season, string> = { spring: "var(--color-season-spring)", summer: "var(--color-season-summer)", autumn: "var(--color-season-autumn)", winter: "var(--color-season-winter)" };
@@ -70,6 +72,7 @@ export function Shell({ children }: { children: ReactNode }) {
   const main: Item[] = [
     { id: "overview", label: NAV_LABEL.overview, icon: <House /> },
     { id: "library", label: NAV_LABEL.library, icon: <Boxes />, badge: c?.total_suites },
+    { id: "npcs", label: NAV_LABEL.npcs, icon: <BookUser />, hint: "按角色看：谁被哪些模组改了立绘、对话、日程，美化图并排对比" },
     { id: "search", label: NAV_LABEL.search, icon: <Compass />, hint: "去 N 网找新模组，连汉化一起装" },
     { id: "updates", label: NAV_LABEL.updates, icon: <CircleArrowDown />, badge: c ? c.base_updatable + c.translation_only_update + c.staged_archives : undefined, hint: "有新版本的模组 + 下载好待安装的压缩包" },
     { id: "diagnostics", label: NAV_LABEL.diagnostics, icon: <Stethoscope />, badge: fix || undefined, alert: fix > 0, hint: "缺前置、报错、装重复" },
@@ -83,7 +86,8 @@ export function Shell({ children }: { children: ReactNode }) {
 
   // 全局快捷键：Ctrl+K 命令面板；Ctrl+F 我的模组搜索；Alt+1..9 切换页面
   useEffect(() => {
-    const order: ViewId[] = ["overview", "library", "search", "updates", "diagnostics", "profiles", "workshop", "history", "settings"];
+    // 与侧栏顺序一致（Alt+数字 = 侧栏第几项）
+    const order: ViewId[] = ["overview", "library", "npcs", "search", "updates", "diagnostics", "profiles", "workshop", "history"];
     const onKey = (e: KeyboardEvent) => {
       const k = e.key.toLowerCase();
       if ((e.ctrlKey || e.metaKey) && k === "k") {
@@ -111,7 +115,7 @@ export function Shell({ children }: { children: ReactNode }) {
         onClick={() => navigate(it.id)}
         aria-current={active ? "page" : undefined}
         aria-label={collapsed ? `${it.label}${it.badge ? `（${it.badge}）` : ""}` : undefined}
-        title={collapsed ? undefined : it.hint ? `${it.hint}（Alt+${idx}）` : `Alt+${idx}`}
+        title={collapsed ? undefined : it.hint ? `${it.hint}${idx <= 9 ? `（Alt+${idx}）` : ""}` : idx <= 9 ? `Alt+${idx}` : undefined}
         className={cx(
           "group relative flex h-9 w-full items-center gap-3 rounded-sm text-left text-callout transition-colors duration-150 [&_svg]:size-[18px]",
           collapsed ? "justify-center px-0" : "px-3",
@@ -137,7 +141,7 @@ export function Shell({ children }: { children: ReactNode }) {
           <span className="flex items-center gap-2 whitespace-nowrap">
             {it.label}
             {it.badge != null && it.badge > 0 && <span className={cx("num", it.alert ? "font-semibold text-danger" : "text-ink-3")}>{formatNumber(it.badge)}</span>}
-            <span className="text-ink-4">Alt+{idx}</span>
+            {idx <= 9 && <span className="text-ink-4">Alt+{idx}</span>}
           </span>
         }
       >
@@ -174,7 +178,7 @@ export function Shell({ children }: { children: ReactNode }) {
         <nav aria-label="主导航" className={cx("scroll-thin relative z-[2] flex-1 space-y-0.5 overflow-y-auto pt-2", collapsed ? "px-2" : "px-3")}>
           {main.map((it, i) => navBtn(it, i + 1))}
           {collapsed ? <div className="mx-3 my-3 h-px bg-sep" /> : <p className="px-3 pt-5 pb-1.5 text-caption font-medium text-ink-3">进阶</p>}
-          {more.map((it, i) => navBtn(it, i + 6))}
+          {more.map((it, i) => navBtn(it, i + main.length + 1))}
         </nav>
         <div className={cx("relative z-[2] space-y-2.5 pb-3", collapsed ? "px-2" : "px-4")}>
           {!collapsed && (

@@ -4,7 +4,7 @@ import { api, isTauriRuntime, subscribeAppEvents } from "./tauri-bridge";
 import { useToast } from "../components/overlays";
 import { EVENT_LABEL } from "./labels";
 
-export type ViewId = "overview" | "library" | "search" | "diagnostics" | "updates" | "workshop" | "profiles" | "history" | "settings";
+export type ViewId = "overview" | "library" | "search" | "diagnostics" | "updates" | "workshop" | "profiles" | "history" | "settings" | "npcs";
 
 export type LibraryBucket = "all" | "enabled" | "disabled" | "updatable" | "issues" | "direct_cn";
 
