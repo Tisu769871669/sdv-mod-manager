@@ -868,7 +868,10 @@ export function VersionJump({ from, to, className }: { from: string | null | und
   const changed = !!to && !!from && to !== from;
   return (
     <span className={cx("num inline-flex min-w-0 items-center gap-1 text-footnote whitespace-nowrap", className)} title={changed ? `${from} → ${to}` : (from ?? undefined)}>
-      <span className={cx("min-w-0 truncate", changed ? "text-ink-3" : "text-ink-2")}>{from || "?"}</span>
+      {/* 已装版本优先完整显示（不参与收缩，最多占 60%），空间不够时只截超长的那一段 */}
+      <span className={cx("truncate", changed ? "max-w-[60%] shrink-0 text-ink-3" : "min-w-0 text-ink-2")} title={from ?? undefined}>
+        {from || "?"}
+      </span>
       {changed && (
         <>
           <ArrowRight className="size-3 shrink-0 text-ink-4" />
