@@ -116,6 +116,10 @@ export interface OverviewCounts {
   compat_broken_count: number;
   /** V1.3: 有非官方修复版的模组数 */
   compat_unofficial_count: number;
+  /** 未暂缓的可更新套件主计数（等于 base_updatable + translation_only_update） */
+  active_updatable?: number;
+  /** 已暂缓但存在可用更新的套件数 */
+  deferred_updatable?: number;
 }
 
 export interface CategoryNode {
@@ -226,6 +230,8 @@ export interface TranslationPairing {
   endorsements: number;
   verified_by_user: boolean;
   notes: string;
+  /** 已安装对应的远端文件 ID（与 latest_file_id 一致时视为已最新） */
+  installed_file_id?: number | null;
 }
 
 export interface ModSuite {
@@ -653,6 +659,16 @@ export interface QueueTranslationLink {
   direct_file_url: string | null;
   /** V1.2: 汉化包对应本次本体更新的配套说明（如“汉化已适配 1.15.12”） */
   changelog_note?: string | null;
+  /** 已安装对应的远端文件 ID */
+  installed_file_id?: number | null;
+  /** 该汉化配对当前是否需要更新 */
+  has_update?: boolean;
+  /** N 网未找到可自动下载文件时为 true，前端需明确提示手动选文件 */
+  needs_manual_file_selection?: boolean;
+  /** 需手动选文件时的中文原因说明 */
+  manual_selection_reason?: string | null;
+  /** 该汉化条目的下载进度状态 */
+  download_status?: QueueDownloadStatus;
 }
 
 export interface QueueItem {
@@ -680,6 +696,10 @@ export interface QueueItem {
   update_kind: "official" | "unofficial";
   unofficial_url: string | null;
   unofficial_version: string | null;
+  /** 队列整行聚合下载进度状态 */
+  download_status?: QueueDownloadStatus;
+  /** 本体文件的下载进度状态 */
+  base_download_status?: QueueDownloadStatus;
 }
 
 export interface QueueGroup {
@@ -691,6 +711,10 @@ export interface UpdateQueueResponse {
   items: QueueItem[];
   total: number;
   groups: QueueGroup[];
+  /** 未暂缓的可立即更新数量 */
+  active_total?: number;
+  /** 已暂缓的数量 */
+  deferred_total?: number;
 }
 
 export interface PairingCandidate {
@@ -743,6 +767,10 @@ export interface SavePairingRequest {
   translation_url: string;
   installed_version?: string | null;
   notes?: string | null;
+  /** 可选传入已确认的已装文件 ID */
+  installed_file_id?: number | null;
+  /** 是否由用户显式确认了已装版本（默认 false，防止把 Nexus 模组页版本误当已装版本） */
+  confirm_installed_version?: boolean;
 }
 
 export interface PairingIdPayload {
@@ -780,6 +808,8 @@ export interface DownloadBatchResult {
   failed: number;
   staged_items: StagingItem[];
   errors: string[];
+  /** 同源已装且仍为最新而被跳过的数量 */
+  skipped?: number;
 }
 
 export interface NxmIngestRequest {
@@ -810,6 +840,12 @@ export interface StagingItem {
   target_dirs: string[];
   status: "ready" | "needs_review" | "installed" | "error";
   conflict_note: string | null;
+  /** 持久化来源键（如 nexus:28436:175890） */
+  source_key?: string | null;
+  /** 同源关联的全部套件键列表 */
+  linked_suite_keys?: string[];
+  /** 多目标汉化合集包的逐目录匹配结果 */
+  sub_targets?: StagingSubTarget[];
 }
 
 export interface StagingListResponse {
@@ -833,6 +869,10 @@ export interface UpdateStagingRequest {
   role?: StagingRole | null;
   matched_suite_key?: string | null;
   target_category?: string | null;
+  /** 按 sub_id 更新合集包子目标勾选态 */
+  sub_target_selections?: Record<string, boolean> | null;
+  /** 按 sub_id 手动指定无法唯一匹配子目标的本地组件 rel_path */
+  sub_target_overrides?: Record<string, string> | null;
 }
 
 export interface StageIdPayload {
@@ -855,6 +895,10 @@ export interface InstallActionResult {
   preserved_configs: number;
   merged_i18n_keys: number;
   message: string;
+  /** merge_missing 保留本地中文时，新版措辞不同但未采用的条数 */
+  skipped_wording_diff_count?: number;
+  /** 新版措辞不同但未采用的词条明细 */
+  wording_diffs?: I18nWordingDiffItem[];
 }
 
 export interface InstallJobReport {
@@ -865,6 +909,8 @@ export interface InstallJobReport {
   error_count: number;
   backup_path: string | null;
   results: InstallActionResult[];
+  /** 本次安装任务中新版措辞不同但未采用的总条数 */
+  skipped_wording_diff_count?: number;
 }
 
 export interface VaultSnapshotRequest {
@@ -995,6 +1041,8 @@ export interface SettingsPublic {
   auto_backup_save_on_launch: boolean;
   launch_args: string;
   default_new_mod_category: string;
+  /** 收到 N 网 nxm:// 下载后，能确定的更新/汉化是否自动安装（默认关闭） */
+  auto_install_nxm_ready?: boolean;
 }
 
 export interface UpdateSettingsRequest {
@@ -1016,6 +1064,8 @@ export interface UpdateSettingsRequest {
   auto_backup_save_on_launch?: boolean | null;
   launch_args?: string | null;
   default_new_mod_category?: string | null;
+  /** 收到 N 网 nxm:// 下载后自动安装确定项开关 */
+  auto_install_nxm_ready?: boolean | null;
 }
 
 
@@ -1554,4 +1604,131 @@ export interface InstallMissingDepsResponse {
   failed_count: number;
   results: MissingDepInstallResult[];
   pages_to_open: MissingDepInstallResult[];
+}
+
+// ── N. 更新流修复、多目标汉化合集、词条措辞采用与批量一键更新 ─────────────
+
+export type QueueDownloadStatus =
+  | "idle"
+  | "waiting_browser"
+  | "downloading"
+  | "ready"
+  | "installed";
+
+export type SubTargetMatchStatus =
+  | "matched"
+  | "skipped_not_installed"
+  | "skipped_other_pairing"
+  | "skipped_identical"
+  | "ambiguous";
+
+export interface StagingSubTarget {
+  sub_id: string;
+  source_rel: string;
+  label: string;
+  kind: "overlay_zh" | "standalone_mod" | string;
+  matched_suite_key: string | null;
+  matched_suite_name: string | null;
+  target_rel_path: string | null;
+  match_status: SubTargetMatchStatus | string;
+  selected: boolean;
+  diff_summary: string | null;
+  added_keys: number;
+  wording_diff_keys: number;
+  local_extra_keys: number;
+  note: string | null;
+}
+
+export interface I18nWordingDiffItem {
+  suite_key: string | null;
+  suite_name: string | null;
+  unique_id: string;
+  rel_path: string;
+  file: string;
+  key: string;
+  en_value: string | null;
+  kept_zh: string;
+  new_zh: string;
+}
+
+export interface AdoptWordingEntry {
+  unique_id: string;
+  file: string;
+  key: string;
+  new_zh: string;
+}
+
+export interface AdoptI18nWordingRequest {
+  job_id?: string | null;
+  unique_id?: string | null;
+  keys?: string[] | null;
+  entries?: AdoptWordingEntry[];
+}
+
+export interface AdoptI18nWordingResult {
+  job_id: string;
+  adopted_count: number;
+  affected_files: string[];
+  message: string;
+}
+
+export interface MarkStagingPairingsRequest {
+  stage_id: string;
+  remove_stage?: boolean;
+}
+
+export interface MarkStagingPairingsResult {
+  stage_id: string;
+  updated_count: number;
+  updated_suite_keys: string[];
+  removed_stage: boolean;
+  message: string;
+}
+
+export interface ApplyUpdatesBatchRequest {
+  suite_keys?: string[] | null;
+  download_only?: boolean;
+  i18n_strategy?: I18nStrategy | null;
+}
+
+export type PendingReviewReasonCode =
+  | "needs_review"
+  | "direct_cn_warning"
+  | "sub_target_conflict"
+  | "manual_file_selection"
+  | "game_running"
+  | "free_account_manual"
+  | "download_error";
+
+export interface PendingReviewSummary {
+  stage_id: string | null;
+  suite_key: string | null;
+  display_name: string;
+  reason_code: PendingReviewReasonCode | string;
+  reason: string;
+  url: string | null;
+}
+
+export interface ApplyUpdatesBatchResponse {
+  batch_id: string;
+  summary: string;
+  game_running_download_only: boolean;
+  downloaded_count: number;
+  skipped_already_installed: number;
+  download_failed_count: number;
+  auto_installed_count: number;
+  install_job_id: string | null;
+  install_report: InstallJobReport | null;
+  pending_items: PendingReviewSummary[];
+  pending_stages: StagingItem[];
+  errors: string[];
+  overview: OverviewResponse;
+}
+
+export interface QueueDownloadTrackRequest {
+  source_type: string;
+  source_id: string;
+  file_id?: number | null;
+  suite_key?: string | null;
+  status?: "waiting_browser" | "idle" | null;
 }

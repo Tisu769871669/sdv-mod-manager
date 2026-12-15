@@ -111,11 +111,52 @@ pub async fn download(h: &reqwest::Client, url: &str, root: &Path) -> AppResult<
     Ok(file)
 }
 
+/// 按 (nexus_mod_id, file_id) 聚合的下载目标，保留同源关联的全部套件键
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct GroupedNexusTarget {
+    pub nexus_mod_id: String,
+    pub file_id: i64,
+    pub role: String,
+    pub suite_keys: Vec<String>,
+}
+
+/// 聚合相同 (nexus_mod_id, file_id) 的下载项，保留全部同源 suite_key，避免合集包丢失其余绑定模组
+pub(super) fn premium_target_groups(items: Vec<NexusDownloadTarget>) -> Vec<GroupedNexusTarget> {
+    let mut index = HashMap::<(String, i64), usize>::new();
+    let mut out: Vec<GroupedNexusTarget> = vec![];
+    for t in items {
+        let key = (t.nexus_mod_id.clone(), t.file_id);
+        if let Some(&pos) = index.get(&key) {
+            if !t.suite_key.is_empty() && !out[pos].suite_keys.contains(&t.suite_key) {
+                out[pos].suite_keys.push(t.suite_key);
+            }
+        } else {
+            let mut suite_keys = vec![];
+            if !t.suite_key.is_empty() {
+                suite_keys.push(t.suite_key);
+            }
+            index.insert(key, out.len());
+            out.push(GroupedNexusTarget {
+                nexus_mod_id: t.nexus_mod_id,
+                file_id: t.file_id,
+                role: t.role,
+                suite_keys,
+            });
+        }
+    }
+    out
+}
+
+#[cfg(test)]
 pub(super) fn premium_targets(items: Vec<NexusDownloadTarget>) -> Vec<NexusDownloadTarget> {
-    let mut seen = HashSet::new();
-    items
+    premium_target_groups(items)
         .into_iter()
-        .filter(|t| seen.insert((t.nexus_mod_id.clone(), t.file_id)))
+        .map(|g| NexusDownloadTarget {
+            nexus_mod_id: g.nexus_mod_id,
+            file_id: g.file_id,
+            role: g.role,
+            suite_key: g.suite_keys.into_iter().next().unwrap_or_default(),
+        })
         .collect()
 }
 pub(super) enum Source {
@@ -123,7 +164,7 @@ pub(super) enum Source {
     Nexus(String, i64),
 }
 impl Source {
-    fn key(&self) -> String {
+    pub(super) fn key(&self) -> String {
         match self {
             Self::Github(url) => format!("github:{url}"),
             Self::Nexus(n, f) => format!("nexus:{n}:{f}"),
@@ -131,22 +172,40 @@ impl Source {
     }
 }
 impl Engine {
-    fn batch(
+    pub(super) fn batch(
         &mut self,
-        targets: Vec<(String, AppResult<Source>)>,
+        targets: Vec<(Vec<String>, AppResult<Source>)>,
         auto: bool,
     ) -> AppResult<DownloadBatchResult> {
         let mut r = DownloadBatchResult {
             job_id: id(),
             ..Default::default()
         };
-        let mut seen = HashSet::new();
+        let mut seen = HashMap::<String, usize>::new();
+        let mut deduped: Vec<(Vec<String>, AppResult<Source>)> = vec![];
+        for (suites, source) in targets {
+            if let Ok(src) = &source {
+                let key = src.key();
+                if let Some(&pos) = seen.get(&key) {
+                    for sk in suites {
+                        if !sk.is_empty() && !deduped[pos].0.contains(&sk) {
+                            deduped[pos].0.push(sk);
+                        }
+                    }
+                    continue;
+                }
+                seen.insert(key, deduped.len());
+            }
+            deduped.push((suites, source));
+        }
         let mut reservations = vec![];
         let mut tasks = vec![];
-        for (suite, source) in targets {
+        for (suites, source) in deduped {
             let key = source.as_ref().map(Source::key).unwrap_or_default();
-            if source.is_ok() {
-                if !seen.insert(key.clone()) {
+            if let Ok(src) = &source {
+                // 已装好且仍为最新的同一来源文件不再重复下载与安装
+                if self.is_source_installed_and_latest(&suites, src)? {
+                    r.skipped += 1;
                     continue;
                 }
                 if auto {
@@ -160,7 +219,7 @@ impl Engine {
             if let Ok(Source::Nexus(n, f)) = &source {
                 reservations.push(self.reserve_nexus(n, *f)?);
             }
-            tasks.push((suite, key, source));
+            tasks.push((suites, key, source));
         }
         let root = if auto {
             self.root.join("staging")
@@ -171,10 +230,18 @@ impl Engine {
             return Err(AppError::invalid("下载目录不可用"));
         }
         let total = tasks.len() + r.succeeded as usize;
+        let downloading_keys: Vec<String> = tasks
+            .iter()
+            .filter(|(_, key, src)| !key.is_empty() && src.is_ok())
+            .map(|(_, key, _)| key.clone())
+            .collect();
+        for key in &downloading_keys {
+            let _ = self.set_download_state(key, Some("downloading"));
+        }
         let (api, client, token, dir) =
             (&self.http, &self.downloads, &self.cfg.nexus_api_key, &root);
         let paths = self.network(
-            stream::iter(tasks.into_iter().map(|(suite, key, source)| async move {
+            stream::iter(tasks.into_iter().map(|(suites, key, source)| async move {
                 let file = async {
                     let url = match source? {
                         Source::Github(url) => url,
@@ -183,16 +250,19 @@ impl Engine {
                     download(client, &url, dir).await
                 }
                 .await;
-                (suite, key, file)
+                (suites, key, file)
             }))
             .buffer_unordered(4)
             .collect::<Vec<_>>(),
         );
+        for key in &downloading_keys {
+            let _ = self.set_download_state(key, None);
+        }
         self.invalidate_library();
-        for (suite, key, file) in paths {
+        for (suites, key, file) in paths {
             match file.and_then(|p| {
                 if auto {
-                    self.stage_source(&p, None, Some(suite), None, &key)
+                    self.stage_source_with_suites(&p, None, suites, None, &key)
                         .map(Some)
                         .inspect_err(|_| {
                             let _ = fs::remove_file(&p);
@@ -252,7 +322,11 @@ impl Engine {
         &mut self,
         p: AutoGithubDownloadRequest,
     ) -> AppResult<DownloadBatchResult> {
-        let targets = self.github_targets(&p)?;
+        let targets = self
+            .github_targets(&p)?
+            .into_iter()
+            .map(|(sk, src)| (vec![sk], src))
+            .collect();
         self.batch(targets, p.auto_stage)
     }
     pub fn download_nexus_premium(
@@ -265,9 +339,9 @@ impl Engine {
                 "免费账户请使用官方 nxm 链接",
             ));
         }
-        let targets = premium_targets(p.items)
+        let targets = premium_target_groups(p.items)
             .into_iter()
-            .map(|t| (t.suite_key, Ok(Source::Nexus(t.nexus_mod_id, t.file_id))))
+            .map(|g| (g.suite_keys, Ok(Source::Nexus(g.nexus_mod_id, g.file_id))))
             .collect();
         self.batch(targets, true)
     }

@@ -29,7 +29,7 @@ fn every_ipc_command_has_an_explicit_scheduling_policy() -> AppResult<()> {
         .filter_map(|line| line.split_once('(').map(|(name, _)| name.trim()))
         .collect();
     assert_eq!(registered, commands);
-    assert_eq!(commands.len(), 89);
+    assert_eq!(commands.len(), 93);
     for name in commands {
         let read_only = matches!(
             name,
@@ -82,6 +82,7 @@ fn every_ipc_command_has_an_explicit_scheduling_policy() -> AppResult<()> {
                 | "launch_game"
                 | "register_nxm_protocol"
                 | "unregister_nxm_protocol"
+                | "mark_queue_download_waiting"
         );
         let tracked = Running::start(&state, name.into())?.is_some();
         assert_ne!(
@@ -191,6 +192,7 @@ fn network_job(name: &str) -> bool {
                 | "translate_i18n"
                 | "translate_compat_summaries"
                 | "install_missing_deps"
+                | "apply_updates_batch"
         )
 }
 fn changes_mods(name: &str) -> bool {
@@ -212,25 +214,42 @@ fn changes_mods(name: &str) -> bool {
             | "update_i18n_entry"
             | "save_mod_config"
             | "restore_mod_config_backup"
+            | "adopt_i18n_wording"
+            | "apply_updates_batch"
+            | "ingest_nxm_url"
     )
 }
 fn conflicts(a: &str, b: &str) -> bool {
     // 已获取的套件、配对和词典快照不能跨越目标目录变更或另一笔冲突写入。
+    let installs = matches!(
+        a,
+        "install_nexus_bundle" | "install_missing_deps" | "apply_updates_batch"
+    );
     matches!(a, "update_settings") && (network_job(b) || changes_mods(b))
-        || matches!(
-            a,
-            "scan_mods" | "translate_i18n" | "install_nexus_bundle" | "install_missing_deps"
-        ) && changes_mods(b)
-        || matches!(
-            a,
-            "scan_mods" | "install_nexus_bundle" | "install_missing_deps"
-        ) && matches!(b, "save_pairing" | "delete_pairing" | "import_pairings")
-        || matches!(a, "install_nexus_bundle" | "install_missing_deps")
+        || (installs || matches!(a, "scan_mods" | "translate_i18n")) && changes_mods(b)
+        || (installs || a == "scan_mods")
             && matches!(
                 b,
-                "scan_mods" | "remove_staging_item" | "update_staging_item"
+                "save_pairing"
+                    | "delete_pairing"
+                    | "import_pairings"
+                    | "mark_staging_pairings_up_to_date"
             )
-        || a == "save_pairing" && matches!(b, "import_pairings" | "delete_pairing")
+        || installs
+            && matches!(
+                b,
+                "scan_mods"
+                    | "remove_staging_item"
+                    | "update_staging_item"
+                    | "download_auto_github"
+                    | "download_nexus_premium"
+                    | "set_suite_defer"
+            )
+        || a == "save_pairing"
+            && matches!(
+                b,
+                "import_pairings" | "delete_pairing" | "mark_staging_pairings_up_to_date"
+            )
         || a == "translate_suite_summaries" && b == "save_suite_summary_zh"
         || a == "download_auto_github" && b == "set_suite_defer"
 }
@@ -255,6 +274,7 @@ impl Running {
                     | "import_pairings"
                     | "save_suite_summary_zh"
                     | "set_suite_defer"
+                    | "mark_staging_pairings_up_to_date"
             );
         if !track {
             return Ok(None);
@@ -323,7 +343,9 @@ pub(super) async fn dispatch<T: Send + 'static>(
             | "update_settings"
             | "translate_suite_summaries"
             | "sync_suite_summaries"
-            | "sync_nexus_thumbnails" => shared.invalidate_library(),
+            | "sync_nexus_thumbnails"
+            | "apply_updates_batch"
+            | "ingest_nxm_url" => shared.invalidate_library(),
             _ => {}
         }
         result

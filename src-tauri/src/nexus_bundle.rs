@@ -527,7 +527,8 @@ impl Engine {
         &self,
         report: &InstallJobReport,
         undo: &mut ops::Undo,
-    ) -> AppResult<()> {
+    ) -> AppResult<HashSet<String>> {
+        let mut handled = HashSet::new();
         for action in &report.results {
             let Some(intent) = self
                 .db
@@ -584,14 +585,16 @@ impl Engine {
                         .to_owned();
                 }
                 t.verified_by_user = true;
+                t.installed_file_id = Some(f);
                 if t.latest_file_id == Some(f) && t.installed_version.is_none() {
                     t.installed_version = t.latest_version.clone();
                 }
                 let saved = self.upsert(t)?.0;
                 undo.bundle_pairings.push((saved, old));
+                handled.insert(action.stage_id.clone());
             }
         }
-        Ok(())
+        Ok(handled)
     }
 
     pub(super) fn complete_bundle(
@@ -642,5 +645,47 @@ impl Engine {
             install_report: report,
             nxm_urls_to_open: vec![],
         })
+    }
+
+    /// 检查暂存项所属的组合安装是否已全部到齐，返回 `(base_stage_id, Option<translation_stage_id>)`
+    pub(super) fn ready_bundle_pair(
+        &self,
+        stage_id: &str,
+    ) -> AppResult<Option<(String, Option<String>)>> {
+        let Some(intent) = self.db.get::<Intent>("nexus_bundle_stages", stage_id)? else {
+            return Ok(None);
+        };
+        if intent.request.translation_mod_id.is_none() {
+            return Ok(Some((stage_id.to_owned(), None)));
+        }
+        use rusqlite::OptionalExtension;
+        let base_id: Option<String> = self
+            .db
+            .0
+            .query_row(
+                "SELECT id FROM nexus_bundle_stages WHERE json_extract(body,'$.bundle_id')=? AND json_extract(body,'$.translation')=0 LIMIT 1",
+                [&intent.bundle_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let tr_id: Option<String> = self
+            .db
+            .0
+            .query_row(
+                "SELECT id FROM nexus_bundle_stages WHERE json_extract(body,'$.bundle_id')=? AND json_extract(body,'$.translation')=1 LIMIT 1",
+                [&intent.bundle_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(base_id.zip(tr_id).map(|(b, t)| (b, Some(t))))
+    }
+
+    /// 检查暂存项是否属于双包组合安装且另一半尚未收到 `nxm://`
+    pub(super) fn has_waiting_bundle_peer(&self, stage_id: &str) -> AppResult<bool> {
+        let Some(intent) = self.db.get::<Intent>("nexus_bundle_stages", stage_id)? else {
+            return Ok(false);
+        };
+        Ok(intent.request.translation_mod_id.is_some()
+            && self.ready_bundle_pair(stage_id)?.is_none())
     }
 }

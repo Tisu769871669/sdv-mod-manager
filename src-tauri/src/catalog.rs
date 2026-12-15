@@ -17,7 +17,11 @@ pub(super) fn infer_version(t: &mut TranslationPairing, s: &ModSuite) {
         }
     }
 }
-fn has_translation_update(s: &ModSuite, p: &TranslationPairing) -> bool {
+pub(super) fn has_translation_update(s: &ModSuite, p: &TranslationPairing) -> bool {
+    // 若已安装的文件 ID 与远端最新文件 ID 一致，直接视为最新，规避模组页版本号与文件版本号写法差异
+    if p.installed_file_id.is_some() && p.installed_file_id == p.latest_file_id {
+        return false;
+    }
     if p.installed_version.is_none() {
         return p.latest_version.is_some() && !covered(s);
     }
@@ -46,15 +50,25 @@ pub fn status(s: &ModSuite) -> &'static str {
         if s.direct_cn_risk {
             return "direct_cn_warning";
         }
-        let synced = s.translation_pairings.iter().any(|t| {
-            has_translation_update(s, t)
-                && s.latest_version
-                    .as_deref()
-                    .zip(t.latest_version.as_deref())
-                    .is_some_and(|(base, zh)| !deps::newer(base, zh))
-        });
+        let pair_covers_base = |t: &TranslationPairing| {
+            s.latest_version
+                .as_deref()
+                .zip(t.latest_version.as_deref())
+                .is_some_and(|(base, zh)| !deps::newer(base, zh))
+        };
+        let synced = s
+            .translation_pairings
+            .iter()
+            .any(|t| has_translation_update(s, t) && pair_covers_base(t));
+        // 汉化最新版本已覆盖本体新版且本地已装该汉化（如 Market Town），不再误判为汉化滞后
+        let zh_already_ready = s
+            .translation_pairings
+            .iter()
+            .any(|t| !has_translation_update(s, t) && pair_covers_base(t));
         if synced {
             "both_updatable_synced"
+        } else if zh_already_ready {
+            "base_only_update"
         } else if !s.translation_pairings.is_empty() || s.localization_mode == "overlay_translation"
         {
             "translation_lagging"
@@ -194,9 +208,11 @@ impl Engine {
                     name: s.category.clone(),
                     ..Default::default()
                 });
+            let has_update = s.has_base_update || paired_update(s);
+            let active = !s.deferred_until_translation;
             cat.total += 1;
             cat.disk_bytes += s.disk_bytes;
-            cat.updatable += s.has_base_update as u64;
+            cat.updatable += (active && has_update) as u64;
             cat.issues += issue(s) as u64;
             match s.enabled_state.as_str() {
                 "enabled" => {
@@ -210,19 +226,23 @@ impl Engine {
                 _ => c.partial_suites += 1,
             }
             c.total_manifests += s.component_count;
-            c.base_updatable += s.has_base_update as u64;
             c.github_auto_updatable += s.auto_downloadable as u64;
             c.compat_broken_count += s.compat.is_problem as u64;
             c.compat_unofficial_count += compat::matches(&s.compat, "unofficial") as u64;
             c.deferred_count += s.deferred_until_translation as u64;
+            c.deferred_updatable += (s.deferred_until_translation && has_update) as u64;
+            c.active_updatable += (active && has_update) as u64;
             c.overlay_unpaired += (s.localization_mode == "overlay_translation"
                 && s.translation_pairings.is_empty()) as u64;
-            match s.dual_track_status.as_str() {
-                "both_updatable_synced" => c.both_updatable_synced += 1,
-                "translation_lagging" => c.translation_lagging += 1,
-                "translation_only_update" => c.translation_only_update += 1,
-                "direct_cn_warning" => c.direct_cn_warning += 1,
-                _ => {}
+            if active {
+                c.base_updatable += s.has_base_update as u64;
+                match s.dual_track_status.as_str() {
+                    "both_updatable_synced" => c.both_updatable_synced += 1,
+                    "translation_lagging" => c.translation_lagging += 1,
+                    "translation_only_update" => c.translation_only_update += 1,
+                    "direct_cn_warning" => c.direct_cn_warning += 1,
+                    _ => {}
+                }
             }
         }
         let latest: Option<String> = self.db.get("meta", "smapi")?;
@@ -411,9 +431,10 @@ impl Engine {
                     .cached_changelog(s)?
                     .map(|log| (log.entries, log.summary_zh, log.source))
                     .unwrap_or_default();
+                let remote_info = self.remote(&s.primary_unique_id)?;
                 let (base_file_id, base_direct_file_url) = if s.has_base_update {
                     (
-                        self.remote(&s.primary_unique_id)?
+                        remote_info
                             .file
                             .filter(|_| s.base_direct_file_url.is_some()),
                         s.base_direct_file_url.clone(),
@@ -421,6 +442,92 @@ impl Engine {
                 } else {
                     (None, None)
                 };
+                let base_source_key = if s.has_base_update {
+                    if let Some(asset) = remote_info.asset.as_deref() {
+                        Some(format!("github:{asset}"))
+                    } else if let (Some(n), Some(f)) = (s.nexus_mod_id.as_deref(), base_file_id) {
+                        Some(format!("nexus:{n}:{f}"))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                let base_fallback_key = s
+                    .nexus_mod_id
+                    .as_deref()
+                    .map(|n| format!("nexus:{n}:manual"));
+                let base_download_status = if s.has_base_update {
+                    self.source_download_status(
+                        base_source_key.as_deref(),
+                        base_fallback_key.as_deref(),
+                        false,
+                    )?
+                } else {
+                    "installed".into()
+                };
+                let translation_links: Vec<QueueTranslationLink> = s
+                    .translation_pairings
+                    .iter()
+                    .map(|t| {
+                        let has_update = has_translation_update(s, t);
+                        let needs_manual_file_selection =
+                            has_update && t.source_type == "nexus" && t.latest_file_id.is_none();
+                        let tr_source_key = if t.source_type == "nexus" {
+                            t.latest_file_id
+                                .map(|f| format!("nexus:{}:{f}", t.source_id))
+                        } else {
+                            None
+                        };
+                        let tr_fallback_key =
+                            Some(format!("{}:{}:manual", t.source_type, t.source_id));
+                        let already_installed = !has_update
+                            || (t.installed_file_id.is_some()
+                                && t.installed_file_id == t.latest_file_id);
+                        let download_status = self.source_download_status(
+                            tr_source_key.as_deref(),
+                            tr_fallback_key.as_deref(),
+                            already_installed,
+                        )?;
+                        Ok(QueueTranslationLink {
+                            changelog_note: if t.source_type == "nexus" {
+                                self.db
+                                    .get::<Value>("remote", &format!("nexus:{}", t.source_id))?
+                                    .and_then(|v| v["changelog_note"].as_str().map(String::from))
+                            } else {
+                                None
+                            },
+                            pairing_id: t.id,
+                            name: t.translation_name.clone(),
+                            source_type: t.source_type.clone(),
+                            source_id: t.source_id.clone(),
+                            installed_version: t
+                                .installed_version
+                                .clone()
+                                .or_else(|| covered(s).then(|| t.latest_version.clone()).flatten()),
+                            latest_version: t.latest_version.clone(),
+                            file_id: t.latest_file_id,
+                            url: t.translation_url.clone(),
+                            direct_file_url: t
+                                .latest_file_id
+                                .filter(|_| t.source_type == "nexus")
+                                .map(|f| nexus_client::direct(&t.source_id, f)),
+                            installed_file_id: t.installed_file_id,
+                            has_update,
+                            needs_manual_file_selection,
+                            manual_selection_reason: needs_manual_file_selection.then(|| {
+                                "N 网未找到可自动下载的主文件或更新文件，请手动打开页面选择文件"
+                                    .into()
+                            }),
+                            download_status,
+                        })
+                    })
+                    .collect::<AppResult<_>>()?;
+                let download_status = update_flow::aggregate_row_download_status(
+                    s.has_base_update,
+                    &base_download_status,
+                    &translation_links,
+                );
                 group.items.push(QueueItem {
                     changelog_entries,
                     changelog_zh,
@@ -455,44 +562,27 @@ impl Engine {
                         s.base_url.clone()
                     },
                     base_direct_file_url,
-                    translation_links: s
-                        .translation_pairings
-                        .iter()
-                        .map(|t| {
-                            Ok(QueueTranslationLink {
-                                changelog_note: if t.source_type == "nexus" {
-                                    self.db
-                                        .get::<Value>("remote", &format!("nexus:{}", t.source_id))?
-                                        .and_then(|v| {
-                                            v["changelog_note"].as_str().map(String::from)
-                                        })
-                                } else {
-                                    None
-                                },
-                                pairing_id: t.id,
-                                name: t.translation_name.clone(),
-                                source_type: t.source_type.clone(),
-                                source_id: t.source_id.clone(),
-                                installed_version: t.installed_version.clone().or_else(|| {
-                                    covered(s).then(|| t.latest_version.clone()).flatten()
-                                }),
-                                latest_version: t.latest_version.clone(),
-                                file_id: t.latest_file_id,
-                                url: t.translation_url.clone(),
-                                direct_file_url: t
-                                    .latest_file_id
-                                    .filter(|_| t.source_type == "nexus")
-                                    .map(|f| nexus_client::direct(&t.source_id, f)),
-                            })
-                        })
-                        .collect::<AppResult<_>>()?,
+                    translation_links,
+                    download_status,
+                    base_download_status,
                 })
             }
             groups.push(group)
         }
         let items: Vec<_> = groups.iter().flat_map(|g| g.items.clone()).collect();
+        let deferred_total = items
+            .iter()
+            .filter(|i| i.deferred_until_translation)
+            .count() as u64;
+        // 主计数只算作者发布的新版；只有非官方修复版的条目单独标出，不计入。
+        let active_total = items
+            .iter()
+            .filter(|i| !i.deferred_until_translation && i.update_kind != "unofficial")
+            .count() as u64;
         Ok(UpdateQueueResponse {
             total: items.len() as _,
+            active_total,
+            deferred_total,
             items,
             groups,
         })

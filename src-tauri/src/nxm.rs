@@ -79,33 +79,46 @@ impl Engine {
             ));
         }
         if let Some(i) = self.existing_nexus(&n, f)? {
+            let (i, _) = self.try_auto_install_nxm(i)?;
             return Ok(i);
         }
         let _reservation = self.reserve_nexus(&n, f)?;
-        let url = self.network(nexus_client::link(
-            &self.http,
-            &self.cfg.nexus_api_key,
-            &n,
-            f,
-            &q,
-        ))?;
-        let file = self.network(github_client::download(
-            &self.downloads,
-            &url,
-            &self.root.join("staging"),
-        ))?;
+        let src_key = format!("nexus:{n}:{f}");
+        let manual_key = format!("nexus:{n}:manual");
+        let _ = self.set_download_state(&src_key, Some("downloading"));
+        let _ = self.set_download_state(&manual_key, None);
+        let download_res = (|| {
+            let url = self.network(nexus_client::link(
+                &self.http,
+                &self.cfg.nexus_api_key,
+                &n,
+                f,
+                &q,
+            ))?;
+            self.network(github_client::download(
+                &self.downloads,
+                &url,
+                &self.root.join("staging"),
+            ))
+        })();
+        let _ = self.set_download_state(&src_key, None);
+        let file = download_res?;
         self.invalidate_library();
         let item = self.stage_nxm_download(&n, f, &file).inspect_err(|_| {
             let _ = fs::remove_file(&file);
         })?;
-        self.emit(
-            "nxm_received",
-            &item.stage_id,
-            1,
-            1,
-            "已接收 Nexus 下载",
-            Some(json!(item)),
-        );
+        let (item, auto_job_id) = self.try_auto_install_nxm(item)?;
+        let msg = if auto_job_id.is_some() {
+            "已接收 Nexus 下载并自动安装完成"
+        } else {
+            "已接收 Nexus 下载"
+        };
+        let payload = if let Some(jid) = auto_job_id {
+            json!({"item": item, "auto_installed": true, "job_id": jid})
+        } else {
+            json!(item)
+        };
+        self.emit("nxm_received", &item.stage_id, 1, 1, msg, Some(payload));
         Ok(item)
     }
     fn existing_nexus(&mut self, n: &str, f: i64) -> AppResult<Option<StagingItem>> {
@@ -125,11 +138,13 @@ impl Engine {
         if let Some(intent) = self.db.get("pending_nexus_intents", &intent_id)? {
             return self.stage_bundle_file(file, &intent);
         }
-        let key = self
+        // 保留所有绑定该 Nexus 来源的套件键，支持免费账号接收多目标汉化合集包
+        let keys: Vec<String> = self
             .list_pairings()?
             .into_iter()
-            .find(|p| p.source_type == "nexus" && p.source_id == n)
-            .map(|t| t.suite_key);
-        self.stage_source(file, None, key, None, &format!("nexus:{n}:{f}"))
+            .filter(|p| p.source_type == "nexus" && p.source_id == n)
+            .map(|t| t.suite_key)
+            .collect();
+        self.stage_source_with_suites(file, None, keys, None, &format!("nexus:{n}:{f}"))
     }
 }

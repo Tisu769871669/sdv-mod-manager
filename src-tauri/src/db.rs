@@ -96,6 +96,8 @@ impl Db {
             "undo",
             "exclusive_groups",
             "thumbnails",
+            "install_wording_diffs",
+            "queue_download_states",
         ] {
             db.execute_batch(&format!(
                 "CREATE TABLE IF NOT EXISTS {t}(id TEXT PRIMARY KEY,body TEXT NOT NULL)"

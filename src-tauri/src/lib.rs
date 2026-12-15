@@ -48,6 +48,7 @@ mod smapi_client;
 mod smapi_log;
 mod staging;
 mod summaries;
+mod update_flow;
 mod visual;
 
 fn txt(p: impl AsRef<Path>) -> String {
@@ -170,6 +171,9 @@ impl Engine {
             game_running: ops::running,
         };
         engine.recover_installs()?;
+        // 一次性历史配对回写迁移与异常中断下载态清理
+        engine.migrate_installed_pairings_once()?;
+        engine.reset_stale_downloading_states()?;
         github_client::clean_downloads(&engine.root.join("staging"));
         github_client::clean_downloads(Path::new(&engine.cfg.public.downloads_dir));
         Ok(engine)
@@ -354,6 +358,10 @@ translate_compat_summaries(payload:TranslateCompatRequest)->TranslateCompatResul
 resolve_missing_deps()->MissingDepsResponse;
 install_missing_deps(payload:InstallMissingDepsRequest)->InstallMissingDepsResponse;
 upload_smapi_log(payload:UploadSmapiLogRequest)->UploadSmapiLogResponse;
+apply_updates_batch(payload:ApplyUpdatesBatchRequest)->ApplyUpdatesBatchResponse;
+mark_staging_pairings_up_to_date(payload:MarkStagingPairingsRequest)->MarkStagingPairingsResult;
+adopt_i18n_wording(payload:AdoptI18nWordingRequest)->AdoptI18nWordingResult;
+mark_queue_download_waiting(payload:QueueDownloadTrackRequest)->SimpleOk;
 }
 fn receive(app: &tauri::AppHandle, args: Vec<String>) {
     if let Some(w) = app.get_webview_window("main") {
@@ -485,7 +493,11 @@ pub fn run() {
             translate_compat_summaries,
             resolve_missing_deps,
             install_missing_deps,
-            upload_smapi_log
+            upload_smapi_log,
+            apply_updates_batch,
+            mark_staging_pairings_up_to_date,
+            adopt_i18n_wording,
+            mark_queue_download_waiting
         ])
         .run(tauri::generate_context!())
         .expect("无法启动 SDV Mod Manager")

@@ -473,6 +473,21 @@ mod tests {
         // CP 的远端主版本 2.9.1 是作者发布的正常更新
         let cp = queue.items.iter().find(|i| i.display_name == "CP").unwrap();
         assert_eq!(cp.update_kind, "official");
+        // 主计数和一键更新都不把非官方修复版当作者新版（CP、Tiles、Rod 有作者新版）
+        assert_eq!(queue.active_total, 3);
+        assert_eq!(queue.total, 4);
+        let clock_key = clock.suite_key.clone();
+        let batch = e.apply_updates_batch(ApplyUpdatesBatchRequest {
+            suite_keys: Some(vec![clock_key]),
+            download_only: true,
+            i18n_strategy: None,
+        })?;
+        assert!(
+            batch.pending_items.is_empty(),
+            "{:?}",
+            batch.pending_items.len()
+        );
+        assert_eq!(batch.downloaded_count, 0);
         Ok(())
     }
 

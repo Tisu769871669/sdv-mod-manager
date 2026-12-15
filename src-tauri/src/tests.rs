@@ -7,6 +7,8 @@ mod localization;
 mod redirects;
 #[path = "scheduler_tests.rs"]
 mod scheduling;
+#[path = "update_flow_tests.rs"]
+mod update_flow_suite;
 use std::io::Write;
 type Result = AppResult<()>;
 pub(super) fn sandbox() -> AppResult<(tempfile::TempDir, Engine)> {
@@ -598,7 +600,7 @@ fn archives_install_rollback() -> Result {
     file(d.join("config.json"), "{}")?;
     file(a.join("config.json"), "{\"flag\":true}")?;
     file(a.join("i18n/zh.json"), r#"{"x":"原","y":"保留"}"#)?;
-    file(d.join("i18n/zh.json"), r#"{"x":"新"}"#)?;
+    file(d.join("i18n/zh.json"), r#"{"x":"新","z":"新增"}"#)?;
     let zip = t.path().join("test.zip");
     staging::zip_tree(&t.path().join("input"), &zip)?;
     let i = e.stage(&zip, None, None)?;
@@ -627,10 +629,15 @@ fn archives_install_rollback() -> Result {
     assert_eq!(jsonc::read(a.join("config.json"))?["flag"], true);
     assert_eq!(
         jsonc::read(a.join("i18n/zh.json"))?,
-        json!({"x":"新","y":"保留"})
+        json!({"x":"原","y":"保留","z":"新增"})
     );
+    assert_eq!(r.skipped_wording_diff_count, 1);
+    assert_eq!(r.results[0].wording_diffs[0].key, "x");
+    assert_eq!(r.results[0].wording_diffs[0].kept_zh, "原");
+    assert_eq!(r.results[0].wording_diffs[0].new_zh, "新");
     undo(&mut e, Some(r.job_id))?;
     assert_eq!(jsonc::read(a.join("i18n/zh.json"))?["x"], "原");
+    assert!(jsonc::read(a.join("i18n/zh.json"))?.get("z").is_none());
     assert_eq!(e.suite("uid:A")?.installed_version, "1.0");
     Ok(())
 }
@@ -664,7 +671,7 @@ fn slips_and_merge() -> Result {
     let new = json!({"b":3,"c":4});
     assert_eq!(
         installer::merge(&old, &new, "merge_missing")?,
-        json!({"a":1,"b":3,"c":4})
+        json!({"a":1,"b":2,"c":4})
     );
     assert_eq!(
         installer::merge(&old, &new, "prefer_vault")?,
@@ -742,14 +749,14 @@ fn contract_registration() {
     }
     assert_eq!(
         handlers.split(',').filter(|s| !s.trim().is_empty()).count(),
-        89
+        93
     );
     let registered: HashSet<_> = handlers
         .split(',')
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .collect();
-    assert_eq!(registered.len(), 89);
+    assert_eq!(registered.len(), 93);
     for name in [
         "sync_suite_summaries",
         "translate_suite_summaries",
