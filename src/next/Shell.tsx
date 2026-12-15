@@ -119,14 +119,28 @@ export function Shell({ children }: { children: ReactNode }) {
         )}
       >
         {active && <span className="absolute top-1/2 left-0 h-4 w-[3px] -translate-y-1/2 rounded-full bg-accent" aria-hidden />}
-        <span className={cx("shrink-0", active ? "text-accent-ink" : "text-ink-3 group-hover:text-ink-2")}>{it.icon}</span>
+        <span className={cx("relative shrink-0", active ? "text-accent-ink" : "text-ink-3 group-hover:text-ink-2")}>
+          {it.icon}
+          {/* 收起时数字放不下，只用红点提示「有要处理的」；红点钉在图标右上角 */}
+          {collapsed && it.alert && <span className="absolute -top-0.5 -right-1 size-1.5 rounded-full bg-danger" aria-hidden />}
+        </span>
         {!collapsed && <span className="min-w-0 flex-1 truncate">{it.label}</span>}
-        {it.badge != null && it.badge > 0 && !collapsed && <Num value={formatNumber(it.badge)} className={cx("text-caption", it.alert ? "font-semibold text-danger" : "text-ink-4")} />}
-        {collapsed && it.alert && <span className="absolute top-1.5 right-2 size-1.5 rounded-full bg-danger" aria-hidden />}
+        {it.badge != null && it.badge > 0 && !collapsed && <Num value={formatNumber(it.badge)} className={cx("shrink-0 text-caption", it.alert ? "font-semibold text-danger" : "text-ink-4")} />}
       </button>
     );
     return collapsed ? (
-      <Tooltip key={it.id} label={it.label}>
+      <Tooltip
+        key={it.id}
+        side="right"
+        className="flex w-full"
+        label={
+          <span className="flex items-center gap-2 whitespace-nowrap">
+            {it.label}
+            {it.badge != null && it.badge > 0 && <span className={cx("num", it.alert ? "font-semibold text-danger" : "text-ink-3")}>{formatNumber(it.badge)}</span>}
+            <span className="text-ink-4">Alt+{idx}</span>
+          </span>
+        }
+      >
         {btn}
       </Tooltip>
     ) : (
@@ -183,15 +197,26 @@ export function Shell({ children }: { children: ReactNode }) {
               </div>
             </>
           )}
-          <button
-            type="button"
-            aria-label={collapsed ? "展开导航" : "收起导航"}
-            onClick={() => setCollapsed(!collapsed)}
-            className={cx("flex h-8 w-full items-center gap-2 rounded-sm text-footnote text-ink-3 hover:bg-fill hover:text-ink", collapsed ? "justify-center" : "px-2")}
-          >
-            {collapsed ? <PanelLeftOpen className="size-4" /> : <PanelLeftClose className="size-4" />}
-            {!collapsed && "收起导航"}
-          </button>
+          {(() => {
+            const toggle = (
+              <button
+                type="button"
+                aria-label={collapsed ? "展开导航" : "收起导航"}
+                onClick={() => setCollapsed(!collapsed)}
+                className={cx("flex h-8 w-full items-center gap-2 rounded-sm text-footnote text-ink-3 hover:bg-fill hover:text-ink", collapsed ? "justify-center" : "px-2")}
+              >
+                {collapsed ? <PanelLeftOpen className="size-4" /> : <PanelLeftClose className="size-4" />}
+                {!collapsed && "收起导航"}
+              </button>
+            );
+            return collapsed ? (
+              <Tooltip side="right" className="flex w-full" label="展开导航">
+                {toggle}
+              </Tooltip>
+            ) : (
+              toggle
+            );
+          })()}
         </div>
       </aside>
       <div className="flex min-w-0 flex-1 flex-col pt-2 pr-2 pb-2">
@@ -291,7 +316,7 @@ function TopBar({ under }: { under: boolean }) {
         </span>
       </button>
       <div className="flex-1" />
-      <Button size="sm" variant="ghost" onClick={checkUpdates} disabled={checking} icon={checking ? <LoaderCircle className="size-4 animate-spin" /> : <CircleArrowDown className="size-4" />} title="查询所有模组、汉化和 SMAPI 有没有新版本">
+      <Button size="sm" variant="ghost" aria-label={checking ? "正在检查更新" : `检查更新${upd > 0 ? `（${upd} 个有新版本）` : ""}`} onClick={checkUpdates} disabled={checking} icon={checking ? <LoaderCircle className="size-4 animate-spin" /> : <CircleArrowDown className="size-4" />} title="查询所有模组、汉化和 SMAPI 有没有新版本">
         <span className="max-[1180px]:hidden">{checking ? "正在检查…" : "检查更新"}</span>
         {upd > 0 && !checking && <span className="num text-caption text-accent-ink">{upd}</span>}
       </Button>

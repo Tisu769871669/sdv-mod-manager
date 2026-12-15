@@ -71,6 +71,7 @@
   --animate-page-in: page-in 260ms var(--ease-soft);
   --animate-rise: rise 520ms var(--ease-soft) both;
   --animate-num-tick: num-tick 260ms var(--ease-spring);
+  --animate-tip-in: tip-in 150ms var(--ease-soft);
 
   @keyframes fade-in {
     from {
@@ -98,6 +99,12 @@
   @keyframes page-in {
     from {
       transform: translateY(6px);
+      opacity: 0;
+    }
+  }
+  @keyframes tip-in {
+    from {
+      transform: scale(0.95);
       opacity: 0;
     }
   }

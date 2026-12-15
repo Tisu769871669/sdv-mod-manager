@@ -2,8 +2,9 @@
 //  基础组件系统：所有页面只用这里（+ overlays.tsx 的弹层 + ModAvatar 的 Cover）
 //  只引用设计令牌（src/styles/tokens.css），不写死色值和阴影。
 // ═════════════════════════════════════════════════════════════
-import { forwardRef, useRef, type ButtonHTMLAttributes, type InputHTMLAttributes, type KeyboardEvent as ReactKeyboardEvent, type ReactElement, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from "react";
+import { forwardRef, useEffect, useId, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type KeyboardEvent as ReactKeyboardEvent, type ReactElement, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from "react";
 import { ArrowRight, Check, ChevronRight, CircleAlert, LoaderCircle, Minus, RefreshCw, Search, X } from "lucide-react";
+import { createPortal } from "react-dom";
 import { cx } from "../lib/format";
 import { errorCode, errorHint, errorMessage } from "../lib/errors";
 
@@ -668,21 +669,114 @@ export function Field({ label, hint, children, className }: { label: ReactNode; 
   );
 }
 
-/* ───────────── Tooltip（纯 CSS，悬停 / 键盘聚焦都会出现） ───────────── */
+/* ───────────── Tooltip（悬停 0.5s / 键盘聚焦立即出现；挂到 body 上用 fixed 定位，不会被滚动区或 overflow 裁切） ───────────── */
 
-export function Tooltip({ label, children, side = "bottom" }: { label: ReactNode; children: ReactElement; side?: "top" | "bottom" }) {
+export type TooltipSide = "top" | "bottom" | "left" | "right";
+const TIP_GAP = 8;
+const TIP_MARGIN = 8;
+
+/** 根据触发元素和提示框尺寸算出 fixed 坐标：放不下时翻到对侧，并始终夹在视口内 */
+function placeTip(a: DOMRect, w: number, h: number, side: TooltipSide): { left: number; top: number; side: TooltipSide } {
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  let s = side;
+  if (s === "bottom" && a.bottom + TIP_GAP + h > vh - TIP_MARGIN && a.top - TIP_GAP - h >= TIP_MARGIN) s = "top";
+  else if (s === "top" && a.top - TIP_GAP - h < TIP_MARGIN && a.bottom + TIP_GAP + h <= vh - TIP_MARGIN) s = "bottom";
+  else if (s === "right" && a.right + TIP_GAP + w > vw - TIP_MARGIN && a.left - TIP_GAP - w >= TIP_MARGIN) s = "left";
+  else if (s === "left" && a.left - TIP_GAP - w < TIP_MARGIN && a.right + TIP_GAP + w <= vw - TIP_MARGIN) s = "right";
+  let left = s === "right" ? a.right + TIP_GAP : s === "left" ? a.left - TIP_GAP - w : a.left + a.width / 2 - w / 2;
+  let top = s === "bottom" ? a.bottom + TIP_GAP : s === "top" ? a.top - TIP_GAP - h : a.top + a.height / 2 - h / 2;
+  left = Math.max(TIP_MARGIN, Math.min(left, vw - TIP_MARGIN - w));
+  top = Math.max(TIP_MARGIN, Math.min(top, vh - TIP_MARGIN - h));
+  return { left, top, side: s };
+}
+
+const TIP_ORIGIN: Record<TooltipSide, string> = { top: "origin-bottom", bottom: "origin-top", left: "origin-right", right: "origin-left" };
+
+export function Tooltip({
+  label,
+  children,
+  side = "bottom",
+  className = "inline-flex",
+}: {
+  label: ReactNode;
+  children: ReactElement;
+  /** 弹出方向；空间不够时自动翻到对侧 */
+  side?: TooltipSide;
+  /** 包裹层的类名（默认 inline-flex）；要让触发元素占满一行时传 "flex w-full" 之类 */
+  className?: string;
+}) {
+  const anchorRef = useRef<HTMLSpanElement>(null);
+  const tipRef = useRef<HTMLSpanElement>(null);
+  const timer = useRef(0);
+  const [open, setOpen] = useState(false);
+  const [pos, setPos] = useState<{ left: number; top: number; side: TooltipSide } | null>(null);
+  const id = useId();
+
+  const hide = () => {
+    window.clearTimeout(timer.current);
+    setOpen(false);
+    setPos(null);
+  };
+  const show = (delay: number) => {
+    window.clearTimeout(timer.current);
+    if (delay) timer.current = window.setTimeout(() => setOpen(true), delay);
+    else setOpen(true);
+  };
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    const place = () => {
+      const a = anchorRef.current;
+      const t = tipRef.current;
+      if (!a || !t) return;
+      const target = (a.firstElementChild as HTMLElement | null) ?? a;
+      setPos(placeTip(target.getBoundingClientRect(), t.offsetWidth, t.offsetHeight, side));
+    };
+    place();
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && hide();
+    // 滚动 / 缩放时触发元素会移动，直接收起
+    window.addEventListener("scroll", hide, true);
+    window.addEventListener("resize", hide);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("scroll", hide, true);
+      window.removeEventListener("resize", hide);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [open, side, label]);
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+
   return (
-    <span className="group/tip relative inline-flex">
+    <span
+      ref={anchorRef}
+      className={cx("relative", className)}
+      aria-describedby={open ? id : undefined}
+      onPointerEnter={(e) => e.pointerType !== "touch" && show(500)}
+      onPointerLeave={hide}
+      onPointerDown={hide}
+      onFocus={(e) => {
+        if ((e.target as HTMLElement).matches?.(":focus-visible")) show(0);
+      }}
+      onBlur={hide}
+    >
       {children}
-      <span
-        role="tooltip"
-        className={cx(
-          "material-float pointer-events-none absolute left-1/2 z-[95] w-max max-w-[240px] -translate-x-1/2 scale-95 rounded-sm px-2.5 py-1 text-caption text-ink opacity-0 shadow-float transition-[opacity,transform] duration-150 group-hover/tip:scale-100 group-hover/tip:opacity-100 group-hover/tip:delay-500 group-has-[:focus-visible]/tip:scale-100 group-has-[:focus-visible]/tip:opacity-100",
-          side === "top" ? "bottom-full mb-2" : "top-full mt-2",
+      {open &&
+        createPortal(
+          <span
+            ref={tipRef}
+            id={id}
+            role="tooltip"
+            style={pos ? { left: pos.left, top: pos.top } : { left: 0, top: 0, visibility: "hidden" }}
+            className={cx(
+              "material-float pointer-events-none fixed z-[95] w-max max-w-[240px] animate-tip-in rounded-sm px-2.5 py-1 text-caption break-words text-ink shadow-float",
+              TIP_ORIGIN[pos?.side ?? side],
+            )}
+          >
+            {label}
+          </span>,
+          document.body,
         )}
-      >
-        {label}
-      </span>
     </span>
   );
 }
