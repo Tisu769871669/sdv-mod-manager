@@ -287,7 +287,7 @@ function DrawerBody({ suiteKey }: { suiteKey: string }) {
             暂缓更新等汉化
             <Switch size="sm" checked={s.deferred_until_translation} onChange={setDefer} />
           </label>
-          <Select fieldSize="sm" className="w-[150px]" value={s.category} onChange={(e) => move(e.target.value)} disabled={gameRunning} title="移动到中文分类目录">
+          <Select fieldSize="sm" className="w-auto min-w-[150px] max-w-[240px]" value={s.category} onChange={(e) => move(e.target.value)} disabled={gameRunning} title={`移动到中文分类目录 · 当前：${s.category}`}>
             {(overview?.categories ?? [{ name: s.category }]).map((c) => (
               <option key={c.name} value={c.name}>
                 {c.name}

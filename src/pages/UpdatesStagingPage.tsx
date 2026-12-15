@@ -622,9 +622,9 @@ function StagingTab() {
         <span className="text-footnote text-ink-2">
           已选 <b className="num text-ink">{sel.size}</b> 项
         </span>
-        <label className="flex items-center gap-1.5 text-caption text-ink-3">
+        <label className="flex min-w-0 max-w-full items-center gap-1.5 whitespace-nowrap text-caption text-ink-3">
           汉化怎么处理
-          <Select fieldSize="sm" className="w-[170px]" value={strat} onChange={(e) => setStrategy(e.target.value as I18nStrategy)} title={I18N_STRATEGY[strat].hint}>
+          <Select fieldSize="sm" className="w-auto min-w-[170px] max-w-full" value={strat} onChange={(e) => setStrategy(e.target.value as I18nStrategy)} title={I18N_STRATEGY[strat].hint}>
             {(Object.keys(I18N_STRATEGY) as I18nStrategy[]).map((k) => (
               <option key={k} value={k}>
                 {I18N_STRATEGY[k].label} · {k}

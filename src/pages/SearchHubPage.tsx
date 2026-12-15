@@ -322,7 +322,7 @@ function OnlineSearch({ seed }: { seed: { q: string; nonce: number } | null }) {
             />
           </div>
           <Select
-            className="h-12 w-[124px] text-footnote"
+            className="h-12 w-auto min-w-[124px] shrink-0 text-footnote"
             value={sort}
             aria-label="排序"
             onChange={(e) => {
@@ -749,7 +749,7 @@ function BundleModal({ item, onClose, onInstalled }: { item: NexusSearchResultIt
               <label className="flex items-center gap-2 text-footnote text-ink-2">
                 <FolderTree className="size-4 text-ink-4" />
                 目标中文分类目录
-                <Select fieldSize="sm" className="w-[180px]" value={category} onChange={(e) => setCategory(e.target.value)} aria-label="装进哪个分类">
+                <Select fieldSize="sm" className="w-auto min-w-[180px] max-w-[280px]" title={category} value={category} onChange={(e) => setCategory(e.target.value)} aria-label="装进哪个分类">
                   {categories.map((c) => (
                     <option key={c} value={c}>
                       {c}

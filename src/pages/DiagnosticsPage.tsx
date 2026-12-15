@@ -415,7 +415,7 @@ function LogTab() {
     <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-8 pb-8">
       <div className="mb-4 flex flex-wrap items-center gap-2">
         <span className="text-footnote text-ink-3">看哪一次的游戏记录：</span>
-        <Select className="h-9 w-[360px]" value={path ?? ""} onChange={(e) => setPath(e.target.value || null)}>
+        <Select className="h-9 w-auto min-w-[360px] max-w-full" value={path ?? ""} onChange={(e) => setPath(e.target.value || null)}>
           <option value="">最近一次游戏</option>
           {(files.data ?? [])
             .filter((f) => !f.is_latest)
