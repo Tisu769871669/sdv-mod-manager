@@ -12,13 +12,21 @@ import { engineLabel, SummarySourcePill } from "./SummaryTools";
 const NOTE_MAX = 2000;
 const SUMMARY_MAX = 600;
 
-function Section({ icon, title, extra, children }: { icon: ReactNode; title: string; extra?: ReactNode; children: ReactNode }) {
+/**
+ * 卡片头部：图标 + 标题（永不压缩、永不折行）+ 右侧附加信息（单行截断，悬停看全文）。
+ * extra 是纯文本时自动作 title；是元素时请传 extraTitle。
+ */
+function Section({ icon, title, extra, extraTitle, children }: { icon: ReactNode; title: string; extra?: ReactNode; extraTitle?: string; children: ReactNode }) {
   return (
     <section className="card p-5">
-      <h4 className="mb-3 flex items-center gap-1.5 text-callout font-semibold text-ink [&_svg]:text-ink-3">
+      <h4 className="mb-3 flex min-w-0 items-center gap-1.5 text-callout font-semibold text-ink [&_svg]:shrink-0 [&_svg]:text-ink-3">
         {icon}
-        {title}
-        {extra && <span className="ml-auto text-caption font-normal text-ink-3">{extra}</span>}
+        <span className="shrink-0 whitespace-nowrap">{title}</span>
+        {extra && (
+          <span className="ml-auto min-w-0 truncate pl-2 text-caption font-normal text-ink-3" title={extraTitle ?? (typeof extra === "string" ? extra : undefined)}>
+            {extra}
+          </span>
+        )}
       </h4>
       {children}
     </section>
@@ -140,6 +148,7 @@ export function SuiteGuideTab({
         icon={<Keyboard className="size-3.5" />}
         title="快捷键"
         extra={guide.hotkeys.length > 0 ? (conflicts > 0 ? <span className="font-medium text-danger">{conflicts} 个按键与其他模组冲突</span> : "点击按键直接去「模组配置」改键") : undefined}
+        extraTitle={conflicts > 0 ? `${conflicts} 个按键与其他模组冲突` : undefined}
       >
         {guide.hotkeys.length === 0 ? (
           <p className="rounded-sm bg-canvas px-3 py-2.5 text-caption text-ink-3">这个模组没有快捷键（美化、内容类模组一般都不需要按键）</p>
@@ -363,6 +372,7 @@ function SummaryCard({
           {guide.author} · v{guide.installed_version}
         </span>
       }
+      extraTitle={`${guide.author} · v${guide.installed_version}`}
     >
       <div data-testid="summary-card">
         {editing ? (

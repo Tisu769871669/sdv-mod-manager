@@ -145,8 +145,8 @@ export function HotkeyDirectoryModal({ open, onClose, onLoaded }: { open: boolea
                 <div key={g.normalized_binding} className="overflow-hidden rounded-card bg-surface shadow-card">
                   <div className="flex items-center gap-2.5 border-b border-sep bg-danger-soft px-3.5 py-2">
                     <Keycaps binding={g.display_binding} tone="danger" />
-                    <span className="text-footnote font-semibold text-danger">被 {g.entries.length} 个已启用模组同时占用</span>
-                    <span className="ml-auto text-caption text-danger/80">按下时会同时触发，建议只保留一个</span>
+                    <span className="shrink-0 whitespace-nowrap text-footnote font-semibold text-danger">被 {g.entries.length} 个已启用模组同时占用</span>
+                    <span className="ml-auto min-w-0 truncate text-caption text-danger/80" title="按下时会同时触发，建议只保留一个">按下时会同时触发，建议只保留一个</span>
                   </div>
                   <ul className="divide-y divide-sep">
                     {g.entries.map((e) => (

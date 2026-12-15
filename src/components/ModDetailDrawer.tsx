@@ -437,8 +437,8 @@ function DrawerBody({ suiteKey }: { suiteKey: string }) {
                     <Badge size="xs" tone={e.level === "error" ? "danger" : e.level === "alert" ? "neutral" : "warning"}>
                       {e.level === "error" ? "红字报错" : e.level === "alert" ? "提醒" : "黄字警告"}
                     </Badge>
-                    <span className="font-medium text-ink-2">[{e.source}]</span>
-                    <span className="num ml-auto text-ink-4">
+                    <span className="min-w-0 truncate font-medium text-ink-2" title={e.source}>[{e.source}]</span>
+                    <span className="num ml-auto shrink-0 whitespace-nowrap text-ink-4">
                       第 {e.line_number} 行 · {formatBeijing(e.timestamp)}
                     </span>
                   </div>

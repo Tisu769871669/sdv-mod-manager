@@ -429,10 +429,10 @@ function ExclusiveTab({
             <div className="flex items-center gap-3 border-b border-sep px-5 py-3.5">
               <span className="flex size-8 items-center justify-center rounded-sm bg-fill-2 text-ink-2">{groupIcon(g.icon)}</span>
               <div className="min-w-0 flex-1">
-                <h3 className="flex items-center gap-2 text-title3 font-semibold text-ink">
-                  {g.name}
-                  {g.is_builtin && <Badge size="xs">内置</Badge>}
-                  <span className="num text-caption font-normal text-ink-3">{g.member_suite_keys.length} 个选项</span>
+                <h3 className="flex min-w-0 items-center gap-2 text-title3 font-semibold text-ink">
+                  <span className="min-w-0 truncate" title={g.name}>{g.name}</span>
+                  {g.is_builtin && <Badge size="xs" className="shrink-0">内置</Badge>}
+                  <span className="num shrink-0 whitespace-nowrap text-caption font-normal text-ink-3">{g.member_suite_keys.length} 个选项</span>
                 </h3>
                 <p className="truncate text-caption text-ink-3" title={g.description}>{g.description}</p>
               </div>
@@ -1007,10 +1007,10 @@ function PlaythroughWizard({ onClose, groups, saves, suiteMap }: { onClose: () =
         <div className="space-y-5">
           {usable.map((g) => (
             <section key={g.id}>
-              <h4 className="mb-2 flex items-center gap-2 text-callout font-semibold text-ink">
-                <span className="text-accent-ink">{groupIcon(g.icon)}</span>
-                请选择本存档使用的{g.name}
-                {g.conflict_suite_keys.length > 1 && <Badge size="xs" tone="danger">当前存在冲突</Badge>}
+              <h4 className="mb-2 flex min-w-0 items-center gap-2 text-callout font-semibold text-ink">
+                <span className="shrink-0 text-accent-ink">{groupIcon(g.icon)}</span>
+                <span className="min-w-0 truncate" title={`请选择本存档使用的${g.name}`}>请选择本存档使用的{g.name}</span>
+                {g.conflict_suite_keys.length > 1 && <Badge size="xs" tone="danger" className="shrink-0">当前存在冲突</Badge>}
               </h4>
               <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
                 {g.allow_none && (
