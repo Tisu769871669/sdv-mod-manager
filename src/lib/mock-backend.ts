@@ -148,6 +148,16 @@ import type {
   TranslateChangelogRequest,
   TranslateSummariesRequest,
   TranslateSummariesResult,
+  ApplyUpdatesBatchRequest,
+  ApplyUpdatesBatchResponse,
+  MarkStagingPairingsRequest,
+  MarkStagingPairingsResult,
+  AdoptI18nWordingRequest,
+  AdoptI18nWordingResult,
+  QueueDownloadTrackRequest,
+  QueueDownloadStatus,
+  I18nWordingDiffItem,
+  PendingReviewSummary,
 } from "./ipc-types";
 import {
   buildFillerSuites,
@@ -280,6 +290,10 @@ interface State {
   summaryZhSource: Map<string, SummaryZhSource>;
   /** V1.2：已拉取的更新日志缓存 */
   changelogs: Map<string, ChangelogCache>;
+  /** 免费账号队列下载进度追踪（source_key → 状态） */
+  queueDownloadStates: Map<string, QueueDownloadStatus>;
+  /** 安装任务保留旧中文时跳过的措辞差异缓存（job_id → 明细） */
+  wordingDiffsByJob: Map<string, I18nWordingDiffItem[]>;
 }
 
 interface ChangelogCache {
@@ -573,6 +587,7 @@ function createState(): State {
     auto_backup_save_on_launch: true,
     launch_args: "",
     default_new_mod_category: "[1]功能性",
+    auto_install_nxm_ready: false,
   };
 
   const st: State = {
@@ -613,6 +628,8 @@ function createState(): State {
     assets: new Map(),
     summaryZhSource: new Map(),
     changelogs: new Map(),
+    queueDownloadStates: new Map(),
+    wordingDiffsByJob: new Map(),
   };
 
   // V1.2：中文功能简介（预置机翻 / 手动 / 原版中文；原生中文 Mod 自动识别为 manifest_cn）
@@ -905,10 +922,16 @@ function i18nKeyPath(c: ModComponent): string {
 
 function computeDual(s: ModSuite): DualTrackStatus {
   const p = s.translation_pairings;
-  const trUpdate = p.some((x) => x.latest_version && x.installed_version && cmpVer(x.latest_version, x.installed_version) > 0);
+  const hasTrUpd = (x: TranslationPairing) => {
+    if (x.installed_file_id && x.installed_file_id === x.latest_file_id) return false;
+    return !!(x.latest_version && x.installed_version && cmpVer(x.latest_version, x.installed_version) > 0);
+  };
+  const coversBase = (x: TranslationPairing) => !!(s.latest_version && x.latest_version && cmpVer(x.latest_version, s.latest_version) >= 0);
+  const trUpdate = p.some(hasTrUpd);
   if (s.direct_cn_risk && s.has_base_update) return "direct_cn_warning";
   if (p.length > 0) {
-    if (s.has_base_update && trUpdate) return "both_updatable_synced";
+    if (s.has_base_update && p.some((x) => hasTrUpd(x) && coversBase(x))) return "both_updatable_synced";
+    if (s.has_base_update && p.some((x) => !hasTrUpd(x) && coversBase(x))) return "base_only_update";
     if (s.has_base_update) return "translation_lagging";
     if (trUpdate) return "translation_only_update";
     return "up_to_date";
@@ -1086,12 +1109,12 @@ function overview(): OverviewResponse {
       enabled_suites: xs.filter((s) => s.enabled_state === "enabled").length,
       disabled_suites: xs.filter((s) => s.enabled_state === "disabled").length,
       partial_suites: xs.filter((s) => s.enabled_state === "partial").length,
-      base_updatable: xs.filter((s) => s.has_base_update).length,
-      both_updatable_synced: xs.filter((s) => s.dual_track_status === "both_updatable_synced").length,
-      translation_lagging: xs.filter((s) => s.dual_track_status === "translation_lagging").length,
-      translation_only_update: xs.filter((s) => s.dual_track_status === "translation_only_update").length,
-      direct_cn_warning: xs.filter((s) => s.direct_cn_risk).length,
-      github_auto_updatable: xs.filter((s) => s.has_base_update && s.auto_downloadable).length,
+      base_updatable: xs.filter((s) => !s.deferred_until_translation && s.has_base_update).length,
+      both_updatable_synced: xs.filter((s) => !s.deferred_until_translation && s.dual_track_status === "both_updatable_synced").length,
+      translation_lagging: xs.filter((s) => !s.deferred_until_translation && s.dual_track_status === "translation_lagging").length,
+      translation_only_update: xs.filter((s) => !s.deferred_until_translation && s.dual_track_status === "translation_only_update").length,
+      direct_cn_warning: xs.filter((s) => !s.deferred_until_translation && s.dual_track_status === "direct_cn_warning").length,
+      github_auto_updatable: xs.filter((s) => !s.deferred_until_translation && s.has_base_update && s.auto_downloadable).length,
       paired_translations: state.pairings.length,
       overlay_unpaired: xs.filter((s) => s.localization_mode === "overlay_translation" && s.translation_pairings.length === 0).length,
       deferred_count: xs.filter((s) => s.deferred_until_translation).length,
@@ -1101,6 +1124,8 @@ function overview(): OverviewResponse {
       smapi_error_count: logs.error_count,
       smapi_warning_count: logs.warn_count,
       trash_count: state.trash.length,
+      active_updatable: xs.filter((s) => !s.deferred_until_translation && (s.has_base_update || s.dual_track_status === "translation_only_update")).length,
+      deferred_updatable: xs.filter((s) => s.deferred_until_translation && (s.has_base_update || s.dual_track_status === "translation_only_update")).length,
     },
     categories: categoriesNodes(state),
   };
@@ -2113,29 +2138,70 @@ const handlers: Record<string, Handler> = {
   },
   get_update_queue: (): UpdateQueueResponse => {
     const state = st();
+    const dlState = (key: string | null, installedAlready: boolean): QueueDownloadStatus => {
+      if (key && state.queueDownloadStates.get(key) === "downloading") return "downloading";
+      if (key) {
+        const hit = state.staging.find((x) => x.source_key === key);
+        if (hit) return hit.status === "installed" ? "installed" : "ready";
+      }
+      if (installedAlready) return "installed";
+      if (key && state.queueDownloadStates.get(key) === "waiting_browser") return "waiting_browser";
+      return "idle";
+    };
     const items: QueueItem[] = state.suites
       .filter((s) => s.has_base_update || s.dual_track_status === "translation_only_update")
-      .map((s) => ({
-        suite_key: s.suite_key, display_name: s.display_name, category: s.category, priority_tier: s.priority_tier,
-        installed_version: s.installed_version, latest_version: s.latest_version, dual_track_status: s.dual_track_status,
-        direct_cn_risk: s.direct_cn_risk, deferred_until_translation: s.deferred_until_translation,
-        auto_download_via: !s.has_base_update ? null : s.auto_downloadable ? "github" : s.nexus_mod_id ? (state.settings.nexus_account_mode === "premium" ? "nexus_premium" : "nxm_manual") : null,
-        nexus_mod_id: s.nexus_mod_id,
-        base_file_id: s.base_direct_file_url ? Number(/file_id=(\d+)/.exec(s.base_direct_file_url)?.[1] ?? 0) || null : null,
-        base_url: s.base_url, base_direct_file_url: s.base_direct_file_url,
-        translation_links: s.translation_pairings.map((tp) => ({
-          pairing_id: tp.id, name: tp.translation_name, source_type: tp.source_type, source_id: tp.source_id, installed_version: tp.installed_version,
-          latest_version: tp.latest_version, file_id: tp.latest_file_id, url: tp.translation_url,
-          direct_file_url: tp.latest_file_id && tp.source_type === "nexus" ? `${tp.translation_url}?tab=files&file_id=${tp.latest_file_id}` : null,
-          changelog_note: tp.latest_version && tp.latest_version !== tp.installed_version ? CHANGELOG_NOTES[tp.translation_name] ?? null : null,
-        })),
-        changelog_entries: state.changelogs.get(s.suite_key)?.entries ?? [],
-        changelog_zh: state.changelogs.get(s.suite_key)?.zh ?? null,
-        changelog_source: state.changelogs.get(s.suite_key)?.source ?? null,
-      }));
+      .map((s) => {
+        const baseFileId = s.base_direct_file_url ? Number(/file_id=(\d+)/.exec(s.base_direct_file_url)?.[1] ?? 0) || null : null;
+        const baseKey = s.nexus_mod_id && baseFileId ? `nexus:${s.nexus_mod_id}:${baseFileId}` : s.nexus_mod_id ? `nexus:${s.nexus_mod_id}:manual` : null;
+        const baseStatus: QueueDownloadStatus = s.has_base_update ? dlState(baseKey, false) : "installed";
+        const links = s.translation_pairings.map((tp) => {
+          const hasUpd = !(tp.installed_file_id && tp.installed_file_id === tp.latest_file_id) && !!(tp.latest_version && tp.latest_version !== tp.installed_version);
+          const manual = hasUpd && tp.source_type === "nexus" && !tp.latest_file_id;
+          const trKey = tp.source_type === "nexus" ? (tp.latest_file_id ? `nexus:${tp.source_id}:${tp.latest_file_id}` : `nexus:${tp.source_id}:manual`) : `${tp.source_type}:${tp.source_id}:manual`;
+          return {
+            pairing_id: tp.id, name: tp.translation_name, source_type: tp.source_type, source_id: tp.source_id, installed_version: tp.installed_version,
+            latest_version: tp.latest_version, file_id: tp.latest_file_id, url: tp.translation_url,
+            direct_file_url: tp.latest_file_id && tp.source_type === "nexus" ? `${tp.translation_url}?tab=files&file_id=${tp.latest_file_id}` : null,
+            changelog_note: hasUpd ? CHANGELOG_NOTES[tp.translation_name] ?? null : null,
+            installed_file_id: tp.installed_file_id ?? null,
+            has_update: hasUpd,
+            needs_manual_file_selection: manual,
+            manual_selection_reason: manual ? "N 网未找到可自动下载的主文件或更新文件，请手动打开页面选择文件" : null,
+            download_status: dlState(trKey, !hasUpd),
+          };
+        });
+        const parts: QueueDownloadStatus[] = [];
+        if (s.has_base_update) parts.push(baseStatus);
+        for (const l of links) if (l.has_update) parts.push(l.download_status);
+        const rowStatus: QueueDownloadStatus = parts.includes("downloading")
+          ? "downloading"
+          : parts.includes("waiting_browser")
+            ? "waiting_browser"
+            : parts.length > 0 && parts.every((x) => x === "installed")
+              ? "installed"
+              : parts.includes("ready")
+                ? "ready"
+                : "idle";
+        return {
+          suite_key: s.suite_key, display_name: s.display_name, category: s.category, priority_tier: s.priority_tier,
+          installed_version: s.installed_version, latest_version: s.latest_version, dual_track_status: s.dual_track_status,
+          direct_cn_risk: s.direct_cn_risk, deferred_until_translation: s.deferred_until_translation,
+          auto_download_via: !s.has_base_update ? null : s.auto_downloadable ? "github" : s.nexus_mod_id ? (state.settings.nexus_account_mode === "premium" ? "nexus_premium" : "nxm_manual") : null,
+          nexus_mod_id: s.nexus_mod_id,
+          base_file_id: baseFileId,
+          base_url: s.base_url, base_direct_file_url: s.base_direct_file_url,
+          translation_links: links,
+          changelog_entries: state.changelogs.get(s.suite_key)?.entries ?? [],
+          changelog_zh: state.changelogs.get(s.suite_key)?.zh ?? null,
+          changelog_source: state.changelogs.get(s.suite_key)?.source ?? null,
+          download_status: rowStatus,
+          base_download_status: baseStatus,
+        };
+      });
     const tiers = ["framework", "expansion", "normal", "cosmetic"] as const;
     const groups: QueueGroup[] = tiers.map((t) => ({ priority_tier: t, items: items.filter((i) => i.priority_tier === t) })).filter((g) => g.items.length > 0);
-    return { items: groups.flatMap((g) => g.items), total: items.length, groups };
+    const deferred_total = items.filter((i) => i.deferred_until_translation).length;
+    return { items: groups.flatMap((g) => g.items), total: items.length, active_total: items.length - deferred_total, deferred_total, groups };
   },
   list_pairings: (): TranslationPairing[] => clone(st().pairings),
   discover_pairings: async (p: SuiteKeyPayload): Promise<DiscoverPairingsResponse> => {
@@ -2373,7 +2439,15 @@ const handlers: Record<string, Handler> = {
       }
     }
     if (p.target_category !== undefined) it.target_category = p.target_category || null;
-    const needs = (it.role === "new_mod" && !it.target_category) || it.role === "unknown" || (it.role !== "new_mod" && !it.matched_suite_key);
+    if (p.sub_target_selections && it.sub_targets?.length) {
+      for (const stItem of it.sub_targets) {
+        if (stItem.sub_id in p.sub_target_selections) stItem.selected = !!p.sub_target_selections[stItem.sub_id];
+      }
+      it.target_dirs = it.sub_targets.filter((x) => x.selected && x.target_rel_path).map((x) => x.target_rel_path!);
+    }
+    const needs = it.sub_targets?.length
+      ? it.sub_targets.some((x) => x.match_status === "ambiguous")
+      : (it.role === "new_mod" && !it.target_category) || it.role === "unknown" || (it.role !== "new_mod" && !it.matched_suite_key);
     if (it.status !== "installed") it.status = needs ? "needs_review" : it.direct_cn_warning ? "needs_review" : "ready";
     if (it.role === "new_mod" && it.target_category) it.target_dirs = [`${it.target_category}/${it.filename.replace(/[-\d.]+\.(zip|7z|rar)$/i, "").trim()}`];
     reorderStaging(state);
@@ -3196,6 +3270,7 @@ const handlers: Record<string, Handler> = {
     str("auto_backup_save_on_launch", p.auto_backup_save_on_launch);
     str("launch_args", p.launch_args);
     str("default_new_mod_category", p.default_new_mod_category);
+    str("auto_install_nxm_ready", p.auto_install_nxm_ready);
     if (p.nexus_api_key !== null && p.nexus_api_key !== undefined) {
       if (p.nexus_api_key === "") {
         s.has_nexus_api_key = false;
@@ -3210,6 +3285,147 @@ const handlers: Record<string, Handler> = {
     if (p.github_token !== null && p.github_token !== undefined) s.has_github_token = p.github_token !== "";
     if (p.llm_api_key !== null && p.llm_api_key !== undefined) s.has_llm_api_key = p.llm_api_key !== "";
     return clone(s);
+  },
+
+  // N. 更新流修复、合集配对标记、词条措辞采用与批量一键更新
+  apply_updates_batch: async (p: ApplyUpdatesBatchRequest): Promise<ApplyUpdatesBatchResponse> => {
+    const state = st();
+    const queue = (await handlers.get_update_queue({} as never)) as UpdateQueueResponse;
+    const batch_id = newId("batch");
+    const pending_items: PendingReviewSummary[] = [];
+    const pending_stages: StagingItem[] = [];
+    const errors: string[] = [];
+    const staged: StagingItem[] = [];
+    const premium = state.settings.nexus_account_mode === "premium";
+    const activeItems = queue.items.filter((i) => !i.deferred_until_translation && (!p.suite_keys?.length || p.suite_keys.includes(i.suite_key)));
+    const ghSuites = activeItems.filter((i) => i.auto_download_via === "github").map((i) => i.suite_key);
+    if (ghSuites.length) {
+      const dl = (await handlers.download_auto_github({ suite_keys: ghSuites, auto_stage: true } as never)) as DownloadBatchResult;
+      staged.push(...dl.staged_items);
+    }
+    const nxTargets: { nexus_mod_id: string; file_id: number; role: "base" | "translation"; suite_key: string }[] = [];
+    for (const item of activeItems) {
+      if (item.auto_download_via === "nexus_premium" && item.nexus_mod_id && item.base_file_id) {
+        nxTargets.push({ nexus_mod_id: item.nexus_mod_id, file_id: item.base_file_id, role: "base", suite_key: item.suite_key });
+      } else if (item.auto_download_via === "nxm_manual") {
+        pending_items.push({ stage_id: null, suite_key: item.suite_key, display_name: item.display_name, reason_code: "free_account_manual", reason: "N 网免费账号请打开网页点击 Mod Manager Download", url: item.base_direct_file_url ?? item.base_url });
+      }
+      for (const t of item.translation_links) {
+        if (!t.has_update) continue;
+        if (t.needs_manual_file_selection) {
+          pending_items.push({ stage_id: null, suite_key: item.suite_key, display_name: `${item.display_name}（${t.name}）`, reason_code: "manual_file_selection", reason: t.manual_selection_reason ?? "需手动打开 N 网选文件", url: t.url });
+        } else if (t.source_type === "nexus" && t.file_id && premium) {
+          nxTargets.push({ nexus_mod_id: t.source_id, file_id: t.file_id, role: "translation", suite_key: item.suite_key });
+        } else if (t.source_type === "nexus" && !premium) {
+          pending_items.push({ stage_id: null, suite_key: item.suite_key, display_name: `${item.display_name}（${t.name}）`, reason_code: "free_account_manual", reason: "N 网免费账号请手动下载汉化", url: t.direct_file_url ?? t.url });
+        }
+      }
+    }
+    if (nxTargets.length && premium) {
+      const dl = (await handlers.download_nexus_premium({ items: nxTargets } as never)) as DownloadBatchResult;
+      staged.push(...dl.staged_items);
+    }
+    let install_job_id: string | null = null;
+    let install_report: InstallJobReport | null = null;
+    let auto_installed_count = 0;
+    const gameRunning = state.gameRunning;
+    if (gameRunning || p.download_only) {
+      pending_stages.push(...staged);
+      if (gameRunning) {
+        for (const it of staged) {
+          pending_items.push({ stage_id: it.stage_id, suite_key: it.matched_suite_key, display_name: it.matched_suite_name ?? it.filename, reason_code: "game_running", reason: "游戏正在运行，仅下载至待安装", url: null });
+        }
+      }
+    } else {
+      const readyIds: string[] = [];
+      for (const it of staged) {
+        if (it.direct_cn_warning) {
+          pending_stages.push(it);
+          pending_items.push({ stage_id: it.stage_id, suite_key: it.matched_suite_key, display_name: it.matched_suite_name ?? it.filename, reason_code: "direct_cn_warning", reason: "含直改中文风险，已留待确认", url: null });
+        } else if (it.status !== "ready" || it.sub_targets?.some((x) => x.match_status === "skipped_other_pairing" || x.match_status === "ambiguous")) {
+          pending_stages.push(it);
+          pending_items.push({ stage_id: it.stage_id, suite_key: it.matched_suite_key, display_name: it.matched_suite_name ?? it.filename, reason_code: "needs_review", reason: it.conflict_note ?? "需要人工确认", url: null });
+        } else {
+          readyIds.push(it.stage_id);
+        }
+      }
+      if (readyIds.length) {
+        install_report = (await handlers.apply_staging({ stage_ids: readyIds, dry_run: false, allow_direct_cn_overwrite: false, i18n_strategy: p.i18n_strategy ?? state.settings.default_i18n_strategy } as never)) as InstallJobReport;
+        install_job_id = install_report.job_id;
+        auto_installed_count = install_report.installed_count;
+      }
+    }
+    refreshAll(state);
+    const ov = overview();
+    const summary = gameRunning
+      ? `检测到星露谷正在运行，仅下载不安装：已下载 ${staged.length} 个更新到待安装`
+      : auto_installed_count > 0
+        ? `已自动更新 ${auto_installed_count} 项${pending_items.length ? `，另有 ${pending_items.length} 项需要你确认` : ""}`
+        : pending_items.length > 0
+          ? `有 ${pending_items.length} 项需要你确认或手动处理`
+          : "所有未暂缓的模组都已是最新";
+    return {
+      batch_id, summary, game_running_download_only: gameRunning, downloaded_count: staged.length, skipped_already_installed: 0,
+      download_failed_count: 0, auto_installed_count, install_job_id, install_report, pending_items, pending_stages: clone(pending_stages), errors, overview: ov,
+    };
+  },
+  mark_staging_pairings_up_to_date: (p: MarkStagingPairingsRequest): MarkStagingPairingsResult => {
+    const state = st();
+    const it = state.staging.find((x) => x.stage_id === p.stage_id);
+    if (!it) fail("NOT_FOUND", "暂存项不存在");
+    const keys = new Set<string>(it.linked_suite_keys ?? []);
+    if (it.matched_suite_key) keys.add(it.matched_suite_key);
+    for (const sub of it.sub_targets ?? []) if (sub.matched_suite_key) keys.add(sub.matched_suite_key);
+    const updated: string[] = [];
+    for (const tp of state.pairings) {
+      if (keys.has(tp.suite_key)) {
+        tp.installed_version = tp.latest_version ?? tp.installed_version;
+        tp.installed_file_id = tp.latest_file_id ?? tp.installed_file_id;
+        updated.push(tp.suite_key);
+      }
+    }
+    const remove = p.remove_stage ?? true;
+    if (remove) state.staging = state.staging.filter((x) => x.stage_id !== p.stage_id);
+    else it.status = "installed";
+    refreshAll(state);
+    return { stage_id: p.stage_id, updated_count: updated.length, updated_suite_keys: updated, removed_stage: remove, message: `已保留现有汉化，并将 ${updated.length} 个关联配对标为最新` };
+  },
+  adopt_i18n_wording: (p: AdoptI18nWordingRequest): AdoptI18nWordingResult => {
+    guardGame();
+    const state = st();
+    const entries = p.entries?.length
+      ? p.entries
+      : (p.job_id ? state.wordingDiffsByJob.get(p.job_id) ?? [] : [])
+          .filter((d) => (!p.unique_id || d.unique_id === p.unique_id) && (!p.keys?.length || p.keys.includes(d.key)))
+          .map((d) => ({ unique_id: d.unique_id, file: d.file, key: d.key, new_zh: d.new_zh }));
+    if (entries.length === 0) fail("INVALID_INPUT", "没有可采用的新版措辞词条");
+    const files = new Set<string>();
+    for (const e of entries) {
+      files.add(`${e.unique_id}/${e.file}`);
+      for (const s of state.suites) {
+        const comp = s.components.find((c) => c.unique_id === e.unique_id);
+        if (!comp) continue;
+        const store = state.i18n.get(comp.unique_id + "@" + i18nKeyPath(comp));
+        const row = store?.entries.find((x) => x.key === e.key);
+        if (row) {
+          row.zh_value = e.new_zh;
+          row.status = "translated";
+        }
+      }
+    }
+    refreshAll(state);
+    const job_id = recordJob({ job_type: "translate", summary: `采用新版措辞 ${entries.length} 条`, affected_count: entries.length, can_rollback: false, duration_ms: 20 });
+    return { job_id, adopted_count: entries.length, affected_files: [...files], message: `已采用新版措辞 ${entries.length} 条` };
+  },
+  mark_queue_download_waiting: (p: QueueDownloadTrackRequest): SimpleOk => {
+    const state = st();
+    const key = p.source_type === "nexus"
+      ? (p.file_id ? `nexus:${p.source_id}:${p.file_id}` : `nexus:${p.source_id}:manual`)
+      : `${p.source_type}:${p.source_id}:manual`;
+    const next = p.status ?? "waiting_browser";
+    if (next === "idle") state.queueDownloadStates.delete(key);
+    else state.queueDownloadStates.set(key, next);
+    return { ok: true };
   },
 };
 

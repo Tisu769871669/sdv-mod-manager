@@ -62,6 +62,9 @@ pub(super) fn merge_metadata(info: &mut Value, row: &Value) {
     if let Some(files) = row["files"].as_array() {
         info["changelog_note"] = json!(changelog::latest_note(files));
     }
+    if row["translation_file"].is_object() {
+        info["translation_file"] = row["translation_file"].clone();
+    }
 }
 pub(super) fn files_query(n: &str) -> AppResult<String> {
     numeric(n)?;
@@ -263,6 +266,33 @@ pub(super) fn newest_file<'a>(rows: &'a [Value], installed: Option<&str>) -> Opt
                 .then_with(|| int(&a["fileId"]).cmp(&int(&b["fileId"])))
         })
 }
+/// 汉化配对文件挑选：先按 MAIN/UPDATE 数字版本查找，找不到则回落到最新的未删除文件
+pub(super) fn newest_translation_file(rows: &[Value]) -> Option<&Value> {
+    if let Some(hit) = newest_file(rows, None) {
+        return Some(hit);
+    }
+    rows.iter()
+        .filter(|x| {
+            int(&x["fileId"]).is_some_and(|id| id > 0)
+                && !matches!(
+                    x["category"].as_str(),
+                    Some("REMOVED" | "DELETED" | "HIDDEN")
+                )
+        })
+        .max_by(|a, b| {
+            let rank = |v: &Value| match v["category"].as_str().unwrap_or_default() {
+                "MAIN" => 4,
+                "UPDATE" => 3,
+                "OPTIONAL" => 2,
+                "MISCELLANEOUS" => 1,
+                _ => 0,
+            };
+            rank(a)
+                .cmp(&rank(b))
+                .then_with(|| int(&a["date"]).cmp(&int(&b["date"])))
+                .then_with(|| int(&a["fileId"]).cmp(&int(&b["fileId"])))
+        })
+}
 async fn metadata_chunk(
     http: &reqwest::Client,
     batch: &[String],
@@ -295,6 +325,9 @@ async fn metadata_chunk(
             if let Some(file) = newest_file(&active, None) {
                 m["file"] = file.clone();
             }
+            if let Some(tr_file) = newest_translation_file(rows) {
+                m["translation_file"] = tr_file.clone();
+            }
             m["files"] = Value::Array(active);
         }
         out.insert(n.clone(), m);
@@ -302,15 +335,43 @@ async fn metadata_chunk(
     Ok(out)
 }
 pub fn fill(t: &mut TranslationPairing, v: &Value) {
-    t.latest_version = v["file"]["version"]
+    // 优先使用 MAIN/UPDATE 主文件；缺失时回落到 newest_translation_file 挑出的最新未删除文件
+    let file = if v["file"].is_object() {
+        &v["file"]
+    } else if v["translation_file"].is_object() {
+        &v["translation_file"]
+    } else {
+        &Value::Null
+    };
+    t.latest_version = file["version"]
         .as_str()
         .filter(|s| !s.trim().is_empty())
         .or_else(|| v["version"].as_str())
         .map(String::from);
-    t.latest_file_id = int(&v["file"]["fileId"]);
-    t.latest_file_name = v["file"]["name"].as_str().map(String::from);
+    t.latest_file_id = int(&file["fileId"]);
+    t.latest_file_name = file["name"].as_str().map(String::from);
     t.endorsements = int(&v["endorsements"]).unwrap_or_default();
     t.updated_at = v["updatedAt"].as_str().map(String::from);
+}
+/// 绑定 Nexus 汉化配对时，若未显式确认且从未通过安装写入过 `installed_file_id`，
+/// 不应把 Nexus 模组页版本误当作本地已装版本（应留空交由 `infer_version` 按文件版本统一口径）。
+pub(super) fn sanitize_pairing_installed_version(
+    t: &mut TranslationPairing,
+    v: &Value,
+    confirm_installed_version: bool,
+) {
+    if confirm_installed_version || t.installed_file_id.is_some() {
+        return;
+    }
+    let page_ver = v["version"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if let (Some(installed), Some(page)) = (t.installed_version.as_deref(), page_ver) {
+        if installed.trim().eq_ignore_ascii_case(page) {
+            t.installed_version = None;
+        }
+    }
 }
 const PAIRING_FIELDS: &str = "modId name version updatedAt endorsements author summary status";
 
@@ -772,6 +833,11 @@ impl Engine {
     }
     pub fn save_pairing(&mut self, p: SavePairingRequest) -> AppResult<TranslationPairing> {
         self.suite(&p.suite_key)?;
+        let existing = self.list_pairings()?.into_iter().find(|x| {
+            x.suite_key == p.suite_key
+                && x.source_type == p.source_type
+                && x.source_id == p.source_id
+        });
         let mut t = TranslationPairing {
             suite_key: p.suite_key,
             translation_kind: p.translation_kind,
@@ -781,6 +847,9 @@ impl Engine {
             translation_name: p.translation_name,
             translation_url: p.translation_url,
             installed_version: p.installed_version,
+            installed_file_id: p
+                .installed_file_id
+                .or_else(|| existing.as_ref().and_then(|x| x.installed_file_id)),
             notes: p.notes.unwrap_or_default(),
             verified_by_user: true,
             ..Default::default()
@@ -788,7 +857,8 @@ impl Engine {
         if t.source_type == "nexus" {
             let m = self.fetch_metadata(vec![t.source_id.clone()], true)?;
             if let Some(v) = m.get(&t.source_id) {
-                fill(&mut t, v)
+                fill(&mut t, v);
+                sanitize_pairing_installed_version(&mut t, v, p.confirm_installed_version);
             }
         }
         if t.source_type == "github" {

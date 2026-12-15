@@ -245,6 +245,7 @@ impl Config {
                 default_i18n_strategy: "merge_missing".into(),
                 preserve_config_json: true,
                 default_new_mod_category: "[1]未分类".into(),
+                auto_install_nxm_ready: false,
                 ..Default::default()
             },
             nexus_api_key: String::new(),
@@ -317,7 +318,8 @@ impl Engine {
             preserve_config_json,
             auto_backup_save_on_launch,
             launch_args,
-            default_new_mod_category
+            default_new_mod_category,
+            auto_install_nxm_ready
         );
         c.flags();
         write_json(&self.root.join("settings.json"), &c)?;

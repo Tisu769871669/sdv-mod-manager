@@ -120,6 +120,13 @@ import type {
   UpdateStagingRequest,
   VaultSnapshotRequest,
   VaultSnapshotSummary,
+  ApplyUpdatesBatchRequest,
+  ApplyUpdatesBatchResponse,
+  MarkStagingPairingsRequest,
+  MarkStagingPairingsResult,
+  AdoptI18nWordingRequest,
+  AdoptI18nWordingResult,
+  QueueDownloadTrackRequest,
 } from "./ipc-types";
 
 export function isTauriRuntime(): boolean {
@@ -411,4 +418,14 @@ export const api = {
     invokeCommand<SuiteChangelogResponse>("fetch_suite_changelog", payload),
   translateSuiteChangelog: (payload: TranslateChangelogRequest) =>
     invokeCommand<SuiteChangelogResponse>("translate_suite_changelog", payload),
+
+  // N. 更新流修复、合集配对标记、词条措辞采用与批量一键更新
+  applyUpdatesBatch: (payload: ApplyUpdatesBatchRequest) =>
+    invokeCommand<ApplyUpdatesBatchResponse>("apply_updates_batch", payload),
+  markStagingPairingsUpToDate: (payload: MarkStagingPairingsRequest) =>
+    invokeCommand<MarkStagingPairingsResult>("mark_staging_pairings_up_to_date", payload),
+  adoptI18nWording: (payload: AdoptI18nWordingRequest) =>
+    invokeCommand<AdoptI18nWordingResult>("adopt_i18n_wording", payload),
+  markQueueDownloadWaiting: (payload: QueueDownloadTrackRequest) =>
+    invokeCommand<SimpleOk>("mark_queue_download_waiting", payload),
 };

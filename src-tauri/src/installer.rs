@@ -65,21 +65,52 @@ fn replacement_actions(root: &Path, dir: &Path, s: &ModSuite) -> AppResult<Vec<A
     }
     Ok(actions)
 }
-pub fn merge(old: &Value, new: &Value, strategy: &str) -> AppResult<Value> {
-    let mut result = new.as_object().ok_or_else(invalid)?.clone();
-    for (k, v) in old.as_object().ok_or_else(invalid)? {
-        match strategy {
-            "merge_missing" => {
-                result.entry(k).or_insert_with(|| v.clone());
+/// 合并时保留旧中文而未采用的新版措辞三元组 `(key, kept_old_zh, new_zh)`
+pub type WordingDiffTuple = (String, String, String);
+
+/// 合并新旧中文词典并返回被 `merge_missing` 跳过的不同措辞列表 `(key, kept_old_zh, new_zh)`
+pub fn merge_with_diffs(
+    old: &Value,
+    new: &Value,
+    strategy: &str,
+) -> AppResult<(Value, Vec<WordingDiffTuple>)> {
+    let old_obj = old.as_object().ok_or_else(invalid)?;
+    let new_obj = new.as_object().ok_or_else(invalid)?;
+    let mut diffs = vec![];
+    match strategy {
+        "merge_missing" => {
+            // 保留本地已有中文，仅补入新版新增（或本地为空）的词条，并记录新版不同措辞
+            let mut result = old_obj.clone();
+            for (k, new_v) in new_obj {
+                match old_obj.get(k) {
+                    Some(old_v) if !old_v.is_null() && old_v.as_str() != Some("") => {
+                        if let (Some(old_s), Some(new_s)) = (old_v.as_str(), new_v.as_str()) {
+                            if !new_s.is_empty() && old_s != new_s {
+                                diffs.push((k.clone(), old_s.to_owned(), new_s.to_owned()));
+                            }
+                        }
+                    }
+                    _ => {
+                        result.insert(k.clone(), new_v.clone());
+                    }
+                }
             }
-            "prefer_vault" => {
+            Ok((Value::Object(result), diffs))
+        }
+        "prefer_vault" => {
+            let mut result = new_obj.clone();
+            for (k, v) in old_obj {
                 result.insert(k.clone(), v.clone());
             }
-            "keep_new" => {}
-            _ => return Err(invalid()),
+            Ok((Value::Object(result), diffs))
         }
+        "keep_new" => Ok((Value::Object(new_obj.clone()), diffs)),
+        _ => Err(invalid()),
     }
-    Ok(Value::Object(result))
+}
+#[cfg(test)]
+pub fn merge(old: &Value, new: &Value, strategy: &str) -> AppResult<Value> {
+    merge_with_diffs(old, new, strategy).map(|(v, _)| v)
 }
 fn component_path(rel: String) -> String {
     if rel.eq_ignore_ascii_case("i18n") {
@@ -95,11 +126,60 @@ fn component_path(rel: String) -> String {
     }
     rel
 }
+fn record_wording_diffs(
+    w: &Path,
+    rel: &str,
+    file_rel: &str,
+    diffs: Vec<(String, String, String)>,
+    suites: &[ModSuite],
+    r: &mut InstallActionResult,
+) {
+    if diffs.is_empty() {
+        return;
+    }
+    let matched = suites.iter().find_map(|s| {
+        s.components
+            .iter()
+            .find(|c| c.rel_path.eq_ignore_ascii_case(rel))
+            .map(|c| (s.suite_key.clone(), s.display_name.clone(), c.unique_id.clone()))
+    });
+    let (suite_key, suite_name, unique_id) = match matched {
+        Some((sk, sn, uid)) => (Some(sk), Some(sn), uid),
+        None => {
+            let uid = scanner::manifest(&w.join("manifest.json"))
+                .map(|c| c.unique_id)
+                .unwrap_or_default();
+            (None, None, uid)
+        }
+    };
+    let en = sdv_glossary::read_index_dict(&w.join("i18n/default.json")).ok();
+    r.skipped_wording_diff_count += diffs.len() as u64;
+    for (key, kept_zh, new_zh) in diffs {
+        let en_value = en
+            .as_ref()
+            .and_then(|v| v.get(&key))
+            .and_then(Value::as_str)
+            .map(String::from);
+        r.wording_diffs.push(I18nWordingDiffItem {
+            suite_key: suite_key.clone(),
+            suite_name: suite_name.clone(),
+            unique_id: unique_id.clone(),
+            rel_path: rel.to_owned(),
+            file: file_rel.to_owned(),
+            key,
+            en_value,
+            kept_zh,
+            new_zh,
+        });
+    }
+}
 fn install_dictionary(
     written: &mut HashSet<PathBuf>,
     src: &Path,
     w: &Path,
+    rel: &str,
     strategy: &str,
+    suites: &[ModSuite],
     r: &mut InstallActionResult,
 ) -> AppResult<()> {
     let name = txt(src.file_name().ok_or_else(invalid)?).to_ascii_lowercase();
@@ -113,7 +193,8 @@ fn install_dictionary(
     } else {
         leaf(&name)?
     };
-    let file = checked(w, &format!("i18n/{name}"))?;
+    let file_rel = format!("i18n/{name}");
+    let file = checked(w, &file_rel)?;
     fs::create_dir_all(w.join("i18n"))?;
     let new = sdv_glossary::read_index_dict(src)?;
     if serde_json::from_slice::<Value>(&fs::read(src)?).is_err() {
@@ -126,12 +207,15 @@ fn install_dictionary(
     };
     // keep_new 只抛弃旧版译文，同一压缩包内的多个分片仍要合并。
     let first = written.insert(file.clone());
-    let strategy = if !first && strategy == "keep_new" {
+    let eff_strategy = if !first && strategy == "keep_new" {
         "merge_missing"
     } else {
         strategy
     };
-    let merged = merge(&old, &new, strategy)?;
+    let (merged, diffs) = merge_with_diffs(&old, &new, eff_strategy)?;
+    if first && eff_strategy == "merge_missing" {
+        record_wording_diffs(w, rel, &file_rel, diffs, suites, r);
+    }
     r.merged_i18n_keys += merged.as_object().map_or(0, |v| v.len() as u64);
     jsonc::write(&file, &merged)
 }
@@ -174,8 +258,10 @@ fn guard_content(old: &Path, new: &Path) -> AppResult<()> {
 fn preserve(
     old: &Path,
     dst: &Path,
+    rel_dir: &str,
     strategy: &str,
     config: bool,
+    suites: &[ModSuite],
     r: &mut InstallActionResult,
 ) -> AppResult<()> {
     if config && old.join("config.json").is_file() {
@@ -190,14 +276,18 @@ fn preserve(
         if !staging::zh_dictionary(&rel) {
             continue;
         }
-        let file = checked(dst, &component_path(rel))?;
+        let target_rel = component_path(rel);
+        let file = checked(dst, &target_rel)?;
         fs::create_dir_all(file.parent().ok_or_else(invalid)?)?;
         let new = if file.is_file() {
             sdv_glossary::read_index_dict(&file)?
         } else {
             json!({})
         };
-        let m = merge(&sdv_glossary::read_index_dict(&path)?, &new, strategy)?;
+        let (m, diffs) = merge_with_diffs(&sdv_glossary::read_index_dict(&path)?, &new, strategy)?;
+        if strategy == "merge_missing" {
+            record_wording_diffs(dst, rel_dir, &target_rel, diffs, suites, r);
+        }
         r.merged_i18n_keys += m
             .as_object()
             .into_iter()
@@ -286,7 +376,8 @@ impl Engine {
                 }
             }
             if choices.len() > 1 {
-                let dict = jsonc::read(&src)?;
+                // 使用容错词典读取，兼容旧汉化里的裸 Tab、裸键等控制字符
+                let dict = sdv_glossary::read_index_dict(&src)?;
                 let keys = dict.as_object().ok_or_else(invalid)?;
                 let mut best = 0;
                 let mut winners = vec![];
@@ -296,7 +387,7 @@ impl Engine {
                     if !english.is_file() {
                         continue;
                     }
-                    let v = jsonc::read(english)?;
+                    let v = sdv_glossary::read_index_dict(&english)?;
                     let n = keys.keys().filter(|k| v.get(*k).is_some()).count();
                     if n > best {
                         best = n;
@@ -315,6 +406,16 @@ impl Engine {
         }
         Ok(out)
     }
+    pub(super) fn precheck_item(&mut self, i: &StagingItem, allow: bool) -> AppResult<()> {
+        let actions = self.plan_item(i, allow)?;
+        for a in actions.iter().filter(|a| !a.overlay) {
+            let dst = checked(self.mods(), &a.rel)?;
+            if dst.exists() {
+                guard_content(&dst, &a.src)?;
+            }
+        }
+        Ok(())
+    }
     fn plan_item(&mut self, i: &StagingItem, allow: bool) -> AppResult<Vec<Action>> {
         if i.status != "ready" {
             return Err(AppError::invalid("暂存项目需要人工确认"));
@@ -331,6 +432,82 @@ impl Engine {
                 Ok(())
             }
         };
+        // 多目标汉化合集包：仅为勾选的子目标生成安装动作
+        if !i.sub_targets.is_empty() {
+            if i.sub_targets.iter().any(|st| st.match_status == "ambiguous") {
+                return Err(AppError::invalid("合集包存在无法唯一匹配的子目录，请先确认"));
+            }
+            let suites = self.lib()?.suites.clone();
+            for st in i.sub_targets.iter().filter(|st| st.selected) {
+                if st.kind == "overlay_zh" {
+                    let rel = st.target_rel_path.as_deref().ok_or_else(invalid)?;
+                    let suite = suites
+                        .iter()
+                        .find(|s| s.components.iter().any(|c| c.rel_path == rel))
+                        .ok_or_else(|| AppError::not_found(rel))?;
+                    guard(suite)?;
+                    let files = update_flow::sub_target_zh_files(i, st);
+                    if files.is_empty() {
+                        actions.push(Action {
+                            src: checked(&dir, &st.source_rel)?,
+                            rel: rel.to_owned(),
+                            overlay: true,
+                            replacement: None,
+                        });
+                    } else {
+                        for zh in files {
+                            actions.push(Action {
+                                src: checked(&dir, &zh)?,
+                                rel: rel.to_owned(),
+                                overlay: true,
+                                replacement: None,
+                            });
+                        }
+                    }
+                } else if st.kind == "standalone_mod" {
+                    let m = checked(&dir, &st.source_rel)?;
+                    if staging::missing_dll(&m)? {
+                        return Err(AppError::new(
+                            "CONTENT_LOSS_GUARD",
+                            "包内缺少声明的 EntryDll，已阻止整包安装",
+                        ));
+                    }
+                    let src = m.parent().ok_or_else(invalid)?;
+                    let c = scanner::manifest(&m)?;
+                    let rel = if let Some(existing) = st.target_rel_path.as_deref() {
+                        if let Some(suite) = suites
+                            .iter()
+                            .find(|s| s.components.iter().any(|x| x.rel_path == existing))
+                        {
+                            guard(suite)?;
+                        }
+                        existing.to_owned()
+                    } else {
+                        let category = i.target_category.as_deref().ok_or_else(invalid)?;
+                        ops::category(self.mods(), category)?;
+                        let name = if src == dir {
+                            &c.unique_id
+                        } else {
+                            src.file_name()
+                                .and_then(|s| s.to_str())
+                                .ok_or_else(invalid)?
+                        };
+                        let rel = format!("{category}/{}", leaf(name)?);
+                        if checked(self.mods(), &rel)?.exists() {
+                            return Err(AppError::invalid("目标目录已经存在"));
+                        }
+                        rel
+                    };
+                    actions.push(Action {
+                        src: src.to_owned(),
+                        rel,
+                        overlay: false,
+                        replacement: None,
+                    });
+                }
+            }
+            return Ok(actions);
+        }
         if i.role == "overlay_translation" {
             let s = self.suite(i.matched_suite_key.as_deref().ok_or_else(invalid)?)?;
             guard(&s)?;
@@ -484,6 +661,7 @@ impl Engine {
             dry_run: p.dry_run,
             ..Default::default()
         };
+        let suites_before = self.lib()?.suites.clone();
         let mut plans = vec![];
         let mut bases = HashSet::new();
         for i in &items {
@@ -567,7 +745,7 @@ impl Engine {
                     }
                     fs::copy(&a.src, target)?;
                 } else if a.overlay {
-                    install_dictionary(&mut written, &a.src, &w, &strategy, r)?;
+                    install_dictionary(&mut written, &a.src, &w, &a.rel, &strategy, &suites_before, r)?;
                 } else {
                     staging::copy_tree_as(&a.src, &w, component_path)?;
                     // 完整更新包也可能带有放错位置的词典，先规整再合并旧译文。
@@ -580,7 +758,7 @@ impl Engine {
                             || (staging::zh_dictionary(&rel)
                                 && !rel.to_ascii_lowercase().starts_with("i18n/"))
                         {
-                            install_dictionary(&mut written, &path, &w, &strategy, r)?;
+                            install_dictionary(&mut written, &path, &w, &a.rel, &strategy, &suites_before, r)?;
                             if chinese {
                                 fs::copy(dst.join(&rel), w.join(&rel))?;
                             } else {
@@ -596,7 +774,15 @@ impl Engine {
                     }
                     if dst.exists() {
                         guard_content(&dst, &w)?;
-                        preserve(&dst, &w, &strategy, self.cfg.public.preserve_config_json, r)?
+                        preserve(
+                            &dst,
+                            &w,
+                            &a.rel,
+                            &strategy,
+                            self.cfg.public.preserve_config_json,
+                            &suites_before,
+                            r,
+                        )?
                     }
                 }
             }
@@ -631,13 +817,33 @@ impl Engine {
             }
             u.changelogs = Some(snapshots);
         }
+        report.skipped_wording_diff_count = report
+            .results
+            .iter()
+            .map(|r| r.skipped_wording_diff_count)
+            .sum();
+        let all_wording_diffs: Vec<I18nWordingDiffItem> = report
+            .results
+            .iter()
+            .flat_map(|r| r.wording_diffs.iter().cloned())
+            .collect();
         self.execute_install(&moves, Some(tmp), &u.install.clone(), || {
             for i in &u.stages {
                 let mut done = i.clone();
                 done.status = "installed".into();
                 self.db.put("staging_items", &i.stage_id, &done)?
             }
-            self.commit_bundle_pairings(&report, &mut u)?;
+            let handled = self.commit_bundle_pairings(&report, &mut u)?;
+            // 任何暂存汉化包（普通单包与合集包）安装后均回写关联配对版本与文件 ID，并纳入回滚
+            self.commit_staged_translation_pairings(&report, &mut u, &suites_before, &handled)?;
+            if !all_wording_diffs.is_empty() {
+                let mut stored: Vec<I18nWordingDiffItem> = self
+                    .db
+                    .get("install_wording_diffs", &job)?
+                    .unwrap_or_default();
+                stored.extend(all_wording_diffs.clone());
+                self.db.put("install_wording_diffs", &job, &stored)?;
+            }
             if let Some((key, original)) = base {
                 let mut previous: Undo = self.db.need("undo", key)?;
                 if previous.install_root != u.install_root {

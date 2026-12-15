@@ -465,49 +465,51 @@ fn mixed_pack_installs_both_optional_manifest_and_root_zh() -> Result {
     Ok(())
 }
 #[test]
-fn multi_mod_zh_collection_is_not_partially_installed() -> Result {
+fn multi_mod_zh_collection_splits_sub_targets_even_with_single_hint() -> Result {
     let (t, mut e) = setup()?;
     let entries = [
-        ("A/i18n/zh.json", "{}"),
-        ("B/i18n/zh.json", "{}"),
-        ("C/i18n/zh.json", "{}"),
+        ("A/i18n/zh.json", r#"{"a":"甲"}"#),
+        ("B/i18n/zh.json", r#"{"b":"乙"}"#),
+        ("C/i18n/zh.json", r#"{"c":"丙"}"#),
         ("Cauldron Chinese/manifest.json", OPTIONAL),
     ];
-    let i = e.stage(&package(&t, &entries)?, None, Some("uid:A".into()))?;
-    let before = mods_snapshot(e.mods())?;
-    assert_eq!(i.status, "needs_review");
-    assert!(apply(&mut e, &i).is_err());
-    assert_eq!(before, mods_snapshot(e.mods())?);
-    let i = e.stage(&package(&t, &entries)?, None, None)?;
+    let i = e.stage(&package(&t, &entries)?, Some("分类".into()), Some("uid:A".into()))?;
+    assert_eq!(i.status, "ready");
+    assert!(i.matched_suite_key.is_none());
+    assert_eq!(i.sub_targets.len(), 4);
+    assert!(i.sub_targets.iter().all(|st| st.match_status == "matched" && st.selected));
     apply(&mut e, &i)?;
     for (path, _) in &entries[..3] {
         assert!(e.mods().join("分类").join(path).is_file())
     }
+    assert!(e.mods().join("分类/Cauldron Chinese/manifest.json").is_file());
     Ok(())
 }
 #[test]
-fn collection_with_missing_component_never_falls_back_to_one_suite() -> Result {
+fn collection_with_missing_component_skips_uninstalled_without_falling_back() -> Result {
     let (t, mut e) = sandbox()?;
     add(&e, "A", "")?;
     let p = package(
         &t,
         &[
-            ("A/i18n/zh.json", "{}"),
-            ("Absent/i18n/zh.json", "{}"),
+            ("A/i18n/zh.json", r#"{"a":"甲"}"#),
+            ("Absent/i18n/zh.json", r#"{"absent":"不应写入A"}"#),
             ("Optional/manifest.json", OPTIONAL),
         ],
     )?;
-    let before = mods_snapshot(e.mods())?;
-    let i = e.stage(&p, None, None)?;
-    assert_eq!(i.status, "needs_review");
-    let i = e.update_staging_item(UpdateStagingRequest {
-        stage_id: i.stage_id,
-        matched_suite_key: Some("uid:A".into()),
-        ..Default::default()
-    })?;
-    assert_eq!(i.status, "needs_review");
-    assert!(apply(&mut e, &i).is_err());
-    assert_eq!(before, mods_snapshot(e.mods())?);
+    let i = e.stage(&p, Some("分类".into()), None)?;
+    assert_eq!(i.status, "ready");
+    let absent = i
+        .sub_targets
+        .iter()
+        .find(|st| st.label == "Absent")
+        .expect("应包含未安装子项");
+    assert_eq!(absent.match_status, "skipped_not_installed");
+    assert!(!absent.selected);
+    apply(&mut e, &i)?;
+    let zh_a = jsonc::read(e.mods().join("分类/A/i18n/zh.json"))?;
+    assert_eq!(zh_a["a"], "甲");
+    assert!(zh_a.get("absent").is_none());
     Ok(())
 }
 #[test]

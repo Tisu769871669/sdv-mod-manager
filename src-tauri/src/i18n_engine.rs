@@ -338,7 +338,7 @@ impl Engine {
         let snapshots = self.db.all::<VaultSnapshotSummary>("vault_snapshots")?;
         self.diff(&s, snapshots.first().map(|v| Path::new(&v.path)))
     }
-    fn edit_entries(&mut self, rows: Vec<UpdateI18nEntryRequest>) -> AppResult<SimpleOk> {
+    pub(super) fn edit_entries(&mut self, rows: Vec<UpdateI18nEntryRequest>) -> AppResult<SimpleOk> {
         self.guard()?;
         let start = Instant::now();
         let mut changes = BTreeMap::new();

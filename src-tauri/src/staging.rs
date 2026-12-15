@@ -347,39 +347,85 @@ impl Engine {
         intent: Option<&nexus_bundle::Intent>,
         key: &str,
     ) -> AppResult<StagingItem> {
-        if let Some(item) = self.staged_source(key)? {
-            return Ok(item);
-        }
-        self.stage_archive(path, cat, target, intent, key)
+        self.stage_source_with_suites(path, cat, target.into_iter().collect(), intent, key)
     }
-    pub(super) fn stage_archive(
+    pub(super) fn stage_source_with_suites(
         &mut self,
         path: &Path,
         cat: Option<String>,
-        target: Option<String>,
+        suite_keys: Vec<String>,
+        intent: Option<&nexus_bundle::Intent>,
+        key: &str,
+    ) -> AppResult<StagingItem> {
+        if let Some(mut item) = self.staged_source(key)? {
+            let mut changed = false;
+            if item.source_key.is_none() {
+                item.source_key = Some(key.to_owned());
+                changed = true;
+            }
+            for sk in suite_keys {
+                if !sk.is_empty() && !item.linked_suite_keys.contains(&sk) {
+                    item.linked_suite_keys.push(sk);
+                    changed = true;
+                }
+            }
+            if changed {
+                self.db.put("staging_items", &item.stage_id, &item)?;
+            }
+            return Ok(item);
+        }
+        self.stage_archive_with_suites(path, cat, suite_keys, intent, key)
+    }
+    pub(super) fn stage_archive_with_suites(
+        &mut self,
+        path: &Path,
+        cat: Option<String>,
+        mut suite_keys: Vec<String>,
         intent: Option<&nexus_bundle::Intent>,
         source: &str,
     ) -> AppResult<StagingItem> {
         if !path.is_absolute() || !path.is_file() {
             return Err(invalid());
         }
+        // 根据来源键补齐所有绑定该来源的汉化配对套件键，避免合集包只记录第一个模组
+        if let Some((src_type, src_id, _)) = update_flow::parse_source_key(source) {
+            for p in self.list_pairings()? {
+                if p.source_type == src_type
+                    && p.source_id == src_id
+                    && !suite_keys.contains(&p.suite_key)
+                {
+                    suite_keys.push(p.suite_key);
+                }
+            }
+        }
+        suite_keys.retain(|k| !k.is_empty());
+        let mut deduped_keys = vec![];
+        for k in suite_keys {
+            if !deduped_keys.contains(&k) {
+                deduped_keys.push(k);
+            }
+        }
         let stage_id = id();
         let tmp = tempfile::tempdir_in(self.root.join("staging"))?;
         let dir = tmp.path().join("files");
         extract(path, &dir, &self.cfg.public.seven_zip_path)?;
+        let initial_target = (deduped_keys.len() == 1).then(|| deduped_keys[0].clone());
         let mut item = StagingItem {
             stage_id: stage_id.clone(),
             filename: txt(path.file_name().ok_or_else(invalid)?),
             source_path: txt(path),
             size_bytes: path.metadata()?.len(),
-            matched_suite_key: target,
+            matched_suite_key: initial_target,
+            source_key: Some(source.to_owned()),
+            linked_suite_keys: deduped_keys,
             ..Default::default()
         };
         let mut ids = HashSet::new();
         let mut standalone = false;
         let mut fresh = 0;
+        let default_cat = self.cfg.public.default_new_mod_category.clone();
         let root = self.mods().to_owned();
-        let suites = &self.lib()?.suites;
+        let suites = self.lib()?.suites.clone();
         let paths = files(&dir)?;
         let mut incomplete = 0;
         let mut direct = false;
@@ -403,7 +449,7 @@ impl Engine {
                             .find(|v| v.unique_id.eq_ignore_ascii_case(&c.unique_id))
                             .map(|v| (s, v))
                     })
-                    .or_else(|| missing.then(|| renamed_target(suites, file, &c)).flatten());
+                    .or_else(|| missing.then(|| renamed_target(&suites, file, &c)).flatten());
                 if let Some((s, v)) = target {
                     if missing || dictionaries_only(file, &paths)? {
                         incomplete += 1;
@@ -489,18 +535,36 @@ impl Engine {
         let suggested = if item.filename.to_lowercase().contains("farm") {
             "[1]农场地图".into()
         } else {
-            self.cfg.public.default_new_mod_category.clone()
+            default_cat
         };
         item.target_category = Some(cat.unwrap_or(suggested));
-        if let Some(intent) = intent {
-            self.describe_bundle(&mut item, intent)?;
+        // 检测多目标汉化合集包并逐子目录独立匹配，避免单个未装模组拖垮整包
+        let multi_collection = intent.is_none()
+            && incomplete == 0
+            && !direct
+            && update_flow::is_multi_target_collection(&item, &suites);
+        if multi_collection {
+            update_flow::populate_collection_sub_targets(&mut item, &dir, &root, &suites)?;
+            if let Some(reason) = review {
+                // 仅对存在缺顶层文件等结构警告的非多目标冲突保留提示
+                if item.sub_targets.iter().any(|st| st.selected)
+                    && item.status == "ready"
+                    && !item.manifests_found.is_empty()
+                {
+                    let _ = reason;
+                }
+            }
         } else {
-            self.describe(&mut item)?;
-        }
-        self.validate_dictionaries(&mut item, &dir);
-        if let Some(reason) = review {
-            item.status = "needs_review".into();
-            item.conflict_note = Some(reason);
+            if let Some(intent) = intent {
+                self.describe_bundle(&mut item, intent)?;
+            } else {
+                self.describe(&mut item)?;
+            }
+            self.validate_dictionaries(&mut item, &dir);
+            if let Some(reason) = review {
+                item.status = "needs_review".into();
+                item.conflict_note = Some(reason);
+            }
         }
         let published = checked(&self.root, &format!("staging/{stage_id}"))?;
         fs::rename(tmp.path(), &published)?;
@@ -527,6 +591,9 @@ impl Engine {
         Ok(item)
     }
     pub(super) fn validate_dictionaries(&mut self, item: &mut StagingItem, dir: &Path) {
+        if !item.sub_targets.is_empty() {
+            return;
+        }
         if item.status == "ready" && !item.zh_files_found.is_empty() {
             if let Err(error) = self.dictionary_targets(item, dir) {
                 item.status = "needs_review".into();
@@ -535,6 +602,14 @@ impl Engine {
         }
     }
     pub(super) fn describe(&mut self, i: &mut StagingItem) -> AppResult<()> {
+        if !i.sub_targets.is_empty() {
+            if let Some(c) = &i.target_category {
+                ops::category(self.mods(), c)?;
+            }
+            let suites = self.lib()?.suites.clone();
+            update_flow::refresh_collection_summary(i, &suites);
+            return Ok(());
+        }
         i.order_index = order(&i.role);
         if let Some(c) = &i.target_category {
             ops::category(self.mods(), c)?;
@@ -668,6 +743,21 @@ impl Engine {
         }
         if p.target_category.is_some() {
             i.target_category = p.target_category
+        }
+        if !i.sub_targets.is_empty()
+            && (p.sub_target_overrides.is_some() || p.sub_target_selections.is_some())
+        {
+            let dir = self.stage_dir(&p.stage_id)?;
+            let mods_root = self.mods().to_owned();
+            let suites = self.lib()?.suites.clone();
+            update_flow::apply_sub_target_updates(
+                &mut i,
+                &dir,
+                &mods_root,
+                &suites,
+                p.sub_target_overrides.as_ref(),
+                p.sub_target_selections.as_ref(),
+            )?;
         }
         self.describe(&mut i)?;
         self.validate_dictionaries(&mut i, &self.stage_dir(&p.stage_id)?);

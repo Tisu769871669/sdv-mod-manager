@@ -61,7 +61,7 @@
 
 ---
 
-## 3. 全量 Tauri Commands 清单（共 85 个：M0 59 + M0.1 12 + V1.1 9 + V1.2 5）
+## 3. 全量 Tauri Commands 清单（共 89 个：M0 59 + M0.1 12 + V1.1 9 + V1.2 5 + V1.2.3 更新流修复 4）
 
 ### A. 健康状态、总览与环境探测（4 个）
 | Command | Request (`payload`) | Response | 说明 |
@@ -185,4 +185,21 @@
 | `fetch_suite_changelog` | `FetchChangelogRequest` | `SuiteChangelogResponse` | 三源聚合更新内容（Nexus GraphQL `changelogText`/`description` + GitHub Releases + 有 Key 时补查 `changelogs.json`），清洗 BBCode 后缓存 |
 | `translate_suite_changelog` | `TranslateChangelogRequest` | `SuiteChangelogResponse` | 将更新日志条目一键译为中文并按版本缓存 |
 
-*(总计 85 个注册命令，均在 `src/lib/ipc-types.ts`、`src/lib/tauri-bridge.ts`、`src-tauri/src/models.rs` 与 `src-tauri/src/lib.rs` 中 1:1 强类型对齐。)*
+### J. 更新流修复、多目标汉化合集、词条措辞采用与免费队列追踪（4 个）
+| Command | Request (`payload`) | Response | 说明 |
+| :--- | :--- | :--- | :--- |
+| `apply_updates_batch` | `ApplyUpdatesBatchRequest` | `ApplyUpdatesBatchResponse` | 一键下载所有未暂缓更新（本体 + 汉化 + 合集拆分，跳过同源已装最新）→ 自动安装确定项（`ready`、无直改风险、无冲突）→ 拿不准与缺文件 ID 项留待确认 → 自动刷新状态并返回一句话摘要与可撤销 `install_job_id`；游戏运行中仅下载不安装 |
+| `mark_staging_pairings_up_to_date` | `MarkStagingPairingsRequest` | `MarkStagingPairingsResult` | 不安装暂存汉化包（例如玩家在合集确认卡上选择「保留现有汉化」），仅把该来源关联的全部汉化配对回写为已是最新，默认同时移除暂存项 |
+| `adopt_i18n_wording` | `AdoptI18nWordingRequest` | `AdoptI18nWordingResult` | 在 `merge_missing` 保留本地已有中文后，按条（`entries`）或按安装任务整体（`job_id` + 可选 `unique_id`/`keys`）采用新版汉化包里的不同措辞 |
+| `mark_queue_download_waiting` | `QueueDownloadTrackRequest` | `SimpleOk` | 免费账号点击「去 N 网下载 / 下载汉化」后标记队列行状态为 `waiting_browser`（或传入 `status: "idle"` 清除），配合 `get_update_queue` 输出每行 `idle / waiting_browser / downloading / ready / installed` 进度态 |
+
+**新增字段摘要（均向后兼容，Rust 侧带 `#[serde(default)]`）**：
+- `OverviewCounts`：新增 `active_updatable`（未暂缓可更新主计数）、`deferred_updatable`（已暂缓但有更新数）；`base_updatable` / `both_updatable_synced` / `translation_lagging` / `translation_only_update` / `direct_cn_warning` 仅统计未暂缓项。
+- `TranslationPairing`：新增 `installed_file_id`；`SavePairingRequest`：新增 `installed_file_id`、`confirm_installed_version`。
+- `QueueTranslationLink`：新增 `installed_file_id`、`has_update`、`needs_manual_file_selection`、`manual_selection_reason`、`download_status`；`QueueItem`：新增 `download_status`、`base_download_status`；`UpdateQueueResponse`：新增 `active_total`、`deferred_total`。
+- `StagingItem`：新增 `source_key`、`linked_suite_keys`、`sub_targets: StagingSubTarget[]`；`UpdateStagingRequest`：新增 `sub_target_selections`、`sub_target_overrides`。
+- `DownloadBatchResult`：新增 `skipped`（同源已装且仍最新跳过计数）。
+- `InstallActionResult`：新增 `skipped_wording_diff_count`、`wording_diffs: I18nWordingDiffItem[]`；`InstallJobReport`：新增 `skipped_wording_diff_count`。
+- `SettingsPublic` / `UpdateSettingsRequest`：新增 `auto_install_nxm_ready`（收到 N 网 `nxm://` 下载后确定项自动安装，默认 `false`）。
+
+*(总计 89 个注册命令，均在 `src/lib/ipc-types.ts`、`src/lib/tauri-bridge.ts`、`src-tauri/src/models.rs` 与 `src-tauri/src/lib.rs` 中 1:1 强类型对齐。)*

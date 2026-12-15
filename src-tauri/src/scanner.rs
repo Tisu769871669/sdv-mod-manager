@@ -544,6 +544,8 @@ impl Engine {
             remote_time = t.elapsed()
         }
         let mut suites = group(mods);
+        // 套件键从 uid:* 升级为 nexus:* 时自动迁移暂缓、标签与笔记旧键
+        self.migrate_upgraded_suite_keys(&suites)?;
         self.decorate(&mut suites)?;
         if p.check_remote {
             self.cache_scan_changelogs(&suites, &metadata)?;
@@ -565,6 +567,8 @@ impl Engine {
         library.time = now();
         self.local_glossary = None;
         self.library = Some(library);
+        // 为历史遗留的多目标汉化合集包补全逐目录匹配结果
+        let _ = self.reanalyze_pending_collections();
         self.emit(
             "scan_progress",
             job,

@@ -47,6 +47,7 @@ mod smapi_log;
 mod staging;
 mod summaries;
 mod visual;
+mod update_flow;
 
 fn txt(p: impl AsRef<Path>) -> String {
     p.as_ref().to_string_lossy().into_owned()
@@ -168,6 +169,9 @@ impl Engine {
             game_running: ops::running,
         };
         engine.recover_installs()?;
+        // 一次性历史配对回写迁移与异常中断下载态清理
+        engine.migrate_installed_pairings_once()?;
+        engine.reset_stale_downloading_states()?;
         github_client::clean_downloads(&engine.root.join("staging"));
         github_client::clean_downloads(Path::new(&engine.cfg.public.downloads_dir));
         Ok(engine)
@@ -348,6 +352,10 @@ list_jobs()->Vec<JobRecord>;
 rollback_job(payload:JobIdPayload)->JobReport;
 get_settings()->SettingsPublic;
 update_settings(payload:UpdateSettingsRequest)->SettingsPublic;
+apply_updates_batch(payload:ApplyUpdatesBatchRequest)->ApplyUpdatesBatchResponse;
+mark_staging_pairings_up_to_date(payload:MarkStagingPairingsRequest)->MarkStagingPairingsResult;
+adopt_i18n_wording(payload:AdoptI18nWordingRequest)->AdoptI18nWordingResult;
+mark_queue_download_waiting(payload:QueueDownloadTrackRequest)->SimpleOk;
 }
 fn receive(app: &tauri::AppHandle, args: Vec<String>) {
     if let Some(w) = app.get_webview_window("main") {
@@ -475,7 +483,11 @@ pub fn run() {
             list_jobs,
             rollback_job,
             get_settings,
-            update_settings
+            update_settings,
+            apply_updates_batch,
+            mark_staging_pairings_up_to_date,
+            adopt_i18n_wording,
+            mark_queue_download_waiting
         ])
         .run(tauri::generate_context!())
         .expect("无法启动 SDV Mod Manager")

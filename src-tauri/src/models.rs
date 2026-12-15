@@ -62,6 +62,12 @@ pub struct OverviewCounts {
     pub smapi_error_count: u64,
     pub smapi_warning_count: u64,
     pub trash_count: u64,
+    /// 未暂缓的可更新套件总数（主计数，等于 base_updatable + translation_only_update）
+    #[serde(default)]
+    pub active_updatable: u64,
+    /// 已暂缓但存在可用更新的套件数
+    #[serde(default)]
+    pub deferred_updatable: u64,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -183,6 +189,9 @@ pub struct TranslationPairing {
     pub endorsements: i64,
     pub verified_by_user: bool,
     pub notes: String,
+    /// 已安装对应的远端文件 ID（用于与 latest_file_id 精确比对）
+    #[serde(default)]
+    pub installed_file_id: Option<i64>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -610,6 +619,21 @@ pub struct QueueTranslationLink {
     pub file_id: Option<i64>,
     pub url: String,
     pub direct_file_url: Option<String>,
+    /// 已安装对应的远端文件 ID
+    #[serde(default)]
+    pub installed_file_id: Option<i64>,
+    /// 该汉化配对当前是否需要更新
+    #[serde(default)]
+    pub has_update: bool,
+    /// N 网未找到可自动下载文件时标记为 true，提示用户手动选文件
+    #[serde(default)]
+    pub needs_manual_file_selection: bool,
+    /// 需要手动选文件时的中文原因说明
+    #[serde(default)]
+    pub manual_selection_reason: Option<String>,
+    /// 该汉化条目的下载进度状态：`idle` | `waiting_browser` | `downloading` | `ready` | `installed`
+    #[serde(default = "default_idle")]
+    pub download_status: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -636,6 +660,12 @@ pub struct QueueItem {
     pub base_url: Option<String>,
     pub base_direct_file_url: Option<String>,
     pub translation_links: Vec<QueueTranslationLink>,
+    /// 队列整行聚合下载进度状态：`idle` | `waiting_browser` | `downloading` | `ready` | `installed`
+    #[serde(default = "default_idle")]
+    pub download_status: String,
+    /// 本体文件的下载进度状态：`idle` | `waiting_browser` | `downloading` | `ready` | `installed`
+    #[serde(default = "default_idle")]
+    pub base_download_status: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -649,6 +679,12 @@ pub struct UpdateQueueResponse {
     pub items: Vec<QueueItem>,
     pub total: u64,
     pub groups: Vec<QueueGroup>,
+    /// 未暂缓的可立即更新数量
+    #[serde(default)]
+    pub active_total: u64,
+    /// 已暂缓的数量
+    #[serde(default)]
+    pub deferred_total: u64,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -717,6 +753,12 @@ pub struct SavePairingRequest {
     pub translation_url: String,
     pub installed_version: Option<String>,
     pub notes: Option<String>,
+    /// 可选传入已确认的已装文件 ID
+    #[serde(default)]
+    pub installed_file_id: Option<i64>,
+    /// 是否由用户明确确认了 installed_version（为 false 时不把 Nexus 模组页版本误作已装版本）
+    #[serde(default)]
+    pub confirm_installed_version: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -762,6 +804,9 @@ pub struct DownloadBatchResult {
     pub failed: u64,
     pub staged_items: Vec<StagingItem>,
     pub errors: Vec<String>,
+    /// 因同源已装且仍为最新而被跳过的数量
+    #[serde(default)]
+    pub skipped: u64,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -795,6 +840,15 @@ pub struct StagingItem {
     pub target_dirs: Vec<String>,
     pub status: String,
     pub conflict_note: Option<String>,
+    /// 持久化来源键（如 `nexus:28436:175890` 或 `github:...`），用于回写配对与防重复下载
+    #[serde(default)]
+    pub source_key: Option<String>,
+    /// 同源关联的全部套件键（防止多目标合集包去重时丢失其他 suite_key）
+    #[serde(default)]
+    pub linked_suite_keys: Vec<String>,
+    /// 多目标汉化合集包的逐目录匹配与勾选清单
+    #[serde(default)]
+    pub sub_targets: Vec<StagingSubTarget>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -827,6 +881,12 @@ pub struct UpdateStagingRequest {
     pub role: Option<String>,
     pub matched_suite_key: Option<String>,
     pub target_category: Option<String>,
+    /// 按 sub_id 更新合集包子目标勾选态
+    #[serde(default)]
+    pub sub_target_selections: Option<std::collections::HashMap<String, bool>>,
+    /// 按 sub_id 手动指定无法唯一匹配子目标对应的本地组件 rel_path
+    #[serde(default)]
+    pub sub_target_overrides: Option<std::collections::HashMap<String, String>>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -859,6 +919,12 @@ pub struct InstallActionResult {
     pub preserved_configs: u64,
     pub merged_i18n_keys: u64,
     pub message: String,
+    /// `merge_missing` 保留旧中文时，新版有不同措辞但未采用的词条数
+    #[serde(default)]
+    pub skipped_wording_diff_count: u64,
+    /// 新版有不同措辞但未采用的词条明细
+    #[serde(default)]
+    pub wording_diffs: Vec<I18nWordingDiffItem>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -870,6 +936,9 @@ pub struct InstallJobReport {
     pub error_count: u64,
     pub backup_path: Option<String>,
     pub results: Vec<InstallActionResult>,
+    /// 本次任务中新版有不同措辞但未采用的总条数
+    #[serde(default)]
+    pub skipped_wording_diff_count: u64,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1013,6 +1082,9 @@ pub struct SettingsPublic {
     pub auto_backup_save_on_launch: bool,
     pub launch_args: String,
     pub default_new_mod_category: String,
+    /// 收到 N 网 nxm:// 下载后，能确定的常规更新/汉化是否自动安装（默认关闭）
+    #[serde(default)]
+    pub auto_install_nxm_ready: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1035,6 +1107,8 @@ pub struct UpdateSettingsRequest {
     pub auto_backup_save_on_launch: Option<bool>,
     pub launch_args: Option<String>,
     pub default_new_mod_category: Option<String>,
+    /// 收到 N 网 nxm:// 下载后自动安装确定项开关
+    pub auto_install_nxm_ready: Option<bool>,
 }
 
 fn default_group_icon() -> String {
@@ -1543,4 +1617,164 @@ impl Default for TranslateSummariesRequest {
             limit: None,
         }
     }
+}
+
+// ── N. 更新流修复、多目标汉化合集、词条措辞采用与批量一键更新 ─────────────
+
+fn default_idle() -> String {
+    "idle".to_string()
+}
+
+/// 多目标汉化合集包中的单个子目录匹配结果
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct StagingSubTarget {
+    /// 子目标唯一标识（相对目录或清单路径）
+    pub sub_id: String,
+    /// 压缩包内相对路径（如 `[CP] H&W Bakery Furniture/i18n/zh.json`）
+    pub source_rel: String,
+    /// 面向玩家的子目录展示名
+    pub label: String,
+    /// 类型：`overlay_zh` | `standalone_mod`
+    pub kind: String,
+    /// 匹配到的本地套件键
+    pub matched_suite_key: Option<String>,
+    /// 匹配到的本地套件显示名
+    pub matched_suite_name: Option<String>,
+    /// 目标组件相对 Mods/ 的路径
+    pub target_rel_path: Option<String>,
+    /// 匹配状态：`matched` | `skipped_not_installed` | `skipped_other_pairing` | `skipped_identical` | `ambiguous`
+    pub match_status: String,
+    /// 是否默认勾选安装
+    pub selected: bool,
+    /// 词条差异简述
+    pub diff_summary: Option<String>,
+    /// 新增词条数
+    #[serde(default)]
+    pub added_keys: u64,
+    /// 同键但译文措辞不同的条数
+    #[serde(default)]
+    pub wording_diff_keys: u64,
+    /// 本地已有但新包没有的词条数
+    #[serde(default)]
+    pub local_extra_keys: u64,
+    /// 跳过或需人工确认的中文说明
+    pub note: Option<String>,
+}
+
+/// `merge_missing` 保留本地旧中文时，新版有不同措辞但未采用的明细项
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct I18nWordingDiffItem {
+    pub suite_key: Option<String>,
+    pub suite_name: Option<String>,
+    pub unique_id: String,
+    pub rel_path: String,
+    pub file: String,
+    pub key: String,
+    pub en_value: Option<String>,
+    pub kept_zh: String,
+    pub new_zh: String,
+}
+
+/// 单条新版措辞采用条目
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AdoptWordingEntry {
+    pub unique_id: String,
+    pub file: String,
+    pub key: String,
+    pub new_zh: String,
+}
+
+/// 按条或按安装任务整体采用新版措辞请求
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AdoptI18nWordingRequest {
+    /// 按安装任务 ID 整体采用（可选配合 unique_id / keys 过滤）
+    pub job_id: Option<String>,
+    /// 仅采用指定组件的词条（配合 job_id 使用）
+    pub unique_id: Option<String>,
+    /// 仅采用指定键名的词条（配合 job_id 使用）
+    pub keys: Option<Vec<String>>,
+    /// 显式按条传入要采用的新版措辞（非空时优先使用）
+    #[serde(default)]
+    pub entries: Vec<AdoptWordingEntry>,
+}
+
+/// 采用新版措辞响应
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AdoptI18nWordingResult {
+    pub job_id: String,
+    pub adopted_count: u64,
+    pub affected_files: Vec<String>,
+    pub message: String,
+}
+
+/// 不安装暂存包、只把对应来源关联的汉化配对标为最新
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct MarkStagingPairingsRequest {
+    pub stage_id: String,
+    /// 标记完成后是否同时移除该暂存项（默认 true）
+    #[serde(default = "default_true")]
+    pub remove_stage: bool,
+}
+
+/// 标记暂存配对为最新响应
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct MarkStagingPairingsResult {
+    pub stage_id: String,
+    pub updated_count: u64,
+    pub updated_suite_keys: Vec<String>,
+    pub removed_stage: bool,
+    pub message: String,
+}
+
+/// 一键下载并自动安装确定项请求
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ApplyUpdatesBatchRequest {
+    /// 可选限定只处理指定套件；为空表示全部未暂缓可更新项
+    pub suite_keys: Option<Vec<String>>,
+    /// 仅下载到待安装，不自动安装（默认 false）
+    #[serde(default)]
+    pub download_only: bool,
+    /// 覆盖默认汉化合并策略（留空沿用设置）
+    pub i18n_strategy: Option<String>,
+}
+
+/// 一键更新中留在待确认或需要人工处理的单条说明
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PendingReviewSummary {
+    pub stage_id: Option<String>,
+    pub suite_key: Option<String>,
+    pub display_name: String,
+    /// `needs_review` | `direct_cn_warning` | `sub_target_conflict` | `manual_file_selection` | `game_running` | `free_account_manual` | `download_error`
+    pub reason_code: String,
+    pub reason: String,
+    pub url: Option<String>,
+}
+
+/// 一键下载并更新响应
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ApplyUpdatesBatchResponse {
+    pub batch_id: String,
+    pub summary: String,
+    pub game_running_download_only: bool,
+    pub downloaded_count: u64,
+    pub skipped_already_installed: u64,
+    pub download_failed_count: u64,
+    pub auto_installed_count: u64,
+    pub install_job_id: Option<String>,
+    pub install_report: Option<InstallJobReport>,
+    pub pending_items: Vec<PendingReviewSummary>,
+    pub pending_stages: Vec<StagingItem>,
+    pub errors: Vec<String>,
+    pub overview: OverviewResponse,
+}
+
+/// 免费账号记录/清除队列行下载等待状态请求
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct QueueDownloadTrackRequest {
+    pub source_type: String,
+    pub source_id: String,
+    pub file_id: Option<i64>,
+    pub suite_key: Option<String>,
+    /// `waiting_browser`（默认）或 `idle`（清除标记）
+    pub status: Option<String>,
 }
