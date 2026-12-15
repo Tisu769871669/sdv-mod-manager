@@ -1,6 +1,6 @@
 // 角色图鉴的大白话：把后端的类别键、动作、条件、冲突翻成普通玩家看得懂的中文。
 // 原则：界面上不出现英文枚举、内部键名和资源路径（这些只进「技术详情」折叠区）。
-import type { NpcEditCounts, NpcEditKind, NpcModEditItem, NpcSummaryCard } from "./ipc-types";
+import type { NpcBackstageKind, NpcEditCounts, NpcEditKind, NpcModEditItem, NpcSummaryCard } from "./ipc-types";
 
 export const NPC_KINDS = ["portrait", "appearance", "dialogue", "schedule", "character_data", "gift_tastes", "events"] as const;
 export type NpcKind = (typeof NPC_KINDS)[number];
@@ -211,4 +211,10 @@ export const ACTION_WORD: Record<string, string> = {
   EditData: "修改数据",
   Portraiture: "Portraiture 高清立绘",
   HDPortraits: "HD Portraits 高清立绘",
+};
+
+/** 剧情 / 幕后角色：短名（卡片、徽标）与说明 */
+export const BACKSTAGE: Record<NpcBackstageKind, { label: string; hint: string }> = {
+  story_actor: { label: "剧情角色", hint: "只在剧情或事件里出场：模组只给了立绘或行走图，没有日程、对话、礼物喜好这些日常设定" },
+  hidden_npc: { label: "幕后角色", hint: "模组在幕后用的角色：不能交朋友或送礼，名字也是占位或不出现在社交页" },
 };

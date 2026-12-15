@@ -204,6 +204,17 @@ const scenes = [
     await p.getByLabel("搜索角色").fill("");
     await p.locator("main").getByRole("switch", { name: "显示已停用模组" }).click();
   }],
+  ["角色图鉴·剧情/幕后角色", async (p) => {
+    await nav(p, "角色图鉴");
+    await p.locator("main").getByRole("switch", { name: "显示剧情/幕后角色" }).click();
+    await p.getByLabel("搜索角色").fill("RelicSpirit");
+    await p.getByTestId("npc-gallery").locator("[data-row-focus]").first().click();
+    await p.getByRole("dialog", { name: "角色详情" }).getByText("幕后角色", { exact: true }).waitFor();
+    await settle(p, 400);
+  }, async (p) => {
+    await p.getByLabel("搜索角色").fill("");
+    await p.locator("main").getByRole("switch", { name: "显示剧情/幕后角色" }).click();
+  }],
   ["角色图鉴·原版角色详情", async (p) => {
     await nav(p, "角色图鉴");
     await p.getByLabel("搜索角色").fill("Abigail");

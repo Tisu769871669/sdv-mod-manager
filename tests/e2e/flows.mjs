@@ -251,6 +251,36 @@ await flow("角色图鉴：筛选有冲突 → 打开详情 → 停用一个美�
   await d.waitFor({ state: "detached" });
 });
 
+await flow("角色图鉴：剧情/幕后角色默认不显示、不计数 → 打开开关 → 打开剧情角色详情", async () => {
+  await nav("角色图鉴");
+  const gallery = page.getByTestId("npc-gallery");
+  await gallery.locator("[data-row-index]").first().waitFor();
+  await gallery.getByRole("tab", { name: /^全部/ }).click();
+  const before = await gallery.getByTestId("npc-stats").innerText();
+  const sw = gallery.getByRole("switch", { name: "显示剧情/幕后角色" });
+  if ((await sw.getAttribute("aria-checked")) !== "false") throw new Error("「显示剧情/幕后角色」应默认关闭");
+  const label = await sw.locator("xpath=..").innerText();
+  const n = Number(/（(\d+)）/.exec(label)?.[1]);
+  if (!(n > 0)) throw new Error(`开关上没有剧情/幕后角色人数：${label}`);
+  await page.getByLabel("搜索角色").fill("RelicSpirit");
+  await gallery.getByText("没有符合条件的角色").waitFor();
+  await sw.click();
+  const card = gallery.locator("[data-row-focus]").first();
+  await card.waitFor();
+  if (!(await card.getAttribute("aria-label")).includes("幕后角色")) throw new Error("幕后角色卡片缺少分组标注");
+  const after = await gallery.getByTestId("npc-stats").innerText();
+  if (after !== before) throw new Error(`打开开关后总人数变了：${before} → ${after}`);
+  await page.getByLabel("搜索角色").fill("Ebb");
+  await gallery.locator("[data-row-focus]").first().click();
+  const d = page.getByRole("dialog", { name: "角色详情" });
+  await d.getByText("剧情角色", { exact: true }).waitFor();
+  await d.getByTestId("npc-group-portrait").waitFor();
+  await page.keyboard.press("Escape");
+  await d.waitFor({ state: "detached" });
+  await page.getByLabel("搜索角色").fill("");
+  await sw.click();
+});
+
 await flow("开始游戏", async () => {
   await nav("首页");
   await page.getByTestId("home-play").click();

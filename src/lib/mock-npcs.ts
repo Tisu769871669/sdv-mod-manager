@@ -1,6 +1,7 @@
 // Mock 后端 · V1.3 NPC 图鉴与美化改动透视假数据（动态联动 state.suites 启停状态与 state.assets 预览图）
 
 import type {
+  NpcBackstageKind,
   ModSuite,
   NpcAvatarRef,
   NpcDetailRequest,
@@ -93,6 +94,8 @@ interface CustomNpcSeed {
   name_zh: string | null;
   source_nexus_or_uid: string;
   giftable: boolean;
+  /** 剧情 / 幕后角色演示（对应后端 backstage_kind） */
+  backstage?: NpcBackstageKind;
 }
 
 const CUSTOM_SEEDS: CustomNpcSeed[] = [
@@ -119,6 +122,11 @@ const CUSTOM_SEEDS: CustomNpcSeed[] = [
   { id: "DialaSBV", name_en: "Diala", name_zh: null, source_nexus_or_uid: "11092", giftable: true },
   // 仅存在于已停用模组中的新增角色演示
   { id: "ArthurIF2", name_en: "Arthur", name_zh: "亚瑟（旧农场看守）", source_nexus_or_uid: "1531", giftable: false },
+  // 剧情 / 幕后角色演示：图鉴默认不显示，打开「显示剧情/幕后角色」才出现
+  { id: "RelicSpirit", name_en: "???", name_zh: null, source_nexus_or_uid: "7286", giftable: false, backstage: "hidden_npc" },
+  { id: "TreehouseGirl", name_en: "???", name_zh: null, source_nexus_or_uid: "7286", giftable: false, backstage: "hidden_npc" },
+  { id: "AlanaAvis", name_en: "AlanaAvis", name_zh: null, source_nexus_or_uid: "3753", giftable: true, backstage: "story_actor" },
+  { id: "Ebb", name_en: "Ebb", name_zh: null, source_nexus_or_uid: "5787", giftable: true, backstage: "story_actor" },
 ];
 
 // ── 压力数据：300+ 人（贴近真实 341 人：原版 46 + 模组新增 295），验证虚拟滚动与头像懒加载 ──
@@ -703,12 +711,16 @@ function buildOneNpc(
     isVanilla: boolean;
     sourceHint: string | null;
     giftable: boolean;
+    backstage?: NpcBackstageKind;
   },
 ): { card: NpcSummaryCard; groups: NpcEditCategoryGroup[] } {
   const sourceSuite = seed.sourceHint ? findSuiteByHint(suites, seed.sourceHint) : undefined;
   const sourceEnabled = seed.isVanilla ? true : (sourceSuite ? sourceSuite.enabled_state !== "disabled" : true);
 
-  const rawRules = rulesForNpc(seed.id, seed.isVanilla, seed.sourceHint);
+  // 剧情角色只有立绘 / 行走图；幕后角色没有礼物喜好（与后端 backstage_kind 规则一致）
+  const rawRules = rulesForNpc(seed.id, seed.isVanilla, seed.sourceHint).filter((r) =>
+    seed.backstage === "story_actor" ? r.kind === "portrait" || r.kind === "appearance" : seed.backstage === "hidden_npc" ? r.kind !== "gift_tastes" : true,
+  );
   const counts = emptyCounts();
   const disabledCounts = emptyCounts();
   const enabledSuites = new Set<string>();
@@ -903,6 +915,7 @@ function buildOneNpc(
     has_conflict: npcHasConflict,
     enabled_mod_count: enabledSuites.size,
     disabled_mod_count: disabledSuites.size,
+    backstage_kind: seed.backstage ?? null,
   };
 
   return { card, groups };
@@ -925,11 +938,13 @@ function buildAllMockNpcs(suites: ModSuite[], assetsSink: MockAssetSpecSink) {
       isVanilla: false,
       sourceHint: c.source_nexus_or_uid,
       giftable: c.giftable,
+      backstage: c.backstage,
     })),
   ];
 
   const built = allSeeds.map((s) => buildOneNpc(suites, assetsSink, s));
   built.sort((a, b) => {
+    if (!!a.card.backstage_kind !== !!b.card.backstage_kind) return a.card.backstage_kind ? 1 : -1;
     if (a.card.source_enabled !== b.card.source_enabled) return a.card.source_enabled ? -1 : 1;
     if (a.card.has_conflict !== b.card.has_conflict) return a.card.has_conflict ? -1 : 1;
     if ((a.card.source === "vanilla") !== (b.card.source === "vanilla")) {
@@ -946,10 +961,12 @@ function buildAllMockNpcs(suites: ModSuite[], assetsSink: MockAssetSpecSink) {
 export function mockListNpcs(suites: ModSuite[], assetsSink: MockAssetSpecSink): NpcListResponse {
   const built = buildAllMockNpcs(suites, assetsSink);
   const items = built.map((b) => b.card);
-  const vanillaCount = items.filter((c) => c.source === "vanilla").length;
-  const customActiveCount = items.filter((c) => c.source === "mod" && c.source_enabled).length;
-  const customDisabledCount = items.filter((c) => c.source === "mod" && !c.source_enabled).length;
-  const conflictCount = items.filter((c) => c.source_enabled && c.has_conflict).length;
+  // 剧情 / 幕后角色不计入各项计数（与后端 list_npcs 一致）
+  const shown = items.filter((c) => !c.backstage_kind);
+  const vanillaCount = shown.filter((c) => c.source === "vanilla").length;
+  const customActiveCount = shown.filter((c) => c.source === "mod" && c.source_enabled).length;
+  const customDisabledCount = shown.filter((c) => c.source === "mod" && !c.source_enabled).length;
+  const conflictCount = shown.filter((c) => c.source_enabled && c.has_conflict).length;
 
   return {
     items,
@@ -958,6 +975,7 @@ export function mockListNpcs(suites: ModSuite[], assetsSink: MockAssetSpecSink):
     custom_active_count: customActiveCount,
     custom_disabled_count: customDisabledCount,
     conflict_npc_count: conflictCount,
+    backstage_count: items.length - shown.length,
     scan_ms: 148,
     from_cache: true,
   };

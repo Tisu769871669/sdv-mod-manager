@@ -9,6 +9,8 @@ mod redirects;
 mod scheduling;
 #[path = "update_flow_tests.rs"]
 mod update_flow_suite;
+#[path = "v131_tests.rs"]
+mod v131;
 use std::io::Write;
 type Result = AppResult<()>;
 pub(super) fn sandbox() -> AppResult<(tempfile::TempDir, Engine)> {

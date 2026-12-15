@@ -2040,6 +2040,11 @@ pub struct NpcSummaryCard {
     pub enabled_mod_count: u64,
     /// 影响该 NPC 的已停用模组（Suite）总数
     pub disabled_mod_count: u64,
+    /// 剧情 / 幕后角色（图鉴默认不显示，也不计入总人数和「模组新增」）：
+    /// `story_actor` = 只有立绘 / 行走图贴图，没有角色数据、日程、对话、礼物喜好；
+    /// `hidden_npc` = 有角色数据但不可社交、没有礼物喜好、显示名是占位或社交页永远隐藏。普通角色为 None
+    #[serde(default)]
+    pub backstage_kind: Option<String>,
 }
 
 /// list_npcs 顶层响应
@@ -2057,6 +2062,9 @@ pub struct NpcListResponse {
     pub custom_disabled_count: u64,
     /// 存在 Load 冲突的 NPC 数量
     pub conflict_npc_count: u64,
+    /// 剧情 / 幕后角色数量（`backstage_kind` 非空；已从上面各项计数里排除）
+    #[serde(default)]
+    pub backstage_count: u64,
     /// 本次构建或命中缓存的耗时（毫秒）
     pub scan_ms: u64,
     /// 是否命中扫描指纹缓存

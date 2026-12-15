@@ -210,6 +210,14 @@ pub(super) fn visible_cjk(v: &Value) -> bool {
         _ => false,
     }
 }
+/// 直写中文检查看哪些文件：i18n/ 与 config.json 之外、不超过大小上限的文件（小写相对路径）。
+pub(super) fn direct_cn_candidate(lower_rel: &str, size: u64) -> bool {
+    !lower_rel.starts_with("i18n/") && lower_rel != "config.json" && size <= MAX_SCAN_JSON
+}
+/// 文件能按 JSON 读出、并且有玩家看得到的中文。
+pub(super) fn visible_cjk_file(path: &Path) -> bool {
+    jsonc::read(path).is_ok_and(|v| visible_cjk(&v))
+}
 fn parse_one(root: &Path, dir: &Path, files: &[&FileInfo]) -> AppResult<Cached> {
     let rel = txt(dir.strip_prefix(root).map_err(|_| invalid())?).replace('\\', "/");
     let v = jsonc::read(dir.join("manifest.json"))?;
@@ -247,14 +255,9 @@ fn parse_one(root: &Path, dir: &Path, files: &[&FileInfo]) -> AppResult<Cached> 
             _ => {}
         }
         // i18n/ 与 config.json 之外的 JSON（含 content.json、manifest、assets/Data 子文件）里直写的玩家可见中文。
-        if !c.cjk_visible_json
-            && !lower.starts_with("i18n/")
-            && lower != "config.json"
-            && f.size <= MAX_SCAN_JSON
-        {
-            if let Ok(v) = jsonc::read(&f.path) {
-                c.cjk_visible_json = visible_cjk(&v);
-            }
+        // 这里只是“候选”，暂存时再拿新包逐文件比对是否真的会丢（`staging::direct_cn_loss`）。
+        if !c.cjk_visible_json && direct_cn_candidate(&lower, f.size) {
+            c.cjk_visible_json = visible_cjk_file(&f.path);
         }
     }
     let missing = if let Ok(Value::Object(m)) = jsonc::read(dir.join("i18n/default.json")) {

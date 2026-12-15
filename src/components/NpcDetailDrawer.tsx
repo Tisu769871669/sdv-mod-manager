@@ -6,7 +6,7 @@ import { api } from "../lib/tauri-bridge";
 import { useApp } from "../lib/app-context";
 import { useAsync } from "../lib/hooks";
 import { cx, formatNumber } from "../lib/format";
-import { ACTION_WORD, NPC_KIND, NPC_KINDS, ROUGH_HINT, WINNER_HINT, conditionText, conflictLines, kindOf, npcNames, plainSummary, shortSource, type NpcKind } from "../lib/npc-words";
+import { ACTION_WORD, BACKSTAGE, NPC_KIND, NPC_KINDS, ROUGH_HINT, WINNER_HINT, conditionText, conflictLines, kindOf, npcNames, plainSummary, shortSource, type NpcKind } from "../lib/npc-words";
 import { Drawer } from "./overlays";
 import { useModActions } from "./DisableImpactModal";
 import { ImageLightbox, type LightboxImage } from "./AssetPreviewTab";
@@ -135,6 +135,11 @@ function Content({
             {!npc.source_enabled && (
               <Badge size="xs" tone="warning" title="新增这个角色的模组现在是停用状态，进游戏不会出现">
                 来源模组已停用
+              </Badge>
+            )}
+            {npc.backstage_kind && (
+              <Badge size="xs" title={BACKSTAGE[npc.backstage_kind].hint}>
+                {BACKSTAGE[npc.backstage_kind].label}
               </Badge>
             )}
             {!npc.can_receive_gifts && (

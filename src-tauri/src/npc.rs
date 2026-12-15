@@ -1694,6 +1694,12 @@ struct DiscoveredCharDef {
     is_full_definition: bool,
     can_receive_gifts: Option<bool>,
     texture_aliases: Vec<String>,
+    /// `CanSocialize` 明确写成 true / false（含 "FALSE" 字符串）；游戏状态查询等动态写法为 None
+    can_socialize: Option<bool>,
+    /// 这条定义带 DisplayName 时，它是否只是占位（"???"、空串、只有标点）
+    placeholder_name: Option<bool>,
+    /// `SocialTab` 为 HiddenAlways
+    social_tab_hidden: bool,
 }
 
 #[derive(Clone)]
@@ -2351,6 +2357,9 @@ fn collect_character_data_changes(
                                     is_full_definition: false,
                                     can_receive_gifts: None,
                                     texture_aliases: Vec::new(),
+                                    can_socialize: None,
+                                    placeholder_name: Some(is_placeholder_display_name(raw_dn)),
+                                    social_tab_hidden: false,
                                 });
                             }
                         }
@@ -2372,6 +2381,9 @@ fn collect_character_data_changes(
                                 is_full_definition: false,
                                 can_receive_gifts: None,
                                 texture_aliases: Vec::new(),
+                                can_socialize: None,
+                                placeholder_name: Some(is_placeholder_display_name(raw_dn)),
+                                social_tab_hidden: false,
                             });
                         }
                     }
@@ -2457,6 +2469,11 @@ fn collect_character_data_changes(
                         is_full_definition: is_full,
                         can_receive_gifts,
                         texture_aliases,
+                        can_socialize: parse_explicit_bool(scanner::field(val, "CanSocialize")),
+                        placeholder_name: raw_dn.map(is_placeholder_display_name),
+                        social_tab_hidden: scanner::field(val, "SocialTab")
+                            .as_str()
+                            .is_some_and(|t| t.trim().eq_ignore_ascii_case("HiddenAlways")),
                     });
                     data_entries.push((npc_id, touched));
                 }
@@ -2474,6 +2491,9 @@ fn collect_character_data_changes(
                     is_full_definition: segments.len() >= 5,
                     can_receive_gifts: None,
                     texture_aliases: Vec::new(),
+                    can_socialize: None,
+                    placeholder_name: segments.get(11).map(|n| is_placeholder_display_name(n)),
+                    social_tab_hidden: false,
                 });
                 data_entries.push((npc_id, vec!["旧版角色定义 (NPCDispositions)".into()]));
             }
@@ -2508,6 +2528,9 @@ fn collect_character_data_changes(
                                 is_full_definition: false,
                                 can_receive_gifts: None,
                                 texture_aliases: Vec::new(),
+                                can_socialize: None,
+                                placeholder_name: Some(is_placeholder_display_name(raw_dn)),
+                                social_tab_hidden: false,
                             });
                         }
                     }
@@ -2543,6 +2566,21 @@ fn vanilla_variant_owner(name: &str) -> Option<String> {
         }
     }
     best.map(|(_, id)| id.to_ascii_lowercase())
+}
+
+/// 字段明确写成布尔或 "true" / "false" 字符串（不分大小写）时取值，其余（游戏状态查询等）为 None。
+fn parse_explicit_bool(v: &Value) -> Option<bool> {
+    match v {
+        Value::Bool(b) => Some(*b),
+        Value::String(s) if s.trim().eq_ignore_ascii_case("false") => Some(false),
+        Value::String(s) if s.trim().eq_ignore_ascii_case("true") => Some(true),
+        _ => None,
+    }
+}
+
+/// 显示名只是占位：空串、"???"、只有标点或符号（没有任何字母、数字、汉字）。
+pub(super) fn is_placeholder_display_name(raw: &str) -> bool {
+    !raw.chars().any(char::is_alphanumeric)
 }
 
 fn parse_can_receive_gifts(val: &Value) -> Option<bool> {
@@ -2824,6 +2862,29 @@ struct RegisteredNpc {
     source_enabled: bool,
     source_rank: (u8, u8, u8),
     can_receive_gifts: bool,
+    /// 在 Data/Characters 或 Data/NPCDispositions 里有过定义
+    from_char_def: bool,
+    /// 合并所有定义后的 CanSocialize（任一处明确为 true 即 true）
+    can_socialize: Option<bool>,
+    /// 所有带 DisplayName 的定义都只是占位名
+    placeholder_name: Option<bool>,
+    social_tab_hidden: bool,
+}
+
+impl RegisteredNpc {
+    /// 并入一条 Data/Characters / NPCDispositions 定义里与「幕后角色」判定有关的字段
+    fn absorb_def(&mut self, def: &DiscoveredCharDef) {
+        self.from_char_def = true;
+        match def.can_socialize {
+            Some(true) => self.can_socialize = Some(true),
+            Some(false) if self.can_socialize.is_none() => self.can_socialize = Some(false),
+            _ => {}
+        }
+        if let Some(p) = def.placeholder_name {
+            self.placeholder_name = Some(self.placeholder_name.unwrap_or(true) && p);
+        }
+        self.social_tab_hidden |= def.social_tab_hidden;
+    }
 }
 
 struct NpcRegistry {
@@ -2859,6 +2920,10 @@ impl NpcRegistry {
                     source_enabled: true,
                     source_rank: (255, 255, 255),
                     can_receive_gifts: v.giftable,
+                    from_char_def: false,
+                    can_socialize: None,
+                    placeholder_name: None,
+                    social_tab_hidden: false,
                 },
             );
         }
@@ -3384,7 +3449,7 @@ fn summarize_visual_variants(
 
 /// 计算模组库与本地 config.json 状态的组合指纹
 fn compute_fingerprint(game_dir: &str, mods_root: &Path, suites: &[ModSuite]) -> String {
-    let mut buf = format!("npc_v1|{game_dir}|{}|", txt(mods_root));
+    let mut buf = format!("npc_v2|{game_dir}|{}|", txt(mods_root));
     for s in suites {
         buf.push_str(&s.suite_key);
         buf.push(':');
@@ -3525,8 +3590,15 @@ fn build_npc_cache(
                         source_enabled: comp.enabled,
                         source_rank: cand_rank,
                         can_receive_gifts: def.can_receive_gifts.unwrap_or(true),
+                        from_char_def: false,
+                        can_socialize: None,
+                        placeholder_name: None,
+                        social_tab_hidden: false,
                     },
                 );
+            }
+            if let Some(r) = registry.by_id.get_mut(&resolved_key) {
+                r.absorb_def(def);
             }
 
             for alias in &def.texture_aliases {
@@ -3694,6 +3766,10 @@ fn build_npc_cache(
                     source_enabled: comp.enabled,
                     source_rank: (u8::from(comp.enabled), 1, tier_weight(&comp.suite_tier)),
                     can_receive_gifts: true,
+                    from_char_def: false,
+                    can_socialize: None,
+                    placeholder_name: None,
+                    social_tab_hidden: false,
                 },
             );
         }
@@ -4169,6 +4245,7 @@ fn build_npc_cache(
         });
 
         let display_name = reg.name_zh.clone().unwrap_or_else(|| reg.name_en.clone());
+        let backstage_kind = backstage_kind(&reg, &counts, &disabled_counts);
 
         cards.push(NpcSummaryCard {
             id: reg.id.clone(),
@@ -4186,13 +4263,15 @@ fn build_npc_cache(
             has_conflict: npc_has_conflict,
             enabled_mod_count: enabled_suites.len() as u64,
             disabled_mod_count: disabled_suites.len() as u64,
+            backstage_kind: backstage_kind.map(String::from),
         });
         details.insert(npc_key, groups);
     }
 
-    // 排序：当前有效角色排前 → 有冲突优先 → 原版村民优先 → 影响模组数降序 → 英文 ID 升序
+    // 排序：剧情 / 幕后角色排最后 → 当前有效角色排前 → 有冲突优先 → 原版村民优先 → 影响模组数降序 → 英文 ID 升序
     cards.sort_by(|a, b| {
         (
+            a.backstage_kind.is_some(),
             !a.source_enabled,
             !a.has_conflict,
             a.source != "vanilla",
@@ -4200,6 +4279,7 @@ fn build_npc_cache(
             a.id.to_ascii_lowercase(),
         )
             .cmp(&(
+                b.backstage_kind.is_some(),
                 !b.source_enabled,
                 !b.has_conflict,
                 b.source != "vanilla",
@@ -4214,6 +4294,36 @@ fn build_npc_cache(
         cards,
         details,
     }
+}
+
+/// 剧情 / 幕后角色分组（不删卡，只是图鉴默认不显示）：
+/// - `story_actor`：非原版、没有 Data/Characters / NPCDispositions 定义，也没有日程、礼物喜好、对话，
+///   只靠 Load / EditImage 了 Portraits 或 Characters 贴图（剧情演员、事件立绘、商店头像）；
+/// - `hidden_npc`：有 Data/Characters 定义，但 CanSocialize 明确为 false、没有礼物喜好，
+///   并且显示名是占位（"???"、空、只有标点）或 SocialTab 为 HiddenAlways（遗迹之灵这类幕后角色）。
+fn backstage_kind(
+    reg: &RegisteredNpc,
+    on: &NpcEditCounts,
+    off: &NpcEditCounts,
+) -> Option<&'static str> {
+    if reg.is_vanilla {
+        return None;
+    }
+    let any = |f: fn(&NpcEditCounts) -> u64| f(on) + f(off) > 0;
+    let gifts = any(|c| c.gift_tastes);
+    let behavior = any(|c| c.character_data) || any(|c| c.schedule) || any(|c| c.dialogue) || gifts;
+    let textures = any(|c| c.portrait) || any(|c| c.appearance);
+    if !reg.from_char_def && !behavior && textures {
+        return Some("story_actor");
+    }
+    if reg.from_char_def
+        && reg.can_socialize == Some(false)
+        && !gifts
+        && (reg.placeholder_name == Some(true) || reg.social_tab_hidden)
+    {
+        return Some("hidden_npc");
+    }
+    None
 }
 
 fn strip_common_variant_suffix(name: &str) -> &str {
@@ -4281,19 +4391,16 @@ impl Engine {
         let t0 = Instant::now();
         let (cache, from_cache) = self.ensure_npc_cache()?;
         let vanilla_count = cache.cards.iter().filter(|c| c.source == "vanilla").count() as u64;
-        let custom_active_count = cache
-            .cards
-            .iter()
+        // 剧情 / 幕后角色不算进总人数、模组新增和冲突计数，单独给出数量
+        let shown = || cache.cards.iter().filter(|c| c.backstage_kind.is_none());
+        let backstage_count = cache.cards.len() as u64 - shown().count() as u64;
+        let custom_active_count = shown()
             .filter(|c| c.source == "mod" && c.source_enabled)
             .count() as u64;
-        let custom_disabled_count = cache
-            .cards
-            .iter()
+        let custom_disabled_count = shown()
             .filter(|c| c.source == "mod" && !c.source_enabled)
             .count() as u64;
-        let conflict_npc_count = cache
-            .cards
-            .iter()
+        let conflict_npc_count = shown()
             .filter(|c| c.source_enabled && c.has_conflict)
             .count() as u64;
         Ok(NpcListResponse {
@@ -4303,6 +4410,7 @@ impl Engine {
             custom_active_count,
             custom_disabled_count,
             conflict_npc_count,
+            backstage_count,
             scan_ms: if from_cache {
                 t0.elapsed().as_millis() as u64
             } else {
@@ -4634,7 +4742,10 @@ mod unit_tests {
         )?;
 
         let res = e.list_npcs()?;
-        assert_eq!(res.custom_active_count, 6);
+        // V1.3.1：MysteryBard 只 Load 了立绘 / 行走图，没有角色数据、日程、对话、礼物喜好 → 归入剧情 / 幕后分组，
+        // 不再计入「模组新增」（改前 6，改后 5 + 剧情 / 幕后 1）
+        assert_eq!(res.custom_active_count, 5);
+        assert_eq!(res.backstage_count, 1);
 
         let sophia = res.items.iter().find(|i| i.id == "Sophia").expect("Sophia");
         assert_eq!(sophia.display_name, "索菲亚");
@@ -4655,6 +4766,8 @@ mod unit_tests {
             .expect("Peaches");
         assert!(!peaches.can_receive_gifts);
         assert_eq!(peaches.display_name, "桃子精灵");
+        // 不可社交，但显示名正常 → 仍是普通卡片
+        assert_eq!(peaches.backstage_kind, None);
 
         let old_hero = res
             .items
@@ -4670,6 +4783,7 @@ mod unit_tests {
             .expect("MysteryBard");
         assert_eq!(bard.counts.portrait, 1);
         assert_eq!(bard.counts.appearance, 1);
+        assert_eq!(bard.backstage_kind.as_deref(), Some("story_actor"));
         // Farmer 与 Bear 不得被误判为新 NPC
         assert!(!res
             .items
@@ -5081,6 +5195,13 @@ mod unit_tests {
         Ok(())
     }
 
+    fn card_kind<'a>(res: &'a NpcListResponse, id: &str) -> Option<&'a str> {
+        res.items
+            .iter()
+            .find(|c| c.id == id)
+            .and_then(|c| c.backstage_kind.as_deref())
+    }
+
     #[test]
     fn name_variant_and_temp_actor_rules() {
         // 后缀式（驼峰 / 数字 / 分隔符边界）
@@ -5233,7 +5354,10 @@ mod unit_tests {
             .into_iter()
             .collect::<Vec<_>>()
         );
-        assert_eq!(res.custom_active_count, 10);
+        // V1.3.1：Samantha 只 Load 了立绘、没有对话等行为 → 仍有卡片，但归入剧情 / 幕后分组，不计入「模组新增」（改前 10，改后 9）
+        assert_eq!(res.custom_active_count, 9);
+        assert_eq!(res.backstage_count, 1);
+        assert_eq!(card_kind(&res, "Samantha"), Some("story_actor"));
         assert_eq!(res.vanilla_count, VANILLA_NPCS.len() as u64);
 
         // 变体贴图归入原角色的立绘改动，而不是丢掉

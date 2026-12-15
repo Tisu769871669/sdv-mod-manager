@@ -1485,7 +1485,8 @@ fn v13_manifest(e: &Engine, rel: &str, m: Value) -> Result {
     file(e.mods().join(rel).join("manifest.json"), m.to_string())
 }
 
-/// B1：旧 default.json 是中文、新包是英文 → 旧中文并入 zh.json，default.json 用新包英文；识别为直改中文、拦下自动安装
+/// B1：旧 default.json 是中文、新包是英文 → 旧中文并入 zh.json，default.json 用新包英文。
+/// 扫描阶段仍是直改候选；V1.3.1 起暂存时核实合并会保住中文，自动安装路径不再拦（keep_new 见 v131 测试）
 #[test]
 fn v13_b1_chinese_default_json_survives_base_update() -> Result {
     let (t, mut e) = sandbox()?;
@@ -1518,15 +1519,10 @@ fn v13_b1_chinese_default_json_survives_base_update() -> Result {
         ],
     )?;
     let item = e.stage(&zip, None, Some("uid:A".into()))?;
-    let (code, reason) = update_flow::auto_install_block_reason(&item).expect("应拦下自动安装");
-    assert_eq!(code, "direct_cn_warning");
-    assert!(reason.contains("直接写进原文件"));
-    // 玩家确认后安装：中文进 zh.json，英文 default.json 用新包
-    let r = e.apply_staging(ApplyStagingRequest {
-        stage_ids: vec![item.stage_id],
-        allow_direct_cn_overwrite: true,
-        ..Default::default()
-    })?;
+    assert!(!item.direct_cn_warning);
+    assert!(update_flow::auto_install_block_reason(&item).is_none());
+    // 不勾“允许覆盖”也能装：中文进 zh.json，英文 default.json 用新包
+    let r = apply(&mut e, &item)?;
     let i18n = e.mods().join("分类/A/i18n");
     assert_eq!(
         jsonc::read(i18n.join("default.json"))?,

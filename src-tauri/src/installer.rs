@@ -169,7 +169,7 @@ fn layer_chinese_default(cn: &Value, zh: &Value, english: &[Value]) -> Value {
 /// 白名单：任意层级名为 `data` / `saves` / `savedata` 的目录下的文件、任意位置的 `*.save`、
 /// 顶层 `Portraits/` 下的图片（Portraiture 这类框架读玩家自放立绘）。程序文件和系统杂项一律不留，
 /// 不做“新包没有的都留”，避免按文件夹扫描的内容包让旧版已删的物品复活。
-fn runtime_data_file(rel: &str) -> bool {
+pub(super) fn runtime_data_file(rel: &str) -> bool {
     let lower = rel.to_ascii_lowercase();
     let mut parts: Vec<&str> = lower.split('/').collect();
     let Some(name) = parts.pop() else {
@@ -567,7 +567,8 @@ impl Engine {
         Ok(out)
     }
     pub(super) fn precheck_item(&mut self, i: &StagingItem, allow: bool) -> AppResult<()> {
-        let actions = self.plan_item(i, allow)?;
+        let strategy = self.cfg.public.default_i18n_strategy.clone();
+        let actions = self.plan_item(i, allow, &strategy)?;
         for a in actions.iter().filter(|a| !a.overlay) {
             let dst = checked(self.mods(), &a.rel)?;
             if dst.exists() {
@@ -576,7 +577,12 @@ impl Engine {
         }
         Ok(())
     }
-    fn plan_item(&mut self, i: &StagingItem, allow: bool) -> AppResult<Vec<Action>> {
+    fn plan_item(
+        &mut self,
+        i: &StagingItem,
+        allow: bool,
+        strategy: &str,
+    ) -> AppResult<Vec<Action>> {
         if i.status != "ready" {
             return Err(AppError::invalid("暂存项目需要人工确认"));
         }
@@ -726,6 +732,7 @@ impl Engine {
                 }
                 let src = m.parent().ok_or_else(invalid)?;
                 let c = scanner::manifest(&m)?;
+                let mods = self.mods().to_owned();
                 let matches: Vec<_> = self
                     .lib()?
                     .suites
@@ -735,7 +742,25 @@ impl Engine {
                     .collect();
                 let rel = if matches.len() == 1 {
                     let (s, c) = matches[0];
-                    guard(s)?;
+                    // 整包替换：只有新包真的会冲掉旧目录里的中文才拦（与暂存时的判定一致）。
+                    if s.direct_cn_risk && !allow {
+                        let old = checked(&mods, &c.rel_path)?;
+                        let lost = staging::direct_cn_loss(&old, src, strategy)
+                            .unwrap_or_else(|_| vec![c.rel_path.clone()]);
+                        if !lost.is_empty() {
+                            let shown: Vec<&str> =
+                                lost.iter().take(3).map(String::as_str).collect();
+                            let more = if lost.len() > shown.len() { " 等" } else { "" };
+                            return Err(AppError::new(
+                                "DIRECT_CN_GUARD",
+                                format!(
+                                    "{} 含直改中文内容，新包会冲掉：{}{more}",
+                                    s.display_name,
+                                    shown.join("、")
+                                ),
+                            ));
+                        }
+                    }
                     if standalone_bundle && i.matched_suite_key.as_ref() == Some(&s.suite_key) {
                         return Err(AppError::invalid("独立汉化与本体组件 ID 重复，已阻止覆盖"));
                     }
@@ -830,7 +855,7 @@ impl Engine {
         let mut plans = vec![];
         let mut bases = HashSet::new();
         for i in &items {
-            let actions = self.plan_item(i, p.allow_direct_cn_overwrite)?;
+            let actions = self.plan_item(i, p.allow_direct_cn_overwrite, &strategy)?;
             if actions
                 .iter()
                 .any(|a| !a.overlay && !bases.insert(a.rel.to_lowercase()))

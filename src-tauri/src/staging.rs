@@ -229,6 +229,53 @@ pub(super) fn chinese_default(path: &Path) -> bool {
             * 10
             >= v.len() * 3
 }
+/// 用新包整个替换旧组件目录时，旧目录里哪些中文真的会丢（返回旧目录的相对路径）。
+/// 扫描阶段的 `cjk_visible_json` / `cn_default_json` 只是候选，这里拿新包逐文件比对：
+/// - 新包同路径文件也有可见中文 → 作者自己带了中文，不算丢；
+/// - 运行数据白名单会原样保留（`installer::runtime_data_file`，且新包没有同名文件）→ 不算丢；
+/// - 旧 `i18n/default.json` 是中文：新包没有 default.json（安装时沿用旧的）、新包也是中文，
+///   或新包是英文且策略不是 `keep_new`（安装时并入 zh.json，见 `installer::preserve`）→ 不算丢；
+/// - 其余（新包同路径没有中文、或被删掉）→ 算丢。
+pub(super) fn direct_cn_loss(old: &Path, new: &Path, strategy: &str) -> AppResult<Vec<String>> {
+    if !old.is_dir() {
+        return Ok(vec![]);
+    }
+    let rel = |root: &Path, p: &Path| -> AppResult<String> {
+        Ok(txt(p.strip_prefix(root).map_err(|_| invalid())?).replace('\\', "/"))
+    };
+    let mut fresh = HashMap::new();
+    for p in files(new)? {
+        fresh.insert(rel(new, &p)?.to_ascii_lowercase(), p);
+    }
+    let mut lost = vec![];
+    for p in files(old)? {
+        let r = rel(old, &p)?;
+        let lower = r.to_ascii_lowercase();
+        let counterpart = fresh.get(&lower);
+        if lower == "i18n/default.json" {
+            if chinese_default(&p)
+                && strategy == "keep_new"
+                && counterpart.is_some_and(|n| !chinese_default(n))
+            {
+                lost.push(r);
+            }
+            continue;
+        }
+        if !scanner::direct_cn_candidate(&lower, p.metadata()?.len())
+            || !scanner::visible_cjk_file(&p)
+        {
+            continue;
+        }
+        let kept = match counterpart {
+            Some(n) => scanner::visible_cjk_file(n),
+            None => installer::runtime_data_file(&r),
+        };
+        if !kept {
+            lost.push(r);
+        }
+    }
+    Ok(lost)
+}
 pub(super) fn missing_dll(m: &Path) -> AppResult<bool> {
     let dir = m.parent().ok_or_else(invalid)?;
     let v = jsonc::read(m)?;
@@ -424,6 +471,7 @@ impl Engine {
         let mut standalone = false;
         let mut fresh = 0;
         let default_cat = self.cfg.public.default_new_mod_category.clone();
+        let strategy = self.cfg.public.default_i18n_strategy.clone();
         let root = self.mods().to_owned();
         let suites = self.lib()?.suites.clone();
         let paths = files(&dir)?;
@@ -451,7 +499,8 @@ impl Engine {
                     })
                     .or_else(|| missing.then(|| renamed_target(&suites, file, &c)).flatten());
                 if let Some((s, v)) = target {
-                    if missing || dictionaries_only(file, &paths)? {
+                    let partial = missing || dictionaries_only(file, &paths)?;
+                    if partial {
                         incomplete += 1;
                     } else if !deps::newer(&c.installed_version, &v.installed_version) {
                         let old = checked(&root, &v.rel_path)?;
@@ -468,7 +517,14 @@ impl Engine {
                         }
                     }
                     ids.insert(s.suite_key.clone());
-                    item.direct_cn_warning |= s.direct_cn_risk;
+                    // 覆盖式（只有词典、缺 DLL）照旧按套件风险拦；整包替换要看新包是否真的会冲掉中文。
+                    item.direct_cn_warning |= s.direct_cn_risk
+                        && (partial || {
+                            let old = checked(&root, &v.rel_path)?;
+                            let new = file.parent().ok_or_else(invalid)?;
+                            direct_cn_loss(&old, new, &strategy)
+                                .map_or(true, |lost| !lost.is_empty())
+                        });
                     item.target_dirs.push(v.rel_path.clone());
                 } else if missing {
                     review = Some("声明了 EntryDll 但包内缺少该文件，无法唯一匹配已装组件".into());
@@ -617,7 +673,12 @@ impl Engine {
         if let Some(k) = &i.matched_suite_key {
             let s = self.suite(k)?;
             i.matched_suite_name = Some(s.display_name);
-            i.direct_cn_warning |= s.direct_cn_risk;
+            // 整包替换的组件已在暂存时逐文件核对过；只有覆盖式汉化（含混合包里的外挂词典）才按套件风险拦。
+            let overlay = i.role == "overlay_translation"
+                || i.zh_files_found.iter().any(|p| owner(i, p).is_none());
+            if overlay {
+                i.direct_cn_warning |= s.direct_cn_risk;
+            }
             if i.role == "overlay_translation" {
                 i.target_dirs = s.components.into_iter().map(|c| c.rel_path).collect()
             }

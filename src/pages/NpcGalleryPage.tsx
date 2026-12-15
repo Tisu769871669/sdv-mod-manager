@@ -8,7 +8,7 @@ import { useApp, useIntent } from "../lib/app-context";
 import { useAsync } from "../lib/hooks";
 import { cx, formatNumber } from "../lib/format";
 import { clearNpcImages } from "../lib/npc-images";
-import { countsLine, isBeautified, npcNames, shortSource } from "../lib/npc-words";
+import { BACKSTAGE, countsLine, isBeautified, npcNames, shortSource } from "../lib/npc-words";
 import { NpcFace } from "../components/NpcFace";
 import { NpcDetailDrawer } from "../components/NpcDetailDrawer";
 import { Button, ErrorState, IconButton, SearchBox, Segmented, Skeleton, Switch } from "../components/ui";
@@ -18,6 +18,7 @@ import { initials } from "../next/search";
 type Kind = "all" | "vanilla" | "mod" | "beautified" | "conflict";
 const KIND_LABEL: Record<Kind, string> = { all: "全部", vanilla: "原版", mod: "模组新增", beautified: "被美化过", conflict: "有冲突" };
 const SHOW_OFF_KEY = "sdv.npcs.showDisabled";
+const SHOW_BACKSTAGE_KEY = "sdv.npcs.showBackstage";
 
 interface Entry {
   c: NpcSummaryCard;
@@ -38,6 +39,7 @@ export default function NpcGalleryPage() {
   const [source, setSource] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   const [showOff, setShowOffState] = useState(() => localStorage.getItem(SHOW_OFF_KEY) === "1");
+  const [showBackstage, setShowBackstageState] = useState(() => localStorage.getItem(SHOW_BACKSTAGE_KEY) === "1");
   const [openId, setOpenId] = useState<string | null>(null);
   const q = useDeferredValue(query.trim().toLowerCase());
 
@@ -48,6 +50,10 @@ export default function NpcGalleryPage() {
   const setShowOff = (v: boolean) => {
     setShowOffState(v);
     localStorage.setItem(SHOW_OFF_KEY, v ? "1" : "0");
+  };
+  const setShowBackstage = (v: boolean) => {
+    setShowBackstageState(v);
+    localStorage.setItem(SHOW_BACKSTAGE_KEY, v ? "1" : "0");
   };
 
   const entries = useMemo<Entry[]>(
@@ -62,18 +68,22 @@ export default function NpcGalleryPage() {
     [list.data],
   );
   // 「显示已停用模组」关掉时，只由已停用模组新增的角色不出现
-  const pool = useMemo(() => (showOff ? entries : entries.filter((e) => e.c.source_enabled)), [entries, showOff]);
+  const visible = useMemo(() => (showOff ? entries : entries.filter((e) => e.c.source_enabled)), [entries, showOff]);
+  // 剧情 / 幕后角色单独成组：默认不显示，各项计数（总人数、模组新增…）都不含它们
+  const regular = useMemo(() => visible.filter((e) => !e.c.backstage_kind), [visible]);
+  const backstageCount = visible.length - regular.length;
+  const pool = showBackstage ? visible : regular;
   const stats = useMemo(() => {
-    const vanilla = pool.filter((e) => e.c.source === "vanilla").length;
+    const vanilla = regular.filter((e) => e.c.source === "vanilla").length;
     return {
-      all: pool.length,
+      all: regular.length,
       vanilla,
-      mod: pool.length - vanilla,
-      beautified: pool.filter((e) => e.beautified).length,
-      conflict: pool.filter((e) => e.c.has_conflict).length,
-      offSources: entries.filter((e) => !e.c.source_enabled).length,
+      mod: regular.length - vanilla,
+      beautified: regular.filter((e) => e.beautified).length,
+      conflict: regular.filter((e) => e.c.has_conflict).length,
+      offSources: entries.filter((e) => !e.c.source_enabled && !e.c.backstage_kind).length,
     };
-  }, [pool, entries]);
+  }, [regular, entries]);
   const sources = useMemo(() => {
     const m = new Map<string, { key: string; name: string; full: string; n: number; enabled: boolean }>();
     for (const e of pool) {
@@ -95,7 +105,7 @@ export default function NpcGalleryPage() {
     return r;
   }, [pool, kind, source, q]);
   const filtered = kind !== "all" || !!source || !!q;
-  const resetKey = `${kind}|${source}|${q}|${showOff}`;
+  const resetKey = `${kind}|${source}|${q}|${showOff}|${showBackstage}`;
 
   const reload = () => {
     clearNpcImages();
@@ -140,6 +150,14 @@ export default function NpcGalleryPage() {
           <span className="whitespace-nowrap">显示已停用模组</span>
           {stats.offSources > 0 && <span className="num text-caption text-ink-4">+{stats.offSources}</span>}
         </label>
+        {backstageCount > 0 && (
+          <label className="flex shrink-0 cursor-pointer items-center gap-2 text-footnote text-ink-2" title="只在剧情里出场、或模组在幕后用的角色（不能交朋友、名字是占位）。默认不显示，也不算进上面的人数">
+            <Switch size="sm" checked={showBackstage} onChange={setShowBackstage} label="显示剧情/幕后角色" />
+            <span className="whitespace-nowrap">
+              显示剧情/幕后角色<span className="num">（{formatNumber(backstageCount)}）</span>
+            </span>
+          </label>
+        )}
         {filtered && (
           <button
             type="button"
@@ -246,12 +264,13 @@ const NpcCard = memo(function NpcCard({ e, onOpen }: { e: Entry; onOpen: (id: st
   const off = !c.source_enabled;
   const line = countsLine(c.counts);
   const src = c.source === "vanilla" ? "原版" : `来自「${shortSource(c.source_suite_name)}」`;
+  const backstage = c.backstage_kind ? BACKSTAGE[c.backstage_kind] : null;
   return (
     <button
       type="button"
       data-row-focus=""
       onClick={() => onOpen(c.id)}
-      aria-label={`${names.main}${names.sub ? `（${names.sub}）` : ""}，${src}${c.has_conflict ? "，有冲突" : ""}，查看详情`}
+      aria-label={`${names.main}${names.sub ? `（${names.sub}）` : ""}，${src}${backstage ? `，${backstage.label}` : ""}${c.has_conflict ? "，有冲突" : ""}，查看详情`}
       className="lift group flex size-full flex-col overflow-hidden rounded-card bg-surface text-left shadow-card"
     >
       <span className="relative block w-full shrink-0 bg-fill">
@@ -278,6 +297,12 @@ const NpcCard = memo(function NpcCard({ e, onOpen }: { e: Entry; onOpen: (id: st
         <span className="mt-1.5 block truncate text-caption leading-4" title={c.source === "vanilla" ? "游戏自带的角色" : `${c.source_suite_name ?? ""}${off ? "（已停用）" : ""}`}>
           <span className={cx("font-medium", c.source === "vanilla" ? "text-ink-2" : off ? "text-ink-4" : "text-accent-ink")}>{src}</span>
           {off && <span className="text-ink-4"> · 已停用</span>}
+          {backstage && (
+            <span className="text-ink-3" title={backstage.hint}>
+              {" "}
+              · {backstage.label}
+            </span>
+          )}
         </span>
         <span className={cx("num mt-1 block truncate text-caption leading-4", line ? "text-ink-3" : "text-ink-4")} title={line ?? undefined}>
           {line ?? "没有模组改动它"}

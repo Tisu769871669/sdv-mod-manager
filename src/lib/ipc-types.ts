@@ -1817,7 +1817,15 @@ export interface NpcSummaryCard {
   enabled_mod_count: number;
   /** 影响该 NPC 的已停用模组总数 */
   disabled_mod_count: number;
+  /**
+   * 剧情 / 幕后角色（图鉴默认不显示，不计入总人数和「模组新增」）：
+   * story_actor = 只有立绘 / 行走图贴图，没有角色数据、日程、对话、礼物喜好；
+   * hidden_npc = 有角色数据但不可社交、没有礼物喜好、显示名是占位或社交页永远隐藏。普通角色为 null
+   */
+  backstage_kind?: NpcBackstageKind | null;
 }
+
+export type NpcBackstageKind = "story_actor" | "hidden_npc";
 
 export interface NpcListResponse {
   items: NpcSummaryCard[];
@@ -1826,6 +1834,8 @@ export interface NpcListResponse {
   custom_active_count: number;
   custom_disabled_count: number;
   conflict_npc_count: number;
+  /** 剧情 / 幕后角色数量（已从上面各项计数里排除） */
+  backstage_count?: number;
   scan_ms: number;
   from_cache: boolean;
 }
