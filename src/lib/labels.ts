@@ -1,6 +1,8 @@
 /** 枚举 → 中文标签 & 语义色调 */
 import type {
   AppEventType,
+  CompatStatus,
+  LogFixKind,
   DependencyIssue,
   DualTrackStatus,
   I18nStrategy,
@@ -188,4 +190,36 @@ export const ERROR_HINT: Record<string, string> = {
   INTERNAL_ERROR: "软件内部出了点问题，重试一下；还不行请到「设置」里打开数据文件夹反馈。",
   IPC_ERROR: "软件内部通信失败，重启软件试试。",
   NOT_DESKTOP: "请在桌面版里打开本软件。",
+};
+
+/** SMAPI 官方兼容状态（smapi.io 兼容列表，以 SMAPI 源码 ModCompatibilityStatus 为准） */
+export const COMPAT_STATUS: Record<CompatStatus, { label: string; short: string; tone: Tone; hint: string }> = {
+  ok: { label: "兼容", short: "兼容", tone: "neutral", hint: "官方兼容列表：最新版可以正常使用" },
+  optional: { label: "用可选版本", short: "可选版", tone: "neutral", hint: "要下载作者页面上的「可选文件」版本才兼容" },
+  workaround: { label: "需要变通", short: "需变通", tone: "warning", hint: "直接用会出问题，需要按说明处理或换用别的模组" },
+  unofficial: { label: "有非官方修复版", short: "有修复版", tone: "warning", hint: "作者没更新，但有网友做的非官方修复版" },
+  broken: { label: "已损坏", short: "已损坏", tone: "danger", hint: "游戏更新后不能用了，作者还没修" },
+  abandoned: { label: "已停更", short: "已停更", tone: "danger", hint: "作者不再维护，建议删掉或换用别的模组" },
+  obsolete: { label: "已过时", short: "已过时", tone: "danger", hint: "游戏或别的模组已自带这个功能，建议删掉" },
+  unknown: { label: "没有记录", short: "无记录", tone: "neutral", hint: "官方兼容列表里没有它的记录" },
+};
+
+/** 兼容状态是否值得在列表里提醒玩家 */
+export const compatNeedsAttention = (s: CompatStatus | null | undefined) =>
+  s === "broken" || s === "abandoned" || s === "obsolete" || s === "workaround" || s === "unofficial";
+
+/** 日志医生修法按钮的文字 */
+export const LOG_FIX: Record<LogFixKind, string> = {
+  enable_dependency: "启用前置",
+  install_dependency: "去装前置",
+  update_mod: "去更新",
+  update_smapi: "下载新版 SMAPI",
+  update_game: "更新游戏",
+  disable_duplicate: "看看是哪两份",
+  disable_conflict: "停用其中一个",
+  open_config: "打开设置",
+  view_compat: "看兼容状态",
+  reinstall_mod: "重新下载",
+  remove_mod: "卸载它",
+  open_mod: "打开这个模组",
 };

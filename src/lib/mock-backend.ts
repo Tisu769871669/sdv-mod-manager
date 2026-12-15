@@ -167,6 +167,17 @@ import {
   type SummaryZhSource,
 } from "./mock-seed";
 import * as Stress from "./mock-stress";
+import { compatFor, compatMatches, mockLogIssues, resolveMissing, translateCompat } from "./mock-diag";
+import type {
+  InstallMissingDepsRequest,
+  InstallMissingDepsResponse,
+  MissingDepInstallResult,
+  MissingDepsResponse,
+  TranslateCompatRequest,
+  TranslateCompatResult,
+  UploadSmapiLogRequest,
+  UploadSmapiLogResponse,
+} from "./ipc-types";
 import { buildingSvg, configFor, farmMapSvg, fashionSvg, iconSvg, NPC_LOOK, portraitSheetSvg, sceneSvg, toFields, uiSpriteSvg } from "./mock-extras";
 
 // ─────────────────────────── helpers ───────────────────────────
@@ -392,8 +403,12 @@ function suiteFromSeed(seed: SuiteSeed, key: string): ModSuite {
     dual_track_status: "untracked",
     direct_cn_risk: !!seed.directCn,
     deferred_until_translation: !!seed.defer,
-    smapi_status: "ok",
+    smapi_status: "unknown",
     smapi_message: null,
+    compat: {
+      status: "unknown", summary: null, summary_zh: null, explain_zh: "", broke_in: null, links: [],
+      unofficial_version: null, unofficial_url: null, suggested_is_unofficial: false, has_unofficial_update: false, is_problem: false,
+    },
     missing_dep_count: 0,
     smapi_log_error_count: 0,
     smapi_log_warning_count: 0,
@@ -751,7 +766,7 @@ function stressCounts(o: OverviewResponse): OverviewResponse {
   if (!Stress.stressEnabled()) return o;
   const c = o.counts;
   const B = Stress.STRESS_BADGE;
-  Object.assign(c, { total_suites: B, base_updatable: B, staged_archives: B, missing_deps_count: B, smapi_error_count: B, overlay_unpaired: B, trash_count: B, paired_translations: B });
+  Object.assign(c, { total_suites: B, base_updatable: B, staged_archives: B, missing_deps_count: B, smapi_error_count: B, overlay_unpaired: B, trash_count: B, paired_translations: B, compat_broken_count: B, compat_unofficial_count: B });
   return o;
 }
 
@@ -872,8 +887,9 @@ function refreshAll(st: State) {
     s.translation_pairings = st.pairings.filter((p) => p.suite_key === s.suite_key);
     s.has_base_update = !!s.latest_version && cmpVer(s.latest_version, s.installed_version) > 0;
     s.dual_track_status = computeDual(s);
-    s.smapi_status = s.has_base_update ? "update_available" : s.latest_version ? "ok" : "no_update_key";
-    s.smapi_message = s.has_base_update ? `SMAPI 更新检查：${s.latest_version} 可用` : s.latest_version ? null : "无有效 UpdateKey";
+    s.compat = compatFor(s);
+    s.smapi_status = s.compat.status;
+    s.smapi_message = s.compat.summary;
     let miss = 0;
     let chg = 0;
     for (const c of s.components) {
@@ -996,6 +1012,7 @@ function buildLogReport(st: State, historical = false): SmapiLogReport {
     alerts,
     skipped_mods: skipped,
     load_times_top,
+    issues: mockLogIssues(find, historical),
   };
 }
 
@@ -1032,7 +1049,7 @@ function allCategories(state: State): string[] {
 }
 
 function hasIssues(s: ModSuite) {
-  return s.missing_dep_count > 0 || s.smapi_log_error_count > 0 || s.smapi_log_warning_count > 0 || s.direct_cn_risk;
+  return s.missing_dep_count > 0 || s.smapi_log_error_count > 0 || s.smapi_log_warning_count > 0 || s.direct_cn_risk || s.compat.is_problem;
 }
 
 function categoriesNodes(state: State): CategoryNode[] {
@@ -1101,6 +1118,8 @@ function overview(): OverviewResponse {
       smapi_error_count: logs.error_count,
       smapi_warning_count: logs.warn_count,
       trash_count: state.trash.length,
+      compat_broken_count: xs.filter((s) => s.compat.is_problem).length,
+      compat_unofficial_count: xs.filter((s) => compatMatches(s.compat, "unofficial")).length,
     },
     categories: categoriesNodes(state),
   };
@@ -1713,6 +1732,7 @@ const handlers: Record<string, Handler> = {
     if (q.priority_tier) xs = xs.filter((x) => x.priority_tier === q.priority_tier);
     if (q.tag) xs = xs.filter((x) => x.tags.includes(q.tag!));
     if (q.has_issues_only) xs = xs.filter(hasIssues);
+    if (q.compat_status) xs = xs.filter((x) => compatMatches(x.compat, q.compat_status));
     if (q.updatable_only) xs = xs.filter((x) => x.has_base_update || x.dual_track_status === "translation_only_update");
     if (q.has_pairing !== null && q.has_pairing !== undefined) xs = xs.filter((x) => (x.translation_pairings.length > 0) === q.has_pairing);
     const tierOrder = { framework: 0, expansion: 1, normal: 2, cosmetic: 3 };
@@ -2114,15 +2134,19 @@ const handlers: Record<string, Handler> = {
   get_update_queue: (): UpdateQueueResponse => {
     const state = st();
     const items: QueueItem[] = state.suites
-      .filter((s) => s.has_base_update || s.dual_track_status === "translation_only_update")
-      .map((s) => ({
+      .filter((s) => s.has_base_update || s.dual_track_status === "translation_only_update" || s.compat.has_unofficial_update)
+      .map((s) => {
+        const unofficialOnly = !s.has_base_update && s.dual_track_status !== "translation_only_update";
+        return {
         suite_key: s.suite_key, display_name: s.display_name, category: s.category, priority_tier: s.priority_tier,
-        installed_version: s.installed_version, latest_version: s.latest_version, dual_track_status: s.dual_track_status,
+        installed_version: s.installed_version, latest_version: unofficialOnly ? s.compat.unofficial_version : s.latest_version, dual_track_status: s.dual_track_status,
         direct_cn_risk: s.direct_cn_risk, deferred_until_translation: s.deferred_until_translation,
-        auto_download_via: !s.has_base_update ? null : s.auto_downloadable ? "github" : s.nexus_mod_id ? (state.settings.nexus_account_mode === "premium" ? "nexus_premium" : "nxm_manual") : null,
+        update_kind: unofficialOnly ? ("unofficial" as const) : ("official" as const),
+        unofficial_url: s.compat.unofficial_url, unofficial_version: s.compat.unofficial_version,
+        auto_download_via: !s.has_base_update || unofficialOnly ? null : s.auto_downloadable ? "github" : s.nexus_mod_id ? (state.settings.nexus_account_mode === "premium" ? "nexus_premium" : "nxm_manual") : null,
         nexus_mod_id: s.nexus_mod_id,
         base_file_id: s.base_direct_file_url ? Number(/file_id=(\d+)/.exec(s.base_direct_file_url)?.[1] ?? 0) || null : null,
-        base_url: s.base_url, base_direct_file_url: s.base_direct_file_url,
+        base_url: unofficialOnly ? s.compat.unofficial_url : s.base_url, base_direct_file_url: unofficialOnly ? null : s.base_direct_file_url,
         translation_links: s.translation_pairings.map((tp) => ({
           pairing_id: tp.id, name: tp.translation_name, source_type: tp.source_type, source_id: tp.source_id, installed_version: tp.installed_version,
           latest_version: tp.latest_version, file_id: tp.latest_file_id, url: tp.translation_url,
@@ -2132,7 +2156,8 @@ const handlers: Record<string, Handler> = {
         changelog_entries: state.changelogs.get(s.suite_key)?.entries ?? [],
         changelog_zh: state.changelogs.get(s.suite_key)?.zh ?? null,
         changelog_source: state.changelogs.get(s.suite_key)?.source ?? null,
-      }));
+        };
+      });
     const tiers = ["framework", "expansion", "normal", "cosmetic"] as const;
     const groups: QueueGroup[] = tiers.map((t) => ({ priority_tier: t, items: items.filter((i) => i.priority_tier === t) })).filter((g) => g.items.length > 0);
     return { items: groups.flatMap((g) => g.items), total: items.length, groups };
@@ -3210,6 +3235,81 @@ const handlers: Record<string, Handler> = {
     if (p.github_token !== null && p.github_token !== undefined) s.has_github_token = p.github_token !== "";
     if (p.llm_api_key !== null && p.llm_api_key !== undefined) s.has_llm_api_key = p.llm_api_key !== "";
     return clone(s);
+  },
+
+  // N. V1.3 SMAPI 官方兼容状态 · 缺前置一键装 · 日志分享
+  translate_compat_summaries: async (p: TranslateCompatRequest): Promise<TranslateCompatResult> => {
+    const state = st();
+    const engine = resolveEngine(state, p.engine);
+    const targets = p.suite_keys?.length ? state.suites.filter((s) => p.suite_keys!.includes(s.suite_key)) : state.suites;
+    await sleep(260);
+    const r = translateCompat(targets, !!p.force);
+    refreshAll(state);
+    return { engine_used: engine, translated_count: r.translated, cached_count: r.cached, failed: 0, errors: [] };
+  },
+  resolve_missing_deps: async (): Promise<MissingDepsResponse> => {
+    const state = st();
+    await sleep(220);
+    return resolveMissing(buildGraph(state), state.suites, state.settings.nexus_account_mode, state.nxmRegistered);
+  },
+  install_missing_deps: async (p: InstallMissingDepsRequest): Promise<InstallMissingDepsResponse> => {
+    const state = st();
+    if (!p.items.length) fail("INVALID_INPUT", "没有要安装的前置");
+    if (!p.target_category.trim()) fail("INVALID_INPUT", "请选择目标中文分类目录");
+    const premium = state.settings.nexus_account_mode === "premium";
+    const resolved = resolveMissing(buildGraph(state), state.suites, state.settings.nexus_account_mode, state.nxmRegistered).items;
+    const results: MissingDepInstallResult[] = [];
+    if (premium || p.items.some((t) => t.github_repo && !t.file_id)) guardGame();
+    for (const t of p.items) {
+      const item = resolved.find((x) => x.key === t.key);
+      const base = { key: t.key, name: t.name, url: null as string | null };
+      if (t.nexus_mod_id && t.file_id && !premium) {
+        results.push({ ...base, status: "open_page", message: "免费账号需要在 N 网文件页点「Mod Manager Download」，下载好会自动装进所选分类", url: `https://www.nexusmods.com/stardewvalley/mods/${t.nexus_mod_id}?tab=files&file_id=${t.file_id}` });
+        continue;
+      }
+      if (!item || !(t.file_id || t.github_repo)) {
+        results.push({ ...base, status: "failed", message: "没有可用的下载地址" });
+        continue;
+      }
+      emit("download_progress", results.length, p.items.length, `下载前置：${t.name}`, null);
+      await sleep(200);
+      const existing = item.installed_suite_key ? state.suites.find((x) => x.suite_key === item.installed_suite_key) : undefined;
+      const stage = mkStage({
+        filename: `${t.name.replace(/[^\w .&'-]/g, "")}-${t.nexus_mod_id ?? "gh"}-${(item.latest_version ?? "1.0.0").replace(/\./g, "-")}.zip`,
+        source_path: `${DATA_DIR}\\staging\\nexus\\${t.file_id ?? 0}.zip`, size_bytes: 400_000, role: existing ? "base_update" : "new_mod",
+        matched_suite_key: existing?.suite_key ?? null, matched_suite_name: existing?.display_name ?? null, target_category: existing?.category ?? p.target_category,
+        detected_version: item.latest_version, manifests_found: [item.unique_id ?? `Nexus.${t.nexus_mod_id}`], zh_files_found: [], nested_flattened: false,
+        direct_cn_warning: false, target_dirs: existing ? existing.components.map((c) => c.rel_path) : [`${p.target_category}/${t.name}`], status: "ready", conflict_note: null,
+      });
+      state.staging.push(stage);
+      reorderStaging(state);
+      const rep = (await handlers.apply_staging({ stage_ids: [stage.stage_id], dry_run: false, allow_direct_cn_overwrite: false, i18n_strategy: state.settings.default_i18n_strategy } as never)) as InstallJobReport;
+      if (!existing && rep.installed_count) {
+        const ns = state.suites[state.suites.length - 1];
+        ns.display_name = t.name;
+        ns.nexus_mod_id = t.nexus_mod_id;
+        ns.components[0].name = t.name;
+        refreshAll(state);
+      }
+      results.push({ ...base, status: rep.installed_count ? "installed" : "failed", message: rep.installed_count ? "已下载并装好" : rep.results[0]?.message ?? "安装没有完成" });
+    }
+    emit("download_progress", p.items.length, p.items.length, "前置处理完成", null);
+    const pages = results.filter((r) => r.status === "open_page");
+    const installed = results.filter((r) => r.status === "installed").length;
+    return {
+      mode: pages.length === 0 ? "premium_auto" : installed === 0 ? "free_nxm_guided" : "mixed",
+      installed_count: installed, failed_count: results.filter((r) => r.status === "failed").length, results, pages_to_open: pages,
+    };
+  },
+  upload_smapi_log: async (p: UploadSmapiLogRequest): Promise<UploadSmapiLogResponse> => {
+    if (!p.confirmed) fail("INVALID_INPUT", "上传日志需要先确认");
+    await sleep(600);
+    return {
+      url: `https://smapi.io/log/${newId("mock").replace(/\W/g, "")}`,
+      redacted: p.redact_username ?? true,
+      size_bytes: 1_284_330,
+      retention_note: "smapi.io 隐私说明：日志以混淆形式保存约 30 天（访问时可续期），拿到链接的人都能查看。",
+    };
   },
 };
 

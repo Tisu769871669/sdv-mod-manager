@@ -488,6 +488,56 @@ mod tests {
     }
 
     #[test]
+    fn free_accounts_get_official_file_pages_in_order() -> AppResult<()> {
+        let (_t, mut e) = crate::tests::sandbox()?;
+        assert!(e
+            .install_missing_deps(InstallMissingDepsRequest {
+                items: vec![],
+                target_category: "[1]前置".into(),
+            })
+            .is_err());
+        let r = e.install_missing_deps(InstallMissingDepsRequest {
+            target_category: "[1]前置".into(),
+            items: vec![
+                MissingDepTarget {
+                    key: "nexus:6529".into(),
+                    name: "Expanded Preconditions Utility".into(),
+                    nexus_mod_id: Some("6529".into()),
+                    file_id: Some(160649),
+                    github_repo: None,
+                },
+                MissingDepTarget {
+                    key: "spacechase0.jsonassets".into(),
+                    name: "Json Assets".into(),
+                    nexus_mod_id: Some("1720".into()),
+                    file_id: Some(145905),
+                    github_repo: None,
+                },
+                MissingDepTarget {
+                    key: "x.nowhere".into(),
+                    name: "Nowhere".into(),
+                    ..Default::default()
+                },
+            ],
+        })?;
+        assert_eq!(r.mode, "free_nxm_guided");
+        assert_eq!(r.pages_to_open.len(), 2);
+        assert_eq!(r.pages_to_open[0].key, "nexus:6529");
+        assert_eq!(
+            r.pages_to_open[0].url.as_deref(),
+            Some(nexus_client::direct("6529", 160649).as_str())
+        );
+        assert_eq!(r.failed_count, 1);
+        assert_eq!(r.results[2].status, "failed");
+        // nxm:// 回来时按所选分类暂存
+        assert!(e
+            .db
+            .get::<Value>("pending_nexus_intents", "6529:160649")?
+            .is_some_and(|v| v["target_category"] == "[1]前置"));
+        Ok(())
+    }
+
+    #[test]
     fn smapi_rows_give_exact_names_and_sources() {
         let rows = rows();
         let mut ja = item("spacechase0.JsonAssets");

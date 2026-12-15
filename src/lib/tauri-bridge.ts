@@ -120,6 +120,13 @@ import type {
   UpdateStagingRequest,
   VaultSnapshotRequest,
   VaultSnapshotSummary,
+  TranslateCompatRequest,
+  TranslateCompatResult,
+  MissingDepsResponse,
+  InstallMissingDepsRequest,
+  InstallMissingDepsResponse,
+  UploadSmapiLogRequest,
+  UploadSmapiLogResponse,
 } from "./ipc-types";
 
 export function isTauriRuntime(): boolean {
@@ -411,4 +418,13 @@ export const api = {
     invokeCommand<SuiteChangelogResponse>("fetch_suite_changelog", payload),
   translateSuiteChangelog: (payload: TranslateChangelogRequest) =>
     invokeCommand<SuiteChangelogResponse>("translate_suite_changelog", payload),
+
+  // N. V1.3 SMAPI 官方兼容状态 · 缺前置一键装 · 日志分享
+  translateCompatSummaries: (payload: TranslateCompatRequest) =>
+    invokeCommand<TranslateCompatResult>("translate_compat_summaries", payload),
+  resolveMissingDeps: () => invokeCommand<MissingDepsResponse>("resolve_missing_deps"),
+  installMissingDeps: (payload: InstallMissingDepsRequest) =>
+    invokeCommand<InstallMissingDepsResponse>("install_missing_deps", payload),
+  uploadSmapiLog: (payload: UploadSmapiLogRequest) =>
+    invokeCommand<UploadSmapiLogResponse>("upload_smapi_log", payload),
 };

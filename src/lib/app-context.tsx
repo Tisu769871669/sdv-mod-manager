@@ -6,7 +6,7 @@ import { EVENT_LABEL } from "./labels";
 
 export type ViewId = "overview" | "library" | "search" | "diagnostics" | "updates" | "workshop" | "profiles" | "history" | "settings";
 
-export type LibraryBucket = "all" | "enabled" | "disabled" | "updatable" | "issues" | "direct_cn";
+export type LibraryBucket = "all" | "enabled" | "disabled" | "updatable" | "issues" | "direct_cn" | "compat_problem" | "compat_unofficial";
 
 export interface NavIntent {
   tab?: string;

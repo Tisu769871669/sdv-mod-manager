@@ -231,6 +231,67 @@ const scenes = [
     await tab(p, "没加载的模组");
     await settle(p);
   }],
+  // ── V1.3：官方兼容状态 / 缺前置一键装 / 日志医生 ──
+  ["我的模组·已损坏筛选", async (p) => {
+    await nav(p, "我的模组");
+    await p.getByTestId("filter-compat-problem").click();
+    await p.locator("main [data-row-index]").first().waitFor();
+  }, async (p) => {
+    if (await p.getByTestId("filter-compat-problem").count()) {
+      if ((await p.getByTestId("filter-compat-problem").getAttribute("aria-pressed")) === "true") await p.getByTestId("filter-compat-problem").click();
+    }
+  }],
+  ["详情抽屉·非官方修复版说明", async (p) => {
+    await nav(p, "我的模组");
+    await p.getByLabel(/搜索我的模组/).fill("Better Junimos");
+    await p.locator("main").getByRole("button", { name: /^Better Junimos/ }).first().click();
+    await p.getByRole("dialog", { name: "模组详情" }).getByTestId("compat-panel").waitFor();
+  }, async (p) => {
+    await p.getByLabel(/搜索我的模组/).fill("");
+  }],
+  ["问题修复·兼容与缺前置面板", async (p) => {
+    await nav(p, "问题修复");
+    await p.getByTestId("prereq-list").locator("li").first().waitFor();
+    await p.getByTestId("compat-summary").waitFor();
+  }],
+  ["问题修复·缺前置确认弹窗", async (p) => {
+    await nav(p, "问题修复");
+    await p.getByTestId("prereq-install-all").click();
+    await dialog(p).getByTestId("prereq-install-list").waitFor();
+  }],
+  ["问题修复·免费账号按顺序打开", async (p) => {
+    await nav(p, "问题修复");
+    await p.getByTestId("prereq-install-all").click();
+    await dialog(p).getByTestId("prereq-install-confirm").click();
+    await dialog(p).getByTestId("prereq-install-result").waitFor();
+  }],
+  ["问题修复·日志诊断", async (p) => {
+    await nav(p, "问题修复");
+    await tab(p, "上次游戏的报错");
+    const issues = p.getByTestId("log-issues");
+    await issues.getByTestId("log-issue").first().waitFor();
+    if (await issues.getByRole("button", { name: /^展开全部/ }).count()) await issues.getByRole("button", { name: /^展开全部/ }).click();
+  }],
+  ["问题修复·分享日志确认", async (p) => {
+    await nav(p, "问题修复");
+    await tab(p, "上次游戏的报错");
+    await p.getByTestId("share-log").click();
+    await dialog(p).getByText(/电脑用户名/).first().waitFor();
+  }],
+  ["问题修复·分享链接", async (p) => {
+    await nav(p, "问题修复");
+    await tab(p, "上次游戏的报错");
+    await p.getByTestId("share-log").click();
+    await dialog(p).getByText("我知道上传后").click();
+    await dialog(p).getByTestId("share-log-confirm").click();
+    await p.getByTestId("share-log-url").waitFor();
+  }],
+  ["更新与安装·非官方修复版", async (p) => {
+    await nav(p, "更新与安装");
+    const row = p.locator("[data-queue-key]").filter({ hasText: "非官方修复版" }).first();
+    await row.scrollIntoViewIfNeeded();
+    await settle(p);
+  }, null, { noScroll: true }],
   ["玩法方案·模组组合", async (p) => {
     await nav(p, "玩法方案");
     await p.locator("main").getByRole("button", { name: "复制一份" }).first().waitFor();

@@ -60,6 +60,20 @@ export function useHomeModel() {
         detail: "先在设置里确认游戏文件夹，或安装 SMAPI",
         action: "去设置", go: ["settings"],
       });
+    if (c.compat_broken_count > 0)
+      todos.push({
+        id: "compat_broken", kind: "fix", count: c.compat_broken_count,
+        title: `${c.compat_broken_count} 个模组已损坏或停更`,
+        detail: c.compat_unofficial_count > 0 ? `官方兼容列表说它们不能用了；另有 ${c.compat_unofficial_count} 个有非官方修复版` : "官方兼容列表说它们在当前游戏里不能用了",
+        action: "看看是哪些", go: ["library", { bucket: "compat_problem" }],
+      });
+    if (c.compat_unofficial_count > 0)
+      todos.push({
+        id: "compat_unofficial", kind: "tip", count: c.compat_unofficial_count,
+        title: `${c.compat_unofficial_count} 个模组有非官方修复版`,
+        detail: "作者没更新，但有网友做了能用的修复版",
+        action: "看看是哪些", go: ["library", { bucket: "compat_unofficial" }],
+      });
     if (o.stardrop_path_mismatch.detected)
       todos.push({
         id: "drift", kind: "fix", count: 1,
@@ -124,7 +138,7 @@ export const BUCKET_LABEL: Record<Bucket, string> = {
 };
 
 export function hasIssue(s: ModSuite) {
-  return s.missing_dep_count > 0 || s.smapi_log_error_count > 0 || s.dual_track_status === "direct_cn_warning";
+  return s.missing_dep_count > 0 || s.smapi_log_error_count > 0 || s.dual_track_status === "direct_cn_warning" || !!s.compat?.is_problem;
 }
 export function hasUpdate(s: ModSuite) {
   return s.has_base_update || s.dual_track_status === "translation_only_update";
@@ -185,4 +199,9 @@ export function useLaunch() {
   }, [backupOn, settings, setLaunch, enabled, toast, bump]);
   const pct = launch.total > 0 ? Math.round((launch.current / launch.total) * 100) : 0;
   return { start, launching, backupOn, setBackupPref, enabled, launch, gameRunning, pct };
+}
+
+/** 兼容状态筛选（资产库的「已损坏」「有修复版」快捷筛选） */
+export function compatFilter(s: ModSuite, f: "compat_problem" | "compat_unofficial") {
+  return f === "compat_problem" ? !!s.compat?.is_problem : s.compat?.status === "unofficial" || !!s.compat?.unofficial_url;
 }

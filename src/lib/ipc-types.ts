@@ -112,6 +112,10 @@ export interface OverviewCounts {
   smapi_error_count: number;
   smapi_warning_count: number;
   trash_count: number;
+  /** V1.3: SMAPI 官方兼容列表标为已损坏 / 已停更 / 已过时的模组数 */
+  compat_broken_count: number;
+  /** V1.3: 有非官方修复版的模组数 */
+  compat_unofficial_count: number;
 }
 
 export interface CategoryNode {
@@ -252,6 +256,8 @@ export interface ModSuite {
   deferred_until_translation: boolean;
   smapi_status: string;
   smapi_message: string | null;
+  /** V1.3: 结构化 SMAPI 官方兼容状态 */
+  compat: SmapiCompat;
   missing_dep_count: number;
   smapi_log_error_count: number;
   smapi_log_warning_count: number;
@@ -277,6 +283,8 @@ export interface SuiteQuery {
   updatable_only?: boolean | null;
   has_pairing?: boolean | null;
   sort?: "name" | "priority" | "status" | "category" | "size" | "load_time" | null;
+  /** V1.3: 兼容状态筛选：具体状态，或 problem（已损坏/已停更/已过时）、unofficial（有非官方修复）、attention（全部需要留意的） */
+  compat_status?: CompatStatus | "problem" | "unofficial" | "attention" | null;
 }
 
 export interface SuiteListResponse {
@@ -475,6 +483,55 @@ export interface SmapiLogReport {
   alerts: SmapiLogEntry[];
   skipped_mods: SmapiSkippedMod[];
   load_times_top: SmapiLoadTiming[];
+  /** V1.3: 规则库归并后的问题清单（同一问题多次出现合并计数） */
+  issues: SmapiLogIssue[];
+}
+
+export type LogFixKind =
+  | "enable_dependency"
+  | "install_dependency"
+  | "update_mod"
+  | "update_smapi"
+  | "update_game"
+  | "disable_duplicate"
+  | "disable_conflict"
+  | "open_config"
+  | "view_compat"
+  | "reinstall_mod"
+  | "remove_mod"
+  | "open_mod";
+
+export interface SmapiLogIssue {
+  rule_id: string;
+  severity: "error" | "warning" | "info";
+  title_zh: string;
+  what_zh: string;
+  cause_zh: string;
+  fix_zh: string;
+  fix_kind: LogFixKind;
+  /** 修法按钮作用的套件（要启用的前置、要停用的重复项等） */
+  fix_suite_keys: string[];
+  suite_keys: string[];
+  mod_names: string[];
+  target_ids: string[];
+  count: number;
+  line_numbers: number[];
+  sample: string;
+}
+
+export interface UploadSmapiLogRequest {
+  log_path?: string | null;
+  /** 必须为 true：只在玩家点击并二次确认后上传 */
+  confirmed: boolean;
+  /** 默认 true：上传前把日志里的电脑用户名替换成 <用户名> */
+  redact_username?: boolean;
+}
+
+export interface UploadSmapiLogResponse {
+  url: string;
+  redacted: boolean;
+  size_bytes: number;
+  retention_note: string;
 }
 
 // ── D. Module 3: Profiles, Saves & Launcher ──────────────────────────────
@@ -619,6 +676,10 @@ export interface QueueItem {
   /** V1.2: 已缓存的中文译文（多行，每行一条要点） */
   changelog_zh?: string | null;
   changelog_source?: "nexus_graphql" | "github_release" | "nexus_rest" | string | null;
+  /** V1.3: official 作者发布的新版；unofficial 只有他人制作的非官方修复版（不自动下载） */
+  update_kind: "official" | "unofficial";
+  unofficial_url: string | null;
+  unofficial_version: string | null;
 }
 
 export interface QueueGroup {
@@ -1386,4 +1447,111 @@ export interface TranslateChangelogRequest {
   suite_key: string;
   engine?: "auto" | "openai_compatible" | "ollama" | "mymemory" | string;
   force?: boolean;
+}
+
+// ── N. V1.3 SMAPI 官方兼容状态 · 缺前置一键装 ──
+
+/** 以 SMAPI 源码 ModCompatibilityStatus 为准 */
+export type CompatStatus = "ok" | "optional" | "workaround" | "unofficial" | "broken" | "abandoned" | "obsolete" | "unknown";
+
+export interface CompatLink {
+  label: string;
+  url: string;
+  kind: "unofficial" | "alternative" | "page";
+}
+
+export interface SmapiCompat {
+  status: CompatStatus;
+  /** smapi.io 兼容说明原文 */
+  summary: string | null;
+  /** 缓存的中文译文 */
+  summary_zh: string | null;
+  /** 大白话说明（本地模板生成，始终有值） */
+  explain_zh: string;
+  broke_in: string | null;
+  links: CompatLink[];
+  unofficial_version: string | null;
+  unofficial_url: string | null;
+  suggested_is_unofficial: boolean;
+  has_unofficial_update: boolean;
+  /** broken / obsolete / abandoned */
+  is_problem: boolean;
+}
+
+export interface TranslateCompatRequest {
+  suite_keys?: string[] | null;
+  engine?: "auto" | "openai_compatible" | "ollama" | "mymemory";
+  force?: boolean;
+}
+
+export interface TranslateCompatResult {
+  engine_used: string;
+  translated_count: number;
+  cached_count: number;
+  failed: number;
+  errors: string[];
+}
+
+export interface MissingDepItem {
+  key: string;
+  unique_id: string | null;
+  name: string;
+  reason: "missing" | "outdated" | "transitive";
+  required_by: string[];
+  required_by_keys: string[];
+  minimum_version: string | null;
+  installed_version: string | null;
+  installed_suite_key: string | null;
+  depth: number;
+  found: boolean;
+  not_found_reason: string | null;
+  source: "nexus" | "github" | "other" | null;
+  nexus_mod_id: string | null;
+  file_id: number | null;
+  file_name: string | null;
+  github_repo: string | null;
+  page_url: string | null;
+  direct_file_url: string | null;
+  latest_version: string | null;
+  compat_status: CompatStatus;
+  can_auto_install: boolean;
+}
+
+export interface MissingDepsResponse {
+  items: MissingDepItem[];
+  total: number;
+  installable: number;
+  not_found: number;
+  nexus_account_mode: "free" | "premium" | string;
+  nxm_registered: boolean;
+  errors: string[];
+}
+
+export interface MissingDepTarget {
+  key: string;
+  name: string;
+  nexus_mod_id: string | null;
+  file_id: number | null;
+  github_repo: string | null;
+}
+
+export interface InstallMissingDepsRequest {
+  items: MissingDepTarget[];
+  target_category: string;
+}
+
+export interface MissingDepInstallResult {
+  key: string;
+  name: string;
+  status: "installed" | "open_page" | "failed";
+  message: string;
+  url: string | null;
+}
+
+export interface InstallMissingDepsResponse {
+  mode: "premium_auto" | "free_nxm_guided" | "mixed";
+  installed_count: number;
+  failed_count: number;
+  results: MissingDepInstallResult[];
+  pages_to_open: MissingDepInstallResult[];
 }

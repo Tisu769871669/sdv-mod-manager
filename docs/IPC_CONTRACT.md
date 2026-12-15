@@ -61,7 +61,7 @@
 
 ---
 
-## 3. 全量 Tauri Commands 清单（共 85 个：M0 59 + M0.1 12 + V1.1 9 + V1.2 5）
+## 3. 全量 Tauri Commands 清单（共 89 个：M0 59 + M0.1 12 + V1.1 9 + V1.2 5 + V1.3 4）
 
 ### A. 健康状态、总览与环境探测（4 个）
 | Command | Request (`payload`) | Response | 说明 |
@@ -74,7 +74,7 @@
 ### B. 模块 1：全量 Mod 资产管理（13 个）
 | Command | Request (`payload`) | Response | 说明 |
 | :--- | :--- | :--- | :--- |
-| `list_suites` | `SuiteQuery` | `SuiteListResponse` | 多维筛选（搜索/分类/启停态/双轨态/汉化态/梯队/标签/仅问题/仅可更新/排序）返回 Suite 列表 |
+| `list_suites` | `SuiteQuery` | `SuiteListResponse` | 多维筛选（搜索/分类/启停态/双轨态/汉化态/梯队/标签/仅问题/仅可更新/兼容状态/排序）返回 Suite 列表。V1.3：`compat_status` 取具体状态，或 `problem`（broken/obsolete/abandoned）、`unofficial`（有非官方修复版）、`attention`；`has_issues_only` 也把 broken/obsolete/abandoned 算作有问题 |
 | `get_suite_detail` | `SuiteKeyPayload` | `ModSuiteDetail` | 获取单个 Suite 完整详情（全部组件、依赖、被依赖、SMAPI 日志命中项、标签、汉化配对、i18n 摘要） |
 | `preview_disable_impact` | `DisableImpactRequest` | `DisableImpactResponse` | 只读预览：禁用指定 Suite/组件/分类时，将连带失效的所有当前已启用下游 Mod |
 | `toggle_mods` | `ToggleModsRequest` | `ToggleModsResult` | 执行 `.` 前缀原地启用/禁用（支持按 `suite`/`component`/`category`、可选级联禁用下游，记录可回滚事务） |
@@ -94,6 +94,8 @@
 | `get_dependency_graph` | *(无)* | `DependencyGraphResponse` | 返回全量依赖节点、边，以及缺失前置、版本过低、重复 UniqueID、损坏 manifest、SMAPI 版本不足、孤儿汉化清单 |
 | `list_smapi_logs` | *(无)* | `SmapiLogFileSummary[]` | 列出 `%AppData%\StardewValley\ErrorLogs` 下可用日志（最新与历史） |
 | `parse_smapi_log` | `SmapiLogRequest` | `SmapiLogReport` | 解析报错、警告、提醒、跳过的 Mod 和加载耗时 Top 20，并反查 `suite_key`。省略 `log_path` 或指定 `SMAPI-latest.txt` 时同步更新概览和套件统计，历史日志仅返回报告。 |
+
+V1.3 起报告新增 `issues: SmapiLogIssue[]`：日志医生规则库把报错、警告、提醒和 `Skipped mods` 各条原因归并成问题清单，同一问题（规则 + 模组 + 目标）多次出现合并计数（`count`、`line_numbers` 最多 20 个）。每条含 `title_zh` / `what_zh`（发生了什么）/ `cause_zh`（哪个模组导致）/ `fix_zh`（怎么修）、`fix_kind`（`enable_dependency` 启用前置 / `install_dependency` 安装前置 / `update_mod` 更新某模组 / `update_smapi` / `update_game` / `disable_duplicate` 停用重复项 / `disable_conflict` 停用冲突的其中一个 / `open_config` 打开模组配置 / `view_compat` 查看兼容状态 / `reinstall_mod` / `remove_mod` / `open_mod`）、`fix_suite_keys`（修法作用的套件）与 `suite_keys`（涉及的套件）。规则覆盖：缺前置（前置已装但停用时改为启用前置）、前置版本太旧、前置自身没加载、前置循环依赖、SMAPI 太旧 / 有新版、游戏太旧、重复安装、manifest 或 DLL 缺失、XNB 旧式模组、已过时 / 被拦截 / 不兼容的模组、Harmony 补丁失败、两个模组同时 Load 同一资源、Content Patcher token 与补丁错误、`MissingMethodException` / `TypeLoadException` 等需要更新适配的报错、某模组在游戏事件里反复报错、JSON 格式错误、`config.json` 损坏、启动时崩溃、模组更新提醒。`errors` / `warnings` 的 `message` 会附带紧随其后的异常堆栈行。
 
 报告中的 `error_count`、`warn_count`、`alert_count`、`skipped_count` 分别对应 `errors`、`warnings`、`alerts`、`skipped_mods` 的长度。红标只统计 `ERROR`、`FATAL` 和 `CRASH`。`ALERT` 包含更新提示及其明细，按日志行计数，不纳入套件问题筛选。
 
@@ -115,7 +117,7 @@
 | Command | Request (`payload`) | Response | 说明 |
 | :--- | :--- | :--- | :--- |
 | `set_suite_defer` | `DeferSuiteRequest` | `ModSuite` | 标记/取消「暂缓更新本体等汉化」 |
-| `get_update_queue` | *(无)* | `UpdateQueueResponse` | 按 `framework → expansion → normal → cosmetic` 分组输出待更新队列与双轨直达链接 |
+| `get_update_queue` | *(无)* | `UpdateQueueResponse` | 按 `framework → expansion → normal → cosmetic` 分组输出待更新队列与双轨直达链接。V1.3：`QueueItem.update_kind` 区分 `official`（作者新版）与 `unofficial`（只有兼容列表给出的非官方修复版，不自动下载，`base_url`/`unofficial_url` 指向修复版页面） |
 | `list_pairings` | *(无)* | `TranslationPairing[]` | 列出所有已绑定独立/覆盖汉化配对 |
 | `discover_pairings` | `SuiteKeyPayload` | `DiscoverPairingsResponse` | 为单个 Suite 自动发现 Nexus 中文汉化候选（关键词 + 反向依赖 + 本地独立汉化） |
 | `discover_pairings_batch` | `BatchDiscoverRequest` | `BatchDiscoverResponse` | 批量为未配对覆盖汉化 Mod 自动发现候选 |
@@ -185,4 +187,14 @@
 | `fetch_suite_changelog` | `FetchChangelogRequest` | `SuiteChangelogResponse` | 三源聚合更新内容（Nexus GraphQL `changelogText`/`description` + GitHub Releases + 有 Key 时补查 `changelogs.json`），清洗 BBCode 后缓存 |
 | `translate_suite_changelog` | `TranslateChangelogRequest` | `SuiteChangelogResponse` | 将更新日志条目一键译为中文并按版本缓存 |
 
-*(总计 85 个注册命令，均在 `src/lib/ipc-types.ts`、`src/lib/tauri-bridge.ts`、`src-tauri/src/models.rs` 与 `src-tauri/src/lib.rs` 中 1:1 强类型对齐。)*
+### J. V1.3 扩展：SMAPI 官方兼容状态、缺前置一键装、日志分享（4 个）
+| Command | Request (`payload`) | Response | 说明 |
+| :--- | :--- | :--- | :--- |
+| `translate_compat_summaries` | `TranslateCompatRequest` | `TranslateCompatResult` | 把 smapi.io 兼容说明原文译成中文并按原文缓存（复用简介翻译引擎；列表默认句式由本地 `explain_zh` 覆盖，不再翻译） |
+| `resolve_missing_deps` | *(无)* | `MissingDepsResponse` | 把全部 `missing_required` / `outdated_dep` 目标 UniqueID 发给 smapi.io `/api/v3.0/mods`（`IncludeExtendedMetadata`），得到准确名字、N 网 ID / GitHub / 其他页面与最新版本；N 网模组再用 GraphQL 查主文件与 `modRequirements`，把前置的前置递归算进来（最多 3 层，按 Nexus ID 与 UniqueID 去重，跳过 SMAPI 本体和已安装的）；查不到的 `found=false` 并给出 `not_found_reason` |
+| `install_missing_deps` | `InstallMissingDepsRequest` | `InstallMissingDepsResponse` | 批量安装前置：N 网条目复用 `install_nexus_bundle`（Premium 直接下载进暂存并事务安装；免费账号登记分类并返回官方文件页，经 `nxm://` 接管），GitHub 条目下载唯一 ZIP 发布包后走 `apply_staging`；逐条返回 `installed` / `open_page` / `failed` |
+| `upload_smapi_log` | `UploadSmapiLogRequest` | `UploadSmapiLogResponse` | 仅在 `confirmed=true`（前端明确点击并二次确认）时，把日志以表单字段 `input` POST 到 `https://smapi.io/log`，从 302 跳转的 `/log/<id>` 得到分享链接；`redact_username` 默认开启，上传前把 `Users\<名字>`、`/home/<名字>` 等路径里的电脑用户名替换为 `<用户名>`。绝不自动上传 |
+
+V1.3 数据字段：`ModSuite.compat: SmapiCompat`（`status` 规范为 `ok` / `optional` / `workaround` / `unofficial` / `broken` / `abandoned` / `obsolete` / `unknown`，以 SMAPI 源码 `ModCompatibilityStatus` 为准；`summary` 原文、`summary_zh` 缓存译文、`explain_zh` 大白话说明、`broke_in`、`links: CompatLink[]`（`unofficial` 非官方修复版 / `alternative` 替代模组 / `page`），`unofficial_version` / `unofficial_url`、`suggested_is_unofficial`（smapi.io 的 suggestedUpdate 指向非官方修复版，不再当作作者新版）、`has_unofficial_update`、`is_problem`）；`ModSuite.smapi_status` 与 `compat.status` 相同；`OverviewCounts.compat_broken_count`（broken + obsolete + abandoned）与 `compat_unofficial_count`。
+
+*(总计 89 个注册命令，均在 `src/lib/ipc-types.ts`、`src/lib/tauri-bridge.ts`、`src-tauri/src/models.rs` 与 `src-tauri/src/lib.rs` 中 1:1 强类型对齐。)*

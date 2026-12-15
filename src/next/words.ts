@@ -1,6 +1,7 @@
 // 给玩家看的「人话」标签
 import type { ModSuite } from "../lib/ipc-types";
 import type { Tone } from "../components/ui";
+import { COMPAT_STATUS, compatNeedsAttention } from "../lib/labels";
 
 export function zhLabel(s: ModSuite): { label: string; tone: Tone; hint: string } | null {
   switch (s.localization_mode) {
@@ -28,6 +29,8 @@ export interface StatusChip {
 export function statusChips(s: ModSuite): StatusChip[] {
   const out: StatusChip[] = [];
   if (s.missing_dep_count > 0) out.push({ label: `缺 ${s.missing_dep_count} 个前置`, tone: "danger", hint: "缺少它依赖的模组，进游戏不会生效" });
+  const compat = s.compat?.status;
+  if (compat && compatNeedsAttention(compat)) out.push({ label: COMPAT_STATUS[compat].short, tone: COMPAT_STATUS[compat].tone, hint: s.compat.explain_zh || COMPAT_STATUS[compat].hint });
   if (s.smapi_log_error_count > 0) out.push({ label: "上次报错", tone: "danger", hint: `上次游戏中报错 ${s.smapi_log_error_count} 次` });
   if (s.dual_track_status === "translation_lagging") out.push({ label: "有新版 · 汉化未跟上", tone: "warning" });
   else if (s.has_base_update) out.push({ label: `有新版 ${s.latest_version ?? ""}`.trim(), tone: "accent" });

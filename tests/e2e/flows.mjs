@@ -1,7 +1,7 @@
 // 前端关键流程端到端验收（浏览器 + 开发环境 IPC mock）
 // 用法：npm run e2e    （可选环境变量 CHROME_PATH 指定 Chromium 可执行文件；SHOTS_DIR 保存每步截图）
 // 自动启动 vite 开发服务器（mock 仅在开发环境存在），依次跑：首次引导 → 检查更新并更新一个模组 → 搜索并连同汉化安装一个模组
-// → 停用 / 撤销 / 启用 → 处理一个缺前置提示 → 开始游戏；最后输出性能数据。
+// → 停用 / 撤销 / 启用 → 缺前置一键装 → 日志医生与分享日志 → 兼容状态筛选 → 开始游戏；最后输出性能数据。
 import { createServer } from "vite";
 import { chromium } from "playwright-core";
 import fs from "node:fs";
@@ -67,7 +67,8 @@ await flow("检查更新 → 更新一个模组", async () => {
   await page.getByRole("button", { name: /检查更新/ }).first().click();
   await toast(/个模组有新版本|都是最新/);
   await nav("更新与安装");
-  const before = Number((await page.getByText(/个模组有新版本$/).first().innerText()).match(/\d+/)[0]);
+  // 只读页面里的队列标题（检查更新的 Toast 也写着「N 个模组有新版本」，但不含非官方修复版）
+  const before = Number((await page.locator("main").getByText(/个模组有新版本$/).first().innerText()).match(/\d+/)[0]);
   await page.getByTestId("update-all").click();
   await toast(/GitHub|会员|N 网/);
   await page.getByRole("tab", { name: /待安装/ }).click();
@@ -81,7 +82,7 @@ await flow("检查更新 → 更新一个模组", async () => {
   await page.getByRole("dialog", { name: "安装完成" }).getByRole("button", { name: "完成" }).click();
   await page.getByRole("tab", { name: /有新版本/ }).click();
   await page.waitForTimeout(600);
-  const after = Number((await page.getByText(/个模组有新版本$/).first().innerText()).match(/\d+/)[0]);
+  const after = Number((await page.locator("main").getByText(/个模组有新版本$/).first().innerText()).match(/\d+/)[0]);
   if (!(after < before)) throw new Error(`可更新数没有减少：${before} → ${after}`);
   results.at(-1) && (results.lastDetail = `可更新 ${before} → ${after}`);
 });
@@ -120,18 +121,69 @@ await flow("停用 → 撤销 → 再停用 → 启用", async () => {
   await page.waitForFunction(() => document.querySelector('[role=switch][aria-label*="多角恋甜蜜"]')?.getAttribute("aria-checked") === "true");
 });
 
-await flow("处理一个缺前置提示", async () => {
+await flow("缺前置一键装（准确名字 + 会员直接装好）", async () => {
   await nav("首页");
   await page.getByTestId("todo-list").getByRole("button", { name: /缺少前置/ }).click();
-  const card = page.getByTestId("issue-list").locator("li").filter({ hasText: "缺少前置" }).first();
+  await page.getByTestId("prereq-panel").waitFor();
+  const card = page.getByTestId("issue-list").locator("li").filter({ hasText: "缺少前置" }).filter({ has: page.getByRole("button", { name: /^一键装上「/ }) }).first();
   await card.waitFor();
-  const fixBtn = card.getByRole("button", { name: /^去找「/ });
+  const fixBtn = card.getByRole("button", { name: /^一键装上「/ });
   const want = (await fixBtn.innerText()).match(/「(.+)」/)[1];
+  if (/\./.test(want)) throw new Error(`按钮里应是准确的模组名，实际「${want}」`);
+  const all = await page.getByTestId("prereq-install-all").innerText();
+  if (!/把缺的前置全部装上（\d+ 个）/.test(all)) throw new Error(`顶部按钮文字不对：${all}`);
   await fixBtn.click();
-  const box = page.getByLabel("N 网在线检索");
-  await box.waitFor();
-  const v = await box.inputValue();
-  if (v !== want) throw new Error(`搜索框应为「${want}」，实际「${v}」`);
+  const dlg = page.getByRole("dialog", { name: "把缺的前置装上" });
+  await dlg.getByTestId("prereq-install-list").getByText(want, { exact: true }).waitFor();
+  await dlg.getByTestId("prereq-install-confirm").click();
+  await page.getByRole("dialog", { name: "前置安装结果" }).getByText("已下载并装好").waitFor({ timeout: 15000 });
+  await page.getByRole("dialog", { name: "前置安装结果" }).getByRole("button", { name: "完成" }).click();
+  await page.waitForTimeout(500);
+  const left = await page.getByTestId("issue-list").locator("li").filter({ hasText: `「${want}」` }).count();
+  if (left) throw new Error(`装好后「${want}」的缺前置提示还在`);
+});
+
+await flow("日志医生：大白话 + 修法按钮 + 分享日志二次确认", async () => {
+  await page.getByRole("tab", { name: /上次游戏的报错/ }).click();
+  const issues = page.getByTestId("log-issues");
+  await issues.getByTestId("log-issue").first().waitFor();
+  const more = issues.getByRole("button", { name: /^展开全部/ });
+  if (await more.count()) await more.click();
+  const conflict = issues.locator('[data-rule="asset_conflict"]');
+  await conflict.getByText(/怎么修/).waitFor();
+  if ((await conflict.getByTestId("log-fix").count()) < 2) throw new Error("资源冲突应给出两个「停用」按钮");
+  // 打开设置页的修法：直接进模组配置
+  await issues.locator('[data-rule="config_error"]').getByTestId("log-fix").click();
+  await page.getByRole("dialog", { name: "模组详情" }).getByRole("tab", { name: /模组配置/, selected: true }).waitFor();
+  await page.keyboard.press("Escape");
+  await page.getByRole("dialog", { name: "模组详情" }).waitFor({ state: "detached" });
+  // 分享日志：必须勾选知情后才能上传
+  await page.getByTestId("share-log").click();
+  const dlg = page.getByRole("dialog", { name: "把日志上传到 smapi.io？" });
+  await dlg.getByText(/电脑用户名/).first().waitFor();
+  if (await dlg.getByTestId("share-log-confirm").isEnabled()) throw new Error("没勾选知情就能上传");
+  await dlg.getByText("我知道上传后").click();
+  await dlg.getByTestId("share-log-confirm").click();
+  const url = await page.getByTestId("share-log-url").inputValue();
+  if (!/^https:\/\/smapi\.io\/log\/\w+$/.test(url)) throw new Error(`分享链接不对：${url}`);
+  await page.getByRole("dialog", { name: "分享链接拿到了" }).getByRole("button", { name: "完成" }).click();
+});
+
+await flow("兼容状态：首页待办 → 资产库筛出已损坏 → 详情说明", async () => {
+  await nav("首页");
+  await page.getByTestId("todo-list").getByRole("button", { name: /已损坏或停更/ }).click();
+  await page.getByTestId("filter-compat-problem").and(page.locator("[aria-pressed=true]")).waitFor();
+  const rows = page.locator("[data-testid=library] [data-row-index]");
+  await rows.first().waitFor();
+  const n = await rows.count();
+  if (n < 1) throw new Error("已损坏筛选没有结果");
+  await page.getByTestId("filter-compat-unofficial").click();
+  await page.locator("main").getByRole("button", { name: /^Better Junimos/ }).first().click();
+  const panel = page.getByRole("dialog", { name: "模组详情" }).getByTestId("compat-panel");
+  await panel.getByText(/非官方修复版/).first().waitFor();
+  await page.keyboard.press("Escape");
+  await nav("更新与安装");
+  await page.locator("[data-queue-key]").filter({ hasText: "Better Junimos" }).getByText("非官方修复版").waitFor();
 });
 
 await flow("开始游戏", async () => {

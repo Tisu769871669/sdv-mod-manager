@@ -2,8 +2,12 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   Bell,
   CircleAlert,
+  CloudDownload,
   Copy,
   ExternalLink,
+  PackagePlus,
+  Search,
+  ShieldAlert,
   FileText,
   GitBranch,
   Locate,
@@ -12,7 +16,9 @@ import {
   Stethoscope,
   TriangleAlert,
 } from "lucide-react";
-import type { DependencyGraphResponse, DependencyIssue, DepGraphEdge, DepGraphNode, SmapiLogEntry, SmapiLogReport } from "../lib/ipc-types";
+import type { DependencyGraphResponse, DependencyIssue, DepGraphEdge, DepGraphNode, MissingDepItem, MissingDepsResponse, SmapiLogEntry, SmapiLogReport } from "../lib/ipc-types";
+import { requiredByText, sourceLabel, usePrereqInstaller } from "../components/PrereqInstaller";
+import { LogIssueList, ShareLogButton } from "../components/LogDoctor";
 import { api, openExternalUrl } from "../lib/tauri-bridge";
 import { useApp, useIntent } from "../lib/app-context";
 import { useAsync } from "../lib/hooks";
@@ -87,7 +93,12 @@ const ISSUE_ORDER: DependencyIssue["issue_type"][] = [
 ];
 
 function DepsTab({ graph, focus, setFocus }: { graph: DependencyGraphResponse; focus: string | null; setFocus: (id: string | null) => void }) {
-  const { openSuite } = useApp();
+  const { openSuite, version, overview } = useApp();
+  const hasMissing = graph.issues.some((i) => i.issue_type === "missing_required" || i.issue_type === "outdated_dep");
+  const res = useAsync(() => (hasMissing ? api.resolveMissingDeps() : Promise.resolve(null)), [version, hasMissing]);
+  const premium = (res.data?.nexus_account_mode ?? overview?.nexus_account_mode) === "premium";
+  const installer = usePrereqInstaller(res.data?.nxm_registered ?? overview?.nxm_registered ?? false, premium);
+  const byKey = useMemo(() => new Map((res.data?.items ?? []).map((i) => [i.key, i])), [res.data]);
   const [type, setType] = useState<DependencyIssue["issue_type"] | "all">("all");
   const [nodeSearch, setNodeSearch] = useState("");
   const [showGraph, setShowGraph] = useState(false);
@@ -127,6 +138,9 @@ function DepsTab({ graph, focus, setFocus }: { graph: DependencyGraphResponse; f
 
   return (
     <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-8 pb-8">
+      <CompatSummary />
+      {hasMissing && <MissingDepsPanel res={res.data ?? null} loading={res.loading} error={res.error} onRetry={res.reload} onInstall={installer.start} />}
+      {installer.modal}
       <div className="flex flex-wrap items-center gap-2">
         <Segmented
           value={type}
@@ -149,7 +163,15 @@ function DepsTab({ graph, focus, setFocus }: { graph: DependencyGraphResponse; f
       ) : (
         <ul className="mt-4 grid grid-cols-1 gap-4 xl:grid-cols-2" data-testid="issue-list">
           {issues.map((i, idx) => (
-            <IssueCard key={`${i.unique_id}-${idx}`} issue={i} graph={graph} nodeById={nodeById} onGraph={() => (nodeById.has(i.unique_id) ? setFocus(i.unique_id) : i.suite_key && setFocus(`suite:${i.suite_key}`), setShowGraph(true))} />
+            <IssueCard
+              key={`${i.unique_id}-${idx}`}
+              issue={i}
+              graph={graph}
+              nodeById={nodeById}
+              prereq={i.target_id ? byKey.get(i.target_id.toLowerCase()) : undefined}
+              prereqLoading={res.loading && !res.data}
+              onInstall={(item) => installer.start([item])}
+              onGraph={() => (nodeById.has(i.unique_id) ? setFocus(i.unique_id) : i.suite_key && setFocus(`suite:${i.suite_key}`), setShowGraph(true))} />
           ))}
         </ul>
       )}
@@ -199,6 +221,118 @@ function DepsTab({ graph, focus, setFocus }: { graph: DependencyGraphResponse; f
       </div>
       </details>
     </div>
+  );
+}
+
+/** 官方兼容列表的两个关键数：已损坏、有非官方修复，点了直接去资产库筛出来 */
+function CompatSummary() {
+  const { overview, navigate } = useApp();
+  const c = overview?.counts;
+  if (!c || (c.compat_broken_count === 0 && c.compat_unofficial_count === 0)) return null;
+  return (
+    <div className="card mb-4 flex flex-wrap items-center gap-x-4 gap-y-2 px-5 py-3" data-testid="compat-summary">
+      <ShieldAlert className="size-5 shrink-0 text-danger" />
+      <div className="min-w-[200px] flex-1">
+        <p className="text-callout font-semibold text-ink">SMAPI 官方兼容列表</p>
+        <p className="text-footnote text-ink-3">按官方记录，有些模组在当前游戏里已经不能用，或者有网友做的修复版</p>
+      </div>
+      {c.compat_broken_count > 0 && (
+        <Button size="sm" variant="tinted" className="max-w-full" onClick={() => navigate("library", { bucket: "compat_problem" })} data-testid="compat-broken-link">
+          已损坏 <span className="num">{formatNumber(c.compat_broken_count)}</span> 个
+        </Button>
+      )}
+      {c.compat_unofficial_count > 0 && (
+        <Button size="sm" variant="secondary" className="max-w-full" onClick={() => navigate("library", { bucket: "compat_unofficial" })} data-testid="compat-unofficial-link">
+          有非官方修复 <span className="num">{formatNumber(c.compat_unofficial_count)}</span> 个
+        </Button>
+      )}
+    </div>
+  );
+}
+
+function MissingDepsPanel({
+  res,
+  loading,
+  error,
+  onRetry,
+  onInstall,
+}: {
+  res: MissingDepsResponse | null;
+  loading: boolean;
+  error: unknown;
+  onRetry: () => void;
+  onInstall: (items: MissingDepItem[]) => void;
+}) {
+  const { navigate } = useApp();
+  const found = (res?.items ?? []).filter((i) => i.found);
+  const premium = res?.nexus_account_mode === "premium";
+  return (
+    <section className="card mb-4" data-testid="prereq-panel" aria-label="缺的前置">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-sep px-5 py-3">
+        <PackagePlus className="size-5 shrink-0 text-ink-3" />
+        <div className="min-w-[180px] flex-1">
+          <p className="text-callout font-semibold text-ink">缺的前置</p>
+          <p className="text-footnote text-ink-3">已按模组 ID 在 smapi.io 查到准确的名字和下载地址{premium ? "，会员可以直接装好" : "，免费账号会引导你在 N 网点下载"}</p>
+        </div>
+        {found.length > 0 && (
+          <Button variant="primary" size="sm" icon={<CloudDownload className="size-4" />} onClick={() => onInstall(found)} data-testid="prereq-install-all" className="max-w-full">
+            <span className="min-w-0 truncate">把缺的前置全部装上（{found.length} 个）</span>
+          </Button>
+        )}
+      </div>
+      {loading && !res ? (
+        <p className="flex items-center gap-2 px-5 py-4 text-footnote text-ink-3">
+          <RefreshCw className="size-3.5 animate-spin" />
+          正在向 smapi.io 查询准确的模组名…
+        </p>
+      ) : error && !res ? (
+        <div className="flex flex-wrap items-center gap-2 px-5 py-4 text-footnote text-ink-2">
+          <span className="min-w-0 flex-1">查不到前置信息（可能是网络问题）。可以稍后重试，或者点下面问题卡片里的「手动搜索」。</span>
+          <Button size="xs" variant="secondary" onClick={onRetry}>
+            重试
+          </Button>
+        </div>
+      ) : (
+        <ul className="divide-y divide-sep" data-testid="prereq-list">
+          {(res?.items ?? []).map((i) => (
+            <li key={i.key} className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5 px-5 py-2.5">
+              <div className="min-w-[200px] flex-1">
+                <div className="flex min-w-0 items-center gap-2">
+                  <span className="min-w-0 truncate text-footnote font-semibold text-ink" title={i.unique_id ? `${i.name}（${i.unique_id}）` : i.name}>
+                    {i.name}
+                  </span>
+                  {i.reason === "transitive" && <Badge size="xs" plain>前置的前置</Badge>}
+                  {i.reason === "outdated" && <Badge size="xs" tone="warning">版本太旧</Badge>}
+                  {i.compat_status === "broken" || i.compat_status === "abandoned" || i.compat_status === "obsolete" ? (
+                    <Badge size="xs" tone="danger" title="SMAPI 官方兼容列表说它在当前游戏里可能不能用">官方标记不能用</Badge>
+                  ) : null}
+                </div>
+                <p className={cx("text-caption break-words", i.found ? "text-ink-3" : "text-danger")}>{i.found ? requiredByText(i) : i.not_found_reason ?? "查不到这个模组"}</p>
+              </div>
+              {i.found ? (
+                <span className="flex shrink-0 items-center gap-2 text-caption text-ink-3">
+                  <span>{sourceLabel(i)}</span>
+                  {i.latest_version && <span className="num">v{i.latest_version}</span>}
+                  <Button size="xs" variant="secondary" onClick={() => onInstall([i])}>
+                    {i.reason === "outdated" ? "更新" : "装上"}
+                  </Button>
+                </span>
+              ) : (
+                <span className="flex shrink-0 items-center gap-1.5">
+                  <Button size="xs" variant="secondary" icon={<Search className="size-3" />} onClick={() => navigate("search", { tab: "online", search: (i.unique_id ?? i.name).split(".").pop() ?? i.name })}>
+                    手动搜索
+                  </Button>
+                  <Button size="xs" variant="ghost" icon={<ExternalLink className="size-3" />} onClick={() => openExternalUrl("https://smapi.io/mods")}>
+                    smapi.io
+                  </Button>
+                </span>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      {res && res.errors.length > 0 && <p className="border-t border-sep px-5 py-2 text-caption text-warning">部分信息没查到：{res.errors.join("；")}</p>}
+    </section>
   );
 }
 
@@ -430,6 +564,7 @@ function LogTab() {
         <Button size="sm" variant="secondary" icon={<RefreshCw className={cx("size-3.5", report.loading && "animate-spin")} />} onClick={report.reload}>
           重新读取
         </Button>
+        {r && <ShareLogButton logPath={path} />}
       </div>
 
       {report.error ? (
@@ -445,6 +580,10 @@ function LogTab() {
             <MiniStat label="内容包" value={formatNumber(r.content_pack_count)} />
             <MiniStat label="进游戏总耗时" value={formatMs(r.total_load_ms)} tone="warning" />
             <MiniStat label="报错 / 警告 / 没加载" value={`${r.error_count} / ${r.warn_count} / ${r.skipped_count}`} tone={r.error_count ? "danger" : undefined} />
+          </div>
+
+          <div className="mt-4">
+            <LogIssueList issues={r.issues ?? []} />
           </div>
 
           <div className="mt-4 grid gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
@@ -627,11 +766,17 @@ function IssueCard({
   issue: i,
   graph,
   nodeById,
+  prereq,
+  prereqLoading,
+  onInstall,
   onGraph,
 }: {
   issue: DependencyIssue;
   graph: DependencyGraphResponse;
   nodeById: Map<string, DepGraphNode>;
+  prereq?: MissingDepItem;
+  prereqLoading?: boolean;
+  onInstall: (item: MissingDepItem) => void;
   onGraph: () => void;
 }) {
   const { openSuite, navigate, overview, gameRunning } = useApp();
@@ -640,7 +785,7 @@ function IssueCard({
   const meta = ISSUE_TYPE[i.issue_type];
   const target = i.target_id ? nodeById.get(i.target_id) : undefined;
   const idTail = i.target_id ? (i.target_id.split(".").pop() ?? i.target_id).replace(/([a-z])([A-Z])/g, "$1 $2") : "";
-  const targetName = target?.installed && target.display_name !== i.target_id ? target.display_name : idTail;
+  const targetName = prereq?.found ? prereq.name : target?.installed && target.display_name !== i.target_id ? target.display_name : idTail;
   const err = i.severity === "error";
 
   let explain = meta.hint;
@@ -648,15 +793,23 @@ function IssueCard({
   switch (i.issue_type) {
     case "missing_required":
       explain = `「${i.mod_name}」需要先装「${targetName}」才能用。`;
-      fix = { label: `去找「${targetName}」`, run: () => navigate("search", { tab: "online", search: targetName }) };
+      if (prereq?.found) fix = { label: `一键装上「${prereq.name}」`, run: () => onInstall(prereq) };
+      else if (prereqLoading) fix = { label: "正在查准确的模组名…", run: () => undefined };
+      else {
+        if (prereq?.not_found_reason) explain += ` ${prereq.not_found_reason}`;
+        fix = { label: `手动搜索「${targetName}」`, run: () => navigate("search", { tab: "online", search: targetName }) };
+      }
       break;
     case "disabled_required":
       explain = `「${i.mod_name}」需要的「${targetName}」被停用了。`;
       if (target?.suite_key) fix = { label: `启用「${targetName}」`, run: () => toggle({ target_type: "suite", targets: [target.suite_key!], enable: true, label: targetName }) };
       break;
     case "outdated_dep":
-      explain = `「${i.mod_name}」需要更新版本的「${targetName}」。`;
-      fix = { label: `更新「${targetName}」`, run: () => navigate("updates", { tab: "queue", suiteKey: target?.suite_key ?? undefined }) };
+      explain = `「${i.mod_name}」需要更新版本的「${targetName}」${prereq?.minimum_version ? `（至少 ${prereq.minimum_version}）` : ""}。`;
+      fix =
+        prereq?.found && prereq.latest_version
+          ? { label: `一键更新「${prereq.name}」到 ${prereq.latest_version}`, run: () => onInstall(prereq) }
+          : { label: `更新「${targetName}」`, run: () => navigate("updates", { tab: "queue", suiteKey: target?.suite_key ?? undefined }) };
       break;
     case "duplicate_unique_id":
       explain = `「${i.mod_name}」装了两份，游戏只认一份。打开看看，把旧的那份卸载掉。`;
@@ -676,6 +829,7 @@ function IssueCard({
       break;
   }
   const blockedByGame = gameRunning && (i.issue_type === "disabled_required" || i.issue_type === "orphan_translation");
+  const waiting = i.issue_type === "missing_required" && !prereq && prereqLoading;
 
   return (
     <li className="card flex gap-3.5 p-5">
@@ -697,8 +851,9 @@ function IssueCard({
             <Button
               size="sm"
               variant={err ? "tinted" : "secondary"}
-              loading={busy}
-              disabled={blockedByGame}
+              loading={busy || waiting}
+              disabled={blockedByGame || waiting}
+              data-testid={i.issue_type === "missing_required" ? "prereq-fix" : undefined}
               title={blockedByGame ? "游戏还开着，先退出游戏" : fix.label}
               className="max-w-full"
               onClick={async () => {

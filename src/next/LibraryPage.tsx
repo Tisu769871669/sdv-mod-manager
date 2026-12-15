@@ -11,7 +11,7 @@ import { useModActions } from "../components/DisableImpactModal";
 import { avatarStore, ModAvatar } from "../components/ModAvatar";
 import { useSummaryBatch } from "../components/SummaryTools";
 import { Badge, Button, CheckboxBox, Field, Input, Menu, MenuItem, MenuSeparator, SearchBox, Segmented, Select, Skeleton, Switch } from "../components/ui";
-import { BUCKET_LABEL, bucketCounts, filterSuites, prettyCategory, useAllSuites, type Bucket } from "./model";
+import { BUCKET_LABEL, bucketCounts, compatFilter, filterSuites, prettyCategory, useAllSuites, type Bucket } from "./model";
 import { VirtualGrid, VirtualList } from "./Virtual";
 import { statusChips, zhLabel } from "./words";
 import { setUi } from "./ui-store";
@@ -60,7 +60,7 @@ export default function LibraryPage() {
   const list = useAllSuites();
   const tags = useAsync(() => api.listAllTags(), [list.data]);
   const summary = useSummaryBatch();
-  const [bucket, setBucket] = useState<Bucket | "direct_cn">("all");
+  const [bucket, setBucket] = useState<Bucket | "direct_cn" | "compat_problem" | "compat_unofficial">("all");
   const [category, setCategory] = useState<string | null>(null);
   const [tag, setTag] = useState<string | null>(null);
   const [query, setQuery] = useState("");
@@ -84,10 +84,18 @@ export default function LibraryPage() {
   const all = useMemo(() => list.data?.items ?? [], [list.data]);
   const counts = useMemo(() => bucketCounts(all), [all]);
   const directCn = useMemo(() => all.filter((s) => s.localization_mode === "direct_content_cn").length, [all]);
+  const compatProblem = useMemo(() => all.filter((s) => compatFilter(s, "compat_problem")).length, [all]);
+  const compatUnofficial = useMemo(() => all.filter((s) => compatFilter(s, "compat_unofficial")).length, [all]);
+  const special = bucket === "direct_cn" || bucket === "compat_problem" || bucket === "compat_unofficial";
   const sorted = useMemo(() => sortSuites(all, sort), [all, sort]);
   const items = useMemo(() => {
-    let r = bucket === "direct_cn" ? sorted.filter((s) => s.localization_mode === "direct_content_cn") : sorted;
-    r = filterSuites(r, bucket === "direct_cn" ? "all" : bucket, category, q);
+    let r =
+      bucket === "direct_cn"
+        ? sorted.filter((s) => s.localization_mode === "direct_content_cn")
+        : bucket === "compat_problem" || bucket === "compat_unofficial"
+          ? sorted.filter((s) => compatFilter(s, bucket))
+          : sorted;
+    r = filterSuites(r, bucket === "direct_cn" || bucket === "compat_problem" || bucket === "compat_unofficial" ? "all" : bucket, category, q);
     if (tag) r = r.filter((s) => s.tags.includes(tag));
     return r;
   }, [sorted, bucket, category, q, tag]);
@@ -226,7 +234,7 @@ export default function LibraryPage() {
       <div className="flex flex-wrap items-center gap-2.5">
         <Segmented
           ariaLabel="按状态筛选"
-          value={bucket === "direct_cn" ? "all" : bucket}
+          value={special ? "all" : (bucket as Bucket)}
           onChange={(b) => setBucket(b)}
           items={(Object.keys(BUCKET_LABEL) as Bucket[]).map((b) => ({
             value: b,
@@ -235,6 +243,26 @@ export default function LibraryPage() {
             tone: b === "issues" ? "danger" : undefined,
           }))}
         />
+        {(compatProblem > 0 || bucket === "compat_problem") && (
+          <FilterButton
+            data-testid="filter-compat-problem"
+            active={bucket === "compat_problem"}
+            onClick={() => setBucket(bucket === "compat_problem" ? "all" : "compat_problem")}
+            title="SMAPI 官方兼容列表标为已损坏、已停更或已过时的模组"
+          >
+            已损坏 <span className="num text-ink-4">{compatProblem}</span>
+          </FilterButton>
+        )}
+        {(compatUnofficial > 0 || bucket === "compat_unofficial") && (
+          <FilterButton
+            data-testid="filter-compat-unofficial"
+            active={bucket === "compat_unofficial"}
+            onClick={() => setBucket(bucket === "compat_unofficial" ? "all" : "compat_unofficial")}
+            title="作者没更新，但有网友做的非官方修复版"
+          >
+            有修复版 <span className="num text-ink-4">{compatUnofficial}</span>
+          </FilterButton>
+        )}
         {directCn > 0 && (
           <FilterButton active={bucket === "direct_cn"} onClick={() => setBucket(bucket === "direct_cn" ? "all" : "direct_cn")} title="这些模组的汉化直接改在原文件里，更新本体会把中文覆盖掉">
             汉化易丢失 <span className="num text-ink-4">{directCn}</span>

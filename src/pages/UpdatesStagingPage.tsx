@@ -18,6 +18,7 @@ import {
   ShieldAlert,
   Trash2,
   TriangleAlert,
+  Wrench,
 } from "lucide-react";
 import type { I18nStrategy, InstallJobReport, NexusDownloadTarget, QueueItem, StagingItem, StagingRole } from "../lib/ipc-types";
 import { api, isTauriRuntime, openExternalUrl, pickArchiveFiles } from "../lib/tauri-bridge";
@@ -73,6 +74,7 @@ function QueueTab({ onGoStaging, focusKey }: { onGoStaging: () => void; focusKey
   const premium = overview?.nexus_account_mode === "premium";
   const items = queue.data?.items ?? [];
   const ghCount = items.filter((i) => i.auto_download_via === "github").length;
+  const unofficialCount = items.filter((i) => i.update_kind === "unofficial").length;
 
   const nexusTargets: NexusDownloadTarget[] = useMemo(() => {
     const out: NexusDownloadTarget[] = [];
@@ -163,9 +165,12 @@ function QueueTab({ onGoStaging, focusKey }: { onGoStaging: () => void; focusKey
       <div className="card mb-5 flex flex-wrap items-center gap-4 px-5 py-4">
         <div className="min-w-0 flex-1">
           <p className="text-title3 font-semibold text-ink">
-            <span className="num">{queue.data.total}</span> 个模组有新版本
+            <span className="num">{queue.data.total - unofficialCount}</span> 个模组有新版本
           </p>
-          <p className="mt-0.5 text-footnote text-ink-3">会按「前置 → 大型扩展 → 功能 → 美化」的顺序装，最不容易出错；模组和它的汉化会成对下载。</p>
+          <p className="mt-0.5 text-footnote text-ink-3">
+            会按「前置 → 大型扩展 → 功能 → 美化」的顺序装，最不容易出错；模组和它的汉化会成对下载。
+            {unofficialCount > 0 && <span className="text-ink-2">另有 <span className="num">{unofficialCount}</span> 个作者没更新、只有非官方修复版，已在下面标出，需要手动下载。</span>}
+          </p>
         </div>
         <Button size="lg" variant="primary" icon={<ArrowDownToLine className="size-4" />} loading={ghBusy || nxBusy} disabled={ghCount === 0 && nexusTargets.length === 0} onClick={updateAll} data-testid="update-all">
           一键下载全部更新
@@ -234,6 +239,11 @@ function QueueRow({ item: i, onOpen, onDefer, focused }: { item: QueueItem; onOp
               汉化会被覆盖
             </Badge>
           )}
+          {i.update_kind === "unofficial" && (
+            <Badge size="xs" tone="warning" icon={<Wrench className="size-3" />} title="作者没有更新，这是别人做的非官方修复版（来自 SMAPI 官方兼容列表），需要手动下载">
+              非官方修复版
+            </Badge>
+          )}
           {via === "github" && <Badge size="xs" plain icon={<Github className="size-3" />}>可自动下载</Badge>}
           {via === "nexus_premium" && <Badge size="xs" plain>会员可直下</Badge>}
           {via === "nxm_manual" && <Badge size="xs" plain>需在 N 网点下载</Badge>}
@@ -243,15 +253,27 @@ function QueueRow({ item: i, onOpen, onDefer, focused }: { item: QueueItem; onOp
             版本 <VersionJump from={i.installed_version} to={i.latest_version} />
           </span>
           <span className="text-ink-4">{i.category}</span>
-          {(i.base_direct_file_url || i.base_url) && (
+          {i.update_kind === "unofficial" && i.unofficial_url ? (
             <button
               type="button"
-              onClick={() => openExternalUrl(i.base_direct_file_url ?? i.base_url!)}
+              onClick={() => openExternalUrl(i.unofficial_url!)}
               className="inline-flex items-center gap-1 text-caption font-medium text-accent-ink hover:underline"
+              title={i.unofficial_url}
             >
               <ExternalLink className="size-3" />
-              去 N 网下载
+              打开修复版下载页
             </button>
+          ) : (
+            (i.base_direct_file_url || i.base_url) && (
+              <button
+                type="button"
+                onClick={() => openExternalUrl(i.base_direct_file_url ?? i.base_url!)}
+                className="inline-flex items-center gap-1 text-caption font-medium text-accent-ink hover:underline"
+              >
+                <ExternalLink className="size-3" />
+                去 N 网下载
+              </button>
+            )
           )}
         </div>
         {i.translation_links.length > 0 && (
@@ -290,7 +312,10 @@ function QueueRow({ item: i, onOpen, onDefer, focused }: { item: QueueItem; onOp
             })}
           </div>
         )}
-        {i.latest_version && i.latest_version !== i.installed_version && <QueueChangelogPanel key={`${i.suite_key}@${i.latest_version}`} item={i} />}
+        {i.update_kind === "unofficial" && (
+          <p className="mt-1 text-caption text-ink-3">作者本人没出新版；这个修复版由社区制作，装之前建议先备份存档。</p>
+        )}
+        {i.update_kind !== "unofficial" && i.latest_version && i.latest_version !== i.installed_version && <QueueChangelogPanel key={`${i.suite_key}@${i.latest_version}`} item={i} />}
       </div>
       <label className="flex shrink-0 items-center gap-1.5 pt-1 text-footnote text-ink-3" title="开着的话先不更新，等汉化出了新版再一起更新">
         等汉化再更新

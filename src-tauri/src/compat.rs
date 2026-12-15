@@ -400,6 +400,71 @@ mod tests {
     }
 
     #[test]
+    fn library_queue_filters_and_counts_use_compat() -> AppResult<()> {
+        let (_t, mut e) = crate::tests::sandbox()?;
+        for (dir, uid) in [
+            ("Clock", "Lajna.24hClock"),
+            ("Tiles", "GrumpyCrouton.AccessibleTiles"),
+            ("Rod", "AngelaRanna.LeadRodFixer"),
+            ("CP", "Pathoschild.ContentPatcher"),
+        ] {
+            let p = e.mods().join(dir);
+            fs::create_dir_all(&p)?;
+            fs::write(
+                p.join("manifest.json"),
+                json!({"Name":dir,"UniqueID":uid,"Version":"1.0.0"}).to_string(),
+            )?;
+        }
+        for (id, r) in fixture() {
+            e.db.put("remote", &id, &r)?;
+        }
+        e.db.put(
+            "compat_summaries_zh",
+            "remove this mod (lead rod drop rate fixed in Stardew Valley 1.5).",
+            &"删除此模组（星露谷 1.5 已修复铅钓竿掉率）。",
+        )?;
+        e.invalidate_library();
+        let q = |f: &str| SuiteQuery {
+            compat_status: Some(f.into()),
+            ..Default::default()
+        };
+        assert_eq!(e.list_suites(q("problem"))?.total, 2);
+        assert_eq!(e.list_suites(q("unofficial"))?.total, 1);
+        assert_eq!(e.list_suites(q("ok"))?.total, 1);
+        let issues = e.list_suites(SuiteQuery {
+            has_issues_only: Some(true),
+            ..Default::default()
+        })?;
+        assert_eq!(issues.total, 2);
+        let rod = e
+            .list_suites(q("obsolete"))?
+            .items
+            .pop()
+            .expect("obsolete suite");
+        assert_eq!(rod.smapi_status, "obsolete");
+        assert_eq!(
+            rod.compat.summary_zh.as_deref(),
+            Some("删除此模组（星露谷 1.5 已修复铅钓竿掉率）。")
+        );
+        let o = e.get_overview()?;
+        assert_eq!((o.counts.compat_broken_count, o.counts.compat_unofficial_count), (2, 1));
+        let queue = e.get_update_queue()?;
+        let clock = queue
+            .items
+            .iter()
+            .find(|i| i.display_name == "Clock")
+            .expect("unofficial fix is queued");
+        assert_eq!(clock.update_kind, "unofficial");
+        assert_eq!(clock.latest_version.as_deref(), Some("1.0.1-unofficial.1-pathoschild"));
+        assert_eq!(clock.base_url.as_deref(), Some("https://smapi.io/mods#24h-clock"));
+        assert_eq!(clock.auto_download_via, None);
+        // CP 的远端主版本 2.9.1 是作者发布的正常更新
+        let cp = queue.items.iter().find(|i| i.display_name == "CP").unwrap();
+        assert_eq!(cp.update_kind, "official");
+        Ok(())
+    }
+
+    #[test]
     fn bare_urls_and_relative_anchors() {
         let l = links(
             "see https://example.com/fix. or [Other](#other-mod)",

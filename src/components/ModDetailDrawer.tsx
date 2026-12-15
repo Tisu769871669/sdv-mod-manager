@@ -34,6 +34,8 @@ import { ConfigEditor } from "./ConfigEditor";
 import { PairingModal, type PairingDraft } from "./PairingModal";
 import { AssetPreviewTab } from "./AssetPreviewTab";
 import { SuiteGuideTab } from "./SuiteGuideTab";
+import { CompatBadge, CompatPanel } from "./CompatInfo";
+import { compatNeedsAttention } from "../lib/labels";
 import { Badge, Button, Chip, EmptyState, ErrorState, IconButton, LoadingBlock, Segmented, Select, SourcePill, Spinner, Switch, TONE_TEXT, VersionJump } from "./ui";
 
 type Tab = DrawerTab;
@@ -221,6 +223,7 @@ function DrawerBody({ suiteKey }: { suiteKey: string }) {
                   缺前置 {s.missing_dep_count}
                 </Badge>
               )}
+              <CompatBadge compat={s.compat} />
               <span className="num">{formatBytes(s.disk_bytes)}</span>
               {s.last_load_ms != null && <span className="num">加载 {formatMs(s.last_load_ms)}</span>}
             </div>
@@ -316,6 +319,9 @@ function DrawerBody({ suiteKey }: { suiteKey: string }) {
 
       {/* ── Body ── */}
       <div className={cx("min-h-0 flex-1", tab === "config" ? "flex flex-col" : "scroll-thin overflow-y-auto")}>
+        {tab === "guide" && s.compat && (compatNeedsAttention(s.compat.status) || s.compat.status === "optional") && (
+          <CompatPanel suiteKey={s.suite_key} compat={s.compat} onChanged={bump} className="mx-5 mt-5" />
+        )}
         {tab === "guide" && (
           <SuiteGuideTab suiteKey={s.suite_key} nexusModId={s.nexus_mod_id} suiteEnabled={enabled} onJumpConfig={() => setTab("config")} />
         )}
