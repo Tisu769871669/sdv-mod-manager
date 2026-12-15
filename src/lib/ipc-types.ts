@@ -1387,3 +1387,131 @@ export interface TranslateChangelogRequest {
   engine?: "auto" | "openai_compatible" | "ollama" | "mymemory" | string;
   force?: boolean;
 }
+
+// ── N. V1.3 NPC 图鉴与美化改动透视 ─────────────────────────────────────────
+
+export type NpcEditKind =
+  | "portrait"
+  | "appearance"
+  | "dialogue"
+  | "schedule"
+  | "character_data"
+  | "gift_tastes"
+  | "events"
+  | string;
+
+export interface NpcAvatarRef {
+  /** "mod" | "vanilla" */
+  source: "mod" | "vanilla" | string;
+  /** source === "mod" 时所属套件 key（供 read_preview_images 按需读取） */
+  suite_key: string | null;
+  /** source === "mod" 时所属套件名称 */
+  suite_name: string | null;
+  /** source === "mod" 时相对于 Mods/ 的资源 ID（供 read_preview_images 按需读取） */
+  asset_id: string | null;
+  /** source === "vanilla"（原版 XNB 解码）或开发 Mock 时内联的 PNG/SVG Data URL */
+  data_url: string | null;
+  width: number;
+  height: number;
+  /** 是否为 2 列 × N 行立绘表情表（前端可复用 PortraitCrop 左上角 1:1 裁出默认表情） */
+  is_portrait_sheet: boolean;
+  is_pixel_art: boolean;
+}
+
+export interface NpcEditCounts {
+  portrait: number;
+  appearance: number;
+  dialogue: number;
+  schedule: number;
+  character_data: number;
+  gift_tastes: number;
+  events: number;
+}
+
+export interface NpcSummaryCard {
+  /** 规范化内部角色 ID（用于 get_npc_detail 查询，如 "Abigail"、"Sophia"、"AminaSBV"） */
+  id: string;
+  /** 主显示名（优先中文名，无中文则回落英文显示名） */
+  display_name: string;
+  /** 英文显示名 */
+  name_en: string;
+  /** 中文显示名（无汉化时为 null） */
+  name_zh: string | null;
+  /** 来源类型："vanilla" | "mod" */
+  source: "vanilla" | "mod" | string;
+  /** 模组新增角色的来源套件 key（原版为 null） */
+  source_suite_key: string | null;
+  /** 模组新增角色的来源模组名称（原版为 null） */
+  source_suite_name: string | null;
+  /** 来源本身是否处于启用态（原版恒为 true；仅由已停用模组新增的角色为 false） */
+  source_enabled: boolean;
+  /** 是否可送礼（原版不可送礼配角或 Data/Characters 标记不可社交/送礼的角色为 false） */
+  can_receive_gifts: boolean;
+  /** 卡片头像引用 */
+  avatar: NpcAvatarRef | null;
+  /** 已启用模组在各类别上的改动数 */
+  counts: NpcEditCounts;
+  /** 已停用模组在各类别上的改动数 */
+  disabled_counts: NpcEditCounts;
+  /** 是否存在同一资源被多个已启用模组同时 Load 的冲突 */
+  has_conflict: boolean;
+  /** 影响该 NPC 的已启用模组总数 */
+  enabled_mod_count: number;
+  /** 影响该 NPC 的已停用模组总数 */
+  disabled_mod_count: number;
+}
+
+export interface NpcListResponse {
+  items: NpcSummaryCard[];
+  total_active_npcs: number;
+  vanilla_count: number;
+  custom_active_count: number;
+  custom_disabled_count: number;
+  conflict_npc_count: number;
+  scan_ms: number;
+  from_cache: boolean;
+}
+
+export interface NpcDetailRequest {
+  npc_id: string;
+}
+
+export interface NpcModEditItem {
+  suite_key: string;
+  display_name: string;
+  category: string;
+  enabled: boolean;
+  is_source_mod: boolean;
+  actions: string[];
+  targets: string[];
+  summary: string;
+  priority: string;
+  is_conditional: boolean;
+  condition_note: string | null;
+  has_conflict: boolean;
+  conflict_targets: string[];
+  is_effective_winner: boolean;
+  is_rough: boolean;
+  preview_assets: PreviewAssetItem[];
+}
+
+export interface NpcEditCategoryGroup {
+  kind: NpcEditKind;
+  label_zh: string;
+  is_rough: boolean;
+  has_conflict: boolean;
+  effective_suite_key: string | null;
+  enabled_count: number;
+  disabled_count: number;
+  items: NpcModEditItem[];
+}
+
+export interface NpcDetailResponse {
+  npc: NpcSummaryCard;
+  /** 原版默认立绘 Data URL（仅原版角色且成功从 Content/Portraits/*.xnb 解码时提供） */
+  vanilla_portrait_data_url: string | null;
+  vanilla_portrait_width: number;
+  vanilla_portrait_height: number;
+  vanilla_is_portrait_sheet: boolean;
+  groups: NpcEditCategoryGroup[];
+}

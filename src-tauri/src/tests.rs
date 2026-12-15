@@ -742,14 +742,14 @@ fn contract_registration() {
     }
     assert_eq!(
         handlers.split(',').filter(|s| !s.trim().is_empty()).count(),
-        85
+        87
     );
     let registered: HashSet<_> = handlers
         .split(',')
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .collect();
-    assert_eq!(registered.len(), 85);
+    assert_eq!(registered.len(), 87);
     for name in [
         "sync_suite_summaries",
         "translate_suite_summaries",

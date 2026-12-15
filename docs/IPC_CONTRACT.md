@@ -61,7 +61,7 @@
 
 ---
 
-## 3. 全量 Tauri Commands 清单（共 85 个：M0 59 + M0.1 12 + V1.1 9 + V1.2 5）
+## 3. 全量 Tauri Commands 清单（共 87 个：M0 59 + M0.1 12 + V1.1 9 + V1.2 5 + V1.3 2）
 
 ### A. 健康状态、总览与环境探测（4 个）
 | Command | Request (`payload`) | Response | 说明 |
@@ -185,4 +185,10 @@
 | `fetch_suite_changelog` | `FetchChangelogRequest` | `SuiteChangelogResponse` | 三源聚合更新内容（Nexus GraphQL `changelogText`/`description` + GitHub Releases + 有 Key 时补查 `changelogs.json`），清洗 BBCode 后缓存 |
 | `translate_suite_changelog` | `TranslateChangelogRequest` | `SuiteChangelogResponse` | 将更新日志条目一键译为中文并按版本缓存 |
 
-*(总计 85 个注册命令，均在 `src/lib/ipc-types.ts`、`src/lib/tauri-bridge.ts`、`src-tauri/src/models.rs` 与 `src-tauri/src/lib.rs` 中 1:1 强类型对齐。)*
+### J. V1.3 扩展：NPC 图鉴与美化改动透视（2 个）
+| Command | Request (`payload`) | Response | 说明 |
+| :--- | :--- | :--- | :--- |
+| `list_npcs` | *(无)* | `NpcListResponse` | 返回当前模组库识别到的全部 NPC 卡片（46 位统一原版角色 + Content Patcher `Data/Characters` / `Data/NPCDispositions` / `Load` 新增角色），含中英文名、来源、可送礼标记、立绘头像引用（优先推测生效立绘模组，无立绘模组的原版角色纯 Rust 解码 `Content/Portraits/*.xnb`）、7 类改动计数、Load 冲突标记及扫描指纹缓存信息 |
+| `get_npc_detail` | `NpcDetailRequest` | `NpcDetailResponse` | 返回单个 NPC 按 7 大类别（`portrait` 立绘 / `appearance` 外观行走图 / `dialogue` 对话 / `schedule` 日程 / `character_data` 角色数据 / `gift_tastes` 礼物喜好 / `events` 事件粗略提及）分组的模组改动明细（含已停用模组、`When`/动态 Token 按条件生效标记、同目标重复 `Load` 冲突、`EditImage` Priority+拓扑加载序最终生效推测，以及可直接传给 `read_preview_images` 的美化预览资源引用与原版默认立绘对照） |
+
+*(启停模组直接复用现有 `toggle_mods` 命令，切换后扫描指纹自动失效重算。总计 87 个注册命令，均在 `src/lib/ipc-types.ts`、`src/lib/tauri-bridge.ts`、`src-tauri/src/models.rs` 与 `src-tauri/src/lib.rs` 中 1:1 强类型对齐。)*

@@ -148,6 +148,9 @@ import type {
   TranslateChangelogRequest,
   TranslateSummariesRequest,
   TranslateSummariesResult,
+  NpcDetailRequest,
+  NpcDetailResponse,
+  NpcListResponse,
 } from "./ipc-types";
 import {
   buildFillerSuites,
@@ -168,6 +171,7 @@ import {
 } from "./mock-seed";
 import * as Stress from "./mock-stress";
 import { buildingSvg, configFor, farmMapSvg, fashionSvg, iconSvg, NPC_LOOK, portraitSheetSvg, sceneSvg, toFields, uiSpriteSvg } from "./mock-extras";
+import { mockGetNpcDetail, mockListNpcs } from "./mock-npcs";
 
 // ─────────────────────────── helpers ───────────────────────────
 
@@ -3210,6 +3214,18 @@ const handlers: Record<string, Handler> = {
     if (p.github_token !== null && p.github_token !== undefined) s.has_github_token = p.github_token !== "";
     if (p.llm_api_key !== null && p.llm_api_key !== undefined) s.has_llm_api_key = p.llm_api_key !== "";
     return clone(s);
+  },
+
+  // N. V1.3 NPC 图鉴与美化改动透视
+  list_npcs: (): NpcListResponse => {
+    const state = st();
+    return mockListNpcs(state.suites, state.assets);
+  },
+  get_npc_detail: (p: NpcDetailRequest): NpcDetailResponse => {
+    const state = st();
+    const detail = mockGetNpcDetail(state.suites, state.assets, p);
+    if (!detail) fail("NOT_FOUND", `未找到 NPC：${p.npc_id}`);
+    return detail;
   },
 };
 

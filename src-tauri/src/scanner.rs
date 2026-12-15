@@ -564,6 +564,7 @@ impl Engine {
         library.ms = ms;
         library.time = now();
         self.local_glossary = None;
+        self.npc_cache = None;
         self.library = Some(library);
         self.emit(
             "scan_progress",

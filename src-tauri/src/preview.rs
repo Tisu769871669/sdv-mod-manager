@@ -4,57 +4,9 @@ use rayon::prelude::*;
 use std::{cmp::Reverse, io::Read};
 
 const MIB: u64 = 1024 * 1024;
-const NPCS: &[&str] = &[
-    "Abigail",
-    "Haley",
-    "Sebastian",
-    "Leah",
-    "Shane",
-    "Penny",
-    "Alex",
-    "Sam",
-    "Elliott",
-    "Emily",
-    "Harvey",
-    "Maru",
-    "Caroline",
-    "Robin",
-    "Wizard",
-    "Sandy",
-    "Jas",
-    "Clint",
-    "Demetrius",
-    "Dwarf",
-    "Evelyn",
-    "George",
-    "Gus",
-    "Jodi",
-    "Kent",
-    "Krobus",
-    "Leo",
-    "Lewis",
-    "Linus",
-    "Marnie",
-    "Pam",
-    "Pierre",
-    "Vincent",
-    "Willy",
-    "Marlon",
-    "Gil",
-    "Gunther",
-    "Morris",
-    "Bouncer",
-    "Henchman",
-    "Birdie",
-    "ProfessorSnail",
-    "Fizz",
-    "Governor",
-    "Qi",
-];
 
 fn npc(label: &str) -> Option<&'static str> {
-    let stem = label.split(['_', '-', ' ', '.']).next()?;
-    NPCS.iter().copied().find(|n| n.eq_ignore_ascii_case(stem))
+    npc::match_vanilla_npc(label)
 }
 
 fn pack(s: &ModSuite, framework: &str) -> bool {
@@ -146,7 +98,7 @@ fn asset_path(root: &Path, s: &ModSuite, id: &str) -> AppResult<PathBuf> {
         .ok_or_else(unsafe_path)?;
     let p = checked(root, id)?;
     let base = root.join(&dir.rel_path);
-    if mime(&p).is_none()
+    if (mime(&p).is_none() && staging::ext(&p) != "xnb")
         || p.ancestors()
             .skip(1)
             .take_while(|a| *a != base)
@@ -327,7 +279,12 @@ impl Engine {
             .into_iter()
             .map(|id| {
                 let path = asset_path(self.mods(), &s, &id)?;
-                Ok((id, data_url(&path, 6 * MIB)?))
+                let url = if staging::ext(&path) == "xnb" {
+                    npc::xnb_to_png_data_url(&path, 6 * MIB)?
+                } else {
+                    data_url(&path, 6 * MIB)?
+                };
+                Ok((id, url))
             })
             .collect()
     }
@@ -351,9 +308,9 @@ impl Engine {
                 previews.push((s, assets));
             }
         }
-        let shared_subjects: Vec<String> = NPCS
+        let shared_subjects: Vec<String> = npc::VANILLA_NPCS
             .iter()
-            .copied()
+            .map(|v| v.id)
             .filter(|&name| {
                 previews
                     .iter()

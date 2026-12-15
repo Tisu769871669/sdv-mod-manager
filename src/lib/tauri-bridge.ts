@@ -120,6 +120,9 @@ import type {
   UpdateStagingRequest,
   VaultSnapshotRequest,
   VaultSnapshotSummary,
+  NpcDetailRequest,
+  NpcDetailResponse,
+  NpcListResponse,
 } from "./ipc-types";
 
 export function isTauriRuntime(): boolean {
@@ -411,4 +414,9 @@ export const api = {
     invokeCommand<SuiteChangelogResponse>("fetch_suite_changelog", payload),
   translateSuiteChangelog: (payload: TranslateChangelogRequest) =>
     invokeCommand<SuiteChangelogResponse>("translate_suite_changelog", payload),
+
+  // N. V1.3 NPC Gallery & Aesthetic Edit Inspector
+  listNpcs: () => invokeCommand<NpcListResponse>("list_npcs"),
+  getNpcDetail: (payload: NpcDetailRequest) =>
+    invokeCommand<NpcDetailResponse>("get_npc_detail", payload),
 };

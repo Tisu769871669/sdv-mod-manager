@@ -1,0 +1,900 @@
+// Mock 后端 · V1.3 NPC 图鉴与美化改动透视假数据（动态联动 state.suites 启停状态与 state.assets 预览图）
+
+import type {
+  ModSuite,
+  NpcAvatarRef,
+  NpcDetailRequest,
+  NpcDetailResponse,
+  NpcEditCategoryGroup,
+  NpcEditCounts,
+  NpcEditKind,
+  NpcListResponse,
+  NpcModEditItem,
+  NpcSummaryCard,
+  PreviewAssetItem,
+} from "./ipc-types";
+import { portraitSheetSvg } from "./mock-extras";
+
+export interface MockAssetSpecSink {
+  set(
+    key: string,
+    spec: {
+      suite_key: string;
+      kind: string;
+      group: string;
+      subject: string;
+      variant: string;
+      pixel: boolean;
+    },
+  ): unknown;
+}
+
+interface VanillaSeed {
+  id: string;
+  name_en: string;
+  name_zh: string;
+  giftable: boolean;
+}
+
+/** 与 Rust 端 src-tauri/src/npc.rs 保持一致的 46 位统一原版角色名单 */
+const VANILLA_SEEDS: VanillaSeed[] = [
+  { id: "Abigail", name_en: "Abigail", name_zh: "阿比盖尔", giftable: true },
+  { id: "Haley", name_en: "Haley", name_zh: "海莉", giftable: true },
+  { id: "Sebastian", name_en: "Sebastian", name_zh: "塞巴斯蒂安", giftable: true },
+  { id: "Leah", name_en: "Leah", name_zh: "莉亚", giftable: true },
+  { id: "Shane", name_en: "Shane", name_zh: "谢恩", giftable: true },
+  { id: "Penny", name_en: "Penny", name_zh: "潘妮", giftable: true },
+  { id: "Alex", name_en: "Alex", name_zh: "亚历克斯", giftable: true },
+  { id: "Sam", name_en: "Sam", name_zh: "山姆", giftable: true },
+  { id: "Elliott", name_en: "Elliott", name_zh: "艾利欧特", giftable: true },
+  { id: "Emily", name_en: "Emily", name_zh: "艾米丽", giftable: true },
+  { id: "Harvey", name_en: "Harvey", name_zh: "哈维", giftable: true },
+  { id: "Maru", name_en: "Maru", name_zh: "玛鲁", giftable: true },
+  { id: "Caroline", name_en: "Caroline", name_zh: "卡洛琳", giftable: true },
+  { id: "Robin", name_en: "Robin", name_zh: "罗宾", giftable: true },
+  { id: "Wizard", name_en: "Wizard", name_zh: "法师", giftable: true },
+  { id: "Sandy", name_en: "Sandy", name_zh: "桑迪", giftable: true },
+  { id: "Jas", name_en: "Jas", name_zh: "贾斯", giftable: true },
+  { id: "Clint", name_en: "Clint", name_zh: "克林特", giftable: true },
+  { id: "Demetrius", name_en: "Demetrius", name_zh: "德米特里厄斯", giftable: true },
+  { id: "Dwarf", name_en: "Dwarf", name_zh: "矮人", giftable: true },
+  { id: "Evelyn", name_en: "Evelyn", name_zh: "艾芙琳", giftable: true },
+  { id: "George", name_en: "George", name_zh: "乔治", giftable: true },
+  { id: "Gus", name_en: "Gus", name_zh: "格斯", giftable: true },
+  { id: "Jodi", name_en: "Jodi", name_zh: "乔迪", giftable: true },
+  { id: "Kent", name_en: "Kent", name_zh: "肯特", giftable: true },
+  { id: "Krobus", name_en: "Krobus", name_zh: "科罗布斯", giftable: true },
+  { id: "Leo", name_en: "Leo", name_zh: "雷欧", giftable: true },
+  { id: "Lewis", name_en: "Lewis", name_zh: "刘易斯", giftable: true },
+  { id: "Linus", name_en: "Linus", name_zh: "莱纳斯", giftable: true },
+  { id: "Marnie", name_en: "Marnie", name_zh: "玛妮", giftable: true },
+  { id: "Pam", name_en: "Pam", name_zh: "潘姆", giftable: true },
+  { id: "Pierre", name_en: "Pierre", name_zh: "皮埃尔", giftable: true },
+  { id: "Vincent", name_en: "Vincent", name_zh: "文森特", giftable: true },
+  { id: "Willy", name_en: "Willy", name_zh: "威利", giftable: true },
+  { id: "Marlon", name_en: "Marlon", name_zh: "马龙", giftable: false },
+  { id: "Gil", name_en: "Gil", name_zh: "吉尔", giftable: false },
+  { id: "Gunther", name_en: "Gunther", name_zh: "冈瑟", giftable: false },
+  { id: "Morris", name_en: "Morris", name_zh: "莫里斯", giftable: false },
+  { id: "Bouncer", name_en: "Bouncer", name_zh: "保镖", giftable: false },
+  { id: "Henchman", name_en: "Henchman", name_zh: "哥布林仆从", giftable: false },
+  { id: "Birdie", name_en: "Birdie", name_zh: "贝蒂", giftable: false },
+  { id: "ProfessorSnail", name_en: "Professor Snail", name_zh: "蜗牛教授", giftable: false },
+  { id: "Fizz", name_en: "Fizz", name_zh: "菲兹", giftable: false },
+  { id: "Governor", name_en: "Governor", name_zh: "州长", giftable: false },
+  { id: "Qi", name_en: "Mr. Qi", name_zh: "齐先生", giftable: false },
+  { id: "Grandpa", name_en: "Grandpa", name_zh: "爷爷", giftable: false },
+];
+
+interface CustomNpcSeed {
+  id: string;
+  name_en: string;
+  name_zh: string | null;
+  source_nexus_or_uid: string;
+  giftable: boolean;
+}
+
+const CUSTOM_SEEDS: CustomNpcSeed[] = [
+  // SVE 新增角色
+  { id: "Sophia", name_en: "Sophia", name_zh: "索菲亚", source_nexus_or_uid: "3753", giftable: true },
+  { id: "Claire", name_en: "Claire", name_zh: "克莱尔", source_nexus_or_uid: "3753", giftable: true },
+  { id: "Olivia", name_en: "Olivia", name_zh: "奥莉薇亚", source_nexus_or_uid: "3753", giftable: true },
+  { id: "Victor", name_en: "Victor", name_zh: "维克多", source_nexus_or_uid: "3753", giftable: true },
+  { id: "Lance", name_en: "Lance", name_zh: "兰斯", source_nexus_or_uid: "3753", giftable: true },
+  { id: "Camilla", name_en: "Camilla", name_zh: "卡米拉", source_nexus_or_uid: "3753", giftable: false },
+  { id: "Apples", name_en: "Apples", name_zh: "苹果儿", source_nexus_or_uid: "3753", giftable: true },
+  // 里村 Ridgeside Village 新增角色
+  { id: "Ysabelle", name_en: "Ysabelle", name_zh: "伊莎贝尔", source_nexus_or_uid: "7286", giftable: true },
+  { id: "Shiro", name_en: "Shiro", name_zh: "史郎", source_nexus_or_uid: "7286", giftable: true },
+  { id: "Jio", name_en: "Jio", name_zh: "吉奥", source_nexus_or_uid: "7286", giftable: true },
+  { id: "June", name_en: "June", name_zh: "琼恩", source_nexus_or_uid: "7286", giftable: true },
+  { id: "Philip", name_en: "Philip", name_zh: "菲利普", source_nexus_or_uid: "7286", giftable: true },
+  { id: "Richard", name_en: "Richard", name_zh: "理查德", source_nexus_or_uid: "7286", giftable: true },
+  // 东斯卡普 East Scarp 新增角色
+  { id: "Aideen", name_en: "Aideen", name_zh: "艾蒂安", source_nexus_or_uid: "5787", giftable: true },
+  { id: "Juliet", name_en: "Juliet", name_zh: "朱丽叶", source_nexus_or_uid: "10889", giftable: true },
+  // 阳莓村 Sunberry Village 新增角色（含内部 ID 带后缀、无独立译名回落演示）
+  { id: "AminaSBV", name_en: "Amina", name_zh: "阿米娜", source_nexus_or_uid: "11092", giftable: true },
+  { id: "DialaSBV", name_en: "Diala", name_zh: null, source_nexus_or_uid: "11092", giftable: true },
+  // 仅存在于已停用模组中的新增角色演示
+  { id: "ArthurIF2", name_en: "Arthur", name_zh: "亚瑟（旧农场看守）", source_nexus_or_uid: "1531", giftable: false },
+];
+
+const KIND_META: { kind: NpcEditKind; label_zh: string; is_rough: boolean }[] = [
+  { kind: "portrait", label_zh: "立绘", is_rough: false },
+  { kind: "appearance", label_zh: "外观（行走图）", is_rough: false },
+  { kind: "dialogue", label_zh: "对话", is_rough: false },
+  { kind: "schedule", label_zh: "日程", is_rough: false },
+  { kind: "character_data", label_zh: "角色数据", is_rough: false },
+  { kind: "gift_tastes", label_zh: "礼物喜好", is_rough: false },
+  { kind: "events", label_zh: "事件", is_rough: true },
+];
+
+interface RawRule {
+  suiteMatcher: string;
+  kind: NpcEditKind;
+  actions: string[];
+  targets: string[];
+  loadTargets?: string[];
+  summary: string;
+  priority: string;
+  priorityRank: number;
+  frameworkRank: number;
+  isConditional: boolean;
+  conditionNote: string | null;
+  variants?: { rel: string; label: string; hd?: boolean; sheet?: boolean }[];
+}
+
+function findSuiteByHint(suites: ModSuite[], hint: string): ModSuite | undefined {
+  return suites.find(
+    (s) =>
+      s.nexus_mod_id === hint ||
+      s.suite_key === hint ||
+      s.primary_unique_id.toLowerCase() === hint.toLowerCase(),
+  );
+}
+
+function emptyCounts(): NpcEditCounts {
+  return {
+    portrait: 0,
+    appearance: 0,
+    dialogue: 0,
+    schedule: 0,
+    character_data: 0,
+    gift_tastes: 0,
+    events: 0,
+  };
+}
+
+function bumpCount(c: NpcEditCounts, kind: NpcEditKind) {
+  if (kind === "portrait") c.portrait += 1;
+  else if (kind === "appearance") c.appearance += 1;
+  else if (kind === "dialogue") c.dialogue += 1;
+  else if (kind === "schedule") c.schedule += 1;
+  else if (kind === "character_data") c.character_data += 1;
+  else if (kind === "gift_tastes") c.gift_tastes += 1;
+  else if (kind === "events") c.events += 1;
+}
+
+/** 为指定角色构造贴近真实 446 模组环境的规则集合（含多立绘竞争、Load 冲突、按条件生效、已停用模组） */
+function rulesForNpc(npcId: string, isVanilla: boolean, sourceHint: string | null): RawRule[] {
+  const rules: RawRule[] = [];
+
+  if (!isVanilla && sourceHint) {
+    // 模组新增角色：本体模组负责基础定义、立绘、外观、对话、日程、礼物喜好与剧情事件
+    rules.push(
+      {
+        suiteMatcher: sourceHint,
+        kind: "portrait",
+        actions: ["Load"],
+        targets: [`Portraits/${npcId}`, `Portraits/${npcId}_Winter`],
+        loadTargets: [`portraits/${npcId.toLowerCase()}`],
+        summary: "载入初始默认、冬季立绘",
+        priority: "Low",
+        priorityRank: -100,
+        frameworkRank: 1,
+        isConditional: false,
+        conditionNote: null,
+        variants: [
+          { rel: `assets/Portraits/${npcId}.png`, label: npcId, sheet: true },
+          { rel: `assets/Portraits/${npcId}_Winter.png`, label: `${npcId} · 冬季`, sheet: true },
+        ],
+      },
+      {
+        suiteMatcher: sourceHint,
+        kind: "appearance",
+        actions: ["Load"],
+        targets: [`Characters/${npcId}`, `Characters/${npcId}_Winter`],
+        loadTargets: [`characters/${npcId.toLowerCase()}`],
+        summary: "载入初始默认、冬季行走图外观",
+        priority: "Low",
+        priorityRank: -100,
+        frameworkRank: 1,
+        isConditional: false,
+        conditionNote: null,
+        variants: [{ rel: `assets/Characters/${npcId}.png`, label: `${npcId} 行走图`, sheet: false }],
+      },
+      {
+        suiteMatcher: sourceHint,
+        kind: "character_data",
+        actions: ["EditData"],
+        targets: ["Data/Characters"],
+        summary: "新增角色定义（显示名、生日、住处位置、可结婚设定）",
+        priority: "Default",
+        priorityRank: 0,
+        frameworkRank: 1,
+        isConditional: false,
+        conditionNote: null,
+      },
+      {
+        suiteMatcher: sourceHint,
+        kind: "dialogue",
+        actions: ["Load"],
+        targets: [`Characters/Dialogue/${npcId}`, `Characters/Dialogue/MarriageDialogue${npcId}`],
+        loadTargets: [`characters/dialogue/${npcId.toLowerCase()}`],
+        summary: "修改日常与婚后对话",
+        priority: "Default",
+        priorityRank: 0,
+        frameworkRank: 1,
+        isConditional: false,
+        conditionNote: null,
+      },
+      {
+        suiteMatcher: sourceHint,
+        kind: "schedule",
+        actions: ["Load"],
+        targets: [`Characters/schedules/${npcId}`],
+        loadTargets: [`characters/schedules/${npcId.toLowerCase()}`],
+        summary: "定义角色初始行动日程",
+        priority: "Default",
+        priorityRank: 0,
+        frameworkRank: 1,
+        isConditional: false,
+        conditionNote: null,
+      },
+      {
+        suiteMatcher: sourceHint,
+        kind: "gift_tastes",
+        actions: ["EditData"],
+        targets: ["Data/NPCGiftTastes"],
+        summary: "定义角色礼物喜好",
+        priority: "Default",
+        priorityRank: 0,
+        frameworkRank: 1,
+        isConditional: false,
+        conditionNote: null,
+      },
+      {
+        suiteMatcher: sourceHint,
+        kind: "events",
+        actions: ["EditData"],
+        targets: ["Data/Events/Town", "Data/Events/FarmHouse"],
+        summary: "事件脚本提及（粗略）：Town、FarmHouse",
+        priority: "Default",
+        priorityRank: 0,
+        frameworkRank: 1,
+        isConditional: false,
+        conditionNote: null,
+      },
+    );
+  }
+
+  // Sophia：故意构造多个立绘包 + Load 冲突（SVE 本体 Load + SVE Seasonal Portraits 也 Load Portraits/Sophia，外加 Portraiture 高清包）
+  if (npcId === "Sophia") {
+    rules.push(
+      {
+        suiteMatcher: "10612",
+        kind: "portrait",
+        actions: ["Load"],
+        targets: ["Portraits/Sophia", "Portraits/Sophia_Beach", "Portraits/Sophia_Winter"],
+        loadTargets: ["portraits/sophia"],
+        summary: "整图载入 (Load) 默认、海滩、冬季立绘",
+        priority: "Default",
+        priorityRank: 0,
+        frameworkRank: 1,
+        isConditional: true,
+        conditionNote: "季节条件 · 配置项开关",
+        variants: [
+          { rel: "assets/Sophia_Spring.png", label: "Sophia · 春季", sheet: true },
+          { rel: "assets/Sophia_Beach.png", label: "Sophia · 海滩", sheet: true },
+          { rel: "assets/Sophia_Winter.png", label: "Sophia · 冬季", sheet: true },
+        ],
+      },
+      {
+        suiteMatcher: "999",
+        kind: "portrait",
+        actions: ["Portraiture"],
+        targets: ["Portraits/Sophia_Spring", "Portraits/Sophia_Winter_Outdoor"],
+        summary: "Portraiture 高清立绘（2 张贴图）",
+        priority: "Portraiture",
+        priorityRank: 1000,
+        frameworkRank: 3,
+        isConditional: false,
+        conditionNote: "立绘包：Sophia HD",
+        variants: [
+          { rel: "Portraits/Sophia/Sophia_Spring.png", label: "Sophia · Portraiture HD", hd: true, sheet: true },
+          { rel: "Portraits/Sophia/Sophia_Winter_Outdoor.png", label: "Sophia · 冬季户外 HD", hd: true, sheet: true },
+        ],
+      },
+      {
+        suiteMatcher: "9312",
+        kind: "dialogue",
+        actions: ["EditData"],
+        targets: ["Characters/Dialogue/Sophia"],
+        summary: "修改或扩展日常对话",
+        priority: "High",
+        priorityRank: 100,
+        frameworkRank: 1,
+        isConditional: true,
+        conditionNote: "好感/关系条件 · 联动模组条件",
+      },
+    );
+  }
+
+  // 里村角色：挂载独立中文汉化与节庆扩展
+  if (sourceHint === "7286") {
+    rules.push(
+      {
+        suiteMatcher: "Yuki.RSVChinese",
+        kind: "character_data",
+        actions: ["EditData"],
+        targets: ["Data/Characters"],
+        summary: "修改角色数据：显示名",
+        priority: "Late",
+        priorityRank: 1000,
+        frameworkRank: 1,
+        isConditional: false,
+        conditionNote: null,
+      },
+      {
+        suiteMatcher: "Yuki.RSVChinese",
+        kind: "dialogue",
+        actions: ["EditData"],
+        targets: [`Characters/Dialogue/${npcId}`],
+        summary: "修改或扩展日常对话",
+        priority: "Late",
+        priorityRank: 1000,
+        frameworkRank: 1,
+        isConditional: false,
+        conditionNote: null,
+      },
+      {
+        suiteMatcher: "19834",
+        kind: "events",
+        actions: ["EditData"],
+        targets: ["Data/Events/Custom_Ridgeside_RidgesideVillage"],
+        summary: "事件脚本提及（粗略）：Custom_Ridgeside_RidgesideVillage",
+        priority: "Default",
+        priorityRank: 0,
+        frameworkRank: 1,
+        isConditional: true,
+        conditionNote: "事件/节日条件",
+      },
+    );
+  }
+
+  // 原版热门可婚村民（Abigail / Haley / Sebastian / Leah / Shane / Penny / Emily / Alex / Sam / Elliott / Harvey / Maru）
+  const mainMarriageable = [
+    "Abigail",
+    "Haley",
+    "Sebastian",
+    "Leah",
+    "Shane",
+    "Penny",
+    "Emily",
+    "Alex",
+    "Sam",
+    "Elliott",
+    "Harvey",
+    "Maru",
+  ];
+  if (mainMarriageable.includes(npcId)) {
+    // 1. Seasonal Villager Outfits (启用，EditImage 四季换装 + 行走图)
+    rules.push(
+      {
+        suiteMatcher: "5450",
+        kind: "portrait",
+        actions: ["EditImage"],
+        targets: [`Portraits/${npcId}`, `Portraits/${npcId}_Beach`, `Portraits/${npcId}_Winter`],
+        summary: "替换默认、海滩、冬季立绘",
+        priority: "Default",
+        priorityRank: 0,
+        frameworkRank: 1,
+        isConditional: true,
+        conditionNote: "季节条件 · 天气条件 · 配置项开关",
+        variants: [
+          { rel: `assets/Portraits/${npcId}_Spring.png`, label: `${npcId} · 春季`, sheet: true },
+          { rel: `assets/Portraits/${npcId}_Beach.png`, label: `${npcId} · 海滩`, sheet: true },
+          { rel: `assets/Portraits/${npcId}_Winter.png`, label: `${npcId} · 冬季`, sheet: true },
+        ],
+      },
+      {
+        suiteMatcher: "5450",
+        kind: "appearance",
+        actions: ["EditImage"],
+        targets: [`Characters/${npcId}`, `Characters/${npcId}_Beach`, `Characters/${npcId}_Winter`],
+        summary: "替换默认、海滩、冬季行走图外观",
+        priority: "Default",
+        priorityRank: 0,
+        frameworkRank: 1,
+        isConditional: true,
+        conditionNote: "季节条件 · 地点/室内外条件",
+        variants: [{ rel: `assets/Characters/${npcId}_Spring.png`, label: `${npcId} 四季行走图`, sheet: false }],
+      },
+      // 2. Diverse Stardew Valley (DSV)（启用，High 优先级高清立绘，在 CP 层胜出）
+      {
+        suiteMatcher: "8762",
+        kind: "portrait",
+        actions: ["EditImage"],
+        targets: [`Portraits/${npcId}`, `Portraits/${npcId}_Winter`],
+        summary: "替换默认、冬季立绘",
+        priority: "High",
+        priorityRank: 100,
+        frameworkRank: 1,
+        isConditional: true,
+        conditionNote: "配置项开关 · 季节条件",
+        variants: [
+          { rel: `assets/Portraits/${npcId}_DSV.png`, label: `${npcId} · DSV`, hd: true, sheet: true },
+          { rel: `assets/Portraits/${npcId}_DSV_Winter.png`, label: `${npcId} · DSV 冬季`, hd: true, sheet: true },
+        ],
+      },
+      // 3. Seasonal Cute Characters (SCC)（默认已停用，供前端切换“显示已停用模组”验证）
+      {
+        suiteMatcher: "5307",
+        kind: "portrait",
+        actions: ["EditImage"],
+        targets: [`Portraits/${npcId}`, `Portraits/${npcId}_Beach`],
+        summary: "替换默认、海滩立绘",
+        priority: "Default",
+        priorityRank: 0,
+        frameworkRank: 1,
+        isConditional: true,
+        conditionNote: "季节条件",
+        variants: [{ rel: `assets/Portraits/${npcId}_SCC.png`, label: `${npcId} · SCC`, sheet: true }],
+      },
+      // 4. Nyapu's Portraits（默认已停用）
+      {
+        suiteMatcher: "8467",
+        kind: "portrait",
+        actions: ["EditImage"],
+        targets: [`Portraits/${npcId}`],
+        summary: "替换默认立绘",
+        priority: "Default",
+        priorityRank: 0,
+        frameworkRank: 1,
+        isConditional: false,
+        conditionNote: null,
+        variants: [{ rel: `assets/${npcId}.png`, label: `${npcId} · Nyapu`, sheet: true }],
+      },
+      // 5. SVE 对原版可婚角色扩展礼物喜好、对话与事件
+      {
+        suiteMatcher: "3753",
+        kind: "dialogue",
+        actions: ["EditData"],
+        targets: [`Characters/Dialogue/${npcId}`, `Characters/Dialogue/MarriageDialogue${npcId}`],
+        summary: "修改日常与婚后对话",
+        priority: "Default",
+        priorityRank: 0,
+        frameworkRank: 1,
+        isConditional: false,
+        conditionNote: null,
+      },
+      {
+        suiteMatcher: "3753",
+        kind: "gift_tastes",
+        actions: ["EditData"],
+        targets: ["Data/NPCGiftTastes"],
+        summary: "修改礼物喜好条目",
+        priority: "Default",
+        priorityRank: 0,
+        frameworkRank: 1,
+        isConditional: false,
+        conditionNote: null,
+      },
+      {
+        suiteMatcher: "3753",
+        kind: "events",
+        actions: ["EditData"],
+        targets: ["Data/Events/Town", "Data/Events/SeedShop", "Data/Events/Saloon"],
+        summary: "事件脚本提及（粗略）：Town、SeedShop、Saloon",
+        priority: "Default",
+        priorityRank: 0,
+        frameworkRank: 1,
+        isConditional: false,
+        conditionNote: null,
+      },
+    );
+  }
+
+  // Abigail 专属：故意构造日程 Load 冲突（SVE 与多角恋甜蜜同时 Load Characters/schedules/Abigail）+ Portraiture 高清立绘
+  if (npcId === "Abigail") {
+    rules.push(
+      {
+        suiteMatcher: "999",
+        kind: "portrait",
+        actions: ["Portraiture"],
+        targets: ["Portraits/Abigail"],
+        summary: "Portraiture 高清立绘（1 张贴图）",
+        priority: "Portraiture",
+        priorityRank: 1000,
+        frameworkRank: 3,
+        isConditional: false,
+        conditionNote: "立绘包：Anime HD",
+        variants: [{ rel: "Portraits/AnimeHD/Abigail.png", label: "Abigail · Portraiture HD", hd: true, sheet: true }],
+      },
+      {
+        suiteMatcher: "3753",
+        kind: "schedule",
+        actions: ["Load"],
+        targets: ["Characters/schedules/Abigail"],
+        loadTargets: ["characters/schedules/abigail"],
+        summary: "修改每日行动日程",
+        priority: "Default",
+        priorityRank: 0,
+        frameworkRank: 1,
+        isConditional: false,
+        conditionNote: null,
+      },
+      {
+        suiteMatcher: "20750",
+        kind: "schedule",
+        actions: ["Load"],
+        targets: ["Characters/schedules/Abigail"],
+        loadTargets: ["characters/schedules/abigail"],
+        summary: "修改每日行动日程",
+        priority: "Default",
+        priorityRank: 0,
+        frameworkRank: 1,
+        isConditional: true,
+        conditionNote: "好感/关系条件",
+      },
+      {
+        suiteMatcher: "20750",
+        kind: "character_data",
+        actions: ["EditData"],
+        targets: ["Data/Characters"],
+        summary: "修改角色数据：可结婚设定、婚后房间/庭院",
+        priority: "High",
+        priorityRank: 100,
+        frameworkRank: 1,
+        isConditional: false,
+        conditionNote: null,
+      },
+    );
+  }
+
+  // Gunther / Marlon / Morris / Wizard：SVE 对原版配角的深度改造
+  if (["Gunther", "Marlon", "Morris", "Wizard", "Krobus", "Sandy", "Leo"].includes(npcId)) {
+    rules.push(
+      {
+        suiteMatcher: "3753",
+        kind: "character_data",
+        actions: ["EditData"],
+        targets: ["Data/Characters"],
+        summary: "修改角色数据：社交送礼权限、住处位置、日历与社交栏显示",
+        priority: "Default",
+        priorityRank: 0,
+        frameworkRank: 1,
+        isConditional: false,
+        conditionNote: null,
+      },
+      {
+        suiteMatcher: "3753",
+        kind: "dialogue",
+        actions: ["EditData"],
+        targets: [`Characters/Dialogue/${npcId}`],
+        summary: "修改或扩展日常对话",
+        priority: "Default",
+        priorityRank: 0,
+        frameworkRank: 1,
+        isConditional: false,
+        conditionNote: null,
+      },
+      {
+        suiteMatcher: "3753",
+        kind: "gift_tastes",
+        actions: ["EditData"],
+        targets: ["Data/NPCGiftTastes"],
+        summary: "修改礼物喜好条目",
+        priority: "Default",
+        priorityRank: 0,
+        frameworkRank: 1,
+        isConditional: false,
+        conditionNote: null,
+      },
+    );
+  }
+
+  return rules;
+}
+
+function buildOneNpc(
+  suites: ModSuite[],
+  assetsSink: MockAssetSpecSink,
+  seed: {
+    id: string;
+    name_en: string;
+    name_zh: string | null;
+    isVanilla: boolean;
+    sourceHint: string | null;
+    giftable: boolean;
+  },
+): { card: NpcSummaryCard; groups: NpcEditCategoryGroup[] } {
+  const sourceSuite = seed.sourceHint ? findSuiteByHint(suites, seed.sourceHint) : undefined;
+  const sourceEnabled = seed.isVanilla ? true : (sourceSuite ? sourceSuite.enabled_state !== "disabled" : true);
+
+  const rawRules = rulesForNpc(seed.id, seed.isVanilla, seed.sourceHint);
+  const counts = emptyCounts();
+  const disabledCounts = emptyCounts();
+  const enabledSuites = new Set<string>();
+  const disabledSuites = new Set<string>();
+  let npcHasConflict = false;
+  let modAvatar: NpcAvatarRef | null = null;
+  const groups: NpcEditCategoryGroup[] = [];
+
+  for (const meta of KIND_META) {
+    const kindRules = rawRules
+      .map((r, idx) => ({ r, idx, suite: findSuiteByHint(suites, r.suiteMatcher) }))
+      .filter((x): x is { r: RawRule; idx: number; suite: ModSuite } => !!x.suite && x.r.kind === meta.kind);
+    if (kindRules.length === 0) continue;
+
+    // 检测同一目标资源被多个已启用套件同时 Load 的冲突
+    const loadMap = new Map<string, string[]>();
+    for (const { r, suite } of kindRules) {
+      if (suite.enabled_state === "disabled") continue;
+      for (const lt of r.loadTargets ?? []) {
+        const list = loadMap.get(lt) ?? [];
+        if (!list.includes(suite.suite_key)) list.push(suite.suite_key);
+        loadMap.set(lt, list);
+      }
+    }
+    const conflictTargetsLower = new Set<string>(
+      [...loadMap.entries()].filter(([, owners]) => owners.length > 1).map(([k]) => k),
+    );
+
+    // 推测立绘与外观类别下最终生效的启用模组
+    let winnerKey: string | null = null;
+    if (meta.kind === "portrait" || meta.kind === "appearance") {
+      let bestScore: [number, number, number, number] | null = null;
+      for (const { r, idx, suite } of kindRules) {
+        if (suite.enabled_state === "disabled") continue;
+        const phase = r.actions.includes("Load") ? 1 : 2;
+        const score: [number, number, number, number] = [r.frameworkRank, phase, r.priorityRank, idx];
+        if (
+          !bestScore ||
+          score[0] > bestScore[0] ||
+          (score[0] === bestScore[0] && score[1] > bestScore[1]) ||
+          (score[0] === bestScore[0] && score[1] === bestScore[1] && score[2] > bestScore[2]) ||
+          (score[0] === bestScore[0] &&
+            score[1] === bestScore[1] &&
+            score[2] === bestScore[2] &&
+            score[3] >= bestScore[3])
+        ) {
+          bestScore = score;
+          winnerKey = suite.suite_key;
+        }
+      }
+    }
+
+    let groupConflict = false;
+    let enabledCount = 0;
+    let disabledCount = 0;
+
+    const items: NpcModEditItem[] = kindRules.map(({ r, suite }) => {
+      const enabled = suite.enabled_state !== "disabled";
+      const conflictTargets = r.targets.filter((t) => conflictTargetsLower.has(t.toLowerCase()));
+      const hasConflict = enabled && conflictTargets.length > 0;
+      if (hasConflict) {
+        groupConflict = true;
+        npcHasConflict = true;
+      }
+      if (enabled) {
+        enabledCount += 1;
+        bumpCount(counts, meta.kind);
+        enabledSuites.add(suite.suite_key);
+      } else {
+        disabledCount += 1;
+        bumpCount(disabledCounts, meta.kind);
+        disabledSuites.add(suite.suite_key);
+      }
+
+      const compRel = suite.components[0]?.rel_path ?? suite.display_name;
+      const previewAssets: PreviewAssetItem[] = (r.variants ?? []).map((v) => {
+        const assetId = `npc_mock::${suite.suite_key}::${v.rel}`;
+        const width = v.hd ? 256 : v.sheet !== false ? 128 : 64;
+        const height = v.hd ? 384 : v.sheet !== false ? 192 : 128;
+        const pixel = !v.hd;
+        assetsSink.set(assetId, {
+          suite_key: suite.suite_key,
+          kind: v.sheet !== false ? "portrait" : "ui_sprite",
+          group: seed.id,
+          subject: seed.id,
+          variant: v.label,
+          pixel,
+        });
+        return {
+          asset_id: assetId,
+          rel_path: `${compRel}/${v.rel}`,
+          label: v.label,
+          group: seed.id,
+          width,
+          height,
+          is_portrait_sheet: v.sheet !== false,
+          is_pixel_art: pixel,
+          size_bytes: v.hd ? 184_320 : 28_640,
+        };
+      });
+
+      return {
+        suite_key: suite.suite_key,
+        display_name: suite.display_name,
+        category: suite.category,
+        enabled,
+        is_source_mod: sourceSuite?.suite_key === suite.suite_key,
+        actions: [...r.actions],
+        targets: [...r.targets],
+        summary: r.summary,
+        priority: r.priority,
+        is_conditional: r.isConditional,
+        condition_note: r.conditionNote,
+        has_conflict: hasConflict,
+        conflict_targets: conflictTargets,
+        is_effective_winner: winnerKey === suite.suite_key,
+        is_rough: meta.is_rough,
+        preview_assets: previewAssets,
+      };
+    });
+
+    items.sort((a, b) => {
+      if (a.enabled !== b.enabled) return a.enabled ? -1 : 1;
+      if (a.is_effective_winner !== b.is_effective_winner) return a.is_effective_winner ? -1 : 1;
+      if (a.has_conflict !== b.has_conflict) return a.has_conflict ? -1 : 1;
+      return a.display_name.localeCompare(b.display_name);
+    });
+
+    if (meta.kind === "portrait") {
+      const activePortrait =
+        items.find((i) => i.enabled && i.is_effective_winner && i.preview_assets.length > 0) ??
+        items.find((i) => i.enabled && i.preview_assets.length > 0);
+      if (activePortrait) {
+        const asset = activePortrait.preview_assets[0];
+        modAvatar = {
+          source: "mod",
+          suite_key: activePortrait.suite_key,
+          suite_name: activePortrait.display_name,
+          asset_id: asset.asset_id,
+          data_url: null,
+          width: asset.width,
+          height: asset.height,
+          is_portrait_sheet: asset.is_portrait_sheet,
+          is_pixel_art: asset.is_pixel_art,
+        };
+      }
+    }
+
+    groups.push({
+      kind: meta.kind,
+      label_zh: meta.label_zh,
+      is_rough: meta.is_rough,
+      has_conflict: groupConflict,
+      effective_suite_key: winnerKey,
+      enabled_count: enabledCount,
+      disabled_count: disabledCount,
+      items,
+    });
+  }
+
+  for (const k of enabledSuites) disabledSuites.delete(k);
+
+  const avatar: NpcAvatarRef | null =
+    modAvatar ??
+    (seed.isVanilla
+      ? {
+          source: "vanilla",
+          suite_key: null,
+          suite_name: null,
+          asset_id: null,
+          data_url: portraitSheetSvg("vanilla_xnb", seed.id, true),
+          width: 128,
+          height: 192,
+          is_portrait_sheet: true,
+          is_pixel_art: true,
+        }
+      : null);
+
+  const card: NpcSummaryCard = {
+    id: seed.id,
+    display_name: seed.name_zh ?? seed.name_en,
+    name_en: seed.name_en,
+    name_zh: seed.name_zh,
+    source: seed.isVanilla ? "vanilla" : "mod",
+    source_suite_key: sourceSuite?.suite_key ?? null,
+    source_suite_name: sourceSuite?.display_name ?? null,
+    source_enabled: sourceEnabled,
+    can_receive_gifts: seed.giftable,
+    avatar,
+    counts,
+    disabled_counts: disabledCounts,
+    has_conflict: npcHasConflict,
+    enabled_mod_count: enabledSuites.size,
+    disabled_mod_count: disabledSuites.size,
+  };
+
+  return { card, groups };
+}
+
+function buildAllMockNpcs(suites: ModSuite[], assetsSink: MockAssetSpecSink) {
+  const allSeeds = [
+    ...VANILLA_SEEDS.map((v) => ({
+      id: v.id,
+      name_en: v.name_en,
+      name_zh: v.name_zh,
+      isVanilla: true,
+      sourceHint: null,
+      giftable: v.giftable,
+    })),
+    ...CUSTOM_SEEDS.map((c) => ({
+      id: c.id,
+      name_en: c.name_en,
+      name_zh: c.name_zh,
+      isVanilla: false,
+      sourceHint: c.source_nexus_or_uid,
+      giftable: c.giftable,
+    })),
+  ];
+
+  const built = allSeeds.map((s) => buildOneNpc(suites, assetsSink, s));
+  built.sort((a, b) => {
+    if (a.card.source_enabled !== b.card.source_enabled) return a.card.source_enabled ? -1 : 1;
+    if (a.card.has_conflict !== b.card.has_conflict) return a.card.has_conflict ? -1 : 1;
+    if ((a.card.source === "vanilla") !== (b.card.source === "vanilla")) {
+      return a.card.source === "vanilla" ? -1 : 1;
+    }
+    if (a.card.enabled_mod_count !== b.card.enabled_mod_count) {
+      return b.card.enabled_mod_count - a.card.enabled_mod_count;
+    }
+    return a.card.id.localeCompare(b.card.id);
+  });
+  return built;
+}
+
+export function mockListNpcs(suites: ModSuite[], assetsSink: MockAssetSpecSink): NpcListResponse {
+  const built = buildAllMockNpcs(suites, assetsSink);
+  const items = built.map((b) => b.card);
+  const vanillaCount = items.filter((c) => c.source === "vanilla").length;
+  const customActiveCount = items.filter((c) => c.source === "mod" && c.source_enabled).length;
+  const customDisabledCount = items.filter((c) => c.source === "mod" && !c.source_enabled).length;
+  const conflictCount = items.filter((c) => c.source_enabled && c.has_conflict).length;
+
+  return {
+    items,
+    total_active_npcs: vanillaCount + customActiveCount,
+    vanilla_count: vanillaCount,
+    custom_active_count: customActiveCount,
+    custom_disabled_count: customDisabledCount,
+    conflict_npc_count: conflictCount,
+    scan_ms: 148,
+    from_cache: true,
+  };
+}
+
+export function mockGetNpcDetail(
+  suites: ModSuite[],
+  assetsSink: MockAssetSpecSink,
+  payload: NpcDetailRequest,
+): NpcDetailResponse | null {
+  const q = (payload.npc_id ?? "").trim().toLowerCase();
+  if (!q) return null;
+  const built = buildAllMockNpcs(suites, assetsSink);
+  const hit = built.find((b) => b.card.id.toLowerCase() === q);
+  if (!hit) return null;
+  const isVanilla = hit.card.source === "vanilla";
+  return {
+    npc: hit.card,
+    vanilla_portrait_data_url: isVanilla ? portraitSheetSvg("vanilla_xnb", hit.card.id, true) : null,
+    vanilla_portrait_width: isVanilla ? 128 : 0,
+    vanilla_portrait_height: isVanilla ? 192 : 0,
+    vanilla_is_portrait_sheet: isVanilla,
+    groups: hit.groups,
+  };
+}

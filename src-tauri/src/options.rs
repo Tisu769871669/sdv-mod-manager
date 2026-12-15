@@ -343,49 +343,13 @@ impl Patches {
     }
 
     fn portrait(&self) -> Match {
-        const NPCS: [&str; 34] = [
-            "abigail",
-            "alex",
-            "caroline",
-            "clint",
-            "demetrius",
-            "dwarf",
-            "elliott",
-            "emily",
-            "evelyn",
-            "george",
-            "gus",
-            "haley",
-            "harvey",
-            "jas",
-            "jodi",
-            "kent",
-            "krobus",
-            "leah",
-            "leo",
-            "lewis",
-            "linus",
-            "marnie",
-            "maru",
-            "pam",
-            "penny",
-            "pierre",
-            "robin",
-            "sam",
-            "sandy",
-            "sebastian",
-            "shane",
-            "vincent",
-            "willy",
-            "wizard",
-        ];
         let mut villagers = BTreeMap::new();
         for (key, original) in &self.images {
             if let Some(name) = key.strip_prefix("portraits/") {
                 let base = re!(r"(?:_(?:winter|beach|spring|summer|fall|makeup|flowerdance))+$")
                     .replace(name, "");
-                if NPCS.contains(&base.as_ref()) {
-                    villagers.entry(base).or_insert_with(|| {
+                if let Some(canon) = npc::match_giftable_vanilla_npc(base.as_ref()) {
+                    villagers.entry(canon).or_insert_with(|| {
                         original["portraits/".len()..]
                             .split('_')
                             .next()

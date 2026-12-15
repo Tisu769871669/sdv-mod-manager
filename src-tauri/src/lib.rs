@@ -47,6 +47,7 @@ mod smapi_log;
 mod staging;
 mod summaries;
 mod visual;
+mod npc;
 
 fn txt(p: impl AsRef<Path>) -> String {
     p.as_ref().to_string_lossy().into_owned()
@@ -134,6 +135,7 @@ struct Engine {
     app: Option<tauri::AppHandle>,
     library: Option<scanner::Library>,
     local_glossary: Option<Vec<(String, String)>>,
+    npc_cache: Option<Arc<npc::NpcCache>>,
 }
 impl Engine {
     fn open(root: PathBuf, cfg: config::Config, logs: PathBuf) -> AppResult<Self> {
@@ -163,6 +165,7 @@ impl Engine {
             app: None,
             library: None,
             local_glossary: None,
+            npc_cache: None,
             #[cfg(test)]
             events: Mutex::default(),
             game_running: ops::running,
@@ -175,6 +178,7 @@ impl Engine {
     fn invalidate_library(&mut self) {
         self.library = None;
         self.local_glossary = None;
+        self.npc_cache = None;
     }
     fn mods(&self) -> &Path {
         Path::new(&self.cfg.public.mods_dir)
@@ -348,6 +352,8 @@ list_jobs()->Vec<JobRecord>;
 rollback_job(payload:JobIdPayload)->JobReport;
 get_settings()->SettingsPublic;
 update_settings(payload:UpdateSettingsRequest)->SettingsPublic;
+list_npcs()->NpcListResponse;
+get_npc_detail(payload:NpcDetailRequest)->NpcDetailResponse;
 }
 fn receive(app: &tauri::AppHandle, args: Vec<String>) {
     if let Some(w) = app.get_webview_window("main") {
@@ -475,7 +481,9 @@ pub fn run() {
             list_jobs,
             rollback_job,
             get_settings,
-            update_settings
+            update_settings,
+            list_npcs,
+            get_npc_detail
         ])
         .run(tauri::generate_context!())
         .expect("无法启动 SDV Mod Manager")
