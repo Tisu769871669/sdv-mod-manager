@@ -38,9 +38,32 @@ pub(super) async fn releases(
     }
     Ok(q.send_checked().await?.error_for_status()?.json().await?)
 }
+const DOWNLOAD_PREFIX: &str = ".sdv-dl-";
+
+pub(super) fn clean_downloads(root: &Path) {
+    if !root.is_absolute()
+        || !root
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_dir() && !link(&m))
+    {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if txt(entry.file_name()).starts_with(DOWNLOAD_PREFIX)
+            && entry.metadata().is_ok_and(|m| m.is_file() && !link(&m))
+        {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
 pub(super) fn download_client(idle: std::time::Duration) -> AppResult<reqwest::Client> {
     let client = reqwest::Client::builder()
         .user_agent("SDV-Mod-Manager/1.0")
+        .redirect(Redirects::Public.policy(10))
+        .https_only(!cfg!(test))
         .connect_timeout(std::time::Duration::from_secs(15))
         .read_timeout(idle);
     #[cfg(test)]
@@ -75,7 +98,9 @@ pub async fn download(h: &reqwest::Client, url: &str, root: &Path) -> AppResult<
     })
     .unwrap_or("download.zip");
     let file = root.join(format!("{}-{filename}", id()));
-    let tmp = tempfile::NamedTempFile::new_in(root)?;
+    let tmp = tempfile::Builder::new()
+        .prefix(DOWNLOAD_PREFIX)
+        .tempfile_in(root)?;
     let mut out = tokio::fs::File::from_std(tmp.reopen()?);
     while let Some(chunk) = r.chunk().await? {
         out.write_all(&chunk).await?

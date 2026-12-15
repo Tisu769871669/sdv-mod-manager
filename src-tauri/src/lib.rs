@@ -168,6 +168,8 @@ impl Engine {
             game_running: ops::running,
         };
         engine.recover_installs()?;
+        github_client::clean_downloads(&engine.root.join("staging"));
+        github_client::clean_downloads(Path::new(&engine.cfg.public.downloads_dir));
         Ok(engine)
     }
     fn invalidate_library(&mut self) {

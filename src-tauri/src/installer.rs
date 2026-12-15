@@ -81,6 +81,20 @@ pub fn merge(old: &Value, new: &Value, strategy: &str) -> AppResult<Value> {
     }
     Ok(Value::Object(result))
 }
+fn component_path(rel: String) -> String {
+    if rel.eq_ignore_ascii_case("i18n") {
+        return "i18n".into();
+    }
+    if let Some((dir, file)) = rel.split_once('/') {
+        if dir.eq_ignore_ascii_case("i18n") {
+            if file.eq_ignore_ascii_case("zh") || staging::zh_dictionary(&rel) {
+                return rel.to_ascii_lowercase();
+            }
+            return format!("i18n/{file}");
+        }
+    }
+    rel
+}
 fn install_dictionary(
     written: &mut HashSet<PathBuf>,
     src: &Path,
@@ -88,7 +102,7 @@ fn install_dictionary(
     strategy: &str,
     r: &mut InstallActionResult,
 ) -> AppResult<()> {
-    let name = txt(src.file_name().ok_or_else(invalid)?);
+    let name = txt(src.file_name().ok_or_else(invalid)?).to_ascii_lowercase();
     let name = if name.eq_ignore_ascii_case("default.json")
         || src
             .parent()
@@ -176,7 +190,7 @@ fn preserve(
         if !staging::zh_dictionary(&rel) {
             continue;
         }
-        let file = checked(dst, &rel)?;
+        let file = checked(dst, &component_path(rel))?;
         fs::create_dir_all(file.parent().ok_or_else(invalid)?)?;
         let new = if file.is_file() {
             sdv_glossary::read_index_dict(&file)?
@@ -555,11 +569,12 @@ impl Engine {
                 } else if a.overlay {
                     install_dictionary(&mut written, &a.src, &w, &strategy, r)?;
                 } else {
-                    staging::copy_tree(&a.src, &w)?;
+                    staging::copy_tree_as(&a.src, &w, component_path)?;
                     // 完整更新包也可能带有放错位置的词典，先规整再合并旧译文。
                     for path in staging::files(&a.src)? {
                         let rel = txt(path.strip_prefix(&a.src).map_err(|_| invalid())?)
                             .replace('\\', "/");
+                        let rel = component_path(rel);
                         let chinese = staging::chinese_default(&path) && dst.join(&rel).is_file();
                         if chinese
                             || (staging::zh_dictionary(&rel)

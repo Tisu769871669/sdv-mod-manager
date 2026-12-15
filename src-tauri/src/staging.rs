@@ -18,6 +18,13 @@ pub fn files(root: &Path) -> AppResult<Vec<PathBuf>> {
     Ok(paths)
 }
 pub fn copy_tree(src: &Path, dst: &Path) -> AppResult<()> {
+    copy_tree_as(src, dst, |s| s)
+}
+pub(super) fn copy_tree_as(
+    src: &Path,
+    dst: &Path,
+    map: impl Fn(String) -> String,
+) -> AppResult<()> {
     fs::create_dir_all(dst)?;
     for entry in walkdir::WalkDir::new(src).min_depth(1) {
         let e = entry.map_err(archive)?;
@@ -26,11 +33,14 @@ pub fn copy_tree(src: &Path, dst: &Path) -> AppResult<()> {
             return Err(unsafe_path());
         }
         let rel = p.strip_prefix(src).map_err(|_| unsafe_path())?;
-        let target = checked(dst, &txt(rel))?;
+        let target = checked(dst, &map(txt(rel).replace('\\', "/")))?;
         fs::create_dir_all(target.parent().ok_or_else(invalid)?)?;
         if e.file_type().is_dir() {
             fs::create_dir_all(target)?;
         } else {
+            if target.try_exists()? {
+                return Err(AppError::invalid("文件名规范化后发生冲突，请核对压缩包"));
+            }
             fs::copy(p, target)?;
         }
     }
@@ -550,10 +560,13 @@ impl Engine {
     }
     pub fn stage_archive_paths(&mut self, p: StagePathsRequest) -> AppResult<Vec<StagingItem>> {
         let mut out = vec![];
+        let mut first_error = None;
         for path in p.paths {
-            if let Some(item) =
-                self.try_archive(Path::new(&path), p.default_category.clone(), false)?
-            {
+            if let Some(item) = self.try_archive(
+                Path::new(&path),
+                p.default_category.clone(),
+                Some(&mut first_error),
+            )? {
                 if !out
                     .iter()
                     .any(|i: &StagingItem| i.stage_id == item.stage_id)
@@ -562,17 +575,23 @@ impl Engine {
                 }
             }
         }
+        if out.is_empty() {
+            if let Some(error) = first_error {
+                return Err(error);
+            }
+        }
         Ok(out)
     }
     fn try_archive(
         &mut self,
         path: &Path,
         cat: Option<String>,
-        scan: bool,
+        manual_error: Option<&mut Option<AppError>>,
     ) -> AppResult<Option<StagingItem>> {
         let key = format!("staging_failed:{}", txt(path));
         let time = stamp(path).ok();
-        if scan && time.is_some() && self.db.get::<String>("meta", &key)? == time {
+        if manual_error.is_none() && time.is_some() && self.db.get::<String>("meta", &key)? == time
+        {
             return Ok(None);
         }
         match self.stage(path, cat, None) {
@@ -591,6 +610,9 @@ impl Engine {
                 );
                 if let Some(stamp) = time {
                     self.db.put("meta", &key, &stamp)?;
+                }
+                if let Some(first) = manual_error {
+                    first.get_or_insert(e);
                 }
                 Ok(None)
             }
@@ -618,7 +640,7 @@ impl Engine {
                 })
                 && !existing.iter().any(|s| s.source_path == txt(&path))
             {
-                if let Some(item) = self.try_archive(&path, None, true)? {
+                if let Some(item) = self.try_archive(&path, None, None)? {
                     items.push(item)
                 }
             }

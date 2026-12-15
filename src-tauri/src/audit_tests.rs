@@ -1,5 +1,162 @@
 use super::*;
 
+#[test]
+fn full_update_normalizes_uppercase_zh_before_merging() -> Result {
+    let (t, mut e) = setup()?;
+    let a = e.mods().join("分类/A");
+    file(a.join("i18n/zh.json"), r#"{"j":"世界"}"#)?;
+    let zip = package(
+        &t,
+        &[
+            ("A/manifest.json", r#"{"UniqueID":"A","Version":"2"}"#),
+            ("A/content.json", "{}"),
+            ("A/I18N/ZH.JSON", r#"{"k":"你好"}"#),
+        ],
+    )?;
+    let i = e.stage(&zip, None, None)?;
+    apply(&mut e, &i)?;
+    let paths: Vec<_> = staging::files(&a)?
+        .iter()
+        .map(|p| txt(p.strip_prefix(&a).unwrap()).replace('\\', "/"))
+        .collect();
+    assert!(paths.iter().any(|p| p == "i18n/zh.json"));
+    assert_eq!(
+        jsonc::read(a.join("i18n/zh.json"))?,
+        json!({"j":"世界","k":"你好"})
+    );
+    Ok(())
+}
+
+#[test]
+fn manual_import_reports_first_error_only_when_all_paths_fail() -> Result {
+    let (t, mut e) = setup()?;
+    let bad = t.path().join("bad.zip");
+    file(&bad, "invalid")?;
+    let good = package(&t, &[("A/i18n/zh.json", "{}")])?;
+    let request = |second: &Path| StagePathsRequest {
+        paths: vec![txt(&bad), txt(second)],
+        default_category: None,
+    };
+    let first = e.stage(&bad, None, None).unwrap_err();
+    let err = e
+        .stage_archive_paths(request(&t.path().join("missing.zip")))
+        .unwrap_err();
+    assert_eq!((err.error, err.message), (first.error, first.message));
+    let partial = e.stage_archive_paths(request(&good))?;
+    assert_eq!(partial.len(), 1);
+    assert_eq!(partial[0].source_path, txt(good));
+    Ok(())
+}
+
+#[test]
+fn uppercase_nested_dictionaries_merge_into_lowercase_files() -> Result {
+    let (t, mut e) = setup()?;
+    let dir = e.mods().join("分类/A/i18n");
+    file(dir.join("default.json"), r#"{"k":"Hello","j":"World"}"#)?;
+    file(dir.join("zh.json"), r#"{"j":"世界"}"#)?;
+    let zip = package(
+        &t,
+        &[
+            ("汉化/Pack/A/I18N/ZH.JSON", r#"{"k":"你好"}"#),
+            ("汉化/Pack/A/I18N/ZH-CN.JSON", r#"{"k":"您好"}"#),
+        ],
+    )?;
+    let i = e.stage(&zip, None, None)?;
+    assert_eq!(i.matched_suite_key.as_deref(), Some("uid:A"));
+    apply(&mut e, &i)?;
+    let mut names = fs::read_dir(&dir)?
+        .map(|entry| entry.map(|f| txt(f.file_name())))
+        .collect::<std::io::Result<Vec<_>>>()?;
+    names.sort();
+    assert_eq!(names, ["default.json", "zh-cn.json", "zh.json"]);
+    assert_eq!(
+        jsonc::read(dir.join("zh.json"))?,
+        json!({"j":"世界","k":"你好"})
+    );
+    Ok(())
+}
+
+#[test]
+fn startup_removes_only_prefixed_download_files() -> Result {
+    let (t, e) = sandbox()?;
+    let dirs = [e.root.join("staging"), t.path().join("Downloads")];
+    for dir in &dirs {
+        file(dir.join(".sdv-dl-stale"), "part")?;
+        file(dir.join(".tmp123"), "keep")?;
+        file(dir.join("farm.zip"), "keep")?;
+        file(dir.join(".sdv-dl-dir/.sdv-dl-nested"), "keep")?;
+    }
+    file(e.root.join(".sdv-dl-other"), "keep")?;
+    let _reopened = Engine::open(e.root.clone(), e.cfg.clone(), e.logs.clone())?;
+    for dir in &dirs {
+        assert!(!dir.join(".sdv-dl-stale").exists());
+        for name in [".tmp123", "farm.zip", ".sdv-dl-dir/.sdv-dl-nested"] {
+            assert_eq!(fs::read(dir.join(name))?, b"keep");
+        }
+    }
+    assert_eq!(fs::read(e.root.join(".sdv-dl-other"))?, b"keep");
+    Ok(())
+}
+
+#[test]
+fn startup_drops_residue_only_after_directory_disappears() -> Result {
+    let (_t, e) = sandbox()?;
+    let dir = e.mods().join(".sdv-mm-unused");
+    fs::create_dir(&dir)?;
+    e.recover_installs()?;
+    let key = "residue-.sdv-mm-unused";
+    assert!(e.db.get::<JobRecord>("jobs", key)?.is_some());
+    fs::remove_dir(dir)?;
+    let reopened = Engine::open(e.root.clone(), e.cfg.clone(), e.logs.clone())?;
+    assert!(reopened.db.get::<JobRecord>("jobs", key)?.is_none());
+    Ok(())
+}
+
+#[test]
+fn stalled_download_times_out_and_removes_prefixed_partial_file() -> Result {
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let t = tempfile::tempdir()?;
+    block(async {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}/slow.zip", listener.local_addr()?);
+        let idle = Duration::from_millis(350);
+        let client = github_client::download_client(idle)?;
+        let root = t.path().to_owned();
+        let download =
+            tokio::spawn(async move { github_client::download(&client, &url, &root).await });
+        let (mut socket, _) = listener.accept().await?;
+        let mut header = vec![];
+        while !header.ends_with(b"\r\n\r\n") {
+            header.push(socket.read_u8().await?);
+        }
+        let start = Instant::now();
+        socket
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\npartial")
+            .await?;
+        let active = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if let Some(entry) = fs::read_dir(t.path()).unwrap().next() {
+                    break txt(entry.unwrap().file_name());
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let error = tokio::time::timeout(Duration::from_secs(3), download)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(error.error, "NETWORK_ERROR");
+        assert!(start.elapsed() >= idle);
+        assert_eq!(fs::read_dir(t.path())?.count(), 0);
+        assert!(active.starts_with(".sdv-dl-"));
+        Ok(())
+    })
+}
+
 mod safety {
     use super::*;
 

@@ -131,11 +131,20 @@ impl Engine {
         self.db.put("jobs", &job.job_id, &job)
     }
     pub(super) fn recover_installs(&self) -> AppResult<()> {
+        let mut residues = vec![];
         for mut job in self
             .list_jobs()?
             .into_iter()
             .filter(|j| j.job_type == "install")
         {
+            if let Some(name) = job
+                .job_id
+                .strip_prefix("residue-")
+                .filter(|name| name.starts_with(".sdv-mm-"))
+            {
+                residues.push((name.to_owned(), job.job_id));
+                continue;
+            }
             let plan = job
                 .details_json
                 .as_deref()
@@ -159,6 +168,13 @@ impl Engine {
             return Ok(());
         }
         if let Ok(entries) = fs::read_dir(self.mods()) {
+            for (name, key) in residues {
+                if checked(self.mods(), &name)
+                    .is_ok_and(|path| matches!(path.try_exists(), Ok(false)))
+                {
+                    self.db.del("jobs", &key)?;
+                }
+            }
             for e in entries.flatten().filter(|e| {
                 txt(e.file_name()).starts_with(".sdv-mm-")
                     && e.file_type().is_ok_and(|t| t.is_dir())

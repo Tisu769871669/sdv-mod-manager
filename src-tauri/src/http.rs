@@ -27,7 +27,7 @@ impl Redirects {
     pub(super) fn client(self) -> AppResult<reqwest::Client> {
         let builder = reqwest::Client::builder()
             .user_agent("SDV-Mod-Manager/1.0")
-            .redirect(self.policy())
+            .redirect(self.policy(5))
             .https_only(matches!(self, Self::Public) && !cfg!(test))
             .connect_timeout(std::time::Duration::from_secs(15))
             .timeout(std::time::Duration::from_secs(90));
@@ -36,11 +36,11 @@ impl Redirects {
         Ok(builder.build()?)
     }
 
-    fn policy(self) -> Policy {
+    pub(super) fn policy(self, max_hops: usize) -> Policy {
         Policy::custom(move |attempt| {
             // 第一次跳转时 previous 已包含初始请求。每一跳都与初始源比较，禁止转发自定义 apikey。
             let chain = attempt.previous();
-            if chain.len() <= 5
+            if chain.len() <= max_hops
                 && chain
                     .first()
                     .is_some_and(|first| self.permits(first, attempt.url()))
@@ -86,5 +86,11 @@ mod tests {
         assert!(!Redirects::Api.permits(&start, &cdn));
         assert!(!Redirects::Api.permits(&start, &url("https://api.example.invalid:9443/")));
         assert!(Redirects::Public.permits(&start, &cdn));
+        let release = url("https://github.com/org/repo/releases/download/1/mod.zip");
+        let asset = url("https://objects.githubusercontent.com/mod.zip");
+        let insecure = url("http://objects.githubusercontent.com/mod.zip");
+        assert!(Redirects::Public.permits(&release, &asset));
+        assert!(!Redirects::Public.permits(&release, &insecure));
+        assert!(!Redirects::Public.permits(&asset, &insecure));
     }
 }

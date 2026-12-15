@@ -8,6 +8,61 @@ use std::{
 
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\nfixture";
 
+#[test]
+fn download_refuses_untrusted_plain_http_redirect() -> Result {
+    let t = tempfile::tempdir()?;
+    let source = TcpListener::bind("127.0.0.1:0")?;
+    // Keep both endpoints local, but outside the test-only HTTP allowlist at the destination.
+    let target = TcpListener::bind("127.0.0.2:0")?;
+    target.set_nonblocking(true)?;
+    let url = format!("http://{}/file.zip", source.local_addr()?);
+    let destination = format!("http://{}/asset.zip", target.local_addr()?);
+    let handle = serve(source, vec![("302 Found", destination, b"")], false);
+    let client = github_client::download_client(Duration::from_millis(500))?;
+    let error = block(github_client::download(&client, &url, t.path())).unwrap_err();
+    handle.join().unwrap()?;
+    assert_eq!(
+        target.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    assert_eq!(error.error, "NETWORK_ERROR");
+    assert!(error.message.contains("302"));
+    assert_eq!(fs::read_dir(t.path())?.count(), 0);
+    Ok(())
+}
+
+#[test]
+fn downloads_follow_cross_origin_redirects_up_to_ten_hops() -> Result {
+    let client = github_client::download_client(Duration::from_secs(3))?;
+    for hops in [10, 11] {
+        let t = tempfile::tempdir()?;
+        let start = TcpListener::bind("127.0.0.1:0")?;
+        let cdn = TcpListener::bind("127.0.0.1:0")?;
+        let url = format!("http://{}/file.zip", start.local_addr()?);
+        let target = format!("http://{}/asset.zip", cdn.local_addr()?);
+        let first = serve(start, vec![("302 Found", target.clone(), b"")], false);
+        let mut chain: Vec<(&str, String, &[u8])> = (1..hops)
+            .map(|_| ("302 Found", target.clone(), &[][..]))
+            .collect();
+        if hops == 10 {
+            chain.push(("200 OK", String::new(), b"complete"));
+        }
+        let rest = serve(cdn, chain, false);
+        let result = block(github_client::download(&client, &url, t.path()));
+        first.join().unwrap()?;
+        rest.join().unwrap()?;
+        if hops == 10 {
+            assert_eq!(fs::read(result?)?, b"complete");
+        } else {
+            let error = result.unwrap_err();
+            assert_eq!(error.error, "NETWORK_ERROR");
+            assert!(error.message.contains("302"));
+            assert_eq!(fs::read_dir(t.path())?.count(), 0);
+        }
+    }
+    Ok(())
+}
+
 // 响应由测试预先排好。只核对模拟请求头是否存在，不把内容写进日志。
 fn serve(
     listener: TcpListener,

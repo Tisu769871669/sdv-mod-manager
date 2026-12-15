@@ -12,16 +12,17 @@ type Result = AppResult<()>;
 pub(super) fn sandbox() -> AppResult<(tempfile::TempDir, Engine)> {
     let tmp = tempfile::tempdir()?;
     let p = tmp.path();
-    for dir in ["Mods", "Saves", "logs"] {
+    for dir in ["Mods", "Saves", "logs", "Downloads"] {
         fs::create_dir(p.join(dir))?
     }
-    let cfg = config::Config::new(DetectedPaths {
+    let mut cfg = config::Config::new(DetectedPaths {
         mods_dir: Some(txt(p.join("Mods"))),
         saves_dir: Some(txt(p.join("Saves"))),
         game_dir: Some(txt(p)),
         ..Default::default()
     });
     // 直接注入每例独立的 SDV_MM_DATA_DIR，避免并行测试修改进程全局环境。
+    cfg.public.downloads_dir = txt(p.join("Downloads"));
     let root = config::data_dir(&p.join("test.exe"), Some(p.join("isolated/data")));
     let mut e = Engine::open(root, cfg, p.join("logs"))?;
     e.game_running = || false;
