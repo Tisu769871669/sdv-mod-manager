@@ -1,0 +1,6 @@
+[20:01:02 INFO  SMAPI] SMAPI 4.1.10 with Stardew Valley 1.6.15 build 24356 on Microsoft Windows 11 Home
+[20:01:02 TRACE SMAPI] Log started at 2026-12-10T12:01:02 UTC
+[20:01:05 INFO  SMAPI] Loaded 2 mods:
+[20:01:21 TRACE SMAPI] Mods loaded and ready!
+[20:15:02 TRACE game] Saving...
+[20:15:40 TRACE SMAPI] Disposing...

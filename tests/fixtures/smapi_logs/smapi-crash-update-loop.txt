@@ -1,0 +1,14 @@
+[20:01:02 INFO  SMAPI] SMAPI 4.1.10 with Stardew Valley 1.6.15 build 24356 on Microsoft Windows 11 Home
+[20:01:02 TRACE SMAPI] Log started at 2026-12-10T12:01:02 UTC
+[20:01:05 INFO  SMAPI] Loaded 3 mods:
+[20:01:05 INFO  SMAPI]    Content Patcher 2.9.1 by Pathoschild | Loads content packs.
+[20:01:05 INFO  SMAPI]    Tractor Mod 4.21.0 by Pathoschild | Lets you buy a tractor.
+[20:01:05 INFO  SMAPI]    Buggy Fishing 1.0.0 by SomeAuthor
+[20:01:20 INFO  SMAPI] Type 'help' for help, or 'help <cmd>' for a command's usage
+[20:01:21 TRACE SMAPI] Mods loaded and ready!
+[20:03:40 ERROR SMAPI] An error occurred in the overridden update loop: NullReferenceException: Object reference not set to an instance of an object.
+   at BuggyFishing.ModEntry.OnUpdateTicked(Object sender, UpdateTickedEventArgs e)
+[20:03:40 ERROR SMAPI] An error occurred in the overridden update loop: NullReferenceException: Object reference not set to an instance of an object.
+   at BuggyFishing.ModEntry.OnUpdateTicked(Object sender, UpdateTickedEventArgs e)
+[20:03:41 CRITICAL SMAPI] The game crashed when updating, and SMAPI was unable to recover the game.
+[20:03:41 TRACE SMAPI] Disposing...

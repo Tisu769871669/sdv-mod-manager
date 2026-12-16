@@ -654,6 +654,31 @@ pub struct LaunchGameResult {
     pub warning: Option<String>,
 }
 
+/// V1.4：一次游戏退出的判断（正常退出 / 闪退 / 说不准）
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct GameExitVerdict {
+    pub exit_id: String,
+    /// `normal` / `crash` / `uncertain`
+    pub kind: String,
+    pub title_zh: String,
+    /// 判断依据（给玩家看的中文短句）
+    pub reasons: Vec<String>,
+    pub exit_code: Option<i64>,
+    /// 退出码的显示形式（大数字显示成 0xC0000005）
+    pub exit_code_text: Option<String>,
+    pub run_secs: u64,
+    pub launched_at: String,
+    pub exited_at: String,
+    /// 本次运行期间 SMAPI 写了 `ErrorLogs/SMAPI-crash.txt`
+    pub crash_log_found: bool,
+    /// 日志显示模组已经加载完
+    pub mods_loaded: bool,
+    /// 日志里最后几条报错
+    pub excerpt: Vec<String>,
+    /// 数据目录下留的日志副本（相对路径）
+    pub log_snapshot: Option<String>,
+}
+
 // ── E. Module 5: Dual-Track Updates, Staging, i18n Workshop & Vault ──────
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1105,6 +1130,25 @@ pub struct JobRecord {
     pub duration_ms: u64,
     pub created_at: String,
     pub details_json: Option<String>,
+}
+
+/// V1.4：一次撤销一批事务
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct RollbackJobsRequest {
+    pub job_ids: Vec<String>,
+}
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct RollbackJobsResult {
+    /// 这次撤掉的（从晚到早）
+    pub rolled_back: Vec<String>,
+    /// 之前已经撤销过、这次跳过的
+    pub already_undone: Vec<String>,
+    /// 撤到这一个时失败，后面的都没动
+    pub failed_job_id: Option<String>,
+    /// 失败原因（给玩家看的）
+    pub message: String,
+    /// 没撤成的（含失败的那个）
+    pub remaining: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1800,6 +1844,13 @@ pub struct InstallMissingDepsResponse {
     pub failed_count: u64,
     pub results: Vec<MissingDepInstallResult>,
     pub pages_to_open: Vec<MissingDepInstallResult>,
+    /// V1.4（M8）：这一批装成的事务。正常只有一个（整批一起装）；整批组装失败退回逐项装时有多个。
+    /// 用 `rollback_jobs` 可以把这一批前置一起撤掉。
+    #[serde(default)]
+    pub job_ids: Vec<String>,
+    /// 整批只有一个事务时就是它
+    #[serde(default)]
+    pub job_id: Option<String>,
 }
 
 // ── N. 更新流修复、多目标汉化合集、词条措辞采用与批量一键更新 ─────────────
@@ -2144,4 +2195,165 @@ pub struct NpcDetailResponse {
     pub vanilla_is_portrait_sheet: bool,
     /// 按 7 大类别分组的改动详情列表
     pub groups: Vec<NpcEditCategoryGroup>,
+}
+
+// ── V1.4 闪退二分排查 ─────────────────────────────────────────────
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct BisectPreviewRequest {
+    /// 「最近 N 天新装或更新的」里的 N，默认 7
+    #[serde(default)]
+    pub recent_days: Option<u32>,
+}
+
+/// 开始排查前的预览：范围大小、预计轮数
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct BisectPreview {
+    /// 全部启用的模组（按套件计，不含 SMAPI 自带组件）
+    pub all_count: u64,
+    /// 最近 N 天新装或更新的（有管家安装记录的）
+    pub recent_count: u64,
+    pub recent_days: u32,
+    pub recent_names: Vec<String>,
+    /// `recent`（有记录时）/ `all`
+    pub default_scope: String,
+    pub estimated_rounds_all: u32,
+    pub max_rounds_all: u32,
+    pub estimated_rounds_recent: u32,
+    pub max_rounds_recent: u32,
+    /// 会自动备份的存档数
+    pub saves_count: u64,
+    /// 不参与排查的 SMAPI 自带组件
+    pub builtin_names: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct BisectStartRequest {
+    /// `launch_crash` 启动就闪退 / `save_crash` 进存档后闪退或报错 / `other` 其他
+    pub symptom: String,
+    /// `all` / `recent`
+    pub scope: String,
+    #[serde(default)]
+    pub recent_days: Option<u32>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct BisectAnswerRequest {
+    /// `bad` 还出问题 / `good` 正常 / `skip` 说不准，这轮不算 / `reapply` 重新应用这一轮的启用状态
+    pub answer: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct BisectFinishRequest {
+    /// `restore` 恢复原样 / `keep_suspects_disabled` 恢复但嫌疑模组保持停用
+    pub mode: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct BisectUnitView {
+    pub suite_key: String,
+    pub display_name: String,
+    pub category: String,
+    pub component_count: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct BisectRoundView {
+    pub number: u32,
+    /// `first_half` / `second_half` / `confirm`
+    pub kind: String,
+    pub testing_count: u64,
+    /// `bad` / `good` / `skip`
+    pub answer: String,
+    /// 这一轮游戏退出时管家的判断：`normal` / `crash` / `uncertain`
+    pub verdict_kind: Option<String>,
+    pub verdict_title: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct BisectSaveBackup {
+    pub save_folder: String,
+    pub farm_name: String,
+    pub backup_id: String,
+}
+
+/// 进行中（或已出结果、等玩家选择怎么收尾）的排查
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct BisectState {
+    pub session_id: String,
+    pub started_at: String,
+    pub symptom: String,
+    pub scope: String,
+    pub recent_days: Option<u32>,
+    /// `testing` 进行中 / `found` 找到了 / `conflict` 两半都正常 / `not_in_scope` 范围里找不到
+    pub status: String,
+    /// 第几轮（从 1 开始）
+    pub round_number: u32,
+    /// 本轮类型：`first_half` / `second_half` / `confirm`；出结果后为空
+    pub round_kind: Option<String>,
+    /// 本轮开着的嫌疑模组
+    pub testing: Vec<BisectUnitView>,
+    /// 本轮暂时停掉的嫌疑模组
+    pub paused: Vec<BisectUnitView>,
+    /// 因为依赖关系跟着停掉的其他模组数
+    pub cascade_off_count: u64,
+    pub candidate_count: u64,
+    pub total_units: u64,
+    pub remaining_rounds_min: u32,
+    pub remaining_rounds_max: u32,
+    pub history: Vec<BisectRoundView>,
+    /// `found` 时的嫌疑模组
+    pub suspects: Vec<BisectUnitView>,
+    /// `conflict` 时最可疑的两组
+    pub conflict_a: Vec<BisectUnitView>,
+    pub conflict_b: Vec<BisectUnitView>,
+    pub save_backups: Vec<BisectSaveBackup>,
+    /// 排查期间被改过的存档文件夹
+    pub saves_changed: Vec<String>,
+    /// 本轮启动游戏后的退出判断（还没启动过为空）
+    pub last_exit: Option<GameExitVerdict>,
+    /// 模组目录的启用状态和本轮应有的不一致（比如管家在切换途中被关掉），可以点「重新应用」
+    pub state_mismatch: bool,
+    /// 没能切换的组件（被移动或删除了）
+    pub skipped_paths: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct BisectSuspect {
+    pub unit: BisectUnitView,
+    pub installed_version: String,
+    pub has_update: bool,
+    pub latest_version: Option<String>,
+    pub base_url: Option<String>,
+    /// smapi.io 兼容状态（ok / broken / unofficial …）
+    pub compat_status: String,
+    pub compat_explain_zh: String,
+    pub unofficial_url: Option<String>,
+    pub unofficial_version: Option<String>,
+    /// 日志里提到它的几行
+    pub log_lines: Vec<String>,
+}
+
+/// 结果页
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct BisectReport {
+    pub status: String,
+    pub rounds_used: u32,
+    pub suspects: Vec<BisectSuspect>,
+    pub conflict_a: Vec<BisectUnitView>,
+    pub conflict_b: Vec<BisectUnitView>,
+    /// 出问题那一轮日志里最后几条报错
+    pub log_excerpt: Vec<String>,
+    /// 能对上的日志医生规则
+    pub issues: Vec<SmapiLogIssue>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct BisectFinishResult {
+    pub restored_count: u64,
+    /// 保持停用的模组（嫌疑模组 + 依赖它们的）
+    pub kept_disabled: Vec<BisectUnitView>,
+    /// 没能恢复的组件（被移动或删除了）
+    pub skipped_paths: Vec<String>,
+    pub job_id: Option<String>,
 }

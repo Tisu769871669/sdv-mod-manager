@@ -1103,14 +1103,20 @@ impl Engine {
         Ok(())
     }
 
-    /// 套件键从 `uid:*` 升级为 `nexus:*` 时，迁移 `deferred_suites` / `suite_tags` / `suite_notes` 中的旧键
+    /// 套件键从 `uid:*` 升级为 `nexus:*` 时，迁移 `deferred_suites` / `suite_tags` / `suite_notes` 中的旧键。
+    /// M7：只迁移主组件的旧键。非主组件的 `uid:` 旧键多半是它以前单独成套时留下的（比如独立汉化
+    /// 后来并进了 nexus 套件），并进来会让整套被暂缓、带上不相干的标签备注，所以原样留着不动。
     pub(super) fn migrate_upgraded_suite_keys(&self, suites: &[ModSuite]) -> AppResult<()> {
         let mut tasks = vec![];
         for s in suites {
             if !s.suite_key.starts_with("nexus:") {
                 continue;
             }
-            for c in &s.components {
+            for c in s
+                .components
+                .iter()
+                .filter(|c| c.unique_id == s.primary_unique_id)
+            {
                 let old_key = format!("uid:{}", c.unique_id);
                 let has_defer: Option<bool> = self.db.get("deferred_suites", &old_key)?;
                 let has_tags: Option<Vec<String>> = self.db.get("suite_tags", &old_key)?;

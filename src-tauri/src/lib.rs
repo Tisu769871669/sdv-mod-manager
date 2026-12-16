@@ -17,10 +17,12 @@ macro_rules! re {
         &*R
     }};
 }
+mod bisect;
 mod catalog;
 mod changelog;
 mod compat;
 mod config;
+mod crash;
 mod db;
 mod deps;
 pub mod error;
@@ -86,6 +88,75 @@ fn leaf(s: &str) -> AppResult<&str> {
         return Err(unsafe_path());
     }
     Ok(s)
+}
+/// Q5：本机已有的文件名（备份、回滚、覆盖安装时搬动旧文件用）。和 `leaf` 一样拒绝分隔符、
+/// 保留字符、控制字符、设备名和 `.`/`..`，但允许以 `.` 或空格结尾：这类历史文件名
+/// Windows 资源管理器建不出来，却可能由别的解压工具留下，配合 `long_path` 仍能原样读写。
+fn leaf_existing(s: &str) -> AppResult<&str> {
+    if s.trim_end_matches(['.', ' ']).is_empty()
+        || s.contains(['/', '\\', ':', '?', '*', '"', '|', '<', '>'])
+        || s.chars().any(char::is_control)
+        || re!(r"(?i)^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³]) *(?:\.|$)").is_match(s)
+    {
+        return Err(unsafe_path());
+    }
+    Ok(s)
+}
+/// 同 `checked`，但逐段用 `leaf_existing`。只用于管理器自己的备份和本机已有的文件，不用于下载来的压缩包。
+fn checked_existing(root: &Path, rel: &str) -> AppResult<PathBuf> {
+    if !root.is_absolute() {
+        return Err(invalid());
+    }
+    let mut p = root.to_owned();
+    for part in rel.split(['/', '\\']) {
+        p.push(leaf_existing(part)?);
+        match long_path(&p).symlink_metadata() {
+            Ok(m) if link(&m) => return Err(unsafe_path()),
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+            _ => {}
+        }
+    }
+    Ok(p)
+}
+/// 绝对路径的 `\\?\` 形式（Windows 不再规整路径，结尾的 `.` 和空格会原样保留）。
+/// 已经是 `\\?\`/`\\.\` 形式、相对路径、带 `.`/`..` 段的返回 `None`。纯函数，便于在 Linux 上测。
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn verbatim(s: &str) -> Option<String> {
+    if s.starts_with(r"\\?\") || s.starts_with(r"\\.\") || s.starts_with("//?/") {
+        return None;
+    }
+    let s = s.replace('/', "\\");
+    let (prefix, rest) = if let Some(unc) = s.strip_prefix(r"\\") {
+        (r"\\?\UNC\".to_owned(), unc.to_owned())
+    } else {
+        let b = s.as_bytes();
+        if b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\' {
+            (format!(r"\\?\{}", &s[..3]), s[3..].to_owned())
+        } else {
+            return None;
+        }
+    };
+    let mut parts = vec![];
+    for part in rest.split('\\').filter(|x| !x.is_empty()) {
+        if part == "." || part == ".." {
+            return None;
+        }
+        parts.push(part);
+    }
+    if prefix.ends_with("UNC\\") && parts.len() < 2 {
+        return None;
+    }
+    Some(format!("{prefix}{}", parts.join("\\")))
+}
+/// Windows 上读写本机已有文件时用 `\\?\` 长路径，其他平台原样返回。
+fn long_path(p: &Path) -> std::borrow::Cow<'_, Path> {
+    #[cfg(windows)]
+    {
+        if let Some(v) = p.to_str().and_then(verbatim) {
+            return std::borrow::Cow::Owned(PathBuf::from(v));
+        }
+    }
+    std::borrow::Cow::Borrowed(p)
 }
 fn link(m: &fs::Metadata) -> bool {
     #[cfg(windows)]
@@ -356,6 +427,15 @@ update_i18n_entry(payload:UpdateI18nEntryRequest)->SimpleOk;
 translate_i18n(payload:TranslateI18nRequest)->TranslateI18nResponse;
 list_jobs()->Vec<JobRecord>;
 rollback_job(payload:JobIdPayload)->JobReport;
+rollback_jobs(payload:RollbackJobsRequest)->RollbackJobsResult;
+get_last_game_exit()->Option<GameExitVerdict>;
+bisect_preview(payload:BisectPreviewRequest)->BisectPreview;
+bisect_start(payload:BisectStartRequest)->BisectState;
+bisect_status()->Option<BisectState>;
+bisect_answer(payload:BisectAnswerRequest)->BisectState;
+bisect_restore_saves()->BisectState;
+bisect_report()->BisectReport;
+bisect_finish(payload:BisectFinishRequest)->BisectFinishResult;
 get_settings()->SettingsPublic;
 update_settings(payload:UpdateSettingsRequest)->SettingsPublic;
 translate_compat_summaries(payload:TranslateCompatRequest)->TranslateCompatResult;
@@ -494,6 +574,15 @@ pub fn run() {
             translate_i18n,
             list_jobs,
             rollback_job,
+            rollback_jobs,
+            get_last_game_exit,
+            bisect_preview,
+            bisect_start,
+            bisect_status,
+            bisect_answer,
+            bisect_restore_saves,
+            bisect_report,
+            bisect_finish,
             get_settings,
             update_settings,
             translate_compat_summaries,

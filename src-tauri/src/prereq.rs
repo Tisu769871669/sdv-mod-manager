@@ -339,14 +339,14 @@ impl Engine {
         })
     }
 
-    /// 从 GitHub 发布页装前置。`unique_id` 已知时先核对压缩包里的 manifest，
-    /// 对不上（多模组仓库的最新发布是别的模组）就删掉暂存并返回给玩家看的原因，不安装。
-    fn install_github_dep(
+    /// 从 GitHub 发布页下载前置并放进暂存区（先不装）。`unique_id` 已知时先核对压缩包里的 manifest，
+    /// 对不上（多模组仓库的最新发布是别的模组）就删掉暂存并返回给玩家看的原因。
+    fn stage_github_dep(
         &mut self,
         repo: &str,
         category: &str,
         unique_id: Option<&str>,
-    ) -> AppResult<Option<String>> {
+    ) -> AppResult<Result<StagingItem, String>> {
         let (_, asset) = self.network(github_client::release(
             &self.http,
             &self.cfg.github_token,
@@ -373,22 +373,10 @@ impl Engine {
                 let _ = self.remove_staging_item(StageIdPayload {
                     stage_id: item.stage_id.clone(),
                 });
-                return Ok(Some(reason));
+                return Ok(Err(reason));
             }
         }
-        let report = self.apply_staging(ApplyStagingRequest {
-            stage_ids: vec![item.stage_id],
-            ..Default::default()
-        })?;
-        if report.installed_count == 0 {
-            let msg = report
-                .results
-                .first()
-                .map(|r| r.message.clone())
-                .unwrap_or_else(|| "安装没有完成".into());
-            return Err(AppError::invalid(msg));
-        }
-        Ok(None)
+        Ok(Ok(item))
     }
 
     /// 暂存包里没有要找的 UniqueID 时返回原因。
@@ -422,6 +410,52 @@ impl Engine {
         )))
     }
 
+    /// 缺前置一键装的第二步：已下载进暂存区的这一批前置装成一个事务；整批组装失败退回逐项装。
+    /// `staged` 里每项是（在 `r.results` 里的位置，暂存项，装好后的提示）。
+    pub(super) fn install_staged_deps(
+        &mut self,
+        staged: &[(usize, StagingItem, &'static str)],
+        r: &mut InstallMissingDepsResponse,
+    ) -> AppResult<()> {
+        if staged.is_empty() {
+            return Ok(());
+        }
+        let strategy = self.cfg.public.default_i18n_strategy.clone();
+        let ids: Vec<String> = staged.iter().map(|(_, i, _)| i.stage_id.clone()).collect();
+        let out = match self.guard() {
+            Ok(()) => self.install_auto_items(ids, &strategy)?,
+            Err(e) => update_flow::AutoInstallOutcome {
+                failures: staged
+                    .iter()
+                    .map(|(_, i, _)| (i.clone(), e.clone()))
+                    .collect(),
+                ..Default::default()
+            },
+        };
+        for (idx, item, ok_msg) in staged {
+            let res = &mut r.results[*idx];
+            if let Some((_, err)) = out
+                .failures
+                .iter()
+                .find(|(f, _)| f.stage_id == item.stage_id)
+            {
+                res.status = "failed".into();
+                res.message = format!("已下载到待安装，但没装上：{}", err.message);
+                r.failed_count += 1;
+            } else {
+                res.status = "installed".into();
+                res.message = (*ok_msg).into();
+                r.installed_count += 1;
+            }
+        }
+        r.job_ids = out.job_ids;
+        r.job_id = r.job_ids.first().cloned().filter(|_| r.job_ids.len() == 1);
+        Ok(())
+    }
+
+    /// 缺前置一键装（M8）：先把这一批前置全部下载进暂存区，再装成**一个**可整体撤销的事务。
+    /// 整批组装失败（比如两个包要覆盖同一组件）时退回逐项装，返回每一项的事务，
+    /// 玩家可以用 `rollback_jobs` 把这一批已装的前置一起撤掉。
     pub fn install_missing_deps(
         &mut self,
         p: InstallMissingDepsRequest,
@@ -432,6 +466,8 @@ impl Engine {
         ops::category(self.mods(), &p.target_category)?;
         let mut r = InstallMissingDepsResponse::default();
         let mut seen = HashSet::new();
+        // 第一步：下载 + 暂存，不碰 Mods。
+        let mut staged: Vec<(usize, StagingItem, &'static str)> = vec![];
         for t in p.items {
             if !seen.insert(t.key.clone()) {
                 continue;
@@ -441,43 +477,53 @@ impl Engine {
                 name: t.name.clone(),
                 ..Default::default()
             };
-            let outcome = if let (Some(n), Some(f)) = (&t.nexus_mod_id, t.file_id) {
+            let outcome: AppResult<(&str, String, Option<String>)> = if let (Some(n), Some(f)) =
+                (&t.nexus_mod_id, t.file_id)
+            {
                 self.install_nexus_bundle(InstallNexusBundleRequest {
-                    base_mod_id: n.clone(),
-                    base_file_id: f,
-                    base_name: t.name.clone(),
-                    translation_mod_id: None,
-                    translation_file_id: None,
-                    translation_name: None,
-                    translation_kind: None,
-                    target_category: p.target_category.clone(),
-                    auto_install: true,
-                    auto_save_pairing: false,
-                    i18n_strategy: None,
-                })
-                .map(|res| {
-                    if res.mode == "premium_auto" {
-                        ("installed", "已下载并装好".to_owned(), None)
-                    } else {
-                        (
-                            "open_page",
-                            "免费账号需要在 N 网文件页点「Mod Manager Download」，下载好会自动装进所选分类".to_owned(),
-                            res.nxm_urls_to_open.into_iter().next(),
-                        )
-                    }
-                })
+                        base_mod_id: n.clone(),
+                        base_file_id: f,
+                        base_name: t.name.clone(),
+                        translation_mod_id: None,
+                        translation_file_id: None,
+                        translation_name: None,
+                        translation_kind: None,
+                        target_category: p.target_category.clone(),
+                        auto_install: false,
+                        auto_save_pairing: false,
+                        i18n_strategy: None,
+                    })
+                    .and_then(|res| {
+                        if res.mode == "premium_auto" {
+                            let item = res
+                                .staged_items
+                                .into_iter()
+                                .next()
+                                .ok_or_else(|| AppError::invalid("下载好了，但没找到压缩包"))?;
+                            staged.push((r.results.len(), item, "已下载并装好"));
+                            Ok(("staged", String::new(), None))
+                        } else {
+                            Ok((
+                                "open_page",
+                                "免费账号需要在 N 网文件页点「Mod Manager Download」，下载好会自动装进所选分类".to_owned(),
+                                res.nxm_urls_to_open.into_iter().next(),
+                            ))
+                        }
+                    })
             } else if let Some(repo) = &t.github_repo {
                 let uid = (!t.key.starts_with("nexus:")).then_some(t.key.as_str());
-                self.install_github_dep(repo, &p.target_category, uid).map(
-                    |mismatch| match mismatch {
-                        None => ("installed", "已从 GitHub 下载并装好".to_owned(), None),
-                        Some(reason) => (
+                self.stage_github_dep(repo, &p.target_category, uid)
+                    .map(|staged_or_reason| match staged_or_reason {
+                        Ok(item) => {
+                            staged.push((r.results.len(), item, "已从 GitHub 下载并装好"));
+                            ("staged", String::new(), None)
+                        }
+                        Err(reason) => (
                             "open_page",
                             reason,
                             Some(format!("https://github.com/{repo}/releases")),
                         ),
-                    },
-                )
+                    })
             } else if let Some(n) = &t.nexus_mod_id {
                 Ok((
                     "open_page",
@@ -492,9 +538,7 @@ impl Engine {
                     result.status = status.into();
                     result.message = message;
                     result.url = url;
-                    if status == "installed" {
-                        r.installed_count += 1
-                    } else {
+                    if status == "open_page" {
                         r.pages_to_open.push(result.clone())
                     }
                 }
@@ -506,6 +550,8 @@ impl Engine {
             }
             r.results.push(result);
         }
+        // 第二步：一批装成一个事务；整批失败退回逐项。
+        self.install_staged_deps(&staged, &mut r)?;
         self.invalidate_library();
         r.mode = if r.pages_to_open.is_empty() {
             "premium_auto"

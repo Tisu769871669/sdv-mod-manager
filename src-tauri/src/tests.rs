@@ -11,6 +11,8 @@ mod scheduling;
 mod update_flow_suite;
 #[path = "v131_tests.rs"]
 mod v131;
+#[path = "v14_tests.rs"]
+mod v14;
 use std::io::Write;
 type Result = AppResult<()>;
 pub(super) fn sandbox() -> AppResult<(tempfile::TempDir, Engine)> {
@@ -751,14 +753,14 @@ fn contract_registration() {
     }
     assert_eq!(
         handlers.split(',').filter(|s| !s.trim().is_empty()).count(),
-        95
+        104
     );
     let registered: HashSet<_> = handlers
         .split(',')
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .collect();
-    assert_eq!(registered.len(), 95);
+    assert_eq!(registered.len(), 104);
     for name in [
         "sync_suite_summaries",
         "translate_suite_summaries",
