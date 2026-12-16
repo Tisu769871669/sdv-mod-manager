@@ -32,6 +32,18 @@ pub(super) fn sandbox() -> AppResult<(tempfile::TempDir, Engine)> {
     e.game_running = || false;
     Ok((tmp, e))
 }
+/// 实机只读测试用的本机目录，全部来自环境变量，没设置就跳过（返回 None）。
+/// - `SDV_REAL_DATA_DIR`：模组管家的便携数据目录（exe 同级的 `data/`）
+/// - `SDV_REAL_GAME_DIR`：星露谷游戏根目录（里面有 `Mods/`）
+pub(crate) fn real_env_dir(var: &str) -> Option<PathBuf> {
+    match std::env::var_os(var).filter(|v| !v.is_empty()) {
+        Some(v) => Some(PathBuf::from(v)),
+        None => {
+            eprintln!("跳过：未设置环境变量 {var}");
+            None
+        }
+    }
+}
 fn file(p: impl AsRef<Path>, data: impl AsRef<[u8]>) -> Result {
     let p = p.as_ref();
     fs::create_dir_all(p.parent().ok_or_else(invalid)?)?;
@@ -1144,10 +1156,14 @@ fn candidates(e: &mut Engine, kind: &str) -> AppResult<Vec<ExclusiveCandidate>> 
 }
 
 #[test]
-#[ignore = "仅在 TiSu 显式调用，只读核对七类互斥候选"]
+#[ignore = "仅显式调用（需 SDV_REAL_GAME_DIR），只读核对七类互斥候选"]
 fn real_exclusive_read_only() -> Result {
+    let Some(game) = real_env_dir("SDV_REAL_GAME_DIR") else {
+        return Ok(());
+    };
+    let mods_dir = game.join("Mods");
+    let mods = mods_dir.as_path();
     let (_t, mut e) = sandbox()?;
-    let mods = Path::new(r"D:\steam\steamapps\common\Stardew Valley\Mods");
     assert!(mods.is_dir() && !e.root.starts_with(mods));
     let before = mods_snapshot(mods)?;
     e.cfg.public.mods_dir = txt(mods);
@@ -1204,10 +1220,13 @@ fn real_exclusive_read_only() -> Result {
 }
 
 #[test]
-#[ignore = "仅在 TiSu 显式调用，只读扫描真实 Mods 和日志"]
+#[ignore = "仅显式调用（需 SDV_REAL_GAME_DIR），只读扫描真实 Mods 和日志"]
 fn real_read_only() -> Result {
+    let Some(game_dir) = real_env_dir("SDV_REAL_GAME_DIR") else {
+        return Ok(());
+    };
+    let game = game_dir.as_path();
     let (_t, mut e) = sandbox()?;
-    let game = Path::new(r"D:\steam\steamapps\common\Stardew Valley");
     let mods = game.join("Mods");
     e.game_running = ops::running;
     e.logs = config::logs();
@@ -1433,10 +1452,14 @@ fn native_seven_zip_and_symlink_rejection() -> Result {
 }
 
 #[test]
-#[ignore = "仅在 TiSu 显式调用，真实 Mods 只读，数据库和互斥组均在临时目录"]
+#[ignore = "仅显式调用（需 SDV_REAL_GAME_DIR），真实 Mods 只读，数据库和互斥组均在临时目录"]
 fn real_preview_guide_read_only() -> Result {
+    let Some(game) = real_env_dir("SDV_REAL_GAME_DIR") else {
+        return Ok(());
+    };
+    let mods_dir = game.join("Mods");
+    let mods = mods_dir.as_path();
     let (_t, mut e) = sandbox()?;
-    let mods = Path::new(r"D:\steam\steamapps\common\Stardew Valley\Mods");
     assert!(mods.is_dir() && !e.root.starts_with(mods));
     let before = mods_snapshot(mods)?;
     e.cfg.public.mods_dir = txt(mods);

@@ -843,15 +843,22 @@ fn cp_candidate(v: &Value) -> bool {
 }
 
 #[test]
-#[ignore = "显式盘点本机汉化与术语，所有缓存、数据库均在临时目录"]
+#[ignore = "显式盘点本机汉化与术语（需 SDV_REAL_DATA_DIR、SDV_REAL_GAME_DIR），所有缓存、数据库均在临时目录"]
 fn real_localization_and_glossary_audit_read_only() -> Result {
     use std::hash::{DefaultHasher, Hash, Hasher};
+    let (Some(data_dir), Some(game)) = (
+        real_env_dir("SDV_REAL_DATA_DIR"),
+        real_env_dir("SDV_REAL_GAME_DIR"),
+    ) else {
+        return Ok(());
+    };
     let (_tmp, mut e) = sandbox()?;
-    let mods = Path::new(r"D:\steam\steamapps\common\Stardew Valley\Mods");
+    let mods_dir = game.join("Mods");
+    let mods = mods_dir.as_path();
     let saves = dirs::data_dir()
         .ok_or_else(invalid)?
         .join("StardewValley/Saves");
-    let data = Path::new(r"D:\云服务器\SDV-Mod-Manager\data");
+    let data = data_dir.as_path();
     let roots = [mods, saves.as_path(), data];
     let snapshot = || -> AppResult<Vec<_>> {
         roots

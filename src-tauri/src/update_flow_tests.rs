@@ -1058,10 +1058,16 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result {
 
 /// 仅显式调用：将真实 data（不含 settings.json 密钥）拷贝到临时目录，搭配真实 Mods 只读回放
 #[test]
-#[ignore = "仅在 TiSu 显式调用，只读回放真实数据副本与真实 Mods"]
+#[ignore = "仅显式调用（需 SDV_REAL_DATA_DIR、SDV_REAL_GAME_DIR），只读回放真实数据副本与真实 Mods"]
 fn real_data_copy_read_only_replay() -> Result {
-    let real_data = Path::new(r"D:\云服务器\SDV-Mod-Manager\data");
-    let game = Path::new(r"D:\steam\steamapps\common\Stardew Valley");
+    let (Some(real_data_dir), Some(game_dir)) = (
+        real_env_dir("SDV_REAL_DATA_DIR"),
+        real_env_dir("SDV_REAL_GAME_DIR"),
+    ) else {
+        return Ok(());
+    };
+    let real_data = real_data_dir.as_path();
+    let game = game_dir.as_path();
     let mods = game.join("Mods");
     assert!(real_data.is_dir(), "未找到真实 data 目录");
     assert!(mods.is_dir(), "未找到真实 Mods 目录");

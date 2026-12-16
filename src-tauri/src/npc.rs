@@ -5387,10 +5387,13 @@ mod unit_tests {
     }
 
     #[test]
-    #[ignore = "仅在 TiSu 显式调用，只读核对真实 Mods NPC 识别结果与测速"]
+    #[ignore = "仅显式调用（需 SDV_REAL_DATA_DIR），只读核对真实 Mods NPC 识别结果与测速"]
     fn real_npc_gallery_read_only() -> AppResult<()> {
+        let Some(data_dir) = crate::tests::real_env_dir("SDV_REAL_DATA_DIR") else {
+            return Ok(());
+        };
         // 仅读取 settings.json 中的 game_dir 字段，绝不读取或打印任何密钥
-        let raw_cfg = fs::read_to_string(r"D:\云服务器\SDV-Mod-Manager\data\settings.json")?;
+        let raw_cfg = fs::read_to_string(data_dir.join("settings.json"))?;
         let parsed_cfg: Value = serde_json::from_str(&raw_cfg)?;
         let game_str = parsed_cfg["game_dir"]
             .as_str()
