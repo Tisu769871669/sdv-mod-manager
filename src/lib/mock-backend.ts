@@ -1836,7 +1836,7 @@ const handlers: Record<string, Handler> = {
     const state = st();
     const ap = state.profiles.find((p) => p.id === state.activeProfileId) ?? null;
     return {
-      status: "ok", version: "1.3.1", platform: "windows (browser-mock)", portable_data_dir: DATA_DIR, game_running: state.gameRunning,
+      status: "ok", version: "1.4.0", platform: "windows (browser-mock)", portable_data_dir: DATA_DIR, game_running: state.gameRunning,
       active_profile_id: ap?.id ?? null, active_profile_name: ap?.name ?? null,
     };
   },

@@ -171,7 +171,7 @@ export function Shell({ children }: { children: ReactNode }) {
           {!collapsed && (
             <span className="min-w-0 leading-tight">
               <span className="block truncate text-callout font-semibold tracking-[-0.01em]">星露谷模组管家</span>
-              <span className="num block text-caption text-ink-3">v{health?.version ?? "1.3.1"}</span>
+              <span className="num block text-caption text-ink-3">v{health?.version ?? "1.4.0"}</span>
             </span>
           )}
         </div>

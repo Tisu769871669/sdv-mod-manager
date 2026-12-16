@@ -1,6 +1,6 @@
 # SDV Mod Manager — 系统架构设计 (Rust + Tauri v2)
 
-> 本文最初写于 M0 阶段，设计原则至今有效；目录与模块清单已同步到 V1.3.1。各版本的功能变化见 [CHANGELOG.md](../CHANGELOG.md)。
+> 本文最初写于 M0 阶段，设计原则至今有效；目录与模块清单已同步到 V1.4.0。各版本的功能变化见 [CHANGELOG.md](../CHANGELOG.md)。
 
 ## 1. 设计原则与硬红线
 
