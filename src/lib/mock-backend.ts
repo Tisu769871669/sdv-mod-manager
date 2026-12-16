@@ -2204,7 +2204,8 @@ const handlers: Record<string, Handler> = {
     let backup: SaveBackupRecord | null = null;
     const active = state.profiles.find((x) => x.id === state.activeProfileId);
     const saveFolder = p.save_folder_override ?? active?.bound_save_folder ?? null;
-    if (p.backup_bound_save && saveFolder) {
+    // 闪退排查期间开始时已备份全部存档，不再每轮备份
+    if (p.backup_bound_save && saveFolder && !mockBisectActive()) {
       backup = (await handlers.backup_save({ save_folder: saveFolder, label: "启动前自动备份" } as never)) as SaveBackupRecord;
     }
     state.gameRunning = true;

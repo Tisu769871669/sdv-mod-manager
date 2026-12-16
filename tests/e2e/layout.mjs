@@ -561,6 +561,7 @@ const scenes = [
     });
     await nav(p, "设置");
     await nav(p, "问题修复");
+    await tab(p, "模组体检");
     await p.getByTestId("prereq-install-all").click();
     await dialog(p).getByTestId("prereq-install-confirm").click();
     await dialog(p).getByTestId("prereq-undo-row").waitFor({ timeout: 30000 });

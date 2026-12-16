@@ -83,7 +83,9 @@ sdv-mod-manager/
         ├── nxm.rs                 # nxm:// 解析、Windows HKCU 注册表开关、单实例接管入队
         ├── staging.rs             # 本地路径直导入(.zip/.7z/.rar)、下载目录扫描、自动拆平与角色识别
         ├── installer.rs           # 事务安装引擎（Vault 备份、base→standalone_zh→overlay_zh、保留 config.json、三路 i18n 合并、回滚）
-        └── i18n_engine.rs         # Vault 里程碑快照、i18n 差异对比、单条编辑、占位符保护增量机翻
+        ├── i18n_engine.rs         # Vault 里程碑快照、i18n 差异对比、单条编辑、占位符保护增量机翻
+        ├── crash.rs               # V1.4 闪退识别：退出码 + ErrorLogs/SMAPI-crash.txt + SMAPI-latest.txt 结尾 + 运行时长 → 正常/闪退/说不准（纯函数）
+        └── bisect.rs              # V1.4 闪退二分排查：状态机（第一半/第二半/确认）+ 依赖闭包 + SQLite 快照可续 + 存档备份与改动检测
 ```
 
 **并行开发零冲突约定**：

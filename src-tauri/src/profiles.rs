@@ -296,7 +296,9 @@ impl Engine {
             .find(|p| p.is_active)
             .and_then(|p| p.bound_save_folder));
         let mut result = LaunchGameResult::default();
-        if p.backup_bound_save || cfg.auto_backup_save_on_launch {
+        // 闪退排查期间每轮都要启动游戏：开始排查时已经给所有存档备份过，不再每轮重复备份。
+        let bisecting = self.db.get::<Value>("bisect", "current")?.is_some();
+        if (p.backup_bound_save || cfg.auto_backup_save_on_launch) && !bisecting {
             if let Some(f) = folder {
                 result.backup_created = Some(self.backup_save(BackupSaveRequest {
                     save_folder: f,

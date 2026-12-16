@@ -95,6 +95,15 @@ await flow("一键下载并更新（会员：能确定的直接装好，结果�
   await dlg.waitFor({ state: "detached" });
 });
 
+await flow("结果条离开页面后仍在（直到手动关掉）", async () => {
+  await nav("首页");
+  await page.getByTestId("todo-list").waitFor();
+  await nav("更新与安装");
+  await page.getByTestId("result-bar").waitFor();
+  const summary = await page.getByTestId("result-summary").innerText();
+  if (!/^已更新 \d+ 个/.test(summary)) throw new Error(`回到页面后结果条内容不对：${summary}`);
+});
+
 await flow("撤销刚才的一键更新", async () => {
   await page.getByTestId("result-undo").click();
   await toast(/已撤销这次更新/);
@@ -172,6 +181,8 @@ await flow("缺前置一键装（准确名字 + 会员直接装好）", async ()
   await dlg.getByTestId("prereq-install-list").getByText(want, { exact: true }).waitFor();
   await dlg.getByTestId("prereq-install-confirm").click();
   await page.getByRole("dialog", { name: "前置安装结果" }).getByText("已下载并装好").waitFor({ timeout: 15000 });
+  // M8：这一批前置是一个可以整体撤销的操作
+  await page.getByRole("dialog", { name: "前置安装结果" }).getByTestId("prereq-undo").waitFor();
   await page.getByRole("dialog", { name: "前置安装结果" }).getByRole("button", { name: "完成" }).click();
   await page.waitForTimeout(500);
   const left = await page.getByTestId("issue-list").locator("li").filter({ hasText: `「${want}」` }).count();
@@ -279,6 +290,44 @@ await flow("角色图鉴：剧情/幕后角色默认不显示、不计数 → �
   await d.waitFor({ state: "detached" });
   await page.getByLabel("搜索角色").fill("");
   await sw.click();
+});
+
+await flow("闪退提示：看日志医生 / 开始二分排查两个入口", async () => {
+  await nav("我的模组");
+  await page.evaluate(() => localStorage.setItem("sdv.mock.crash", "1"));
+  await page.getByTitle(/^开始游戏/).click();
+  const dlg = page.getByTestId("crash-dialog");
+  await dlg.waitFor({ timeout: 30000 });
+  await dlg.getByText(/SMAPI-crash\.txt/).waitFor();
+  await page.getByTestId("crash-open-log").waitFor();
+  await page.getByTestId("crash-start-bisect").click();
+  await page.getByTestId("bisect-setup").waitFor();
+});
+
+await flow("闪退二分排查：备份存档 → 每轮启动并确认 → 找到嫌疑 → 嫌疑保持停用、其余恢复", async () => {
+  await page.getByTestId("bisect-estimate").waitFor();
+  await page.getByTestId("bisect-start").click();
+  await toast(/排查开始了/);
+  let rounds = 0;
+  while (!(await page.getByTestId("bisect-result").count())) {
+    if (++rounds > 24) throw new Error("排查没有收敛");
+    await page.getByTestId("bisect-round").waitFor();
+    await page.getByTestId("bisect-launch").click();
+    await page.getByTestId("bisect-exit").waitFor({ timeout: 30000 });
+    // 管家根据退出方式预选答案（闪退 → 还出问题，正常退出 → 正常）
+    const picked = await page.locator("[data-testid^=bisect-answer-]").filter({ hasText: "管家预选" }).count();
+    if (picked !== 1) throw new Error("游戏退出后应预选一个答案");
+    await page.getByTestId("bisect-confirm").click();
+    // 进入下一轮后上一轮的退出判断会消失；出结果时换成结果页
+    await page.waitForFunction(() => document.querySelector("[data-testid=bisect-result]") || !document.querySelector("[data-testid=bisect-exit]"));
+  }
+  const head = await page.getByTestId("bisect-result").locator("h2").first().innerText();
+  if (!/找到了/.test(head)) throw new Error(`结果不对：${head}`);
+  await page.getByTestId("bisect-suspect").waitFor();
+  await page.getByTestId("bisect-finish-keep").click();
+  await page.getByTestId("bisect-finished").getByText(/保持停用/).waitFor();
+  await nav("后悔药");
+  await page.getByText(/闪退排查结束：恢复/).first().waitFor();
 });
 
 await flow("开始游戏", async () => {
