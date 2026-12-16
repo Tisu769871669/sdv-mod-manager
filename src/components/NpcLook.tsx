@@ -1,6 +1,6 @@
 // 角色换装（NPC 外观选择）：图鉴顶部的内置模组状态条、工具栏的批量操作、失效选择提示条、详情抽屉里的「外观」一节。
 // 选择写进内置模组的 choices.json，游戏开着也能换（模组每 2 秒读一次），游戏里按 F6 切的也会同步回来。
-import { useMemo, useState, type ReactNode } from "react";
+import { useMemo, useRef, useState, type ReactNode } from "react";
 import { Check, CircleAlert, Info, RotateCcw, Shirt, TriangleAlert, X } from "lucide-react";
 import type { NpcLookCandidatesResponse, NpcLookNpcSummary, NpcLookOptionView, NpcLookSetSummary, NpcLookStatus, NpcLookSummaryResponse } from "../lib/ipc-types";
 import { api } from "../lib/tauri-bridge";
@@ -85,20 +85,11 @@ export function NpcLookStatusBar({ summary }: { summary: NpcLookSummaryResponse 
   const n = summary.items.length;
   const gameNote = gameRunning && state !== "ready" ? "游戏开着，先退出游戏再" + (state === "missing" ? "安装" : state === "disabled" ? "启用" : "更新") : null;
 
-  const text: Record<ModState, { title: string; body: ReactNode; btn?: string }> = {
+  // 说明写成一整句纯文本：窄窗口换行时不会把「现在有」这类短片段单独挤到下一行
+  const text: Record<ModState, { title: string; body: string; btn?: string }> = {
     missing: {
       title: "给每个角色单独选美化",
-      body: (
-        <>
-          装了好几套立绘 / 行走图美化时，可以让每个角色各用各的。需要先装一个管家自带的小模组（只在游戏里换贴图，不改别的模组）。
-          {n > 0 && (
-            <>
-              {" "}
-              现在有 <span className="num font-medium text-ink">{formatNumber(n)}</span> 位角色能换。
-            </>
-          )}
-        </>
-      ),
+      body: `装了好几套立绘 / 行走图美化时，可以让每个角色各用各的。需要先装一个管家自带的小模组（只在游戏里换贴图，不改别的模组）。${n > 0 ? `现在有 ${formatNumber(n)} 位角色能换。` : ""}`,
       btn: "安装内置模组",
     },
     disabled: {
@@ -108,29 +99,12 @@ export function NpcLookStatusBar({ summary }: { summary: NpcLookSummaryResponse 
     },
     update: {
       title: "换装模组有新版本",
-      body: (
-        <>
-          <span className="num">
-            v{s.installed_version} → v{s.bundled_version}
-          </span>
-          。更新只换模组本身，选好的外观和设置都会保留。
-        </>
-      ),
+      body: `v${s.installed_version ?? "?"} → v${s.bundled_version}。更新只换模组本身，选好的外观和设置都会保留。`,
       btn: "更新",
     },
     ready: {
       title: "换装模组已就绪",
-      body: (
-        <>
-          <span className="num">{formatNumber(n)}</span> 位角色能换装
-          {summary.customized_npc_count > 0 && (
-            <>
-              ，已经给 <span className="num">{formatNumber(summary.customized_npc_count)}</span> 位选了外观
-            </>
-          )}
-          。点角色卡片就能换；游戏里也可以按 F6 切换。
-        </>
-      ),
+      body: `${formatNumber(n)} 位角色能换装${summary.customized_npc_count > 0 ? `，已经给 ${formatNumber(summary.customized_npc_count)} 位选了外观` : ""}。点角色卡片就能换；游戏里也可以按 F6 切换。`,
     },
   };
   const t = text[state];
@@ -188,6 +162,9 @@ export function NpcLookBulkActions({ summary }: { summary: NpcLookSummaryRespons
   const toast = useToast();
   const confirm = useConfirm();
   const [open, setOpen] = useState(false);
+  // 窄窗口时按钮会换行到左边：弹出列表朝放得下的一侧展开，免得被侧栏挡住
+  const [alignLeft, setAlignLeft] = useState(false);
+  const anchor = useRef<HTMLDivElement>(null);
   const [picked, setPicked] = useState<BulkSet | null>(null);
   const [resetting, setResetting] = useState(false);
   const items = useMemo(() => summary?.items ?? [], [summary]);
@@ -223,11 +200,25 @@ export function NpcLookBulkActions({ summary }: { summary: NpcLookSummaryRespons
 
   return (
     <>
-      <div className="relative">
-        <Button size="sm" variant="secondary" icon={<Shirt />} disabled={!installed} title={why ?? "把所有有这一套的角色都换成它"} onClick={() => setOpen((v) => !v)} aria-expanded={open} data-testid="npc-look-bulk">
+      <div className="relative" ref={anchor}>
+        <Button
+          size="sm"
+          variant="secondary"
+          icon={<Shirt />}
+          disabled={!installed}
+          title={why ?? "把所有有这一套的角色都换成它"}
+          onClick={() => {
+            const r = anchor.current?.getBoundingClientRect();
+            const edge = anchor.current?.closest("main")?.getBoundingClientRect().left ?? 0;
+            if (r) setAlignLeft(r.right - 340 < edge + 8);
+            setOpen((v) => !v);
+          }}
+          aria-expanded={open}
+          data-testid="npc-look-bulk"
+        >
           全员换成…
         </Button>
-        <Popover open={open} onClose={() => setOpen(false)} anchorClass="right-0 top-full mt-1.5" className="w-[340px] max-w-[calc(100vw-48px)]">
+        <Popover open={open} onClose={() => setOpen(false)} anchorClass={cx(alignLeft ? "left-0" : "right-0", "top-full mt-1.5")} className="w-[340px] max-w-[calc(100vw-48px)]">
           <div className="px-4 pt-3 pb-2">
             <p className="text-footnote font-semibold text-ink">全员换成哪一套？</p>
             <p className="mt-0.5 text-caption text-ink-3">没有这一套的角色保持不变。</p>
@@ -257,7 +248,7 @@ export function NpcLookBulkActions({ summary }: { summary: NpcLookSummaryRespons
       <Button size="sm" variant="ghost" icon={<RotateCcw />} loading={resetting} disabled={!installed || customized === 0} title={why ?? (customized ? "把所有角色的外观选择清掉" : "现在都是默认")} onClick={() => void resetAll()} data-testid="npc-look-reset-all">
         全部恢复默认
       </Button>
-      <BulkConfirm set={picked} total={items.length} onClose={() => setPicked(null)} />
+      <BulkConfirm key={picked?.id ?? ""} set={picked} total={items.length} onClose={() => setPicked(null)} />
     </>
   );
 }
@@ -276,7 +267,6 @@ function BulkConfirm({ set, total, onClose }: { set: BulkSet | null; total: numb
       const r = await api.applyNpcLookSetToAll({ set_id: set.id, kind });
       toast.success(`已把 ${r.applied_count} 位角色换成「${r.set_name}」`, r.skipped_count ? `另有 ${r.skipped_count} 位没有这一套，保持不变` : undefined);
       bumpLooks();
-      setKind("both");
       onClose();
     } catch (e) {
       toast.error("没能全员换装", e);
@@ -287,10 +277,7 @@ function BulkConfirm({ set, total, onClose }: { set: BulkSet | null; total: numb
   return (
     <Modal
       open
-      onClose={() => {
-        setKind("both");
-        onClose();
-      }}
+      onClose={onClose}
       title={`全员换成「${set.name}」？`}
       icon={
         <ModalIcon>

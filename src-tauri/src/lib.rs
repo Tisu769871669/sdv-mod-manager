@@ -214,6 +214,8 @@ struct Engine {
     last_good_looks: Option<npc_look::LooksFile>,
     last_good_choices: Option<npc_look::ChoicesFile>,
     last_npc_look_cleaned: Vec<NpcLookCleanedChoice>,
+    /// 角色换装：按当前模组库算好的外观候选（库失效或同步时清掉），避免图鉴汇总、详情、换装每次都重算
+    npc_look_memo: Option<(String, Arc<npc_look::BuildLooksReport>)>,
 }
 impl Engine {
     fn open(root: PathBuf, cfg: config::Config, logs: PathBuf) -> AppResult<Self> {
@@ -247,6 +249,7 @@ impl Engine {
             last_good_looks: None,
             last_good_choices: None,
             last_npc_look_cleaned: Vec::new(),
+            npc_look_memo: None,
             #[cfg(test)]
             events: Mutex::default(),
             game_running: ops::running,
@@ -263,6 +266,7 @@ impl Engine {
         self.library = None;
         self.local_glossary = None;
         self.npc_cache = None;
+        self.npc_look_memo = None;
     }
     fn mods(&self) -> &Path {
         Path::new(&self.cfg.public.mods_dir)

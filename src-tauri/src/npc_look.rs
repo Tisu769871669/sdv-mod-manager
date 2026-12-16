@@ -4221,6 +4221,17 @@ pub fn clean_choices_file(
     Ok(cleaned)
 }
 
+/// 外观候选缓存的键：游戏目录 + 是否写 cache/（内置模组装没装、装在哪）
+fn look_memo_key(game_dir: &Path, cache_dir: Option<&Path>) -> String {
+    format!(
+        "{}|{}",
+        game_dir.display(),
+        cache_dir
+            .map(|p| p.display().to_string())
+            .unwrap_or_default()
+    )
+}
+
 // ─────────────────────── 内置模组定位、事务安装/更新/停用与 IPC 入口 ───────────────────────
 
 struct BuiltinInstallInfo {
@@ -4338,8 +4349,13 @@ impl Engine {
         let mods_root = self.mods().to_owned();
         let cache_dir = info.dir.join("cache");
 
+        // 同步总是重算（配置文件改了也走这里），算完顺手给查询类命令复用
         let built =
             build_looks_report(&game_dir, &mods_root, &suites, &npc_cache, Some(&cache_dir));
+        self.npc_look_memo = Some((
+            look_memo_key(&game_dir, Some(&cache_dir)),
+            Arc::new(built.clone()),
+        ));
         let looks_path = info.dir.join("looks.json");
         let _wrote = write_looks_if_changed(&looks_path, &built.looks)?;
         // 回读最新落盘（保留未变时的原 generatedAt）
@@ -4390,13 +4406,21 @@ impl Engine {
         let game_dir = PathBuf::from(&self.cfg.public.game_dir);
         let mods_root = self.mods().to_owned();
         let cache_dir = info.as_ref().map(|i| i.dir.join("cache"));
-        let mut built = build_looks_report(
-            &game_dir,
-            &mods_root,
-            &suites,
-            &npc_cache,
-            cache_dir.as_deref(),
-        );
+        let key = look_memo_key(&game_dir, cache_dir.as_deref());
+        let mut built = match &self.npc_look_memo {
+            Some((k, b)) if *k == key => (**b).clone(),
+            _ => {
+                let b = build_looks_report(
+                    &game_dir,
+                    &mods_root,
+                    &suites,
+                    &npc_cache,
+                    cache_dir.as_deref(),
+                );
+                self.npc_look_memo = Some((key, Arc::new(b.clone())));
+                b
+            }
+        };
         let choices = if let Some(ref bi) = info {
             if let Some(existing) = self.read_looks_resilient(&bi.dir) {
                 if existing.version == built.looks.version && existing.npcs == built.looks.npcs {

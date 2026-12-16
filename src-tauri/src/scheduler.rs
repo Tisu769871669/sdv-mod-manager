@@ -151,6 +151,7 @@ impl Engine {
             last_good_looks: guard.last_good_looks.clone(),
             last_good_choices: guard.last_good_choices.clone(),
             last_npc_look_cleaned: guard.last_npc_look_cleaned.clone(),
+            npc_look_memo: guard.npc_look_memo.clone(),
             session: Some(Session {
                 state,
                 guard: RefCell::new(Some(guard)),
@@ -358,6 +359,7 @@ pub(super) async fn dispatch<T: Send + 'static>(
                 shared.library = task.library;
                 shared.local_glossary = None;
                 shared.npc_cache = task.npc_cache;
+                shared.npc_look_memo = task.npc_look_memo;
                 shared.last_good_looks = task.last_good_looks;
                 shared.last_good_choices = task.last_good_choices;
                 shared.last_npc_look_cleaned = task.last_npc_look_cleaned;
