@@ -1151,7 +1151,8 @@ function SaveCard({ save: s, profiles }: { save: SaveGameInfo; profiles: ModProf
             <span className="num">v{s.game_version ?? "?"}</span>
             <span className="num">{formatBytes(s.size_bytes)}</span>
             <span>
-              最后游玩 <span className="num">{formatBeijing(s.last_played_at)}</span>（{formatRelative(s.last_played_at)}）
+              最后游玩 <span className="num">{formatBeijing(s.last_played_at)}</span>
+              <span className="whitespace-nowrap">（{formatRelative(s.last_played_at)}）</span>
             </span>
           </div>
           <div className="mt-1.5 flex flex-wrap gap-1.5">

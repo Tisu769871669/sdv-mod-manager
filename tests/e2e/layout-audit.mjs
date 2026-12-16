@@ -146,7 +146,11 @@ export function auditLayout() {
     const { el, lines, painted, chain } = it;
     // clipped：文字被 overflow:hidden（非滚动）的祖先横向切掉
     const cutBy = chain.find((c) => !c.scroll && lines.some((ln) => ln.r > c.rect.r + 2 || ln.l < c.rect.l - 2) && painted.some((p) => p.r >= c.rect.r - 1 || p.l <= c.rect.l + 1));
-    if (cutBy && !it.ell) {
+    // 横向滚动条里滚出可视区的内容（比如首页「有新版本」货架最右边露半张的封面）被外层切掉是预期的：
+    // 离文字更近的滚动容器本身就已经把它滚到了视口外
+    const scrolledOut =
+      cutBy && chain.slice(0, chain.indexOf(cutBy)).some((c) => c.scroll && lines.some((ln) => ln.r > c.rect.r + 2 || ln.l < c.rect.l - 2));
+    if (cutBy && !it.ell && !scrolledOut) {
       // 省略号元素内部的子元素被省略号父元素裁切是预期行为
       const parentEll = (() => {
         for (let a = el.parentElement; a && a !== cutBy.el.parentElement; a = a.parentElement) if (ellipsisOf(a)) return true;
