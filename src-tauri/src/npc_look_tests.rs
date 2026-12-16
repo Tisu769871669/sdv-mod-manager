@@ -1855,11 +1855,23 @@ fn real_mods_npc_look_dry_run_read_only() -> AppResult<()> {
             Some(entry) => {
                 let sets = build_npc_sets(entry);
                 println!(
-                    "  displayName={} portraitureManaged={} sets={}",
+                    "  displayName={} portraitureManaged={} sets={} hd_options={}",
                     entry.display_name,
                     entry.portraiture_managed,
-                    sets.len()
+                    sets.len(),
+                    entry.hd.options.len()
                 );
+                for ho in &entry.hd.options {
+                    println!(
+                        "    [hd] id={} folder={} kind={} req_pplus={} variants={} tile={:?}",
+                        ho.id,
+                        ho.folder,
+                        ho.source_kind,
+                        ho.requires_portraiture_plus,
+                        ho.variants.len(),
+                        ho.thumbnail.as_ref().map(|t| t.tile_size)
+                    );
+                }
                 println!(
                     "  [portrait] default={} options={}",
                     entry.portrait.default_option_id,
@@ -2083,5 +2095,888 @@ fn v15_hd_contract_compat_and_staging_confirm() -> AppResult<()> {
         confirmed_item.target_dirs,
         vec!["Portraiture/Portraits/SophiaCustom".to_owned()]
     );
+    Ok(())
+}
+
+/// V1.5 高清扫描全链路测试：直放文件夹（含 PortraiturePlus 大写季节与多段后缀、XNB 缓存解码）、
+/// 原版 Portraiture 内容包与畸形内容包告警拦截、PortraiturePlus 子目录内容包、HDP 聚合与侧载，以及错误文件警告。
+#[test]
+fn v15_hd_scan_direct_folders_content_packs_pplus_hdp_and_warnings() -> AppResult<()> {
+    let (_tmp, mut e) = sandbox()?;
+
+    // 1. 安装 Portraiture（开启 HPDOption + SideLoadHDPWhenNotInstalled）与 PortraiturePlus
+    let port_dir = e.mods().join("Portraiture");
+    write_test_file(
+        port_dir.join("manifest.json"),
+        json!({
+            "Name": "Portraiture",
+            "Author": "Platonymous",
+            "Version": "1.12.1-alpha.20240304",
+            "UniqueID": "Platonymous.Portraiture",
+            "EntryDll": "Portraiture.dll"
+        })
+        .to_string(),
+    )?;
+    write_test_file(port_dir.join("Portraiture.dll"), b"FAKE_DLL")?;
+    write_test_file(
+        port_dir.join("config.json"),
+        json!({
+            "active": "SophiaPack",
+            "HPDOption": true,
+            "SideLoadHDPWhenNotInstalled": true,
+            "SideLoadHDPWhenInstalled": false,
+            "presets": { "Presets": [] }
+        })
+        .to_string(),
+    )?;
+
+    let pplus_dir = e.mods().join("PortraiturePlus");
+    write_test_file(
+        pplus_dir.join("manifest.json"),
+        json!({
+            "Name": "PortraiturePlus",
+            "Author": "Arborsm",
+            "Version": "1.1.3",
+            "UniqueID": "Arborsm.PortraiturePlus",
+            "EntryDll": "PortraiturePlus.dll"
+        })
+        .to_string(),
+    )?;
+    write_test_file(pplus_dir.join("PortraiturePlus.dll"), b"FAKE_DLL")?;
+
+    // 2. 注册自定义拓展 NPC Sophia（同时只有 1 套默认外观，验证仅靠高清立绘也可进入可换装角色）
+    let sve_dir = e.mods().join("SVE_Core");
+    write_test_file(
+        sve_dir.join("manifest.json"),
+        json!({
+            "Name": "Stardew Valley Expanded",
+            "Author": "FlashShifter",
+            "Version": "1.15.0",
+            "UniqueID": "FlashShifter.StardewValleyExpandedCP",
+            "ContentPackFor": { "UniqueID": "Pathoschild.ContentPatcher" }
+        })
+        .to_string(),
+    )?;
+    write_test_file(
+        sve_dir.join("content.json"),
+        json!({
+            "Format": "2.0.0",
+            "Changes": [
+                {
+                    "Action": "EditData",
+                    "Target": "Data/Characters",
+                    "Entries": {
+                        "Sophia": { "DisplayName": "索菲亚" }
+                    }
+                },
+                {
+                    "Action": "Load",
+                    "Target": "Portraits/Sophia",
+                    "FromFile": "assets/Sophia.png"
+                }
+            ]
+        })
+        .to_string(),
+    )?;
+    write_test_file(sve_dir.join("assets/Sophia.png"), sample_png(128, 320, 40)?)?;
+
+    // 3. 直放文件夹 SophiaPack：
+    //    - Sophia 仅含大写季节与多段后缀（模拟主人真实库无无后缀 Sophia.png 的情况）
+    //    - Abigail 含 .xnb 高清图 + 同名大小写冲突（Abigail_winter.png vs Abigail_Winter.png）
+    //    - Haley 含小写角色名错误文件（haley.png）
+    //    - Sebastian 含大写扩展名错误文件（Sebastian.PNG）
+    write_test_file(
+        port_dir.join("Portraits/SophiaPack/Sophia_Spring.png"),
+        sample_png(512, 2560, 100)?,
+    )?;
+    write_test_file(
+        port_dir.join("Portraits/SophiaPack/Sophia_Winter_Indoor_Makeup.png"),
+        sample_png(512, 2560, 110)?,
+    )?;
+    write_test_file(
+        port_dir.join("Portraits/SophiaPack/Abigail.xnb"),
+        sample_xnb_texture2d(512, 512, 80, false),
+    )?;
+    write_test_file(
+        port_dir.join("Portraits/SophiaPack/Abigail_winter.png"),
+        sample_png(512, 512, 85)?,
+    )?;
+    write_test_file(
+        port_dir.join("Portraits/SophiaPack/Abigail_Winter.xnb"),
+        sample_xnb_texture2d(512, 512, 90, false),
+    )?;
+    write_test_file(
+        port_dir.join("Portraits/SophiaPack/haley.png"),
+        sample_png(512, 512, 60)?,
+    )?;
+    write_test_file(
+        port_dir.join("Portraits/SophiaPack/Sebastian.PNG"),
+        sample_png(512, 512, 70)?,
+    )?;
+
+    // 4. 正常原版 Portraiture 内容包 vs 含子目录炸弹的畸形原版 Portraiture 内容包
+    let good_pack = e.mods().join("GoodPortPack");
+    write_test_file(
+        good_pack.join("manifest.json"),
+        json!({
+            "Name": "Good Anime Portraits",
+            "Author": "ArtistA",
+            "Version": "1.0.0",
+            "UniqueID": "ArtistA.GoodPortPack",
+            "ContentPackFor": { "UniqueID": "Platonymous.Portraiture" }
+        })
+        .to_string(),
+    )?;
+    write_test_file(good_pack.join("Abigail.png"), sample_png(512, 1024, 120)?)?;
+
+    let bad_pack = e.mods().join("BadSubdirPortPack");
+    write_test_file(
+        bad_pack.join("manifest.json"),
+        json!({
+            "Name": "Broken Subdir Pack",
+            "Author": "ArtistB",
+            "Version": "1.0.0",
+            "UniqueID": "ArtistB.BadSubdirPortPack",
+            "ContentPackFor": { "UniqueID": "Platonymous.Portraiture" }
+        })
+        .to_string(),
+    )?;
+    write_test_file(
+        bad_pack.join("assets/Abigail.png"),
+        sample_png(512, 512, 130)?,
+    )?;
+
+    // 5. PortraiturePlus 内容包（允许递归子目录 + 大写季节）
+    let plus_pack = e.mods().join("PlusSeasonalPack");
+    write_test_file(
+        plus_pack.join("manifest.json"),
+        json!({
+            "Name": "Plus Seasonal HD",
+            "Author": "ArtistC",
+            "Version": "1.0.0",
+            "UniqueID": "ArtistC.PlusSeasonalPack",
+            "ContentPackFor": { "UniqueID": "Arborsm.PortraiturePlus" }
+        })
+        .to_string(),
+    )?;
+    write_test_file(
+        plus_pack.join("sub/Sophia_Fall.png"),
+        sample_png(512, 1024, 140)?,
+    )?;
+
+    // 6. HDP 格式 CP 包（编辑 Mods/HDPortraits/Abigail）
+    let hdp_pack = e.mods().join("HdpAbigailPack");
+    write_test_file(
+        hdp_pack.join("manifest.json"),
+        json!({
+            "Name": "Abigail HDP Pack",
+            "Author": "ArtistD",
+            "Version": "1.0.0",
+            "UniqueID": "ArtistD.HdpAbigail",
+            "ContentPackFor": { "UniqueID": "Pathoschild.ContentPatcher" },
+            "Dependencies": [
+                { "UniqueID": "tlitookilakin.HDPortraits", "IsRequired": false }
+            ]
+        })
+        .to_string(),
+    )?;
+    write_test_file(
+        hdp_pack.join("content.json"),
+        json!({
+            "Format": "2.0.0",
+            "Changes": [
+                {
+                    "Action": "Load",
+                    "Target": "Mods/HDPortraits/Abigail",
+                    "FromFile": "assets/meta.json"
+                },
+                {
+                    "Action": "Load",
+                    "Target": "Portraits/Abigail",
+                    "FromFile": "assets/Abigail.png"
+                },
+                {
+                    "Action": "Load",
+                    "Target": "Mods/HDPortraits/Lewis",
+                    "FromFile": "assets/lewis_meta.json"
+                },
+                {
+                    "Action": "Load",
+                    "Target": "Mods/ArtistD.HdpAbigail/LewisSheet",
+                    "FromFile": "assets/mayor_hd_sheet.png"
+                }
+            ]
+        })
+        .to_string(),
+    )?;
+    write_test_file(
+        hdp_pack.join("assets/Abigail.png"),
+        sample_png(512, 512, 150)?,
+    )?;
+    write_test_file(
+        hdp_pack.join("assets/lewis_meta.json"),
+        json!({ "Size": 256, "Portrait": "Mods/ArtistD.HdpAbigail/LewisSheet" }).to_string(),
+    )?;
+    write_test_file(
+        hdp_pack.join("assets/mayor_hd_sheet.png"),
+        sample_png(512, 512, 160)?,
+    )?;
+
+    // 安装内置模组并触发扫描生成 looks.json
+    let install_res = e.install_npc_look_mod()?;
+    assert_eq!(
+        install_res.status.installed_version.as_deref(),
+        Some("1.1.0")
+    );
+
+    let summary = e.get_npc_look_summary()?;
+    assert!(summary.portraiture_installed);
+    assert!(summary.portraiture_enabled);
+    assert!(summary.portraiture_plus_enabled);
+    assert_eq!(
+        summary.portraiture_active_folder.as_deref(),
+        Some("SophiaPack")
+    );
+    assert!(summary.hd_switchable_count >= 2);
+
+    // 验证 Sophia：即使普通立绘只有 1 套，因拥有 2 个高清来源也正常进入可换装列表
+    let sophia_cand = e.get_npc_look_candidates(NpcDetailRequest {
+        npc_id: "Sophia".into(),
+    })?;
+    assert!(sophia_cand.portraiture_managed);
+    let sophia_hd_ids: Vec<&str> = sophia_cand
+        .hd
+        .options
+        .iter()
+        .map(|o| o.id.as_str())
+        .collect();
+    assert_eq!(
+        sophia_hd_ids,
+        vec!["vanilla", "SophiaPack", "ArtistC.PlusSeasonalPack"]
+    );
+    let sp_opt = &sophia_cand.hd.options[1];
+    assert!(sp_opt.requires_portraiture_plus);
+    assert_eq!(sp_opt.tile_size, Some(256));
+    assert!(sp_opt.variant_labels.iter().any(|l| l == "春"));
+    assert!(sp_opt
+        .variant_labels
+        .iter()
+        .any(|l| l.contains("冬") && l.contains("室内") && l.contains("妆容")));
+
+    // 验证 Abigail：包含 vanilla、SophiaPack（XNB 解码缓存）、GoodPortPack、HDP 聚合槽、HdpAbigail 侧载槽；
+    // 畸形包 BadSubdirPortPack 不混入 options，且同名大小写冲突与子目录炸弹均进入 warnings！
+    let abi_cand = e.get_npc_look_candidates(NpcDetailRequest {
+        npc_id: "Abigail".into(),
+    })?;
+    let abi_hd_ids: Vec<&str> = abi_cand.hd.options.iter().map(|o| o.id.as_str()).collect();
+    assert_eq!(
+        abi_hd_ids,
+        vec![
+            "vanilla",
+            "SophiaPack",
+            "ArtistA.GoodPortPack",
+            "HDP",
+            "ArtistD.HdpAbigail"
+        ]
+    );
+    assert!(!abi_hd_ids.contains(&"ArtistB.BadSubdirPortPack"));
+    assert!(abi_cand
+        .hd
+        .warnings
+        .iter()
+        .any(|w| w.reason.contains("大小写重名")));
+    assert!(abi_cand
+        .hd
+        .warnings
+        .iter()
+        .any(|w| w.reason.contains("子目录贴图")));
+
+    // 验证 Lewis：文件名 mayor_hd_sheet.png 不是 Portraiture 侧载贴图键，仅通过 Mods/HDPortraits/Lewis 生效，
+    // 因此只生成 "HDP" 聚合槽并从 lewis_meta.json 解析缩略图，不混入选了无反应的 "ArtistD.HdpAbigail" 侧载槽！
+    let lewis_cand = e.get_npc_look_candidates(NpcDetailRequest {
+        npc_id: "Lewis".into(),
+    })?;
+    let lewis_hd_ids: Vec<&str> = lewis_cand
+        .hd
+        .options
+        .iter()
+        .map(|o| o.id.as_str())
+        .collect();
+    assert_eq!(lewis_hd_ids, vec!["vanilla", "HDP"]);
+    assert_eq!(lewis_cand.hd.options[1].tile_size, Some(256));
+
+    // 验证 XNB 缩略图可以通过 read_preview_images 正常解码返回 PNG Data URL
+    let abi_sp_prev = abi_cand.hd.options[1].preview.as_ref().expect("preview");
+    let prev_map = e.read_preview_images(ReadPreviewImagesRequest {
+        suite_key: abi_sp_prev.suite_key.clone().expect("suite_key"),
+        asset_ids: vec![abi_sp_prev.asset_id.clone().expect("asset_id")],
+    })?;
+    assert!(prev_map
+        .values()
+        .next()
+        .is_some_and(|u| u.starts_with("data:image/png;base64,")));
+
+    // 验证只有错误文件（haley.png 小写角色名、Sebastian.PNG 大写扩展名）的角色也能通过 get_npc_look_candidates 查出警告原因
+    let haley_cand = e.get_npc_look_candidates(NpcDetailRequest {
+        npc_id: "Haley".into(),
+    })?;
+    assert!(haley_cand.hd.options.is_empty());
+    assert!(haley_cand
+        .hd
+        .warnings
+        .iter()
+        .any(|w| w.rel_path.ends_with("haley.png")));
+
+    let seb_cand = e.get_npc_look_candidates(NpcDetailRequest {
+        npc_id: "Sebastian".into(),
+    })?;
+    assert!(seb_cand
+        .hd
+        .warnings
+        .iter()
+        .any(|w| w.rel_path.ends_with("Sebastian.PNG") && w.reason.contains("大写")));
+
+    Ok(())
+}
+
+/// V1.5 离线镜像 Portraiture/config.json、保护玩家按 O 键手设 preset、可撤销事务回滚与失效自动清理测试。
+#[test]
+fn v15_hd_offline_config_mirror_atomic_user_preset_preserved_and_rollback() -> AppResult<()> {
+    let (_tmp, mut e) = sandbox()?;
+
+    let port_dir = e.mods().join("Portraiture");
+    write_test_file(
+        port_dir.join("manifest.json"),
+        json!({
+            "Name": "Portraiture",
+            "Author": "Platonymous",
+            "Version": "1.12.1",
+            "UniqueID": "Platonymous.Portraiture",
+            "EntryDll": "Portraiture.dll"
+        })
+        .to_string(),
+    )?;
+    write_test_file(port_dir.join("Portraiture.dll"), b"FAKE_DLL")?;
+    // 预置玩家在游戏内按 O 键手设的 Olivia -> PackA
+    write_test_file(
+        port_dir.join("config.json"),
+        json!({
+            "changeKey": "P",
+            "fixPortraitKey": "O",
+            "active": "PackA",
+            "presets": {
+                "Presets": [
+                    { "Character": "Olivia", "Portraits": "PackA" }
+                ]
+            }
+        })
+        .to_string(),
+    )?;
+    write_test_file(
+        port_dir.join("Portraits/PackA/Abigail.png"),
+        sample_png(512, 512, 50)?,
+    )?;
+    write_test_file(
+        port_dir.join("Portraits/PackB/Abigail.png"),
+        sample_png(512, 512, 90)?,
+    )?;
+
+    // 给 Abigail 再装两套普通 CP 立绘以验证 hd_occluding_portrait 提示
+    for (name, uid, tint) in [
+        ("NormalPack1", "Author.Normal1", 20u8),
+        ("NormalPack2", "Author.Normal2", 30u8),
+    ] {
+        let d = e.mods().join(name);
+        write_test_file(
+            d.join("manifest.json"),
+            json!({
+                "Name": name,
+                "Author": "Author",
+                "Version": "1.0.0",
+                "UniqueID": uid,
+                "ContentPackFor": { "UniqueID": "Pathoschild.ContentPatcher" }
+            })
+            .to_string(),
+        )?;
+        write_test_file(
+            d.join("content.json"),
+            json!({
+                "Format": "2.0.0",
+                "Changes": [{
+                    "Action": "Load",
+                    "Target": "Portraits/Abigail",
+                    "FromFile": "Abigail.png"
+                }]
+            })
+            .to_string(),
+        )?;
+        write_test_file(d.join("Abigail.png"), sample_png(128, 320, tint)?)?;
+    }
+
+    e.install_npc_look_mod()?;
+    let jobs_before = e.list_jobs()?.len();
+
+    // 1. 切换 Abigail 的高清立绘为 PackB：离线镜像到 Portraiture/config.json 并记录可撤销事务
+    let res1 = e.set_npc_look_choice(SetNpcLookChoiceRequest {
+        npc_id: "Abigail".into(),
+        kind: "hd".into(),
+        option_id: Some("PackB".into()),
+    })?;
+    assert_eq!(res1.selected_hd_id.as_deref(), Some("PackB"));
+    assert!(res1.applied_hd);
+
+    let read_presets = |port_dir: &Path| -> AppResult<BTreeMap<String, String>> {
+        let v: Value = serde_json::from_slice(&fs::read(port_dir.join("config.json"))?)?;
+        let mut map = BTreeMap::new();
+        for item in v["presets"]["Presets"].as_array().expect("Presets array") {
+            map.insert(
+                item["Character"].as_str().unwrap().to_owned(),
+                item["Portraits"].as_str().unwrap().to_owned(),
+            );
+        }
+        Ok(map)
+    };
+
+    let p1 = read_presets(&port_dir)?;
+    assert_eq!(p1.get("Olivia").map(String::as_str), Some("PackA"));
+    assert_eq!(p1.get("Abigail").map(String::as_str), Some("PackB"));
+
+    let jobs_after_1 = e.list_jobs()?;
+    assert_eq!(jobs_after_1.len(), jobs_before + 1);
+
+    // 2. 此时修改 Abigail 的普通立绘：因为当前处于高清立绘 PackB 优先状态，hd_occluding_portrait 必须为 true
+    let cand = e.get_npc_look_candidates(NpcDetailRequest {
+        npc_id: "Abigail".into(),
+    })?;
+    let normal_opt_id = cand.portrait.options[0].id.clone();
+    let res_norm = e.set_npc_look_choice(SetNpcLookChoiceRequest {
+        npc_id: "Abigail".into(),
+        kind: "portrait".into(),
+        option_id: Some(normal_opt_id),
+    })?;
+    assert!(res_norm.hd_occluding_portrait);
+
+    // 3. 将 Abigail 设为 "vanilla"（不用高清）：镜像写入 "Vanilla"，生成新可撤销事务
+    let res2 = e.set_npc_look_choice(SetNpcLookChoiceRequest {
+        npc_id: "Abigail".into(),
+        kind: "hd".into(),
+        option_id: Some("vanilla".into()),
+    })?;
+    assert_eq!(res2.selected_hd_id.as_deref(), Some("vanilla"));
+    assert_eq!(
+        read_presets(&port_dir)?.get("Abigail").map(String::as_str),
+        Some("Vanilla")
+    );
+
+    // 4. 用后悔药撤销刚做的第 3 步：Portraiture/config.json 与 choices.json 必须同步回滚回 PackB！
+    let latest_job = e
+        .list_jobs()?
+        .into_iter()
+        .max_by(|a, b| a.created_at.cmp(&b.created_at))
+        .expect("latest job")
+        .job_id;
+    e.rollback_job(JobIdPayload { job_id: latest_job })?;
+    assert_eq!(
+        read_presets(&port_dir)?.get("Abigail").map(String::as_str),
+        Some("PackB")
+    );
+    let cand_after_rb = e.get_npc_look_candidates(NpcDetailRequest {
+        npc_id: "Abigail".into(),
+    })?;
+    assert_eq!(
+        cand_after_rb.hd.selected_option_id.as_deref(),
+        Some("PackB")
+    );
+
+    // 5. 默认重置 kind = "both" 只重置普通立绘和行走图，原样保留高清选择 PackB
+    e.reset_npc_look_choices(ResetNpcLookChoicesRequest {
+        npc_ids: None,
+        kind: Some("both".into()),
+    })?;
+    assert_eq!(
+        read_presets(&port_dir)?.get("Abigail").map(String::as_str),
+        Some("PackB")
+    );
+
+    // 6. 重置 kind = "hd"：清理管家托管的 Abigail，但玩家按 O 键设的 Olivia -> PackA 必须完好无损！
+    e.reset_npc_look_choices(ResetNpcLookChoicesRequest {
+        npc_ids: None,
+        kind: Some("hd".into()),
+    })?;
+    let p_after_reset = read_presets(&port_dir)?;
+    assert!(!p_after_reset.contains_key("Abigail"));
+    assert_eq!(
+        p_after_reset.get("Olivia").map(String::as_str),
+        Some("PackA")
+    );
+
+    // 7. 批量应用全员高清立绘 apply_npc_look_set_to_all(kind="hd")，随后停用 Portraiture 本体触发自动失效清理
+    let batch_res = e.apply_npc_look_set_to_all(ApplyNpcLookSetToAllRequest {
+        set_id: "PackA".into(),
+        kind: Some("hd".into()),
+    })?;
+    assert_eq!(batch_res.applied_count, 1);
+    assert_eq!(
+        read_presets(&port_dir)?.get("Abigail").map(String::as_str),
+        Some("PackA")
+    );
+
+    let port_suite_key = e
+        .lib()?
+        .suites
+        .iter()
+        .find(|s| {
+            s.components
+                .iter()
+                .any(|c| c.unique_id.eq_ignore_ascii_case("Platonymous.Portraiture"))
+        })
+        .expect("Portraiture suite")
+        .suite_key
+        .clone();
+    let toggle_res = e.toggle_mods(ToggleModsRequest {
+        target_type: "suite".into(),
+        targets: vec![port_suite_key],
+        enable: false,
+        cascade_dependents: false,
+        dry_run: false,
+    })?;
+    assert!(toggle_res
+        .npc_look_cleaned_choices
+        .iter()
+        .any(|c| c.npc_id == "Abigail" && c.kind == "hd"));
+
+    Ok(())
+}
+
+/// V1.5 暂存区无 manifest 散图立绘包打分识别、文件名大小写规范化与去重、并列子包安装回滚及防误判测试。
+#[test]
+fn v15_staging_portraiture_pack_scoring_normalization_dedup_install_and_rollback() -> AppResult<()>
+{
+    // 0. 顺带校验升级 Portraiture 本体时 runtime_data_file 白名单已覆盖 Portraits/*.xnb
+    assert!(installer::runtime_data_file("Portraits/Anime/Abigail.png"));
+    assert!(installer::runtime_data_file("Portraits/Anime/Abigail.xnb"));
+
+    let (work_tmp, mut e) = sandbox()?;
+    let port_dir = e.mods().join("Portraiture");
+    write_test_file(
+        port_dir.join("manifest.json"),
+        json!({
+            "Name": "Portraiture",
+            "Author": "Platonymous",
+            "Version": "1.12.1",
+            "UniqueID": "Platonymous.Portraiture",
+            "EntryDll": "Portraiture.dll"
+        })
+        .to_string(),
+    )?;
+    write_test_file(port_dir.join("Portraiture.dll"), b"FAKE_DLL")?;
+    e.install_npc_look_mod()?;
+    e.scan_mods(ScanRequest::default())?;
+
+    // 辅助函数：生成测试 zip 压缩包
+    let make_zip = |zip_path: &Path, entries: &[(&str, Vec<u8>)]| -> AppResult<()> {
+        let f = fs::File::create(zip_path)?;
+        let mut zw = zip::ZipWriter::new(f);
+        let opts = zip::write::SimpleFileOptions::default();
+        for (rel, data) in entries {
+            zw.start_file(*rel, opts)
+                .map_err(|e| AppError::new("ARCHIVE_ERROR", e.to_string()))?;
+            std::io::Write::write_all(&mut zw, data)?;
+        }
+        zw.finish()
+            .map_err(|e| AppError::new("ARCHIVE_ERROR", e.to_string()))?;
+        Ok(())
+    };
+
+    // 1. 构造含大写扩展名、小写角色名、大写单段季节及同名大小写冲突的真实形态 Portraiture 散图包
+    let zip1 = work_tmp
+        .path()
+        .join("Anime_Villagers_Portraiture-99999-1-2-0.zip");
+    make_zip(
+        &zip1,
+        &[
+            ("abigail.PNG", sample_png(512, 1024, 30)?),
+            ("Abigail_Winter.png", sample_png(512, 1024, 35)?),
+            ("Abigail-winter.png", sample_png(512, 1024, 36)?), // 与上一张归一化后同名冲突，必须自动去重
+            ("Haley_Spring.png", sample_png(512, 1024, 40)?),
+            ("preview.png", sample_png(800, 600, 10)?),
+            (
+                "readme.txt",
+                b"Requires Platonymous Portraiture mod.".to_vec(),
+            ),
+        ],
+    )?;
+
+    let staged1 = e.stage_archive_paths(StagePathsRequest {
+        paths: vec![txt(&zip1)],
+        default_category: None,
+    })?;
+    assert_eq!(staged1.len(), 1);
+    let item1 = &staged1[0];
+    assert_eq!(item1.role, "portraiture_pack");
+    // 未确认前固定为 needs_review，严禁静默直装
+    assert_eq!(item1.status, "needs_review");
+    let pp1 = item1.portraiture_pack.as_ref().expect("portraiture_pack");
+    assert!(pp1.confidence_score >= 60);
+    assert_eq!(pp1.folders.len(), 1);
+    assert_eq!(pp1.folders[0].target_folder, "Anime_Villagers_Portraiture");
+    assert_eq!(pp1.folders[0].valid_image_count, 3); // abigail.PNG + 去重后1张winter + Haley_Spring
+    assert!(pp1.warnings.iter().any(|w| w.contains("同名不同大小写")));
+    assert!(pp1.folders[0]
+        .planned_renames
+        .iter()
+        .any(|r| r.from_rel_path == "abigail.PNG" && r.to_filename == "Abigail.png"));
+    assert!(pp1.folders[0]
+        .planned_renames
+        .iter()
+        .any(|r| r.from_rel_path == "Haley_Spring.png" && r.to_filename == "Haley_spring.png"));
+
+    // 未确认直接调 apply_staging 必须报错拦截
+    assert!(e
+        .apply_staging(ApplyStagingRequest {
+            stage_ids: vec![item1.stage_id.clone()],
+            i18n_strategy: "merge_missing".into(),
+            allow_direct_cn_overwrite: false,
+            dry_run: false,
+        })
+        .is_err());
+
+    // 玩家在暂存区确认安装后变为 ready，apply_staging 原子安装并规范化文件名
+    let ready1 = e.update_staging_item(UpdateStagingRequest {
+        stage_id: item1.stage_id.clone(),
+        confirm_portraiture_pack: Some(true),
+        ..Default::default()
+    })?;
+    assert_eq!(ready1.status, "ready");
+
+    let report1 = e.apply_staging(ApplyStagingRequest {
+        stage_ids: vec![item1.stage_id.clone()],
+        i18n_strategy: "merge_missing".into(),
+        allow_direct_cn_overwrite: false,
+        dry_run: false,
+    })?;
+    assert_eq!(report1.installed_count, 1);
+
+    let installed_folder = port_dir.join("Portraits/Anime_Villagers_Portraiture");
+    assert!(installed_folder.is_dir());
+    let mut installed_files: Vec<String> = fs::read_dir(&installed_folder)?
+        .flatten()
+        .filter_map(|e| e.file_name().to_str().map(str::to_owned))
+        .collect();
+    installed_files.sort();
+    assert_eq!(
+        installed_files,
+        vec![
+            "Abigail.png".to_owned(),
+            "Abigail_winter.png".to_owned(),
+            "Haley_spring.png".to_owned()
+        ]
+    );
+
+    // 安装后 looks.json 已自动重建，Abigail 的 hd 候选中立即可见新文件夹
+    let abi_cand = e.get_npc_look_candidates(NpcDetailRequest {
+        npc_id: "Abigail".into(),
+    })?;
+    assert!(abi_cand
+        .hd
+        .options
+        .iter()
+        .any(|o| o.id == "Anime_Villagers_Portraiture"));
+
+    // 一键撤销安装（rollback_job）：新装文件夹被完整撤除
+    e.rollback_job(JobIdPayload {
+        job_id: report1.job_id,
+    })?;
+    assert!(!installed_folder.exists());
+
+    // 2. 并列多子包（Option A / Option B）：仅勾选安装 Option B
+    let zip2 = work_tmp.path().join("DualStyle_Portraits.zip");
+    make_zip(
+        &zip2,
+        &[
+            ("OptionA/Abigail.png", sample_png(512, 512, 50)?),
+            ("OptionB/Abigail.png", sample_png(512, 512, 60)?),
+        ],
+    )?;
+    let staged2 = &e.stage_archive_paths(StagePathsRequest {
+        paths: vec![txt(&zip2)],
+        default_category: None,
+    })?[0];
+    assert_eq!(staged2.role, "portraiture_pack");
+    let pp2 = staged2.portraiture_pack.as_ref().expect("pp2");
+    assert_eq!(pp2.folders.len(), 2);
+    let sub_a = pp2.folders[0].sub_id.clone();
+    let mut sel_map = HashMap::new();
+    sel_map.insert(sub_a, false); // 取消勾选 OptionA
+
+    e.update_staging_item(UpdateStagingRequest {
+        stage_id: staged2.stage_id.clone(),
+        portraiture_folder_selections: Some(sel_map),
+        confirm_portraiture_pack: Some(true),
+        ..Default::default()
+    })?;
+    e.apply_staging(ApplyStagingRequest {
+        stage_ids: vec![staged2.stage_id.clone()],
+        i18n_strategy: "merge_missing".into(),
+        allow_direct_cn_overwrite: false,
+        dry_run: false,
+    })?;
+    assert!(!port_dir.join("Portraits/OptionA").exists());
+    assert!(port_dir.join("Portraits/OptionB/Abigail.png").is_file());
+
+    // 3. 防误判校验：含 Characters/ 目录的老式 Content 覆盖包或 64x128 行走图包不得被误判为 portraiture_pack
+    let zip_bad = work_tmp.path().join("OldContent_Characters_Replace.zip");
+    make_zip(
+        &zip_bad,
+        &[
+            ("Characters/Abigail.png", sample_png(128, 256, 70)?),
+            ("Portraits/Abigail.png", sample_png(128, 320, 75)?),
+        ],
+    )?;
+    let staged_bad = &e.stage_archive_paths(StagePathsRequest {
+        paths: vec![txt(&zip_bad)],
+        default_category: None,
+    })?[0];
+    assert_eq!(staged_bad.role, "unknown");
+    assert!(staged_bad.portraiture_pack.is_none());
+
+    Ok(())
+}
+
+/// 仅供第二阶段隔离沙盒实机联调显式调用（`--ignored`）：
+/// 使用真实 Rust 管家后端对 3 个无 manifest 散图立绘包执行暂存识别、改名确认、规范化安装，并写出实机证据 JSON。
+#[test]
+#[ignore]
+fn phaseb_sandbox_stage_and_install_driver() -> AppResult<()> {
+    let Ok(sandbox_mods) = std::env::var("SDV_PHASEB_SANDBOX_MODS") else {
+        return Ok(());
+    };
+    let Ok(sandbox_game) = std::env::var("SDV_PHASEB_GAME_COPY") else {
+        return Ok(());
+    };
+    let Ok(out_report) = std::env::var("SDV_PHASEB_STAGE_REPORT") else {
+        return Ok(());
+    };
+
+    let mods_path = PathBuf::from(&sandbox_mods);
+    let game_path = PathBuf::from(&sandbox_game);
+    assert!(
+        !sandbox_mods.to_ascii_lowercase().contains("steamapps"),
+        "严禁指向真实 Steam Mods 目录"
+    );
+
+    let (work_tmp, mut e) = sandbox()?;
+    e.cfg.public.game_dir = txt(&game_path);
+    e.cfg.public.mods_dir = txt(&mods_path);
+    e.scan_mods(ScanRequest::default())?;
+
+    let make_zip = |zip_path: &Path, entries: &[(&str, Vec<u8>)]| -> AppResult<()> {
+        let f = fs::File::create(zip_path)?;
+        let mut zw = zip::ZipWriter::new(f);
+        let opts = zip::write::SimpleFileOptions::default();
+        for (rel, data) in entries {
+            zw.start_file(*rel, opts)
+                .map_err(|e| AppError::new("ARCHIVE_ERROR", e.to_string()))?;
+            std::io::Write::write_all(&mut zw, data)?;
+        }
+        zw.finish()
+            .map_err(|e| AppError::new("ARCHIVE_ERROR", e.to_string()))?;
+        Ok(())
+    };
+
+    // 构造 3 个典型的无 manifest 散图立绘压缩包：
+    // 包 1：含大写扩展名 .PNG、小写角色名、大写单段季节（安装为 StagedNormalizedPack 供真游戏冬季实机读取）
+    let zip1 = work_tmp
+        .path()
+        .join("CoralMint_HD_Portraiture-12345-1-0.zip");
+    make_zip(
+        &zip1,
+        &[
+            // 珊瑚橙 (250, 110, 60, 255)
+            ("abigail_Winter.PNG", {
+                let mut rgba = Vec::with_capacity(512 * 512 * 4);
+                for _ in 0..(512 * 512) {
+                    rgba.extend_from_slice(&[250, 110, 60, 255]);
+                }
+                encode_rgba_png(512, 512, &rgba)?
+            }),
+            // 薄荷绿 (60, 230, 160, 255)
+            ("haley.PNG", {
+                let mut rgba = Vec::with_capacity(512 * 512 * 4);
+                for _ in 0..(512 * 512) {
+                    rgba.extend_from_slice(&[60, 230, 160, 255]);
+                }
+                encode_rgba_png(512, 512, &rgba)?
+            }),
+            ("preview_cover.png", sample_png(600, 400, 15)?),
+            (
+                "README.txt",
+                b"Drop into Portraiture/Portraits/ folder.".to_vec(),
+            ),
+        ],
+    )?;
+
+    // 包 2：含并列多风格子目录 OptionA / OptionB 的散图包
+    let zip2 = work_tmp.path().join("TwoStyles_Villagers_v2.1.zip");
+    make_zip(
+        &zip2,
+        &[
+            ("AnimeStyle/Abigail.png", sample_png(512, 1024, 100)?),
+            ("AnimeStyle/Sebastian.png", sample_png(512, 1024, 105)?),
+            ("PainterlyStyle/Abigail.png", sample_png(512, 1024, 110)?),
+            ("PainterlyStyle/Sebastian.png", sample_png(512, 1024, 115)?),
+        ],
+    )?;
+
+    // 包 3：含同名不同分隔符/大小写冲突文件的散图包
+    let zip3 = work_tmp.path().join("CaseConflict_Portraiture_Pack.zip");
+    make_zip(
+        &zip3,
+        &[
+            ("Abigail_Spring.png", sample_png(256, 512, 120)?),
+            ("Abigail-spring.png", sample_png(256, 512, 125)?),
+            ("Penny.png", sample_png(256, 512, 130)?),
+        ],
+    )?;
+
+    let staged = e.stage_archive_paths(StagePathsRequest {
+        paths: vec![txt(&zip1), txt(&zip2), txt(&zip3)],
+        default_category: None,
+    })?;
+    assert_eq!(staged.len(), 3);
+    for it in &staged {
+        assert_eq!(it.role, "portraiture_pack");
+        assert_eq!(it.status, "needs_review");
+    }
+
+    // 把包 1 改名为 StagedNormalizedPack 并确认安装到沙盒 ModsSandbox
+    let mut rename_map = HashMap::new();
+    rename_map.insert("default".to_owned(), "StagedNormalizedPack".to_owned());
+    let confirmed1 = e.update_staging_item(UpdateStagingRequest {
+        stage_id: staged[0].stage_id.clone(),
+        portraiture_folder_names: Some(rename_map),
+        confirm_portraiture_pack: Some(true),
+        ..Default::default()
+    })?;
+    assert_eq!(confirmed1.status, "ready");
+
+    let install_rep = e.apply_staging(ApplyStagingRequest {
+        stage_ids: vec![confirmed1.stage_id.clone()],
+        i18n_strategy: "merge_missing".into(),
+        allow_direct_cn_overwrite: false,
+        dry_run: false,
+    })?;
+
+    let summary_json = json!({
+        "stagedPacks": staged,
+        "confirmedPack1": confirmed1,
+        "installReport": install_rep,
+        "installedFilesOnDisk": fs::read_dir(mods_path.join("Portraiture/Portraits/StagedNormalizedPack"))?
+            .flatten()
+            .filter_map(|e| e.file_name().to_str().map(str::to_owned))
+            .collect::<Vec<_>>(),
+    });
+    fs::create_dir_all(Path::new(&out_report).parent().unwrap())?;
+    fs::write(&out_report, serde_json::to_vec_pretty(&summary_json)?)?;
     Ok(())
 }

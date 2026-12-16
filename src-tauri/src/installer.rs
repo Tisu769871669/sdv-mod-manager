@@ -5,6 +5,7 @@ struct Action {
     rel: String,
     overlay: bool,
     replacement: Option<String>,
+    portraiture_pack: bool,
 }
 
 // 直改包只允许替换能唯一对应到本体的既有内容或图片，禁止写入代码、清单和用户配置。
@@ -58,6 +59,7 @@ fn replacement_actions(root: &Path, dir: &Path, s: &ModSuite) -> AppResult<Vec<A
             rel,
             overlay: true,
             replacement: Some(file),
+            portraiture_pack: false,
         });
     }
     if actions.is_empty() {
@@ -189,7 +191,7 @@ pub(super) fn runtime_data_file(rel: &str) -> bool {
     if parts.first() == Some(&"portraits") {
         return matches!(
             staging::ext(Path::new(name)).as_str(),
-            "png" | "jpg" | "jpeg"
+            "png" | "jpg" | "jpeg" | "xnb"
         );
     }
     parts
@@ -574,7 +576,7 @@ impl Engine {
     pub(super) fn precheck_item(&mut self, i: &StagingItem, allow: bool) -> AppResult<()> {
         let strategy = self.cfg.public.default_i18n_strategy.clone();
         let actions = self.plan_item(i, allow, &strategy)?;
-        for a in actions.iter().filter(|a| !a.overlay) {
+        for a in actions.iter().filter(|a| !a.overlay && !a.portraiture_pack) {
             let dst = checked_existing(self.mods(), &a.rel)?;
             if long_path(&dst).exists() {
                 guard_content(&dst, &a.src)?;
@@ -629,6 +631,7 @@ impl Engine {
                             rel: rel.to_owned(),
                             overlay: true,
                             replacement: None,
+                            portraiture_pack: false,
                         });
                     } else {
                         for zh in files {
@@ -637,6 +640,7 @@ impl Engine {
                                 rel: rel.to_owned(),
                                 overlay: true,
                                 replacement: None,
+                                portraiture_pack: false,
                             });
                         }
                     }
@@ -679,8 +683,59 @@ impl Engine {
                         rel,
                         overlay: false,
                         replacement: None,
+                        portraiture_pack: false,
                     });
                 }
+            }
+            return Ok(actions);
+        }
+        if i.role == "portraiture_pack" {
+            let pp = i.portraiture_pack.as_ref().ok_or_else(invalid)?;
+            let suites = self.lib()?.suites.clone();
+            let fw = portraiture_hd::detect_framework_state(self.mods(), &suites);
+            if !pp.confirmed
+                || (!fw.portraiture_installed
+                    && !pp.portraiture_installed
+                    && !pp.allow_without_portraiture)
+            {
+                return Err(AppError::invalid(
+                    "请先在暂存区确认 Portraiture 立绘包安装选项",
+                ));
+            }
+            let port_rel = fw
+                .portraiture_rel_path
+                .as_deref()
+                .unwrap_or(pp.portraiture_rel_path.as_str());
+            let mut seen_targets = HashSet::new();
+            for f in pp.folders.iter().filter(|f| f.selected) {
+                let folder = leaf(f.target_folder.trim_end_matches(['.', ' ']))?;
+                if matches!(
+                    folder.to_ascii_lowercase().as_str(),
+                    "vanilla" | "hdp" | "none"
+                ) {
+                    return Err(AppError::invalid(
+                        "Portraiture 目标文件夹名不能使用保留名 Vanilla / HDP / none",
+                    ));
+                }
+                if !seen_targets.insert(folder.to_ascii_lowercase()) {
+                    return Err(AppError::invalid("同一立绘包勾选的多个目标文件夹不能重名"));
+                }
+                let src = if f.source_subdir.trim().is_empty() {
+                    dir.clone()
+                } else {
+                    checked(&dir, &f.source_subdir)?
+                };
+                let rel = format!("{port_rel}/Portraits/{folder}");
+                actions.push(Action {
+                    src,
+                    rel,
+                    overlay: false,
+                    replacement: None,
+                    portraiture_pack: true,
+                });
+            }
+            if actions.is_empty() {
+                return Err(AppError::invalid("请至少勾选一个要安装的立绘文件夹"));
             }
             return Ok(actions);
         }
@@ -710,6 +765,7 @@ impl Engine {
                         rel: target.rel_path.clone(),
                         overlay: true,
                         replacement: Some("content.json".into()),
+                        portraiture_pack: false,
                     }]);
                 }
             }
@@ -797,6 +853,7 @@ impl Engine {
                     rel,
                     overlay: false,
                     replacement: None,
+                    portraiture_pack: false,
                 })
             }
         }
@@ -809,6 +866,7 @@ impl Engine {
                 rel,
                 overlay: true,
                 replacement: None,
+                portraiture_pack: false,
             });
         }
         if actions.is_empty() {
@@ -947,6 +1005,18 @@ impl Engine {
                         &suites_before,
                         r,
                     )?;
+                } else if a.portraiture_pack {
+                    let npc_cards = self
+                        .ensure_npc_cache()
+                        .map(|(cache, _)| cache.cards.clone())
+                        .unwrap_or_default();
+                    let known_npcs = portraiture_hd::KnownNpcIndex::build(npc_cards.iter(), &[]);
+                    let copied = portraiture_hd::copy_normalized_portraiture_subfolder(
+                        &a.src,
+                        &w,
+                        &known_npcs,
+                    )?;
+                    append_message(r, &format!("已规范化装入 {copied} 张立绘至 {}", a.rel));
                 } else {
                     staging::copy_tree_as(&a.src, &w, component_path)?;
                     // 完整更新包也可能带有放错位置的词典，先规整再合并旧译文。
@@ -1004,9 +1074,12 @@ impl Engine {
             }
         }
         for (rel, dir) in &working {
-            let c = scanner::manifest(&dir.join("manifest.json"))?;
-            u.installed_ids
-                .insert(rel.clone(), (c.unique_id, c.installed_version));
+            let manifest_path = dir.join("manifest.json");
+            if long_path(&manifest_path).is_file() {
+                let c = scanner::manifest(&manifest_path)?;
+                u.installed_ids
+                    .insert(rel.clone(), (c.unique_id, c.installed_version));
+            }
         }
         // 使用落盘前的组件版本和暂存目录中实际将安装的版本，组合安装沿用第一步快照。
         if base.is_none() {
@@ -1112,9 +1185,11 @@ impl Engine {
             if !long_path(&dst).is_dir() {
                 return Err(AppError::not_found(rel));
             }
-            let c = scanner::manifest(&checked_existing(&dst, "manifest.json")?)?;
-            if u.installed_ids.get(rel) != Some(&(c.unique_id, c.installed_version)) {
-                return Err(AppError::invalid("安装后组件已换版，请先回滚较新的事务"));
+            if let Some(expected_id) = u.installed_ids.get(rel) {
+                let c = scanner::manifest(&checked_existing(&dst, "manifest.json")?)?;
+                if expected_id != &(c.unique_id, c.installed_version) {
+                    return Err(AppError::invalid("安装后组件已换版，请先回滚较新的事务"));
+                }
             }
             moves.push((dst.clone(), tmp.path().join(format!("old{i}"))));
             if let Some(zip) = backup {
@@ -1135,7 +1210,12 @@ impl Engine {
         rec: &JobRecord,
         u: &Undo,
     ) -> AppResult<Option<String>> {
-        let mine: Vec<String> = u.install.iter().map(|(r, _)| r.to_lowercase()).collect();
+        let mine: Vec<String> = u
+            .install
+            .iter()
+            .map(|(r, _)| r.to_lowercase())
+            .chain(u.i18n_files.iter().map(|f| f.rel.to_lowercase()))
+            .collect();
         if mine.is_empty() {
             return Ok(None);
         }

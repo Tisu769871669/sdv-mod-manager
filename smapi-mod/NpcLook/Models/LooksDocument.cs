@@ -71,6 +71,189 @@ public sealed class NpcLookEntry
     /// <summary>行走图候选槽位。</summary>
     [JsonPropertyName("sprite")]
     public LookSlotData? Sprite { get; set; }
+
+    /// <summary>V1.5：Portraiture 高清立绘候选槽位。</summary>
+    [JsonPropertyName("hd")]
+    public HdLookSlotData? Hd { get; set; }
+
+    /// <summary>判断该角色是否存在至少 1 个实际可用的 Portraiture 高清文件夹（不含固定项 vanilla）。</summary>
+    [JsonIgnore]
+    public bool HasHdOptions =>
+        Hd?.Options != null &&
+        Hd.Options.Any(o => o != null &&
+                            !string.IsNullOrWhiteSpace(o.Id) &&
+                            !string.Equals(o.SourceKind, "vanilla", StringComparison.OrdinalIgnoreCase) &&
+                            !string.Equals(o.Id, "vanilla", StringComparison.OrdinalIgnoreCase));
+}
+
+/// <summary>
+/// 单个 NPC 的 Portraiture 高清立绘候选槽位与扫描警告。
+/// </summary>
+public sealed class HdLookSlotData
+{
+    /// <summary>高清候选方案列表（有可用文件夹时第 1 项固定为 "vanilla"）。</summary>
+    [JsonPropertyName("options")]
+    public List<HdLookOption> Options { get; set; } = new();
+
+    /// <summary>扫描时发现的不可读或异常文件警告。</summary>
+    [JsonPropertyName("warnings")]
+    public List<HdScanWarning> Warnings { get; set; } = new();
+
+    /// <summary>按方案 ID 查找高清候选（"vanilla" 忽略大小写，文件夹名精确优先、忽略大小写回退）。</summary>
+    public HdLookOption? FindOption(string? optionId)
+    {
+        if (string.IsNullOrWhiteSpace(optionId))
+        {
+            return null;
+        }
+
+        string trimmed = optionId.Trim();
+        foreach (HdLookOption opt in Options)
+        {
+            if (opt != null && string.Equals(opt.Id, trimmed, StringComparison.Ordinal))
+            {
+                return opt;
+            }
+        }
+
+        foreach (HdLookOption opt in Options)
+        {
+            if (opt != null && string.Equals(opt.Id, trimmed, StringComparison.OrdinalIgnoreCase))
+            {
+                return opt;
+            }
+        }
+
+        return null;
+    }
+}
+
+/// <summary>
+/// 单个 Portraiture 高清立绘候选方案。
+/// </summary>
+public sealed class HdLookOption
+{
+    /// <summary>写入 choices.json hd 字段的方案标识（"vanilla" 或运行时文件夹名）。</summary>
+    [JsonPropertyName("id")]
+    public string Id { get; set; } = string.Empty;
+
+    /// <summary>传给 Portraiture TextureLoader.setPreset 的运行时文件夹名（不用高清固定为 "Vanilla"）。</summary>
+    [JsonPropertyName("folder")]
+    public string Folder { get; set; } = string.Empty;
+
+    /// <summary>面向玩家展示的名称。</summary>
+    [JsonPropertyName("name")]
+    public string Name { get; set; } = string.Empty;
+
+    /// <summary>来源类别：vanilla | direct_folder | content_pack | hdp_aggregate | hdp_sideload。</summary>
+    [JsonPropertyName("sourceKind")]
+    public string SourceKind { get; set; } = string.Empty;
+
+    /// <summary>内容包或侧载包的组件 UniqueID。</summary>
+    [JsonPropertyName("sourceUniqueId")]
+    public string? SourceUniqueId { get; set; }
+
+    /// <summary>关联的模组套件 suite_key。</summary>
+    [JsonPropertyName("suiteKey")]
+    public string? SuiteKey { get; set; }
+
+    /// <summary>相对于 Mods/ 的目录路径。</summary>
+    [JsonPropertyName("relPath")]
+    public string? RelPath { get; set; }
+
+    /// <summary>是否依赖 PortraiturePlus 扩展条件后缀。</summary>
+    [JsonPropertyName("requiresPortraiturePlus")]
+    public bool RequiresPortraiturePlus { get; set; }
+
+    /// <summary>面向玩家的中文补充说明。</summary>
+    [JsonPropertyName("notes")]
+    public List<string> Notes { get; set; } = new();
+
+    /// <summary>季节、地点或扩展条件变体明细。</summary>
+    [JsonPropertyName("variants")]
+    public List<HdLookVariant> Variants { get; set; } = new();
+
+    /// <summary>代表缩略图来源信息。</summary>
+    [JsonPropertyName("thumbnail")]
+    public HdThumbnailSource? Thumbnail { get; set; }
+}
+
+/// <summary>
+/// 高清立绘方案中的条件变体明细。
+/// </summary>
+public sealed class HdLookVariant
+{
+    /// <summary>季节（Spring/Summer/Fall/Winter），无则为 null。</summary>
+    [JsonPropertyName("season")]
+    public string? Season { get; set; }
+
+    /// <summary>地点（如 Beach），无则为 null。</summary>
+    [JsonPropertyName("location")]
+    public string? Location { get; set; }
+
+    /// <summary>PortraiturePlus 扩展条件后缀列表。</summary>
+    [JsonPropertyName("extraTokens")]
+    public List<string> ExtraTokens { get; set; } = new();
+
+    /// <summary>是否包含 _anim_ 动态帧定义。</summary>
+    [JsonPropertyName("isAnimated")]
+    public bool IsAnimated { get; set; }
+
+    /// <summary>是否依赖 PortraiturePlus 才能按条件命中。</summary>
+    [JsonPropertyName("requiresPortraiturePlus")]
+    public bool RequiresPortraiturePlus { get; set; }
+
+    /// <summary>面向玩家的中文变体标签。</summary>
+    [JsonPropertyName("label")]
+    public string Label { get; set; } = string.Empty;
+}
+
+/// <summary>
+/// 高清立绘缩略图元数据。
+/// </summary>
+public sealed class HdThumbnailSource
+{
+    /// <summary>来源类型：mod_asset | cache_png。</summary>
+    [JsonPropertyName("kind")]
+    public string Kind { get; set; } = string.Empty;
+
+    /// <summary>PNG 贴图文件绝对路径。</summary>
+    [JsonPropertyName("file")]
+    public string File { get; set; } = string.Empty;
+
+    /// <summary>所属套件 suite_key。</summary>
+    [JsonPropertyName("suiteKey")]
+    public string? SuiteKey { get; set; }
+
+    /// <summary>相对于 Mods/ 的安全资源路径。</summary>
+    [JsonPropertyName("assetId")]
+    public string? AssetId { get; set; }
+
+    /// <summary>贴图总宽度。</summary>
+    [JsonPropertyName("width")]
+    public int Width { get; set; }
+
+    /// <summary>贴图总高度。</summary>
+    [JsonPropertyName("height")]
+    public int Height { get; set; }
+
+    /// <summary>Portraiture 单格裁剪边长 max(width / 2, 64)。</summary>
+    [JsonPropertyName("tileSize")]
+    public int TileSize { get; set; }
+}
+
+/// <summary>
+/// 高清立绘扫描发现的不可读或异常文件告警。
+/// </summary>
+public sealed class HdScanWarning
+{
+    /// <summary>相对于 Mods/ 的文件路径。</summary>
+    [JsonPropertyName("relPath")]
+    public string RelPath { get; set; } = string.Empty;
+
+    /// <summary>告警原因中文说明。</summary>
+    [JsonPropertyName("reason")]
+    public string Reason { get; set; } = string.Empty;
 }
 
 /// <summary>

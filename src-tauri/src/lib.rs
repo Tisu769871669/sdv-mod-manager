@@ -47,6 +47,7 @@ mod scheduler;
 use scheduler::{dispatch, AppState};
 mod npc;
 mod npc_look;
+mod portraiture_hd;
 mod sdv_glossary;
 mod smapi_client;
 mod smapi_log;

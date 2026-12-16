@@ -257,6 +257,8 @@ pub struct BuildLooksReport {
     pub partial_reason_counts: BTreeMap<String, usize>,
     /// 供前端预览复用的 (npc_id, kind, option_id) -> 预览引用
     pub previews: HashMap<(String, String, String), NpcAvatarRef>,
+    /// 尚无可切换槽位、但存在 Portraiture 高清扫描告警的角色（npc_key_lower -> (npc_id, display_name, warnings)）
+    pub hd_warnings_only: HashMap<String, (String, String, Vec<HdScanWarning>)>,
 }
 
 /// 读取打包进 exe 的内置模组版本号
@@ -3384,8 +3386,10 @@ pub fn build_looks_report(
             }
         }
     }
+    let mut all_texture_names: Vec<(String, String)> = Vec::new();
     for ext in &extracts {
         for (npc_l, tex_name) in &ext.texture_names {
+            all_texture_names.push((npc_l.clone(), tex_name.clone()));
             if let Some(canon) = alias_map.get(npc_l).cloned() {
                 alias_map
                     .entry(tex_name.to_ascii_lowercase())
@@ -3395,32 +3399,6 @@ pub fn build_looks_report(
     }
     let mut base_aliases_desc: Vec<(String, String)> = alias_map.into_iter().collect();
     base_aliases_desc.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then_with(|| a.0.cmp(&b.0)));
-
-    // 4. 收集 Portraiture 接管的 NPC 集合
-    let mut portraiture_managed_npcs: HashSet<String> = HashSet::new();
-    for ext in &extracts {
-        for target_stem in &ext.portraiture_targets {
-            let mut dummy_spec = VariantSpec::default();
-            if let Some((npc_key, _)) =
-                match_visual_target_to_npc(target_stem, &base_aliases_desc, &mut dummy_spec)
-            {
-                portraiture_managed_npcs.insert(npc_key);
-            } else {
-                // 兼容 Portraiture 文件名含多段后缀（如 Sophia_Winter_Outdoor_Makeup、Juliet_wethair）
-                let lower = target_stem.to_ascii_lowercase();
-                for (alias, npc_key) in &base_aliases_desc {
-                    if lower == *alias
-                        || (lower.len() > alias.len()
-                            && lower.starts_with(alias.as_str())
-                            && matches!(lower.as_bytes()[alias.len()], b'_' | b'-' | b'.'))
-                    {
-                        portraiture_managed_npcs.insert(npc_key.clone());
-                        break;
-                    }
-                }
-            }
-        }
-    }
 
     // 5. 构建全局资产所有权与文件映射：
     //    - full_providers[asset_lower] = 哪些套件对该资产做了整张 Load 或非叠加 EditImage
@@ -3530,6 +3508,17 @@ pub fn build_looks_report(
     };
 
     let xnb_cache = XnbCache::new(cache_dir);
+
+    // 5B. 扫描全库 Portraiture / PortraiturePlus / HDP 高清立绘候选槽位与告警
+    let known_npcs =
+        portraiture_hd::KnownNpcIndex::build(active_npcs.values().copied(), &all_texture_names);
+    let mut hd_report = portraiture_hd::scan_hd_looks_slots(
+        mods_root,
+        suites,
+        &known_npcs,
+        cache_dir.is_some(),
+        |p| xnb_cache.resolve(p),
+    );
 
     // 6. 归集每个 (npc_key, LookKind, suite_key) 的变体与部分支持原因
     let mut acc: HashMap<(String, LookKind), BTreeMap<String, SuiteSlotAcc>> = HashMap::new();
@@ -3851,7 +3840,26 @@ pub fn build_looks_report(
     };
 
     for (npc_key, card) in &active_npcs {
-        let portraiture_managed = portraiture_managed_npcs.contains(npc_key);
+        let hd_slot = hd_report
+            .slots_by_npc_lower
+            .remove(npc_key)
+            .unwrap_or_default();
+        let hd_real_count = hd_slot
+            .options
+            .iter()
+            .filter(|o| o.source_kind != "vanilla")
+            .count();
+        let portraiture_managed = hd_report.framework.portraiture_enabled && hd_real_count > 0;
+        for opt in &hd_slot.options {
+            if let Some(prev) = hd_report
+                .previews_by_npc_lower
+                .remove(&(npc_key.clone(), opt.id.clone()))
+            {
+                report
+                    .previews
+                    .insert((card.id.clone(), "hd".into(), opt.id.clone()), prev);
+            }
+        }
         let mut built_slots: HashMap<LookKind, LooksSlot> = HashMap::new();
 
         for kind in [LookKind::Portrait, LookKind::Sprite] {
@@ -4061,6 +4069,7 @@ pub fn build_looks_report(
         let sprite = built_slots.remove(&LookKind::Sprite).unwrap_or_default();
         let can_switch_portrait = portrait.options.len() >= 2;
         let can_switch_sprite = sprite.options.len() >= 2;
+        let can_switch_hd = hd_real_count >= 1;
 
         if can_switch_portrait {
             report.portrait_switchable_count += 1;
@@ -4068,7 +4077,7 @@ pub fn build_looks_report(
         if can_switch_sprite {
             report.sprite_switchable_count += 1;
         }
-        if can_switch_portrait || can_switch_sprite {
+        if can_switch_portrait || can_switch_sprite || can_switch_hd {
             report.switchable_total_count += 1;
             report.looks.npcs.insert(
                 card.id.clone(),
@@ -4077,8 +4086,13 @@ pub fn build_looks_report(
                     portraiture_managed,
                     portrait,
                     sprite,
-                    hd: HdLooksSlot::default(),
+                    hd: hd_slot,
                 },
+            );
+        } else if !hd_slot.warnings.is_empty() {
+            report.hd_warnings_only.insert(
+                npc_key.clone(),
+                (card.id.clone(), card.display_name.clone(), hd_slot.warnings),
             );
         }
     }
@@ -4364,7 +4378,8 @@ pub fn clean_choices_file(
                     display_name: npc_looks.display_name.clone(),
                     kind: "hd".into(),
                     removed_option_id: opt_id.clone(),
-                    reason: "所选高清立绘文件夹或 Portraiture 已移除或停用，已回退跟随 Portraiture".into(),
+                    reason: "所选高清立绘文件夹或 Portraiture 已移除或停用，已回退跟随 Portraiture"
+                        .into(),
                 });
                 entry.hd = None;
                 changed = true;
@@ -4534,6 +4549,7 @@ impl Engine {
             .unwrap_or(built.looks.clone());
 
         let choices_path = info.dir.join("choices.json");
+        let prev_choices_bytes = fs::read(long_path(&choices_path)).ok();
         // 二分排查期间模组是被临时停掉的，选择先留着（内置模组遇到找不到的方案会安全回退默认），
         // 等排查收尾恢复启用状态后再清理。
         let cleaned = if self.bisect_in_progress() {
@@ -4542,7 +4558,18 @@ impl Engine {
             clean_choices_file(&choices_path, &effective_looks)?
         };
         // 刷新内存缓存
-        let _ = self.read_choices_resilient(&info.dir);
+        let latest_choices = self.read_choices_resilient(&info.dir);
+        if !self.bisect_in_progress() && cleaned.iter().any(|c| c.kind == "hd") {
+            let _ = self.mirror_hd_choices_to_portraiture_offline(
+                &info.dir,
+                &latest_choices,
+                Some(&effective_looks),
+                portraiture_hd::OfflineMirrorTxMode::AttachOrSilent {
+                    attach_job_id: None,
+                    prev_choices_bytes,
+                },
+            );
+        }
         self.last_npc_look_cleaned = cleaned.clone();
 
         if !cleaned.is_empty() || _wrote {
@@ -4633,8 +4660,12 @@ impl Engine {
             // 备份旧目录供后悔药完整撤销
             let zip = backup_dir.join("0.zip");
             staging::zip_tree(&dst, &zip)?;
-            // 保留 config.json、choices.json 与 cache/
-            for keep_file in ["config.json", "choices.json"] {
+            // 保留 config.json、choices.json、托管高清 preset 表与 cache/
+            for keep_file in [
+                "config.json",
+                "choices.json",
+                portraiture_hd::MANAGED_HD_PRESETS_FILE,
+            ] {
                 let src_f = dst.join(keep_file);
                 if long_path(&src_f).is_file() {
                     fs::copy(long_path(&src_f), staged.join(keep_file))?;
@@ -4906,7 +4937,11 @@ impl Engine {
         }
 
         let mut hd_folders: Vec<NpcLookHdFolderSummary> = hd_folder_map.into_values().collect();
-        hd_folders.sort_by(|a, b| b.npc_count.cmp(&a.npc_count).then_with(|| a.name.cmp(&b.name)));
+        hd_folders.sort_by(|a, b| {
+            b.npc_count
+                .cmp(&a.npc_count)
+                .then_with(|| a.name.cmp(&b.name))
+        });
 
         Ok(NpcLookSummaryResponse {
             status,
@@ -4948,6 +4983,26 @@ impl Engine {
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case(&canonical_lower))
             .map(|(k, v)| (k.clone(), v.clone()))
+            .or_else(|| {
+                built
+                    .hd_warnings_only
+                    .get(&canonical_lower)
+                    .map(|(id, disp, warns)| {
+                        (
+                            id.clone(),
+                            LooksNpcEntry {
+                                display_name: disp.clone(),
+                                portraiture_managed: false,
+                                portrait: LooksSlot::default(),
+                                sprite: LooksSlot::default(),
+                                hd: HdLooksSlot {
+                                    options: Vec::new(),
+                                    warnings: warns.clone(),
+                                },
+                            },
+                        )
+                    })
+            })
             .ok_or_else(|| AppError::not_found(q))?;
 
         let ch = choices.npcs.get(&npc_id);
@@ -5104,6 +5159,26 @@ impl Engine {
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case(&canonical_lower))
             .map(|(k, v)| (k.clone(), v.clone()))
+            .or_else(|| {
+                built
+                    .hd_warnings_only
+                    .get(&canonical_lower)
+                    .map(|(id, disp, warns)| {
+                        (
+                            id.clone(),
+                            LooksNpcEntry {
+                                display_name: disp.clone(),
+                                portraiture_managed: false,
+                                portrait: LooksSlot::default(),
+                                sprite: LooksSlot::default(),
+                                hd: HdLooksSlot {
+                                    options: Vec::new(),
+                                    warnings: warns.clone(),
+                                },
+                            },
+                        )
+                    })
+            })
             .ok_or_else(|| AppError::not_found(q))?;
 
         let req_opt = p
@@ -5202,9 +5277,20 @@ impl Engine {
         let _ = write_looks_if_changed(&looks_path, &built.looks)?;
         choices.version = 1;
         let choices_path = bi.dir.join("choices.json");
+        let prev_choices_bytes = fs::read(long_path(&choices_path)).ok();
         let bytes = serde_json::to_vec_pretty(&choices)?;
         visual::atomic(&choices_path, &bytes)?;
+        let choices_snapshot = choices.clone();
         self.last_good_choices = Some(choices);
+
+        if applied_hd {
+            let _ = self.mirror_hd_choices_to_portraiture_offline(
+                &bi.dir,
+                &choices_snapshot,
+                Some(&built.looks),
+                portraiture_hd::OfflineMirrorTxMode::StandaloneJob { prev_choices_bytes },
+            )?;
+        }
 
         let hd_occluding_portrait = applied_portrait
             && sel_portrait.is_some()
@@ -5242,7 +5328,10 @@ impl Engine {
             }
             ("portrait", None) => format!("已将「{}」的立绘恢复默认", entry.display_name),
             ("sprite", None) => format!("已将「{}」的行走图恢复默认", entry.display_name),
-            ("hd", None) => format!("已将「{}」的高清立绘恢复为跟随 Portraiture", entry.display_name),
+            ("hd", None) => format!(
+                "已将「{}」的高清立绘恢复为跟随 Portraiture",
+                entry.display_name
+            ),
             ("hd", Some(opt_id)) if opt_id == "vanilla" => format!(
                 "已将「{}」设为不用高清立绘（显示所选普通立绘）",
                 entry.display_name
@@ -5255,7 +5344,10 @@ impl Engine {
                     .find(|o| &o.id == opt_id)
                     .map(|o| o.name.as_str())
                     .unwrap_or(opt_id.as_str());
-                format!("已将「{}」的高清立绘切换为「{opt_name}」", entry.display_name)
+                format!(
+                    "已将「{}」的高清立绘切换为「{opt_name}」",
+                    entry.display_name
+                )
             }
             ("portrait", Some(opt_id)) => {
                 let opt_name = entry
@@ -5311,8 +5403,7 @@ impl Engine {
             .map(|s| s.trim().to_ascii_lowercase())
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "both".into());
-        if raw_set_id.is_empty()
-            || !matches!(kind.as_str(), "both" | "portrait" | "sprite" | "hd")
+        if raw_set_id.is_empty() || !matches!(kind.as_str(), "both" | "portrait" | "sprite" | "hd")
         {
             return Err(invalid());
         }
@@ -5385,6 +5476,16 @@ impl Engine {
                 _ => {
                     after.portrait = want_p.then(|| set_id.clone());
                     after.sprite = want_s.then(|| set_id.clone());
+                    // 同套件同时提供唯一 Portraiture 高清文件夹时一并联动（与单个 NPC both 切换一致）
+                    let matching_hd: Vec<&HdLookOption> = entry
+                        .hd
+                        .options
+                        .iter()
+                        .filter(|o| o.suite_key.as_deref() == Some(set_id.as_str()))
+                        .collect();
+                    if matching_hd.len() == 1 {
+                        after.hd = Some(matching_hd[0].id.clone());
+                    }
                 }
             }
             if after != before {
@@ -5405,9 +5506,21 @@ impl Engine {
             let looks_path = bi.dir.join("looks.json");
             let _ = write_looks_if_changed(&looks_path, &built.looks)?;
             choices.version = 1;
+            let choices_path = bi.dir.join("choices.json");
+            let prev_choices_bytes = fs::read(long_path(&choices_path)).ok();
             let bytes = serde_json::to_vec_pretty(&choices)?;
-            visual::atomic(&bi.dir.join("choices.json"), &bytes)?;
+            visual::atomic(&choices_path, &bytes)?;
+            let choices_snapshot = choices.clone();
             self.last_good_choices = Some(choices);
+
+            if matches!(kind.as_str(), "hd" | "both") {
+                let _ = self.mirror_hd_choices_to_portraiture_offline(
+                    &bi.dir,
+                    &choices_snapshot,
+                    Some(&built.looks),
+                    portraiture_hd::OfflineMirrorTxMode::StandaloneJob { prev_choices_bytes },
+                )?;
+            }
         }
 
         let what = match kind.as_str() {
@@ -5505,9 +5618,20 @@ impl Engine {
         if !reset_ids.is_empty() {
             choices.version = 1;
             let choices_path = bi.dir.join("choices.json");
+            let prev_choices_bytes = fs::read(long_path(&choices_path)).ok();
             let bytes = serde_json::to_vec_pretty(&choices)?;
             visual::atomic(&choices_path, &bytes)?;
+            let choices_snapshot = choices.clone();
             self.last_good_choices = Some(choices);
+
+            if matches!(kind.as_str(), "hd" | "all") {
+                let _ = self.mirror_hd_choices_to_portraiture_offline(
+                    &bi.dir,
+                    &choices_snapshot,
+                    None,
+                    portraiture_hd::OfflineMirrorTxMode::StandaloneJob { prev_choices_bytes },
+                )?;
+            }
         }
 
         let count = reset_ids.len() as u64;
