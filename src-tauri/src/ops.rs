@@ -160,6 +160,7 @@ impl Engine {
             affected_count: r.affected_count,
             message: summary,
             orphan_translations: None,
+            npc_look_cleaned_choices: Vec::new(),
         })
     }
     pub fn list_jobs(&self) -> AppResult<Vec<JobRecord>> {
@@ -234,12 +235,18 @@ impl Engine {
             .map(|c| toggle_path(c, p.enable))
             .collect::<AppResult<_>>()?;
         let job_id = self.perform(&pairs, p.dry_run, "toggle", None)?;
+        let cleaned = if !p.dry_run && !pairs.is_empty() {
+            self.sync_npc_looks_if_installed().unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         Ok(ToggleModsResult {
             job_id,
             changed_count: pairs.len() as _,
             skipped_count: (cs.len() - pairs.len()) as _,
             affected_dependents: affected,
             renamed_paths: pairs,
+            npc_look_cleaned_choices: cleaned,
         })
     }
     pub fn list_all_tags(&self) -> AppResult<Vec<TagCount>> {
@@ -366,6 +373,7 @@ impl Engine {
         })?;
         report.orphan_translations = Some(orphans);
         self.invalidate_library();
+        report.npc_look_cleaned_choices = self.sync_npc_looks_if_installed().unwrap_or_default();
         Ok(report)
     }
     pub fn list_trash(&self) -> AppResult<Vec<TrashEntry>> {
@@ -497,8 +505,9 @@ impl Engine {
         if result.is_err() && files {
             self.reapply_i18n_files(&u);
         }
-        let report = result?;
+        let mut report = result?;
         self.invalidate_library();
+        report.npc_look_cleaned_choices = self.sync_npc_looks_if_installed().unwrap_or_default();
         Ok(report)
     }
     pub fn open_path_in_explorer(&self, p: PathPayload) -> AppResult<SimpleOk> {

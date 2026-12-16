@@ -29,7 +29,7 @@ fn every_ipc_command_has_an_explicit_scheduling_policy() -> AppResult<()> {
         .filter_map(|line| line.split_once('(').map(|(name, _)| name.trim()))
         .collect();
     assert_eq!(registered, commands);
-    assert_eq!(commands.len(), 95);
+    assert_eq!(commands.len(), 102);
     for name in commands {
         let read_only = matches!(
             name,
@@ -65,6 +65,9 @@ fn every_ipc_command_has_an_explicit_scheduling_policy() -> AppResult<()> {
                 | "get_settings"
                 | "list_npcs"
                 | "get_npc_detail"
+                | "get_npc_look_status"
+                | "get_npc_look_summary"
+                | "get_npc_look_candidates"
         );
         // These local operations only read Mods and serialize other effects under the engine lock.
         let local = matches!(
@@ -85,6 +88,8 @@ fn every_ipc_command_has_an_explicit_scheduling_policy() -> AppResult<()> {
                 | "register_nxm_protocol"
                 | "unregister_nxm_protocol"
                 | "mark_queue_download_waiting"
+                | "set_npc_look_choice"
+                | "reset_npc_look_choices"
         );
         let tracked = Running::start(&state, name.into())?.is_some();
         assert_ne!(
@@ -138,6 +143,9 @@ impl Engine {
             library: guard.library.clone(),
             local_glossary: guard.local_glossary.clone(),
             npc_cache: guard.npc_cache.clone(),
+            last_good_looks: guard.last_good_looks.clone(),
+            last_good_choices: guard.last_good_choices.clone(),
+            last_npc_look_cleaned: guard.last_npc_look_cleaned.clone(),
             session: Some(Session {
                 state,
                 guard: RefCell::new(Some(guard)),
@@ -220,6 +228,8 @@ fn changes_mods(name: &str) -> bool {
             | "adopt_i18n_wording"
             | "apply_updates_batch"
             | "ingest_nxm_url"
+            | "install_npc_look_mod"
+            | "disable_npc_look_mod"
     )
 }
 fn conflicts(a: &str, b: &str) -> bool {
@@ -337,7 +347,10 @@ pub(super) async fn dispatch<T: Send + 'static>(
             "scan_mods" if result.is_ok() => {
                 shared.library = task.library;
                 shared.local_glossary = None;
-                shared.npc_cache = None;
+                shared.npc_cache = task.npc_cache;
+                shared.last_good_looks = task.last_good_looks;
+                shared.last_good_choices = task.last_good_choices;
+                shared.last_npc_look_cleaned = task.last_npc_look_cleaned;
             }
             "save_pairing"
             | "translate_i18n"
@@ -349,7 +362,14 @@ pub(super) async fn dispatch<T: Send + 'static>(
             | "sync_suite_summaries"
             | "sync_nexus_thumbnails"
             | "apply_updates_batch"
-            | "ingest_nxm_url" => shared.invalidate_library(),
+            | "ingest_nxm_url" => {
+                shared.invalidate_library();
+                if result.is_ok() {
+                    shared.last_good_looks = task.last_good_looks;
+                    shared.last_good_choices = task.last_good_choices;
+                    shared.last_npc_look_cleaned = task.last_npc_look_cleaned;
+                }
+            }
             _ => {}
         }
         result

@@ -96,6 +96,22 @@ impl Engine {
                 s.summary_zh = Some(row.summary_zh)
             }
             s.tags = self.db.get("suite_tags", k)?.unwrap_or_default();
+            if s.is_builtin {
+                // 内置组件不查远端更新、不配对汉化、不计算英文词条变动
+                s.deferred_until_translation = false;
+                s.translation_pairings.clear();
+                s.latest_version = None;
+                s.has_base_update = false;
+                s.auto_downloadable = false;
+                s.smapi_status = "ok".into();
+                s.compat = SmapiCompat {
+                    status: "ok".into(),
+                    explain_zh: "模组管家内置组件，随管家一起维护更新。".into(),
+                    ..Default::default()
+                };
+                s.dual_track_status = "untracked".into();
+                continue;
+            }
             s.deferred_until_translation = self.db.get("deferred_suites", k)?.unwrap_or(false);
             s.translation_pairings = ps.iter().filter(|p| &p.suite_key == k).cloned().collect();
             let r = self.remote(&s.primary_unique_id)?;
@@ -409,7 +425,8 @@ impl Engine {
                 items: vec![],
             };
             for s in suites.iter().filter(|s| {
-                s.priority_tier == tier
+                !s.is_builtin
+                    && s.priority_tier == tier
                     && (s.has_base_update || paired_update(s) || s.compat.has_unofficial_update)
             }) {
                 // 只有非官方修复版时不走自动下载，指向兼容列表给出的修复版页面。

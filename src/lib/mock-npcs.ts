@@ -10,6 +10,13 @@ import type {
   NpcEditCounts,
   NpcEditKind,
   NpcListResponse,
+  NpcLookCandidatesResponse,
+  NpcLookCleanedChoice,
+  NpcLookNpcSummary,
+  NpcLookOptionView,
+  NpcLookSetSummary,
+  NpcLookStatus,
+  NpcLookSummaryResponse,
   NpcModEditItem,
   NpcSummaryCard,
   PreviewAssetItem,
@@ -108,6 +115,7 @@ const CUSTOM_SEEDS: CustomNpcSeed[] = [
   { id: "Camilla", name_en: "Camilla", name_zh: "卡米拉", source_nexus_or_uid: "3753", giftable: false },
   { id: "Apples", name_en: "Apples", name_zh: "苹果儿", source_nexus_or_uid: "3753", giftable: true },
   // 里村 Ridgeside Village 新增角色
+  { id: "Alissa", name_en: "Alissa", name_zh: "艾莉莎", source_nexus_or_uid: "7286", giftable: true },
   { id: "Ysabelle", name_en: "Ysabelle", name_zh: "伊莎贝尔", source_nexus_or_uid: "7286", giftable: true },
   { id: "Shiro", name_en: "Shiro", name_zh: "史郎", source_nexus_or_uid: "7286", giftable: true },
   { id: "Jio", name_en: "Jio", name_zh: "吉奥", source_nexus_or_uid: "7286", giftable: true },
@@ -999,5 +1007,494 @@ export function mockGetNpcDetail(
     vanilla_portrait_height: isVanilla ? 192 : 0,
     vanilla_is_portrait_sheet: isVanilla,
     groups: hit.groups,
+  };
+}
+
+// ─────────────────────── NPC 外观选择 Mock 数据（覆盖 Abigail / Jas / Alissa / Wizard / Sophia） ───────────────────────
+
+export interface MockNpcLookState {
+  installed: boolean;
+  enabled: boolean;
+  installedVersion: string | null;
+  bundledVersion: string;
+  looksGeneratedAt: string | null;
+  choices: Map<string, { portrait: string | null; sprite: string | null }>;
+  cleanedChoices: NpcLookCleanedChoice[];
+}
+
+interface MockLookOptionSeed {
+  id: string;
+  name: string;
+  partial: boolean;
+  notes: string[];
+  variant_labels: string[];
+  seedTag: string;
+  pixel: boolean;
+}
+
+interface MockNpcLookSeed {
+  npc_id: string;
+  display_name: string;
+  portraiture_managed: boolean;
+  portrait_default: string;
+  portrait_options: MockLookOptionSeed[];
+  sprite_default: string;
+  sprite_options: MockLookOptionSeed[];
+}
+
+const MOCK_NPC_LOOK_SEEDS: MockNpcLookSeed[] = [
+  {
+    npc_id: "Abigail",
+    display_name: "阿比盖尔",
+    portraiture_managed: false,
+    portrait_default: "nexus:1839",
+    portrait_options: [
+      {
+        id: "nexus:1839",
+        name: "OhoDavi 二次元立绘",
+        partial: false,
+        notes: [],
+        variant_labels: ["海滩装", "冬装", "默认"],
+        seedTag: "ohodavi_abigail",
+        pixel: false,
+      },
+      {
+        id: "nexus:21356",
+        name: "Manch's Fisharia 二次元立绘（XNB）",
+        partial: false,
+        notes: [],
+        variant_labels: ["海滩装", "冬装", "默认"],
+        seedTag: "fisharia_abigail",
+        pixel: false,
+      },
+      {
+        id: "vanilla",
+        name: "游戏原版",
+        partial: false,
+        notes: [],
+        variant_labels: ["海滩装", "冬装", "默认"],
+        seedTag: "vanilla_abigail",
+        pixel: true,
+      },
+    ],
+    sprite_default: "nexus:30139",
+    sprite_options: [
+      {
+        id: "nexus:30139",
+        name: "Peach yogurt 行走图美化",
+        partial: false,
+        notes: [],
+        variant_labels: ["海滩装", "冬装", "默认"],
+        seedTag: "peach_abigail_sprite",
+        pixel: true,
+      },
+      {
+        id: "vanilla",
+        name: "游戏原版",
+        partial: false,
+        notes: [],
+        variant_labels: ["海滩装", "冬装", "默认"],
+        seedTag: "vanilla_abigail_sprite",
+        pixel: true,
+      },
+    ],
+  },
+  {
+    npc_id: "Jas",
+    display_name: "贾斯",
+    portraiture_managed: false,
+    portrait_default: "nexus:1839",
+    portrait_options: [
+      {
+        id: "nexus:1839",
+        name: "OhoDavi 二次元立绘",
+        partial: false,
+        notes: [],
+        variant_labels: ["冬装", "默认"],
+        seedTag: "ohodavi_jas",
+        pixel: false,
+      },
+      {
+        id: "nexus:21356",
+        name: "Manch's Fisharia 二次元立绘",
+        partial: false,
+        notes: [],
+        variant_labels: ["冬装", "默认"],
+        seedTag: "fisharia_jas",
+        pixel: false,
+      },
+      {
+        id: "uid:Rizum.JasRedraw",
+        name: "Rizum 贾斯重绘",
+        partial: false,
+        notes: [],
+        variant_labels: ["冬装", "默认"],
+        seedTag: "rizum_jas",
+        pixel: true,
+      },
+      {
+        id: "vanilla",
+        name: "游戏原版",
+        partial: false,
+        notes: [],
+        variant_labels: ["冬装", "默认"],
+        seedTag: "vanilla_jas",
+        pixel: true,
+      },
+    ],
+    sprite_default: "vanilla",
+    sprite_options: [
+      {
+        id: "vanilla",
+        name: "游戏原版",
+        partial: false,
+        notes: [],
+        variant_labels: ["冬装", "默认"],
+        seedTag: "vanilla_jas_sprite",
+        pixel: true,
+      },
+      {
+        id: "uid:Rizum.JasRedraw",
+        name: "Rizum 贾斯重绘",
+        partial: true,
+        notes: ["该模组仅包含特定季节贴图，其余季节已回退使用本套贴图"],
+        variant_labels: ["冬装", "默认"],
+        seedTag: "rizum_jas_sprite",
+        pixel: true,
+      },
+    ],
+  },
+  {
+    npc_id: "Alissa",
+    display_name: "艾莉莎",
+    portraiture_managed: false,
+    portrait_default: "nexus:21401",
+    portrait_options: [
+      {
+        id: "nexus:21401",
+        name: "RSV Seasonal Outfits（里村四季服饰）",
+        partial: true,
+        notes: ["部分节日装变体暂不支持，已回退本套常服"],
+        variant_labels: ["花舞节", "雨天装", "春装", "夏装", "秋装", "冬装", "默认"],
+        seedTag: "rsv_seasonal_alissa",
+        pixel: true,
+      },
+      {
+        id: "nexus:7286",
+        name: "Ridgeside Village（里村本体）",
+        partial: false,
+        notes: [],
+        variant_labels: ["海滩装", "冬装", "默认"],
+        seedTag: "rsv_base_alissa",
+        pixel: true,
+      },
+    ],
+    sprite_default: "nexus:21401",
+    sprite_options: [
+      {
+        id: "nexus:21401",
+        name: "RSV Seasonal Outfits（里村四季服饰）",
+        partial: true,
+        notes: ["部分节日装变体暂不支持，已回退本套常服"],
+        variant_labels: ["花舞节", "雨天装", "春装", "夏装", "秋装", "冬装", "默认"],
+        seedTag: "rsv_seasonal_alissa_sprite",
+        pixel: true,
+      },
+      {
+        id: "nexus:7286",
+        name: "Ridgeside Village（里村本体）",
+        partial: false,
+        notes: [],
+        variant_labels: ["海滩装", "冬装", "默认"],
+        seedTag: "rsv_base_alissa_sprite",
+        pixel: true,
+      },
+    ],
+  },
+  {
+    npc_id: "Wizard",
+    display_name: "法师",
+    portraiture_managed: false,
+    portrait_default: "nexus:16893",
+    portrait_options: [
+      {
+        id: "nexus:16893",
+        name: "Romanceable Rasmodia - 女法师",
+        partial: false,
+        notes: [],
+        variant_labels: ["花舞节", "海滩装", "默认"],
+        seedTag: "rasmodia_wizard",
+        pixel: true,
+      },
+      {
+        id: "nexus:10612",
+        name: "Seasonal Cute Characters SVE",
+        partial: false,
+        notes: [],
+        variant_labels: ["花舞节", "春装", "夏装", "秋装", "冬装（室内）", "默认"],
+        seedTag: "scc_sve_wizard",
+        pixel: true,
+      },
+      {
+        id: "nexus:3753",
+        name: "Stardew Valley Expanded",
+        partial: false,
+        notes: [],
+        variant_labels: ["默认"],
+        seedTag: "sve_wizard",
+        pixel: true,
+      },
+      {
+        id: "nexus:1839",
+        name: "OhoDavi 二次元立绘",
+        partial: false,
+        notes: [],
+        variant_labels: ["默认"],
+        seedTag: "ohodavi_wizard",
+        pixel: false,
+      },
+      {
+        id: "nexus:21356",
+        name: "Manch's Fisharia 二次元立绘",
+        partial: false,
+        notes: [],
+        variant_labels: ["默认"],
+        seedTag: "fisharia_wizard",
+        pixel: false,
+      },
+      {
+        id: "vanilla",
+        name: "游戏原版",
+        partial: false,
+        notes: [],
+        variant_labels: ["默认"],
+        seedTag: "vanilla_wizard",
+        pixel: true,
+      },
+    ],
+    sprite_default: "nexus:16893",
+    sprite_options: [
+      {
+        id: "nexus:16893",
+        name: "Romanceable Rasmodia - 女法师",
+        partial: true,
+        notes: ["部分局部叠加贴图作用于共享资源，暂不支持叠加，已忽略叠加层"],
+        variant_labels: ["花舞节", "海滩装", "默认"],
+        seedTag: "rasmodia_wizard_sprite",
+        pixel: true,
+      },
+      {
+        id: "nexus:10612",
+        name: "Seasonal Cute Characters SVE",
+        partial: false,
+        notes: [],
+        variant_labels: ["花舞节", "春装", "夏装", "秋装", "冬装（室内）", "默认"],
+        seedTag: "scc_sve_wizard_sprite",
+        pixel: true,
+      },
+      {
+        id: "nexus:3753",
+        name: "Stardew Valley Expanded",
+        partial: false,
+        notes: [],
+        variant_labels: ["默认"],
+        seedTag: "sve_wizard_sprite",
+        pixel: true,
+      },
+      {
+        id: "vanilla",
+        name: "游戏原版",
+        partial: false,
+        notes: [],
+        variant_labels: ["默认"],
+        seedTag: "vanilla_wizard_sprite",
+        pixel: true,
+      },
+    ],
+  },
+  {
+    npc_id: "Sophia",
+    display_name: "索菲娅",
+    portraiture_managed: true,
+    portrait_default: "nexus:10612",
+    portrait_options: [
+      {
+        id: "nexus:10612",
+        name: "Seasonal Cute Characters SVE",
+        partial: false,
+        notes: [],
+        variant_labels: ["海滩装", "周末淡妆", "冬装（室内）", "冬装（室外）", "春装", "夏装", "秋装", "默认"],
+        seedTag: "scc_sve_sophia",
+        pixel: true,
+      },
+      {
+        id: "nexus:3753",
+        name: "Stardew Valley Expanded（本体）",
+        partial: true,
+        notes: ["部分局部叠加贴图作用于共享资源，暂不支持叠加，已忽略叠加层"],
+        variant_labels: ["海滩装", "冬装", "默认"],
+        seedTag: "sve_sophia",
+        pixel: true,
+      },
+    ],
+    sprite_default: "nexus:10612",
+    sprite_options: [
+      {
+        id: "nexus:10612",
+        name: "Seasonal Cute Characters SVE",
+        partial: false,
+        notes: [],
+        variant_labels: ["海滩装", "冬装（室内）", "冬装（室外）", "春装", "夏装", "秋装", "默认"],
+        seedTag: "scc_sve_sophia_sprite",
+        pixel: true,
+      },
+      {
+        id: "nexus:3753",
+        name: "Stardew Valley Expanded（本体）",
+        partial: false,
+        notes: [],
+        variant_labels: ["海滩装", "冬装", "默认"],
+        seedTag: "sve_sophia_sprite",
+        pixel: true,
+      },
+    ],
+  },
+];
+
+function mockSetsForSeed(seed: MockNpcLookSeed): NpcLookSetSummary[] {
+  const map = new Map<string, NpcLookSetSummary>();
+  for (const o of seed.portrait_options) {
+    map.set(o.id, { id: o.id, name: o.name, has_portrait: true, has_sprite: false });
+  }
+  for (const o of seed.sprite_options) {
+    const existing = map.get(o.id);
+    if (existing) existing.has_sprite = true;
+    else map.set(o.id, { id: o.id, name: o.name, has_portrait: false, has_sprite: true });
+  }
+  return [...map.values()].sort((a, b) => {
+    const aVan = a.id === "vanilla" ? 1 : 0;
+    const bVan = b.id === "vanilla" ? 1 : 0;
+    if (aVan !== bVan) return aVan - bVan;
+    const aBoth = a.has_portrait && a.has_sprite ? 0 : 1;
+    const bBoth = b.has_portrait && b.has_sprite ? 0 : 1;
+    if (aBoth !== bBoth) return aBoth - bBoth;
+    return a.name.localeCompare(b.name);
+  });
+}
+
+export function findMockNpcLookSeed(npcId: string): MockNpcLookSeed | undefined {
+  const q = npcId.trim().toLowerCase();
+  return MOCK_NPC_LOOK_SEEDS.find((s) => s.npc_id.toLowerCase() === q);
+}
+
+export function mockGetNpcLookStatus(look: MockNpcLookState): NpcLookStatus {
+  const customized = [...look.choices.values()].filter((c) => c.portrait !== null || c.sprite !== null).length;
+  return {
+    installed: look.installed,
+    enabled: look.enabled,
+    installed_version: look.installed ? look.installedVersion : null,
+    bundled_version: look.bundledVersion,
+    update_available: look.installed && !!look.installedVersion && look.installedVersion !== look.bundledVersion,
+    rel_path: look.installed ? (look.enabled ? "SdvModManager.NpcLook" : ".SdvModManager.NpcLook") : null,
+    looks_generated_at: look.installed ? look.looksGeneratedAt : null,
+    looks_exists: look.installed && look.looksGeneratedAt !== null,
+    switchable_npc_count: MOCK_NPC_LOOK_SEEDS.length,
+    customized_npc_count: look.installed ? customized : 0,
+    cleaned_choices: [...look.cleanedChoices],
+  };
+}
+
+export function mockGetNpcLookSummary(look: MockNpcLookState): NpcLookSummaryResponse {
+  const status = mockGetNpcLookStatus(look);
+  let portraitSwitchable = 0;
+  let spriteSwitchable = 0;
+  let customized = 0;
+  const items: NpcLookNpcSummary[] = MOCK_NPC_LOOK_SEEDS.map((seed) => {
+    const ch = look.choices.get(seed.npc_id) ?? { portrait: null, sprite: null };
+    if (seed.portrait_options.length >= 2) portraitSwitchable += 1;
+    if (seed.sprite_options.length >= 2) spriteSwitchable += 1;
+    const hasCustom = ch.portrait !== null || ch.sprite !== null;
+    if (hasCustom) customized += 1;
+    return {
+      npc_id: seed.npc_id,
+      display_name: seed.display_name,
+      portraiture_managed: seed.portraiture_managed,
+      portrait_option_count: seed.portrait_options.length,
+      sprite_option_count: seed.sprite_options.length,
+      portrait_default_option_id: seed.portrait_default,
+      sprite_default_option_id: seed.sprite_default,
+      selected_portrait_id: ch.portrait,
+      selected_sprite_id: ch.sprite,
+      has_custom_choice: hasCustom,
+      has_partial_option:
+        seed.portrait_options.some((o) => o.partial) || seed.sprite_options.some((o) => o.partial),
+      sets: mockSetsForSeed(seed),
+    };
+  });
+  return {
+    status,
+    switchable_npc_count: items.length,
+    portrait_switchable_count: portraitSwitchable,
+    sprite_switchable_count: spriteSwitchable,
+    customized_npc_count: customized,
+    items,
+  };
+}
+
+export function mockGetNpcLookCandidates(
+  look: MockNpcLookState,
+  npcId: string,
+): NpcLookCandidatesResponse | null {
+  const seed = findMockNpcLookSeed(npcId);
+  if (!seed) return null;
+  const ch = look.choices.get(seed.npc_id) ?? { portrait: null, sprite: null };
+
+  const mapOptions = (
+    opts: MockLookOptionSeed[],
+    defaultId: string,
+    selectedId: string | null,
+    isPortrait: boolean,
+  ): NpcLookOptionView[] => {
+    const effective = selectedId ?? defaultId;
+    return opts.map((o) => ({
+      id: o.id,
+      name: o.name,
+      is_default: o.id === defaultId,
+      is_selected: o.id === effective,
+      partial: o.partial,
+      notes: [...o.notes],
+      variant_count: o.variant_labels.length,
+      variant_labels: [...o.variant_labels],
+      preview: {
+        source: o.id === "vanilla" ? "vanilla" : "mod",
+        suite_key: o.id === "vanilla" ? null : o.id,
+        suite_name: o.name,
+        asset_id: null,
+        data_url: portraitSheetSvg(o.seedTag, seed.npc_id, o.pixel),
+        width: isPortrait ? 128 : 64,
+        height: isPortrait ? 192 : 128,
+        is_portrait_sheet: isPortrait,
+        is_pixel_art: o.pixel,
+      },
+    }));
+  };
+
+  return {
+    npc_id: seed.npc_id,
+    display_name: seed.display_name,
+    portraiture_managed: seed.portraiture_managed,
+    mod_installed: look.installed,
+    mod_enabled: look.enabled,
+    portrait: {
+      default_option_id: seed.portrait_default,
+      selected_option_id: ch.portrait,
+      options: mapOptions(seed.portrait_options, seed.portrait_default, ch.portrait, true),
+    },
+    sprite: {
+      default_option_id: seed.sprite_default,
+      selected_option_id: ch.sprite,
+      options: mapOptions(seed.sprite_options, seed.sprite_default, ch.sprite, false),
+    },
+    sets: mockSetsForSeed(seed),
   };
 }

@@ -678,6 +678,9 @@ fn batch_targets(suites: &[ModSuite], p: &BatchDiscoverRequest) -> Vec<(String, 
     let mut targets: Vec<_> = suites
         .iter()
         .filter(|s| {
+            if s.is_builtin {
+                return false;
+            }
             if p.suite_keys
                 .as_ref()
                 .is_some_and(|keys| !keys.contains(&s.suite_key))
@@ -720,6 +723,12 @@ impl Engine {
     }
     pub fn discover_pairings(&mut self, p: SuiteKeyPayload) -> AppResult<DiscoverPairingsResponse> {
         let s = self.suite(&p.suite_key)?;
+        if s.is_builtin {
+            return Ok(DiscoverPairingsResponse {
+                suite_key: p.suite_key,
+                candidates: vec![],
+            });
+        }
         let mut candidates = vec![];
         for t in &self.lib()?.suites {
             if t.localization_mode == "standalone_translation_mod"

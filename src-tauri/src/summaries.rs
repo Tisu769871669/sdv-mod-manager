@@ -119,7 +119,9 @@ impl Engine {
             .lib()?
             .suites
             .iter()
-            .filter(|s| selected.as_ref().is_none_or(|ks| ks.contains(&s.suite_key)))
+            .filter(|s| {
+                !s.is_builtin && selected.as_ref().is_none_or(|ks| ks.contains(&s.suite_key))
+            })
             .cloned()
             .collect())
     }

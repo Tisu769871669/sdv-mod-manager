@@ -147,6 +147,7 @@ impl Engine {
         r.missing_components.sort();
         r.job_id = self.perform(&pairs, p.dry_run, "switch_profile", Some(&p.profile_id))?;
         if !p.dry_run {
+            r.npc_look_cleaned_choices = self.sync_npc_looks_if_installed().unwrap_or_default();
             self.emit(
                 "profile_switched",
                 r.job_id.as_deref().unwrap_or_default(),

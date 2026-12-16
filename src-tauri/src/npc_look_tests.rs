@@ -1,0 +1,1722 @@
+use super::*;
+use crate::npc::encode_rgba_png;
+use crate::tests::sandbox;
+use serde_json::json;
+use std::time::Instant;
+
+const BUILTIN_MOD_DLL: &str = "SdvModManager.NpcLook.dll";
+
+fn write_test_file(p: impl AsRef<Path>, data: impl AsRef<[u8]>) -> AppResult<()> {
+    let p = p.as_ref();
+    fs::create_dir_all(p.parent().ok_or_else(invalid)?)?;
+    fs::write(p, data)?;
+    Ok(())
+}
+
+fn sample_png(w: u32, h: u32, tint: u8) -> AppResult<Vec<u8>> {
+    let mut rgba = Vec::with_capacity((w as usize) * (h as usize) * 4);
+    for i in 0..((w as usize) * (h as usize)) {
+        rgba.push(tint);
+        rgba.push(((i % 251) as u8).wrapping_add(tint));
+        rgba.push(200);
+        rgba.push(255);
+    }
+    encode_rgba_png(w, h, &rgba)
+}
+
+fn push_7bit(buf: &mut Vec<u8>, mut v: usize) {
+    while v >= 0x80 {
+        buf.push(((v as u8) & 0x7F) | 0x80);
+        v >>= 7;
+    }
+    buf.push(v as u8);
+}
+
+/// 构造用于单测的合法 XNB v5 Texture2D 文件（支持未压缩 0x01 与 LZ4 0x41）
+fn sample_xnb_texture2d(w: u32, h: u32, tint: u8, use_lz4: bool) -> Vec<u8> {
+    let mut payload = Vec::new();
+    push_7bit(&mut payload, 1);
+    let reader = b"Microsoft.Xna.Framework.Content.Texture2DReader";
+    push_7bit(&mut payload, reader.len());
+    payload.extend_from_slice(reader);
+    payload.extend_from_slice(&0u32.to_le_bytes());
+    push_7bit(&mut payload, 0);
+    push_7bit(&mut payload, 1);
+    payload.extend_from_slice(&0u32.to_le_bytes()); // SurfaceFormat.Color
+    payload.extend_from_slice(&w.to_le_bytes());
+    payload.extend_from_slice(&h.to_le_bytes());
+    payload.extend_from_slice(&1u32.to_le_bytes());
+    let pixels = vec![tint; (w as usize) * (h as usize) * 4];
+    payload.extend_from_slice(&(pixels.len() as u32).to_le_bytes());
+    payload.extend_from_slice(&pixels);
+
+    let mut out = Vec::new();
+    out.extend_from_slice(b"XNBw\x05");
+    if use_lz4 {
+        out.push(0x41);
+        let mut lz4 = Vec::new();
+        let len = payload.len();
+        if len < 15 {
+            lz4.push((len as u8) << 4);
+        } else {
+            lz4.push(0xF0);
+            let mut rem = len - 15;
+            while rem >= 255 {
+                lz4.push(255);
+                rem -= 255;
+            }
+            lz4.push(rem as u8);
+        }
+        lz4.extend_from_slice(&payload);
+        let total_size = (14 + lz4.len()) as u32;
+        out.extend_from_slice(&total_size.to_le_bytes());
+        out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        out.extend_from_slice(&lz4);
+    } else {
+        out.push(0x01);
+        let total_size = (10 + payload.len()) as u32;
+        out.extend_from_slice(&total_size.to_le_bytes());
+        out.extend_from_slice(&payload);
+    }
+    out
+}
+
+/// 便捷构建辅助：从测试沙盒引擎生成 looks 报告并输出 XNB 缓存到指定临时目录
+fn build_for_test(e: &mut Engine, cache_dir: &Path) -> AppResult<BuildLooksReport> {
+    let lib = e.lib()?.clone();
+    let (npc_cache, _) = e.ensure_npc_cache()?;
+    Ok(build_looks_report(
+        Path::new(&e.cfg.public.game_dir),
+        e.mods(),
+        &lib.suites,
+        &npc_cache,
+        Some(cache_dir),
+    ))
+}
+
+/// 校验每个 Option 末尾必须是不带任何条件的兜底变体，且贴图路径/资产符合数据契约
+fn assert_option_invariants(opt: &LookOption) {
+    assert!(!opt.variants.is_empty(), "Option `{}` 不应为空变体", opt.id);
+    let last = opt.variants.last().expect("兜底变体");
+    assert!(
+        last.season.is_none()
+            && last.indoors
+            && last.outdoors
+            && !last.is_island_attire
+            && last.condition.is_none(),
+        "Option `{}` 末尾必须是无条件兜底变体，实际为: {:?}",
+        opt.id,
+        last
+    );
+    for v in &opt.variants {
+        match &v.texture {
+            LookTexture::File(file) => {
+                assert!(
+                    file.to_ascii_lowercase().ends_with(".png"),
+                    "texture.file 只能是 png: {file}"
+                );
+                assert!(Path::new(file).is_absolute(), "texture.file 必须是绝对路径");
+            }
+            LookTexture::Asset(asset) => {
+                assert!(!asset.is_empty(), "texture.asset 不应为空");
+            }
+        }
+    }
+}
+
+#[test]
+fn sha256_and_xnb_cache_incremental() -> AppResult<()> {
+    // 校验标准 SHA-256 向量（"abc"）
+    assert_eq!(
+        sha256_hex(b"abc"),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+
+    let tmp = tempfile::tempdir()?;
+    let xnb_path = tmp.path().join("Abigail.xnb");
+    let cache_dir = tmp.path().join("cache");
+    write_test_file(&xnb_path, sample_xnb_texture2d(128, 192, 99, true))?;
+
+    let cache1 = XnbCache::new(Some(&cache_dir));
+    let (first, w1, h1) = cache1.resolve(&xnb_path).expect("首次解码缓存 PNG");
+    assert_eq!((w1, h1), (128, 192));
+    assert!(first.exists());
+    assert!(first.to_string_lossy().ends_with(".png"));
+    let mtime1 = fs::metadata(&first)?.modified()?;
+
+    // 重新构造新的缓存器对同一内容 XNB 调用应命中磁盘增量缓存且不重写文件
+    let cache2 = XnbCache::new(Some(&cache_dir));
+    let (second, w2, h2) = cache2.resolve(&xnb_path).expect("二次命中缓存 PNG");
+    assert_eq!(first, second);
+    assert_eq!((w2, h2), (128, 192));
+    let mtime2 = fs::metadata(&second)?.modified()?;
+    assert_eq!(mtime1, mtime2);
+
+    // 验证 PNG 内容尺寸合法
+    assert_eq!(png_dimensions(&first), (128, 192));
+    Ok(())
+}
+
+#[test]
+fn fixture_abigail_ohodavi_fisharia_extensionless_xnb_and_config_filter() -> AppResult<()> {
+    let (tmp, mut e) = sandbox()?;
+    // 原版 Abigail 与 Sandy XNB 立绘
+    write_test_file(
+        tmp.path().join("Content/Portraits/Abigail.xnb"),
+        sample_xnb_texture2d(128, 192, 40, false),
+    )?;
+    write_test_file(
+        tmp.path().join("Content/Portraits/Abigail_Winter.xnb"),
+        sample_xnb_texture2d(128, 192, 42, true),
+    )?;
+    write_test_file(
+        tmp.path().join("Content/Portraits/Abigail_Beach.xnb"),
+        sample_xnb_texture2d(128, 192, 44, true),
+    )?;
+    write_test_file(
+        tmp.path().join("Content/Portraits/Sandy.xnb"),
+        sample_xnb_texture2d(128, 128, 46, false),
+    )?;
+
+    // 1. OhoDavi PNG（带 config.json：Abigail_Style=Normal, Sandy=disabled）
+    let oho = e.mods().join("[1]美化包/[CP] Portrait Anime Mods OhoDavi");
+    write_test_file(
+        oho.join("manifest.json"),
+        json!({
+            "Name": "OhoDavi 二次元立绘",
+            "UniqueID": "OhoDavi.AnimePortraits",
+            "Version": "1.0.0",
+            "UpdateKeys": ["Nexus:1839"],
+            "ContentPackFor": { "UniqueID": "Pathoschild.ContentPatcher" }
+        })
+        .to_string(),
+    )?;
+    write_test_file(
+        oho.join("config.json"),
+        json!({
+            "Abigail": "enabled",
+            "Abigail_Style": "Normal",
+            "Sandy": "disabled"
+        })
+        .to_string(),
+    )?;
+    write_test_file(
+        oho.join("assets/Abigail_Normal.png"),
+        sample_png(128, 192, 60)?,
+    )?;
+    write_test_file(
+        oho.join("assets/Abigail_Glasses.png"),
+        sample_png(128, 192, 61)?,
+    )?;
+    write_test_file(
+        oho.join("assets/Abigail_Winter.png"),
+        sample_png(128, 192, 62)?,
+    )?;
+    write_test_file(
+        oho.join("assets/Abigail_Beach.png"),
+        sample_png(128, 192, 63)?,
+    )?;
+    write_test_file(oho.join("assets/Sandy.png"), sample_png(128, 128, 64)?)?;
+    write_test_file(
+        oho.join("content.json"),
+        json!({
+            "Format": "2.0.0",
+            "ConfigSchema": {
+                "Abigail": { "AllowValues": "enabled, disabled", "Default": "enabled" },
+                "Abigail_Style": { "AllowValues": "Normal, Glasses", "Default": "Normal" },
+                "Sandy": { "AllowValues": "enabled, disabled", "Default": "enabled" }
+            },
+            "Changes": [
+                {
+                    "Action": "Load",
+                    "Target": "Portraits/Abigail",
+                    "FromFile": "assets/Abigail_{{Abigail_Style}}.png",
+                    "When": { "Abigail": "enabled" }
+                },
+                {
+                    "Action": "Load",
+                    "Target": "Portraits/Abigail_Winter",
+                    "FromFile": "assets/Abigail_Winter.png",
+                    "When": { "Abigail": "enabled" }
+                },
+                {
+                    "Action": "Load",
+                    "Target": "Portraits/Abigail_Beach",
+                    "FromFile": "assets/Abigail_Beach.png",
+                    "When": { "Abigail": "enabled" }
+                },
+                {
+                    "Action": "Load",
+                    "Target": "Portraits/Sandy",
+                    "FromFile": "assets/Sandy.png",
+                    "When": { "Sandy": "enabled" }
+                }
+            ]
+        })
+        .to_string(),
+    )?;
+
+    // 2. Manch's Fisharia（FromFile 省略 .xnb 后缀）
+    let fish = e.mods().join("[1]美化包/Manch's Fisharia anime portraits");
+    write_test_file(
+        fish.join("manifest.json"),
+        json!({
+            "Name": "Fisharia 二次元立绘",
+            "UniqueID": "Manch.FishariaPortraits",
+            "Version": "1.2.0",
+            "UpdateKeys": ["Nexus:21356"],
+            "ContentPackFor": { "UniqueID": "Pathoschild.ContentPatcher" }
+        })
+        .to_string(),
+    )?;
+    write_test_file(
+        fish.join("assets/Abigail.xnb"),
+        sample_xnb_texture2d(128, 192, 80, false),
+    )?;
+    write_test_file(
+        fish.join("assets/Abigail_Winter.xnb"),
+        sample_xnb_texture2d(128, 192, 82, true),
+    )?;
+    write_test_file(
+        fish.join("assets/Abigail_Beach.xnb"),
+        sample_xnb_texture2d(128, 192, 84, true),
+    )?;
+    write_test_file(
+        fish.join("content.json"),
+        json!({
+            "Format": "2.0.0",
+            "Changes": [
+                {
+                    "Action": "Load",
+                    "Target": "Portraits/Abigail",
+                    "FromFile": "assets/Abigail"
+                },
+                {
+                    "Action": "Load",
+                    "Target": "Portraits/Abigail_Winter",
+                    "FromFile": "assets/Abigail_Winter"
+                },
+                {
+                    "Action": "Load",
+                    "Target": "Portraits/Abigail_Beach",
+                    "FromFile": "assets/Abigail_Beach"
+                }
+            ]
+        })
+        .to_string(),
+    )?;
+
+    let cache_dir = tmp.path().join("out_cache");
+    let report = build_for_test(&mut e, &cache_dir)?;
+
+    // 验证 Abigail：应含 vanilla + OhoDavi + Fisharia 三个立绘候选
+    let ab = report
+        .looks
+        .npcs
+        .get("Abigail")
+        .expect("Abigail 应出现在 looks.json");
+    assert_eq!(ab.display_name, "阿比盖尔");
+    assert!(!ab.portraiture_managed);
+    assert_eq!(ab.portrait.options.len(), 3);
+    assert!(ab.portrait.options.iter().any(|o| o.id == "vanilla"));
+    let oho_opt = ab
+        .portrait
+        .options
+        .iter()
+        .find(|o| o.id == "nexus:1839")
+        .expect("OhoDavi 候选");
+    assert!(!oho_opt.partial);
+    assert_option_invariants(oho_opt);
+    // Abigail_Style=Normal 应解析为 Normal 而非 Glasses，且包含冬装和海滩装
+    assert!(oho_opt
+        .variants
+        .iter()
+        .any(|v| v.season.as_deref() == Some("Winter")));
+    assert!(oho_opt.variants.iter().any(|v| v.is_island_attire));
+    let oho_fallback = oho_opt.variants.last().unwrap();
+    match &oho_fallback.texture {
+        LookTexture::File(file) => {
+            assert!(file.ends_with("Abigail_Normal.png"), "实际路径: {file}");
+        }
+        other => panic!("期望 File 变体，实际 {other:?}"),
+    }
+
+    // 验证 Fisharia 省略后缀 .xnb 被转成 cache/*.png
+    let fish_opt = ab
+        .portrait
+        .options
+        .iter()
+        .find(|o| o.id == "nexus:21356")
+        .expect("Fisharia 候选");
+    assert!(!fish_opt.partial);
+    assert_option_invariants(fish_opt);
+    assert!(fish_opt
+        .variants
+        .iter()
+        .any(|v| v.season.as_deref() == Some("Winter")));
+    assert!(fish_opt.variants.iter().any(|v| v.is_island_attire));
+    for v in &fish_opt.variants {
+        match &v.texture {
+            LookTexture::File(file) => {
+                assert!(
+                    Path::new(file).starts_with(&cache_dir) && file.ends_with(".png"),
+                    "Fisharia XNB 应输出到 cache/*.png，实际: {file}"
+                );
+                assert!(Path::new(file).exists());
+            }
+            other => panic!("期望 cache File，实际 {other:?}"),
+        }
+    }
+
+    assert!(
+        ab.portrait
+            .options
+            .iter()
+            .any(|o| o.id == ab.portrait.default_option_id),
+        "defaultOptionId 必须在候选列表内"
+    );
+
+    // 验证 Sandy：OhoDavi 已在 config.json 设为 disabled，应被过滤（只剩 vanilla，不足 2 套不进入可切换列表）
+    assert!(
+        !report.looks.npcs.contains_key("Sandy"),
+        "Sandy=disabled 过滤后仅剩原版，不应成为可切换角色"
+    );
+
+    // 校验 looks.json 序列化字段严格符合数据契约 v1（camelCase + { "file": ... }）
+    let serialized: Value = serde_json::to_value(&report.looks)?;
+    assert_eq!(serialized["version"], 1);
+    assert!(serialized["generatedAt"].is_string());
+    let ab_json = &serialized["npcs"]["Abigail"];
+    assert_eq!(ab_json["displayName"], "阿比盖尔");
+    assert_eq!(ab_json["portraitureManaged"], false);
+    assert!(ab_json["portrait"]["defaultOptionId"].is_string());
+    assert!(ab_json["portrait"]["options"][0]["variants"][0]["isIslandAttire"].is_boolean());
+    assert!(ab_json["portrait"]["options"][0]["variants"][0]["texture"]["file"].is_string());
+    Ok(())
+}
+
+#[test]
+fn fixture_jas_three_packs_and_seasonal_only_fallback() -> AppResult<()> {
+    let (tmp, mut e) = sandbox()?;
+    write_test_file(
+        tmp.path().join("Content/Portraits/Jas.xnb"),
+        sample_xnb_texture2d(128, 128, 20, false),
+    )?;
+    write_test_file(
+        tmp.path().join("Content/Characters/Jas.xnb"),
+        sample_xnb_texture2d(64, 128, 22, false),
+    )?;
+
+    // 包 1：OhoDavi（a+c1）
+    let m1 = e.mods().join("[1]美化包/PackA_OhoDavi");
+    write_test_file(
+        m1.join("manifest.json"),
+        json!({
+            "Name": "OhoDavi",
+            "UniqueID": "Test.OhoDaviJas",
+            "Version": "1.0.0",
+            "UpdateKeys": ["Nexus:1839"],
+            "ContentPackFor": { "UniqueID": "Pathoschild.ContentPatcher" }
+        })
+        .to_string(),
+    )?;
+    write_test_file(m1.join("assets/Jas.png"), sample_png(128, 128, 30)?)?;
+    write_test_file(m1.join("assets/Jas_Winter.png"), sample_png(128, 128, 31)?)?;
+    write_test_file(
+        m1.join("content.json"),
+        json!({
+            "Format": "2.0.0",
+            "Changes": [
+                { "Action": "Load", "Target": "Portraits/Jas", "FromFile": "assets/Jas.png" },
+                { "Action": "Load", "Target": "Portraits/Jas_Winter", "FromFile": "assets/Jas_Winter.png" }
+            ]
+        })
+        .to_string(),
+    )?;
+
+    // 包 2：Fisharia（a+c1，季节 Token 展开）
+    let m2 = e.mods().join("[1]美化包/PackB_Fisharia");
+    write_test_file(
+        m2.join("manifest.json"),
+        json!({
+            "Name": "Fisharia",
+            "UniqueID": "Test.FishariaJas",
+            "Version": "1.0.0",
+            "UpdateKeys": ["Nexus:21356"],
+            "ContentPackFor": { "UniqueID": "Pathoschild.ContentPatcher" }
+        })
+        .to_string(),
+    )?;
+    write_test_file(m2.join("assets/Jas_Spring.png"), sample_png(128, 128, 40)?)?;
+    write_test_file(m2.join("assets/Jas_Summer.png"), sample_png(128, 128, 41)?)?;
+    write_test_file(m2.join("assets/Jas_Fall.png"), sample_png(128, 128, 42)?)?;
+    write_test_file(m2.join("assets/Jas_Winter.png"), sample_png(128, 128, 43)?)?;
+    write_test_file(
+        m2.join("content.json"),
+        json!({
+            "Format": "2.0.0",
+            "Changes": [
+                {
+                    "Action": "EditImage",
+                    "Target": "Portraits/Jas",
+                    "FromFile": "assets/Jas_{{Season}}.png"
+                }
+            ]
+        })
+        .to_string(),
+    )?;
+
+    // 包 3：RizumJasRedraw（立绘有常服+冬装，行走图仅有 Characters/Jas_Winter）
+    let m3 = e.mods().join("[1]美化包/[CP]RizumJasRedraw");
+    write_test_file(
+        m3.join("manifest.json"),
+        json!({
+            "Name": "RizumJasRedraw",
+            "UniqueID": "Test.RizumJas",
+            "Version": "1.0.0",
+            "UpdateKeys": ["Nexus:32001"],
+            "ContentPackFor": { "UniqueID": "Pathoschild.ContentPatcher" }
+        })
+        .to_string(),
+    )?;
+    write_test_file(m3.join("assets/Jas.png"), sample_png(128, 128, 50)?)?;
+    write_test_file(m3.join("assets/Jas_Winter.png"), sample_png(128, 128, 51)?)?;
+    write_test_file(
+        m3.join("assets/Jas_Sprite_Winter.png"),
+        sample_png(64, 128, 52)?,
+    )?;
+    write_test_file(
+        m3.join("content.json"),
+        json!({
+            "Format": "2.0.0",
+            "Changes": [
+                { "Action": "Load", "Target": "Portraits/Jas", "FromFile": "assets/Jas.png" },
+                { "Action": "Load", "Target": "Portraits/Jas_Winter", "FromFile": "assets/Jas_Winter.png" },
+                { "Action": "Load", "Target": "Characters/Jas_Winter", "FromFile": "assets/Jas_Sprite_Winter.png" }
+            ]
+        })
+        .to_string(),
+    )?;
+
+    let cache_dir = tmp.path().join("cache");
+    let report = build_for_test(&mut e, &cache_dir)?;
+
+    let jas = report
+        .looks
+        .npcs
+        .get("Jas")
+        .expect("Jas 应出现在 looks.json");
+    // 立绘应包含 vanilla + 3 套美化 = 4 套
+    assert_eq!(jas.portrait.options.len(), 4);
+    for opt in &jas.portrait.options {
+        assert_option_invariants(opt);
+    }
+    let fish = jas
+        .portrait
+        .options
+        .iter()
+        .find(|o| o.id == "nexus:21356")
+        .expect("Fisharia 四季展开");
+    assert!(fish.variants.len() >= 4);
+
+    // 行走图应包含 vanilla + RizumJasRedraw = 2 套，且 Rizum 仅冬季图需标 partial 并使用本套贴图兜底
+    assert_eq!(jas.sprite.options.len(), 2);
+    let rizum_sp = jas
+        .sprite
+        .options
+        .iter()
+        .find(|o| o.id == "nexus:32001")
+        .expect("Rizum 行走图");
+    assert!(rizum_sp.partial, "仅含冬季行走图应标 partial");
+    assert!(!rizum_sp.notes.is_empty());
+    assert_option_invariants(rizum_sp);
+    // 兜底必须使用 Rizum 自己的贴图，绝不借用原版或其他包
+    match &rizum_sp.variants.last().unwrap().texture {
+        LookTexture::File(file) => assert!(file.contains("RizumJasRedraw")),
+        other => panic!("应使用本套贴图文件兜底，实际: {other:?}"),
+    }
+    Ok(())
+}
+
+#[test]
+fn fixture_alissa_rsv_base_and_seasonal_outfits_d_class() -> AppResult<()> {
+    let (tmp, mut e) = sandbox()?;
+
+    // 1. RSV 本体（新增 NPC Alissa，并 Load Portraits/Alissa 与 Portraits/Alissa_winter）
+    let rsv = e.mods().join("[1]里村/[CP] Ridgeside Village");
+    write_test_file(
+        rsv.join("manifest.json"),
+        json!({
+            "Name": "Ridgeside Village",
+            "UniqueID": "Rafseazz.RSVCP",
+            "Version": "2.5.0",
+            "UpdateKeys": ["Nexus:7286"],
+            "ContentPackFor": { "UniqueID": "Pathoschild.ContentPatcher" }
+        })
+        .to_string(),
+    )?;
+    write_test_file(rsv.join("assets/Alissa.png"), sample_png(128, 192, 10)?)?;
+    write_test_file(
+        rsv.join("assets/Alissa_winter.png"),
+        sample_png(128, 192, 11)?,
+    )?;
+    write_test_file(rsv.join("assets/Alissa_sp.png"), sample_png(64, 128, 12)?)?;
+    write_test_file(
+        rsv.join("content.json"),
+        json!({
+            "Format": "2.0.0",
+            "Changes": [
+                {
+                    "Action": "EditData",
+                    "Target": "Data/Characters",
+                    "Entries": {
+                        "Alissa": {
+                            "DisplayName": "艾丽莎",
+                            "CanSocialize": true,
+                            "Appearance": [
+                                {
+                                    "Id": "RSV.Alissa.Winter",
+                                    "Season": "Winter",
+                                    "Portrait": "Portraits/Alissa_winter",
+                                    "Sprite": "Characters/Alissa"
+                                },
+                                {
+                                    "Id": "RSV.Alissa.Default",
+                                    "Portrait": "Portraits/Alissa",
+                                    "Sprite": "Characters/Alissa"
+                                }
+                            ]
+                        }
+                    }
+                },
+                { "Action": "Load", "Target": "Portraits/Alissa", "FromFile": "assets/Alissa.png" },
+                { "Action": "Load", "Target": "Portraits/Alissa_winter", "FromFile": "assets/Alissa_winter.png" },
+                { "Action": "Load", "Target": "Characters/Alissa", "FromFile": "assets/Alissa_sp.png" }
+            ]
+        })
+        .to_string(),
+    )?;
+
+    // 2. RSV Seasonal Outfits（d 类 Appearance：独占 Alissa_spring → {asset}；竞争 Alissa_winter → {file}；含 {{IsOddYear}} 节日装 → partial）
+    let seasonal = e.mods().join("[1]里村/[CP] RSV Seasonal Outfits");
+    write_test_file(
+        seasonal.join("manifest.json"),
+        json!({
+            "Name": "RSV 季节服装",
+            "UniqueID": "Poltergeister.RSVSeasonal",
+            "Version": "2.0.0",
+            "UpdateKeys": ["Nexus:14424"],
+            "Dependencies": [{ "UniqueID": "Rafseazz.RSVCP", "IsRequired": true }],
+            "ContentPackFor": { "UniqueID": "Pathoschild.ContentPatcher" }
+        })
+        .to_string(),
+    )?;
+    write_test_file(
+        seasonal.join("config.json"),
+        json!({ "Alissa": "enabled" }).to_string(),
+    )?;
+    write_test_file(
+        seasonal.join("assets/Alissa_spring.png"),
+        sample_png(128, 192, 70)?,
+    )?;
+    write_test_file(
+        seasonal.join("assets/Alissa_winter.png"),
+        sample_png(128, 192, 71)?,
+    )?;
+    write_test_file(
+        seasonal.join("assets/Alissa_sp_spring.png"),
+        sample_png(64, 128, 72)?,
+    )?;
+    write_test_file(
+        seasonal.join("content.json"),
+        json!({
+            "Format": "2.0.0",
+            "ConfigSchema": {
+                "Alissa": { "AllowValues": "enabled, disabled", "Default": "enabled" }
+            },
+            "DynamicTokens": [
+                {
+                    "Name": "SeasonalAlissaToken",
+                    "Value": "true",
+                    "When": { "Alissa": "enabled" }
+                }
+            ],
+            "Changes": [
+                { "Action": "Load", "Target": "Portraits/Alissa_spring", "FromFile": "assets/Alissa_spring.png" },
+                { "Action": "Load", "Target": "Portraits/Alissa_winter", "FromFile": "assets/Alissa_winter.png" },
+                { "Action": "Load", "Target": "Characters/Alissa_spring", "FromFile": "assets/Alissa_sp_spring.png" },
+                {
+                    "Action": "EditData",
+                    "Target": "Data/Characters",
+                    "TargetField": ["Alissa", "Appearance"],
+                    "Entries": {
+                        "Alissa.Spring": {
+                            "Id": "Alissa.Spring",
+                            "Condition": "{{Alissa|contains=enabled}}, SEASON spring, {{SeasonalAlissaToken}}",
+                            "Precedence": -100,
+                            "Portrait": "Portraits/Alissa_spring",
+                            "Sprite": "Characters/Alissa_spring"
+                        },
+                        "Alissa.Winter": {
+                            "Id": "Alissa.Winter",
+                            "Condition": "{{Alissa|contains=enabled}}, SEASON winter",
+                            "Precedence": -100,
+                            "Portrait": "Portraits/Alissa_winter",
+                            "Sprite": "Characters/Alissa_spring"
+                        },
+                        "Alissa.SpiritsEve1": {
+                            "Id": "Alissa.SpiritsEve1",
+                            "Condition": "IS_EVENT festival_fall27, {{IsOddYear}}",
+                            "Precedence": -200,
+                            "Portrait": "Portraits/Alissa_spring",
+                            "Sprite": "Characters/Alissa_spring"
+                        }
+                    }
+                }
+            ]
+        })
+        .to_string(),
+    )?;
+
+    let cache_dir = tmp.path().join("cache");
+    let report = build_for_test(&mut e, &cache_dir)?;
+
+    let alissa = report
+        .looks
+        .npcs
+        .get("Alissa")
+        .expect("Alissa 应出现在 looks.json");
+    assert_eq!(alissa.display_name, "艾丽莎");
+    // 模组新增 NPC 不应出现 vanilla，应包含 RSV 本体 + RSV Seasonal Outfits 2 套
+    assert!(!alissa.portrait.options.iter().any(|o| o.id == "vanilla"));
+    assert_eq!(alissa.portrait.options.len(), 2);
+    assert_eq!(alissa.sprite.options.len(), 2);
+
+    let seasonal_p = alissa
+        .portrait
+        .options
+        .iter()
+        .find(|o| o.id == "nexus:14424")
+        .expect("RSV Seasonal 立绘");
+    assert_option_invariants(seasonal_p);
+    // 含 {{IsOddYear}} 节日装丢弃后应标 partial 并含中文 notes
+    assert!(seasonal_p.partial);
+    assert!(
+        seasonal_p.notes.iter().any(|n| n.contains("节日")),
+        "notes 应提示节日装回退: {:?}",
+        seasonal_p.notes
+    );
+    // 独占资产 Portraits/Alissa_spring 应输出 { asset }
+    let spring_v = seasonal_p
+        .variants
+        .iter()
+        .find(|v| v.season.as_deref() == Some("Spring"))
+        .expect("春装变体");
+    assert_eq!(
+        spring_v.texture,
+        LookTexture::Asset("Portraits/Alissa_spring".into())
+    );
+    // 静态 token {{Alissa|contains=enabled}} 和 {{SeasonalAlissaToken}} 应已被清洗
+    assert!(spring_v.condition.is_none());
+
+    // 竞争资产 Portraits/Alissa_winter（RSV 本体和 Seasonal 都提供）应输出 { file }
+    let winter_v = seasonal_p
+        .variants
+        .iter()
+        .find(|v| v.season.as_deref() == Some("Winter"))
+        .expect("冬装变体");
+    match &winter_v.texture {
+        LookTexture::File(file) => {
+            assert!(file.contains("RSV Seasonal Outfits") && file.ends_with("Alissa_winter.png"));
+        }
+        other => panic!("竞争资产应输出 File，实际: {other:?}"),
+    }
+    // 校验 LookTexture::Asset 的 JSON 序列化形态为 { "asset": "..." }
+    let spring_json = serde_json::to_value(spring_v)?;
+    assert_eq!(spring_json["texture"]["asset"], "Portraits/Alissa_spring");
+    Ok(())
+}
+
+#[test]
+fn fixture_wizard_five_mods_overlay_and_cmct_contention() -> AppResult<()> {
+    let (tmp, mut e) = sandbox()?;
+    write_test_file(
+        tmp.path().join("Content/Portraits/Wizard.xnb"),
+        sample_xnb_texture2d(128, 128, 10, false),
+    )?;
+    write_test_file(
+        tmp.path().join("Content/Characters/Wizard.xnb"),
+        sample_xnb_texture2d(64, 128, 12, false),
+    )?;
+
+    // 1. SVE
+    let sve = e.mods().join("[1]SVE/[CP] SVE");
+    write_test_file(
+        sve.join("manifest.json"),
+        json!({
+            "Name": "Stardew Valley Expanded",
+            "UniqueID": "FlashShifter.StardewValleyExpandedCP",
+            "Version": "1.15.0",
+            "UpdateKeys": ["Nexus:3753"],
+            "ContentPackFor": { "UniqueID": "Pathoschild.ContentPatcher" }
+        })
+        .to_string(),
+    )?;
+    write_test_file(sve.join("assets/Wizard.png"), sample_png(128, 128, 20)?)?;
+    write_test_file(sve.join("assets/Wizard_sp.png"), sample_png(64, 128, 21)?)?;
+    write_test_file(
+        sve.join("content.json"),
+        json!({
+            "Format": "2.0.0",
+            "Changes": [
+                { "Action": "EditImage", "Target": "Portraits/Wizard", "FromFile": "assets/Wizard.png" },
+                { "Action": "EditImage", "Target": "Characters/Wizard", "FromFile": "assets/Wizard_sp.png" }
+            ]
+        })
+        .to_string(),
+    )?;
+
+    // 2. OhoDavi
+    let oho = e.mods().join("[1]美化包/OhoDavi");
+    write_test_file(
+        oho.join("manifest.json"),
+        json!({
+            "Name": "OhoDavi",
+            "UniqueID": "OhoDavi.Portraits",
+            "Version": "1.0.0",
+            "UpdateKeys": ["Nexus:1839"],
+            "ContentPackFor": { "UniqueID": "Pathoschild.ContentPatcher" }
+        })
+        .to_string(),
+    )?;
+    write_test_file(oho.join("assets/Wizard.png"), sample_png(128, 128, 30)?)?;
+    write_test_file(
+        oho.join("content.json"),
+        json!({
+            "Format": "2.0.0",
+            "Changes": [
+                { "Action": "Load", "Target": "Portraits/Wizard", "FromFile": "assets/Wizard.png" }
+            ]
+        })
+        .to_string(),
+    )?;
+
+    // 3. Fisharia
+    let fish = e.mods().join("[1]美化包/Fisharia");
+    write_test_file(
+        fish.join("manifest.json"),
+        json!({
+            "Name": "Fisharia",
+            "UniqueID": "Manch.Fisharia",
+            "Version": "1.0.0",
+            "UpdateKeys": ["Nexus:21356"],
+            "ContentPackFor": { "UniqueID": "Pathoschild.ContentPatcher" }
+        })
+        .to_string(),
+    )?;
+    write_test_file(
+        fish.join("assets/Wizard.xnb"),
+        sample_xnb_texture2d(128, 128, 40, true),
+    )?;
+    write_test_file(
+        fish.join("content.json"),
+        json!({
+            "Format": "2.0.0",
+            "Changes": [
+                { "Action": "Load", "Target": "Portraits/Wizard", "FromFile": "assets/Wizard" }
+            ]
+        })
+        .to_string(),
+    )?;
+
+    // 4. SCC SVE（通过 Appearance 引用 Portraits/Magnus_Spring，含 config.json）
+    let scc = e.mods().join("[1]美化包/[CP] Seasonal Cute Characters SVE");
+    write_test_file(
+        scc.join("manifest.json"),
+        json!({
+            "Name": "Seasonal Cute Characters SVE",
+            "UniqueID": "Poltergeister.SeasonalCuteSpritesSVE",
+            "Version": "3.0.0",
+            "UpdateKeys": ["Nexus:5969"],
+            "ContentPackFor": { "UniqueID": "Pathoschild.ContentPatcher" }
+        })
+        .to_string(),
+    )?;
+    write_test_file(
+        scc.join("config.json"),
+        json!({ "SlightlyCuterMagnus": "true" }).to_string(),
+    )?;
+    write_test_file(
+        scc.join("assets/Magnus_Spring.png"),
+        sample_png(128, 128, 50)?,
+    )?;
+    write_test_file(scc.join("assets/Magnus_Sp.png"), sample_png(64, 128, 51)?)?;
+    write_test_file(
+        scc.join("content.json"),
+        json!({
+            "Format": "2.0.0",
+            "Changes": [
+                { "Action": "Load", "Target": "Portraits/Magnus_Spring", "FromFile": "assets/Magnus_Spring.png" },
+                { "Action": "Load", "Target": "Characters/Magnus_Spring", "FromFile": "assets/Magnus_Sp.png" },
+                {
+                    "Action": "EditData",
+                    "Target": "Data/Characters",
+                    "TargetField": ["Wizard", "Appearance"],
+                    "Entries": {
+                        "SCC.Wizard.Spring": {
+                            "Id": "SCC.Wizard.Spring",
+                            "Season": "Spring",
+                            "Portrait": "Portraits/Magnus_Spring",
+                            "Sprite": "Characters/Magnus_Spring"
+                        }
+                    }
+                }
+            ]
+        })
+        .to_string(),
+    )?;
+
+    // 5. Romanceable Rasmodia（共享 Characters/Wizard 上有 Overlay 鼻梁叠加 → 丢弃标 partial；
+    //    独占 Characters/Rasmodia_Winter 上有 Overlay → 保留为 {asset}；
+    //    同时通过 CMCT 读取 SCC 的 config 对 Portraits/Magnus_Spring 做 EditImage 制造竞争）
+    let ras = e.mods().join("[1]SVE/[CP] Romanceable Rasmodia");
+    write_test_file(
+        ras.join("manifest.json"),
+        json!({
+            "Name": "Romanceable Rasmodia",
+            "UniqueID": "Himetarts.Rasmodia",
+            "Version": "2.0.0",
+            "UpdateKeys": ["Nexus:7000"],
+            "ContentPackFor": { "UniqueID": "Pathoschild.ContentPatcher" }
+        })
+        .to_string(),
+    )?;
+    write_test_file(ras.join("assets/Rasmodia_p.png"), sample_png(128, 128, 60)?)?;
+    write_test_file(ras.join("assets/Rasmodia_sp.png"), sample_png(64, 128, 61)?)?;
+    write_test_file(
+        ras.join("assets/Rasmodia_winter_sp.png"),
+        sample_png(64, 128, 62)?,
+    )?;
+    write_test_file(ras.join("assets/NoseOverlay.png"), sample_png(64, 128, 63)?)?;
+    write_test_file(
+        ras.join("content.json"),
+        json!({
+            "Format": "2.0.0",
+            "Changes": [
+                { "Action": "EditImage", "Target": "Portraits/Wizard", "FromFile": "assets/Rasmodia_p.png" },
+                { "Action": "EditImage", "Target": "Characters/Wizard", "FromFile": "assets/Rasmodia_sp.png" },
+                {
+                    "Action": "EditImage",
+                    "Target": "Characters/Wizard",
+                    "FromFile": "assets/NoseOverlay.png",
+                    "PatchMode": "Overlay"
+                },
+                { "Action": "Load", "Target": "Characters/Rasmodia_Winter", "FromFile": "assets/Rasmodia_winter_sp.png" },
+                {
+                    "Action": "EditImage",
+                    "Target": "Characters/Rasmodia_Winter",
+                    "FromFile": "assets/NoseOverlay.png",
+                    "PatchMode": "Overlay"
+                },
+                {
+                    "Action": "EditData",
+                    "Target": "Data/Characters",
+                    "TargetField": ["Wizard", "Appearance"],
+                    "Entries": {
+                        "Rasmodia.Winter": {
+                            "Id": "Rasmodia.Winter",
+                            "Season": "Winter",
+                            "Portrait": "Portraits/Wizard",
+                            "Sprite": "Characters/Rasmodia_Winter"
+                        }
+                    }
+                },
+                {
+                    "Action": "EditImage",
+                    "Target": "Portraits/Magnus_Spring",
+                    "FromFile": "assets/Rasmodia_p.png",
+                    "When": {
+                        "Spiderbuttons.CMCT/Config: Poltergeister.SeasonalCuteSpritesSVE, SlightlyCuterMagnus": "true"
+                    }
+                }
+            ]
+        })
+        .to_string(),
+    )?;
+
+    let cache_dir = tmp.path().join("cache");
+    let report = build_for_test(&mut e, &cache_dir)?;
+
+    let wiz = report
+        .looks
+        .npcs
+        .get("Wizard")
+        .expect("Wizard 应出现在 looks.json");
+    // 立绘应包含 vanilla + 5 个模组 = 6 套
+    assert_eq!(wiz.portrait.options.len(), 6);
+    for o in &wiz.portrait.options {
+        assert_option_invariants(o);
+    }
+
+    // 验证 SCC SVE 的 Portraits/Magnus_Spring 因被 Rasmodia CMCT 编辑而竞争，必须输出 { file }；
+    // 而 Characters/Magnus_Spring 仅由 SCC SVE 提供，应输出 { asset }
+    let scc_p = wiz
+        .portrait
+        .options
+        .iter()
+        .find(|o| o.id == "nexus:5969")
+        .expect("SCC SVE 立绘");
+    let scc_p_spring = scc_p
+        .variants
+        .iter()
+        .find(|v| v.season.as_deref() == Some("Spring"))
+        .expect("SCC 春装立绘");
+    assert!(
+        matches!(scc_p_spring.texture, LookTexture::File(_)),
+        "Magnus_Spring 立绘已被 Rasmodia CMCT 竞争，应输出 File，实际: {:?}",
+        scc_p_spring.texture
+    );
+    let scc_sp = wiz
+        .sprite
+        .options
+        .iter()
+        .find(|o| o.id == "nexus:5969")
+        .expect("SCC SVE 行走图");
+    let scc_sp_spring = scc_sp
+        .variants
+        .iter()
+        .find(|v| v.season.as_deref() == Some("Spring"))
+        .expect("SCC 春装行走图");
+    assert_eq!(
+        scc_sp_spring.texture,
+        LookTexture::Asset("Characters/Magnus_Spring".into())
+    );
+
+    // 验证 Rasmodia 行走图：共享 Characters/Wizard 的叠加应被丢弃并标 partial；
+    // 独占 Characters/Rasmodia_Winter 应保留为 { asset }
+    let ras_sp = wiz
+        .sprite
+        .options
+        .iter()
+        .find(|o| o.id == "nexus:7000")
+        .expect("Rasmodia 行走图");
+    assert!(ras_sp.partial, "共享资源叠加被丢弃后应标 partial");
+    assert!(
+        ras_sp.notes.iter().any(|n| n.contains("叠加")),
+        "notes 应包含局部叠加说明: {:?}",
+        ras_sp.notes
+    );
+    let ras_winter = ras_sp
+        .variants
+        .iter()
+        .find(|v| v.season.as_deref() == Some("Winter"))
+        .expect("Rasmodia 冬装");
+    assert_eq!(
+        ras_winter.texture,
+        LookTexture::Asset("Characters/Rasmodia_Winter".into())
+    );
+    Ok(())
+}
+
+#[test]
+fn fixture_sophia_overlay_only_portraiture_and_hd_excluded() -> AppResult<()> {
+    let (tmp, mut e) = sandbox()?;
+
+    // 1. SVE 定义 Sophia 本体
+    let sve = e.mods().join("[1]SVE/[CP] SVE");
+    write_test_file(
+        sve.join("manifest.json"),
+        json!({
+            "Name": "SVE",
+            "UniqueID": "FlashShifter.StardewValleyExpandedCP",
+            "Version": "1.15.0",
+            "UpdateKeys": ["Nexus:3753"],
+            "ContentPackFor": { "UniqueID": "Pathoschild.ContentPatcher" }
+        })
+        .to_string(),
+    )?;
+    write_test_file(sve.join("assets/Sophia.png"), sample_png(128, 192, 10)?)?;
+    write_test_file(sve.join("assets/Sophia_sp.png"), sample_png(64, 128, 11)?)?;
+    write_test_file(
+        sve.join("content.json"),
+        json!({
+            "Format": "2.0.0",
+            "Changes": [
+                {
+                    "Action": "EditData",
+                    "Target": "Data/Characters",
+                    "Entries": { "Sophia": { "DisplayName": "索菲亚", "CanSocialize": true } }
+                },
+                { "Action": "Load", "Target": "Portraits/Sophia", "FromFile": "assets/Sophia.png" },
+                { "Action": "Load", "Target": "Characters/Sophia", "FromFile": "assets/Sophia_sp.png" }
+            ]
+        })
+        .to_string(),
+    )?;
+
+    // 2. SCC SVE 标准尺寸立绘 + 行走图
+    let scc = e.mods().join("[1]美化包/SCC_SVE");
+    write_test_file(
+        scc.join("manifest.json"),
+        json!({
+            "Name": "SCC SVE",
+            "UniqueID": "Poltergeister.SCCSVE",
+            "Version": "1.0.0",
+            "UpdateKeys": ["Nexus:5969"],
+            "ContentPackFor": { "UniqueID": "Pathoschild.ContentPatcher" }
+        })
+        .to_string(),
+    )?;
+    write_test_file(scc.join("assets/Sophia.png"), sample_png(128, 192, 20)?)?;
+    write_test_file(scc.join("assets/Sophia_sp.png"), sample_png(64, 128, 21)?)?;
+    write_test_file(
+        scc.join("content.json"),
+        json!({
+            "Format": "2.0.0",
+            "Changes": [
+                { "Action": "Load", "Target": "Portraits/Sophia", "FromFile": "assets/Sophia.png" },
+                { "Action": "Load", "Target": "Characters/Sophia", "FromFile": "assets/Sophia_sp.png" }
+            ]
+        })
+        .to_string(),
+    )?;
+
+    // 3. b 类纯局部叠加包（New Hairstyles for Sophia）→ 不应列为独立候选
+    let hair = e.mods().join("[1]SVE/[CP] New Hairstyles for Sophia");
+    write_test_file(
+        hair.join("manifest.json"),
+        json!({
+            "Name": "New Hairstyles for Sophia",
+            "UniqueID": "Test.SophiaHairOverlay",
+            "Version": "1.0.0",
+            "UpdateKeys": ["Nexus:18001"],
+            "ContentPackFor": { "UniqueID": "Pathoschild.ContentPatcher" }
+        })
+        .to_string(),
+    )?;
+    write_test_file(hair.join("assets/Hair.png"), sample_png(128, 192, 30)?)?;
+    write_test_file(
+        hair.join("content.json"),
+        json!({
+            "Format": "2.0.0",
+            "Changes": [
+                {
+                    "Action": "EditImage",
+                    "Target": "Portraits/Sophia",
+                    "FromFile": "assets/Hair.png",
+                    "PatchMode": "Overlay"
+                }
+            ]
+        })
+        .to_string(),
+    )?;
+
+    // 4. f 类高清大图（512×1024，width > 128 且依赖 HDPortraits）→ 不应列为候选
+    let hd = e.mods().join("[1]美化包/Sophia_HD_Portraits");
+    write_test_file(
+        hd.join("manifest.json"),
+        json!({
+            "Name": "Sophia HD Portraits",
+            "UniqueID": "Test.SophiaHD",
+            "Version": "1.0.0",
+            "UpdateKeys": ["Nexus:18002"],
+            "Dependencies": [{ "UniqueID": "tlitookilakin.HDPortraits", "IsRequired": true }],
+            "ContentPackFor": { "UniqueID": "Pathoschild.ContentPatcher" }
+        })
+        .to_string(),
+    )?;
+    write_test_file(hd.join("assets/Sophia_hd.png"), sample_png(512, 1024, 40)?)?;
+    write_test_file(
+        hd.join("content.json"),
+        json!({
+            "Format": "2.0.0",
+            "Changes": [
+                { "Action": "Load", "Target": "Portraits/Sophia", "FromFile": "assets/Sophia_hd.png" }
+            ]
+        })
+        .to_string(),
+    )?;
+
+    // 5. e 类 Portraiture（Mods/Portraiture/Portraits/Anime/Sophia.png）→ portraitureManaged = true
+    let port = e.mods().join("Portraiture");
+    write_test_file(
+        port.join("manifest.json"),
+        json!({
+            "Name": "Portraiture",
+            "UniqueID": "Platonymous.Portraiture",
+            "Version": "1.12.0",
+            "EntryDll": "Portraiture.dll"
+        })
+        .to_string(),
+    )?;
+    write_test_file(
+        port.join("Portraits/Anime/Sophia.png"),
+        sample_png(512, 1024, 50)?,
+    )?;
+
+    let cache_dir = tmp.path().join("cache");
+    let report = build_for_test(&mut e, &cache_dir)?;
+
+    let sophia = report
+        .looks
+        .npcs
+        .get("Sophia")
+        .expect("Sophia 应出现在 looks.json");
+    assert!(
+        sophia.portraiture_managed,
+        "Portraiture 接管的 Sophia 应设 portraitureManaged=true"
+    );
+    // 只有 SVE + SCC SVE 2 个立绘候选，纯叠加包和 HD 大图包都不得入选
+    let p_ids: Vec<&str> = sophia
+        .portrait
+        .options
+        .iter()
+        .map(|o| o.id.as_str())
+        .collect();
+    assert_eq!(p_ids.len(), 2, "候选应只有 SVE 与 SCC SVE，实际: {p_ids:?}");
+    assert!(
+        !p_ids.contains(&"nexus:18001"),
+        "纯 Overlay 包不应成为独立候选"
+    );
+    assert!(
+        !p_ids.contains(&"nexus:18002"),
+        "HD 高清大图不应成为独立候选"
+    );
+    Ok(())
+}
+
+#[test]
+fn atomic_write_skip_unchanged_choices_cleanup_and_ipc_both_sets() -> AppResult<()> {
+    let (tmp, mut e) = sandbox()?;
+    write_test_file(
+        tmp.path().join("Content/Portraits/Abigail.xnb"),
+        sample_xnb_texture2d(128, 192, 10, false),
+    )?;
+    write_test_file(
+        tmp.path().join("Content/Characters/Abigail.xnb"),
+        sample_xnb_texture2d(64, 128, 11, false),
+    )?;
+
+    // 仅含立绘的美化包 OhoDavi
+    let oho = e.mods().join("OhoDavi");
+    write_test_file(
+        oho.join("manifest.json"),
+        json!({
+            "Name": "OhoDavi",
+            "UniqueID": "Test.OhoDavi",
+            "Version": "1.0.0",
+            "UpdateKeys": ["Nexus:1839"],
+            "ContentPackFor": { "UniqueID": "Pathoschild.ContentPatcher" }
+        })
+        .to_string(),
+    )?;
+    write_test_file(oho.join("assets/Abigail.png"), sample_png(128, 192, 20)?)?;
+    write_test_file(
+        oho.join("content.json"),
+        json!({
+            "Format": "2.0.0",
+            "Changes": [
+                { "Action": "Load", "Target": "Portraits/Abigail", "FromFile": "assets/Abigail.png" }
+            ]
+        })
+        .to_string(),
+    )?;
+
+    // 立绘+行走图双覆盖美化包 Fisharia
+    let fish = e.mods().join("Fisharia");
+    write_test_file(
+        fish.join("manifest.json"),
+        json!({
+            "Name": "Fisharia",
+            "UniqueID": "Test.Fisharia",
+            "Version": "1.0.0",
+            "UpdateKeys": ["Nexus:21356"],
+            "ContentPackFor": { "UniqueID": "Pathoschild.ContentPatcher" }
+        })
+        .to_string(),
+    )?;
+    write_test_file(fish.join("assets/Abigail_p.png"), sample_png(128, 192, 30)?)?;
+    write_test_file(fish.join("assets/Abigail_sp.png"), sample_png(64, 128, 31)?)?;
+    write_test_file(
+        fish.join("content.json"),
+        json!({
+            "Format": "2.0.0",
+            "Changes": [
+                { "Action": "Load", "Target": "Portraits/Abigail", "FromFile": "assets/Abigail_p.png" },
+                { "Action": "Load", "Target": "Characters/Abigail", "FromFile": "assets/Abigail_sp.png" }
+            ]
+        })
+        .to_string(),
+    )?;
+
+    // 安装内置模组（自动生成 looks.json）
+    let inst = e.install_npc_look_mod()?;
+    assert!(inst.status.installed && inst.status.enabled);
+    let mod_rel = inst.status.rel_path.as_ref().expect("rel_path");
+    let mod_dir = e.mods().join(mod_rel);
+    let looks_path = mod_dir.join("looks.json");
+    let choices_path = mod_dir.join("choices.json");
+    assert!(looks_path.exists());
+    let first_gen_at = inst.status.looks_generated_at.clone().expect("generatedAt");
+
+    // 1. 验证原子写：内容未变时 write_looks_if_changed 返回 false 且保留原 generatedAt
+    let mut same_looks: LooksFile = serde_json::from_slice(&fs::read(&looks_path)?)?;
+    same_looks.generated_at = "2099-01-01T00:00:00Z".into();
+    let wrote = write_looks_if_changed(&looks_path, &same_looks)?;
+    assert!(!wrote, "npcs 内容未变化时不应重写 looks.json");
+    let reloaded: LooksFile = serde_json::from_slice(&fs::read(&looks_path)?)?;
+    assert_eq!(reloaded.generated_at, first_gen_at);
+
+    // 2. 验证汇总接口与 sets 并集字段（OhoDavi 仅立绘、Fisharia 双覆盖）
+    let summary = e.get_npc_look_summary()?;
+    assert_eq!(summary.switchable_npc_count, 1);
+    assert_eq!(summary.portrait_switchable_count, 1);
+    assert_eq!(summary.sprite_switchable_count, 1);
+    let ab_sum = summary
+        .items
+        .iter()
+        .find(|n| n.npc_id == "Abigail")
+        .expect("Abigail 汇总");
+    let oho_set = ab_sum
+        .sets
+        .iter()
+        .find(|s| s.id == "nexus:1839")
+        .expect("OhoDavi set");
+    assert!(oho_set.has_portrait && !oho_set.has_sprite);
+    let fish_set = ab_sum
+        .sets
+        .iter()
+        .find(|s| s.id == "nexus:21356")
+        .expect("Fisharia set");
+    assert!(fish_set.has_portrait && fish_set.has_sprite);
+
+    // 3. 验证候选接口返回缩略图、sets 及当前选择
+    let cand = e.get_npc_look_candidates(NpcDetailRequest {
+        npc_id: "Abigail".into(),
+    })?;
+    assert_eq!(cand.portrait.options.len(), 3);
+    assert_eq!(cand.sprite.options.len(), 2);
+    assert!(cand.portrait.options.iter().all(|o| o.preview.is_some()));
+
+    // 4. 验证 kind="both"：先切到 Fisharia（双覆盖），再切到 OhoDavi（仅立绘，行走图回退默认 null）
+    let r_both_fish = e.set_npc_look_choice(SetNpcLookChoiceRequest {
+        npc_id: "Abigail".into(),
+        kind: "both".into(),
+        option_id: Some("nexus:21356".into()),
+    })?;
+    assert!(r_both_fish.applied_portrait && r_both_fish.applied_sprite);
+    assert_eq!(
+        r_both_fish.selected_portrait_id.as_deref(),
+        Some("nexus:21356")
+    );
+    assert_eq!(
+        r_both_fish.selected_sprite_id.as_deref(),
+        Some("nexus:21356")
+    );
+
+    let r_both_oho = e.set_npc_look_choice(SetNpcLookChoiceRequest {
+        npc_id: "Abigail".into(),
+        kind: "both".into(),
+        option_id: Some("nexus:1839".into()),
+    })?;
+    assert!(r_both_oho.applied_portrait && !r_both_oho.applied_sprite);
+    assert_eq!(
+        r_both_oho.selected_portrait_id.as_deref(),
+        Some("nexus:1839")
+    );
+    assert!(
+        r_both_oho.selected_sprite_id.is_none(),
+        "OhoDavi 无行走图，应回退默认 null"
+    );
+
+    // 5. 验证停用 OhoDavi 后自动重生成 looks.json 并清理失效选择，同时在返回结果中通知前端
+    let toggle_res = e.toggle_mods(ToggleModsRequest {
+        target_type: "suite".into(),
+        targets: vec!["nexus:1839".into()],
+        enable: false,
+        cascade_dependents: false,
+        dry_run: false,
+    })?;
+    let cleaned = toggle_res.npc_look_cleaned_choices;
+    assert_eq!(cleaned.len(), 1);
+    assert_eq!(cleaned[0].npc_id, "Abigail");
+    assert_eq!(cleaned[0].kind, "portrait");
+    assert_eq!(cleaned[0].removed_option_id, "nexus:1839");
+
+    // 验证 choices.json 已被清理
+    let cf: ChoicesFile = serde_json::from_slice(&fs::read(&choices_path)?)?;
+    assert!(cf.npcs.is_empty());
+
+    // 6. 验证损坏 choices.json 不崩溃（保留上一次成功读取的内容）
+    e.set_npc_look_choice(SetNpcLookChoiceRequest {
+        npc_id: "Abigail".into(),
+        kind: "portrait".into(),
+        option_id: Some("vanilla".into()),
+    })?;
+    fs::write(&choices_path, b"{ broken json !!!")?;
+    let sum_after_corrupt = e.get_npc_look_summary()?;
+    assert_eq!(
+        sum_after_corrupt.items[0].selected_portrait_id.as_deref(),
+        Some("vanilla"),
+        "choices.json 损坏时应保留上一次成功读到的内容而不崩"
+    );
+
+    // 7. 恢复合法文件后验证批量重置
+    e.set_npc_look_choice(SetNpcLookChoiceRequest {
+        npc_id: "Abigail".into(),
+        kind: "both".into(),
+        option_id: Some("vanilla".into()),
+    })?;
+    let reset = e.reset_npc_look_choices(ResetNpcLookChoicesRequest {
+        npc_ids: None,
+        kind: None,
+    })?;
+    assert_eq!(reset.reset_count, 1);
+    assert_eq!(reset.reset_npc_ids, vec!["Abigail".to_string()]);
+    Ok(())
+}
+
+#[test]
+fn builtin_mod_install_update_preserve_user_files_disable_rollback_and_scanner_exclusion(
+) -> AppResult<()> {
+    let (tmp, mut e) = sandbox()?;
+    write_test_file(
+        tmp.path().join("Content/Portraits/Abigail.xnb"),
+        sample_xnb_texture2d(128, 192, 10, false),
+    )?;
+
+    // 1. 首次安装并通过后悔药撤销
+    let inst = e.install_npc_look_mod()?;
+    assert!(inst.status.installed && inst.status.enabled);
+    assert_eq!(inst.action, "installed");
+    let mod_dir = e.mods().join(BUILTIN_MOD_DIR_NAME);
+    assert!(mod_dir.join("manifest.json").exists());
+    assert!(mod_dir.join(BUILTIN_MOD_DLL).exists());
+
+    // 验证扫描器将内置组件标为 is_builtin=true，不进更新队列、不进汉化流程、不进互斥组建议
+    let lib = e.lib()?.clone();
+    let bi_suite = lib
+        .suites
+        .iter()
+        .find(|s| s.is_builtin)
+        .expect("内置模组应标为 is_builtin");
+    assert!(bi_suite.components.iter().all(|c| c.is_builtin));
+    let uq = e.get_update_queue()?;
+    assert!(!uq.items.iter().any(|u| u.suite_key == bi_suite.suite_key));
+    let diff = e.get_i18n_diff(SuiteKeyPayload {
+        suite_key: bi_suite.suite_key.clone(),
+    })?;
+    assert!(diff.components.is_empty());
+    let ex_cand = e.suggest_exclusive_candidates(SuggestExclusiveRequest {
+        preset_kind: "portrait".into(),
+    })?;
+    assert!(!ex_cand.iter().any(|c| c.suite_key == bi_suite.suite_key));
+
+    // 后悔药回滚安装 → 内置模组目录应被移除
+    e.rollback_job(JobIdPayload {
+        job_id: inst.job_id.clone().expect("安装应生成 job_id"),
+    })?;
+    assert!(!mod_dir.exists(), "回滚安装后应删除内置模组目录");
+
+    // 2. 模拟旧版本已安装且带有用户文件 config.json、choices.json、cache/，测试更新保留用户数据
+    write_test_file(
+        mod_dir.join("manifest.json"),
+        json!({
+            "Name": "模组管家·NPC 外观选择",
+            "Author": "SDV Mod Manager",
+            "Version": "0.0.1",
+            "UniqueID": "SdvModManager.NpcLook",
+            "EntryDll": "SdvModManager.NpcLook.dll",
+            "MinimumApiVersion": "4.0.0"
+        })
+        .to_string(),
+    )?;
+    write_test_file(mod_dir.join(BUILTIN_MOD_DLL), b"OLD_DLL_BYTES")?;
+    let user_cfg = r#"{"Hotkey":"F7","LinkPortraitAndSprite":false}"#;
+    let user_choices = r#"{"version":1,"npcs":{}}"#;
+    write_test_file(mod_dir.join("config.json"), user_cfg)?;
+    write_test_file(mod_dir.join("choices.json"), user_choices)?;
+    write_test_file(mod_dir.join("cache/keep_me.png"), sample_png(16, 16, 88)?)?;
+    e.invalidate_library();
+
+    let st_old = e.get_npc_look_status()?;
+    assert!(st_old.installed && st_old.update_available);
+    assert_eq!(st_old.installed_version.as_deref(), Some("0.0.1"));
+
+    let upd = e.install_npc_look_mod()?;
+    assert_eq!(upd.action, "updated");
+    assert!(!upd.status.update_available);
+    assert_eq!(fs::read_to_string(mod_dir.join("config.json"))?, user_cfg);
+    assert!(mod_dir.join("choices.json").exists());
+    assert!(mod_dir.join("cache/keep_me.png").exists());
+    assert_eq!(fs::read(mod_dir.join(BUILTIN_MOD_DLL))?, BUNDLED_DLL);
+
+    // 3. 停用内置模组并验证后悔药可恢复启用
+    let dis = e.disable_npc_look_mod()?;
+    assert_eq!(dis.action, "disabled");
+    assert!(dis.status.installed && !dis.status.enabled);
+    assert!(e.mods().join(format!(".{BUILTIN_MOD_DIR_NAME}")).exists());
+
+    e.rollback_job(JobIdPayload {
+        job_id: dis.job_id.clone().expect("停用应生成 job_id"),
+    })?;
+    let st_restored = e.get_npc_look_status()?;
+    assert!(st_restored.installed && st_restored.enabled);
+    Ok(())
+}
+
+/// 真实模组库只读干跑测试：
+/// - 绝不读取 settings.json，通过 `config::detect()` 定位游戏目录；
+/// - 绝不向真实 Mods 写入任何文件，looks.json 与 cache 全部写入临时目录；
+/// - 统计覆盖到的 NPC 数、partial 原因分布，并抽查 8 位重点角色。
+#[test]
+#[ignore]
+fn real_mods_npc_look_dry_run_read_only() -> AppResult<()> {
+    let detected = config::detect();
+    let game_str = std::env::var("SDV_GAME_DIR")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .or(detected.game_dir)
+        .expect("未自动探测到 Stardew Valley 游戏目录，可通过 SDV_GAME_DIR 指定");
+    let game_dir = PathBuf::from(&game_str);
+    let mods_dir = game_dir.join("Mods");
+    assert!(
+        game_dir.is_dir() && mods_dir.is_dir(),
+        "未找到真实星露谷目录: {}",
+        game_dir.display()
+    );
+
+    // 校验真实 Mods 顶层目录修改时间前后完全一致（绝不写入真实 Mods）
+    let top_stamp = |dir: &Path| -> AppResult<Vec<(String, u64)>> {
+        let mut v = Vec::new();
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            let m = entry.path().symlink_metadata()?;
+            let t = m
+                .modified()
+                .ok()
+                .and_then(|x| x.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_secs());
+            v.push((txt(entry.file_name()), t));
+        }
+        v.sort();
+        Ok(v)
+    };
+    let before = top_stamp(&mods_dir)?;
+
+    let (work_tmp, mut e) = sandbox()?;
+    assert!(!e.root.starts_with(&mods_dir) && !e.root.starts_with(&game_dir));
+    e.cfg.public.game_dir = txt(&game_dir);
+    e.cfg.public.mods_dir = txt(&mods_dir);
+
+    let t_lib = Instant::now();
+    let lib = e.lib()?.clone();
+    let lib_ms = t_lib.elapsed().as_millis();
+
+    let t_npc = Instant::now();
+    let (npc_cache, _) = e.ensure_npc_cache()?;
+    let npc_ms = t_npc.elapsed().as_millis();
+
+    let out_tmp = tempfile::tempdir()?;
+    let cache_dir = out_tmp.path().join("cache");
+    let looks_path = out_tmp.path().join("looks.json");
+
+    let t_build = Instant::now();
+    let report = build_looks_report(
+        &game_dir,
+        &mods_dir,
+        &lib.suites,
+        &npc_cache,
+        Some(&cache_dir),
+    );
+    let build_ms = t_build.elapsed().as_millis();
+
+    let wrote = write_looks_if_changed(&looks_path, &report.looks)?;
+    assert!(wrote);
+    let looks_size = fs::metadata(&looks_path)?.len();
+    let cached_pngs = if cache_dir.is_dir() {
+        fs::read_dir(&cache_dir)?.count()
+    } else {
+        0
+    };
+
+    // 全量断言每个 Option 末尾均有无条件兜底变体
+    let mut portrait_switchable = 0usize;
+    let mut sprite_switchable = 0usize;
+    let mut portrait_option_entries = 0usize;
+    let mut sprite_option_entries = 0usize;
+    let mut portraiture_npcs = Vec::new();
+    let mut partial_option_count = 0usize;
+    let mut total_option_count = 0usize;
+
+    for (npc_id, entry) in &report.looks.npcs {
+        if entry.portraiture_managed {
+            portraiture_npcs.push(npc_id.clone());
+        }
+        if entry.portrait.options.len() >= 2 {
+            portrait_switchable += 1;
+            portrait_option_entries += entry.portrait.options.len();
+        }
+        if entry.sprite.options.len() >= 2 {
+            sprite_switchable += 1;
+            sprite_option_entries += entry.sprite.options.len();
+        }
+        for o in entry.portrait.options.iter().chain(&entry.sprite.options) {
+            total_option_count += 1;
+            if o.partial {
+                partial_option_count += 1;
+            }
+            assert_option_invariants(o);
+        }
+    }
+
+    println!("=== REAL MODS NPC LOOK DRY-RUN ===");
+    println!(
+        "game_dir={} suites={} lib_scan_ms={} npc_cache_ms={} build_looks_ms={} looks_json_bytes={} cached_pngs={}",
+        game_dir.display(),
+        lib.suites.len(),
+        lib_ms,
+        npc_ms,
+        build_ms,
+        looks_size,
+        cached_pngs
+    );
+    println!(
+        "total_switchable_npcs={} portrait_switchable={} (entries={}) sprite_switchable={} (entries={})",
+        report.looks.npcs.len(),
+        portrait_switchable,
+        portrait_option_entries,
+        sprite_switchable,
+        sprite_option_entries
+    );
+    println!(
+        "total_options={} partial_options={} portraiture_managed({}): {:?}",
+        total_option_count,
+        partial_option_count,
+        portraiture_npcs.len(),
+        portraiture_npcs
+    );
+    println!("\n=== PARTIAL REASON DISTRIBUTION ===");
+    for (reason, cnt) in &report.partial_reason_counts {
+        println!("  - {reason}: {cnt}");
+    }
+
+    // 抽查 8 位核心 NPC
+    println!("\n=== SPOT CHECK (8 NPCS) ===");
+    for npc_id in [
+        "Abigail", "Haley", "Wizard", "Sophia", "Aideen", "Alissa", "Camilla", "Jas",
+    ] {
+        println!("\n--- {npc_id} ---");
+        match report.looks.npcs.get(npc_id) {
+            None => println!("  [未进入可切换列表（<2 套候选）]"),
+            Some(entry) => {
+                let sets = build_npc_sets(entry);
+                println!(
+                    "  displayName={} portraitureManaged={} sets={}",
+                    entry.display_name,
+                    entry.portraiture_managed,
+                    sets.len()
+                );
+                println!(
+                    "  [portrait] default={} options={}",
+                    entry.portrait.default_option_id,
+                    entry.portrait.options.len()
+                );
+                for o in &entry.portrait.options {
+                    let asset_cnt = o
+                        .variants
+                        .iter()
+                        .filter(|v| matches!(v.texture, LookTexture::Asset(_)))
+                        .count();
+                    let file_cnt = o.variants.len() - asset_cnt;
+                    let labels: Vec<&str> = o.variants.iter().map(|v| v.label.as_str()).collect();
+                    println!(
+                        "    * {} ({}) variants={} [file={}, asset={}] partial={} notes={:?} labels={:?}",
+                        o.id, o.name, o.variants.len(), file_cnt, asset_cnt, o.partial, o.notes, labels
+                    );
+                }
+                println!(
+                    "  [sprite] default={} options={}",
+                    entry.sprite.default_option_id,
+                    entry.sprite.options.len()
+                );
+                for o in &entry.sprite.options {
+                    let asset_cnt = o
+                        .variants
+                        .iter()
+                        .filter(|v| matches!(v.texture, LookTexture::Asset(_)))
+                        .count();
+                    let file_cnt = o.variants.len() - asset_cnt;
+                    let labels: Vec<&str> = o.variants.iter().map(|v| v.label.as_str()).collect();
+                    println!(
+                        "    * {} ({}) variants={} [file={}, asset={}] partial={} notes={:?} labels={:?}",
+                        o.id, o.name, o.variants.len(), file_cnt, asset_cnt, o.partial, o.notes, labels
+                    );
+                }
+            }
+        }
+    }
+
+    // 对比 npc.rs 图鉴里的 >=2 套角色，打印差集便于核查覆盖差距原因
+    let gallery = e.list_npcs()?;
+    let mut missing_p = Vec::new();
+    let mut missing_s = Vec::new();
+    for card in &gallery.items {
+        if card.source == "mod" && !card.source_enabled {
+            continue;
+        }
+        let detail = e.get_npc_detail(NpcDetailRequest {
+            npc_id: card.id.clone(),
+        })?;
+        let p_mods = detail
+            .groups
+            .iter()
+            .find(|g| g.kind == "portrait")
+            .map(|g| g.items.iter().filter(|i| i.enabled).count())
+            .unwrap_or(0);
+        let s_mods = detail
+            .groups
+            .iter()
+            .find(|g| g.kind == "appearance")
+            .map(|g| g.items.iter().filter(|i| i.enabled).count())
+            .unwrap_or(0);
+        let base_bonus = if card.source == "vanilla" { 1 } else { 0 };
+        let look_p = report
+            .looks
+            .npcs
+            .get(&card.id)
+            .map(|n| n.portrait.options.len())
+            .unwrap_or(0);
+        let look_s = report
+            .looks
+            .npcs
+            .get(&card.id)
+            .map(|n| n.sprite.options.len())
+            .unwrap_or(0);
+        if p_mods + base_bonus >= 2 && look_p < 2 {
+            missing_p.push(format!("{}({}->{})", card.id, p_mods + base_bonus, look_p));
+        }
+        if s_mods + base_bonus >= 2 && look_s < 2 {
+            missing_s.push(format!("{}({}->{})", card.id, s_mods + base_bonus, look_s));
+        }
+    }
+    println!("\n=== DIFF VS NPC GALLERY ===");
+    println!(
+        "portrait_gallery>=2_but_looks<2 ({}): {:?}",
+        missing_p.len(),
+        missing_p
+    );
+    println!(
+        "sprite_gallery>=2_but_looks<2 ({}): {:?}",
+        missing_s.len(),
+        missing_s
+    );
+
+    assert_eq!(
+        top_stamp(&mods_dir)?,
+        before,
+        "真实 Mods 目录不得有任何改动"
+    );
+    drop(work_tmp);
+    Ok(())
+}

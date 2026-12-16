@@ -161,6 +161,14 @@ import type {
   NpcDetailRequest,
   NpcDetailResponse,
   NpcListResponse,
+  NpcLookCandidatesResponse,
+  NpcLookModActionResult,
+  NpcLookStatus,
+  NpcLookSummaryResponse,
+  ResetNpcLookChoicesRequest,
+  ResetNpcLookChoicesResult,
+  SetNpcLookChoiceRequest,
+  SetNpcLookChoiceResult,
 } from "./ipc-types";
 import {
   buildFillerSuites,
@@ -192,7 +200,15 @@ import type {
   UploadSmapiLogResponse,
 } from "./ipc-types";
 import { buildingSvg, configFor, farmMapSvg, fashionSvg, iconSvg, NPC_LOOK, portraitSheetSvg, sceneSvg, toFields, uiSpriteSvg } from "./mock-extras";
-import { mockGetNpcDetail, mockListNpcs } from "./mock-npcs";
+import {
+  findMockNpcLookSeed,
+  mockGetNpcDetail,
+  mockGetNpcLookCandidates,
+  mockGetNpcLookStatus,
+  mockGetNpcLookSummary,
+  mockListNpcs,
+  type MockNpcLookState,
+} from "./mock-npcs";
 
 // ─────────────────────────── helpers ───────────────────────────
 
@@ -309,6 +325,8 @@ interface State {
   queueDownloadStates: Map<string, QueueDownloadStatus>;
   /** 安装任务保留旧中文时跳过的措辞差异缓存（job_id → 明细） */
   wordingDiffsByJob: Map<string, I18nWordingDiffItem[]>;
+  /** NPC 外观选择与内置 SMAPI 模组状态 */
+  npcLook: MockNpcLookState;
 }
 
 interface ChangelogCache {
@@ -661,6 +679,18 @@ function createState(): State {
     changelogs: new Map(),
     queueDownloadStates: new Map(),
     wordingDiffsByJob: new Map(),
+    npcLook: {
+      installed: true,
+      enabled: true,
+      installedVersion: "0.1.0",
+      bundledVersion: "0.1.0",
+      looksGeneratedAt: now(5),
+      choices: new Map([
+        ["Abigail", { portrait: "nexus:21356", sprite: null }],
+        ["Alissa", { portrait: "nexus:7286", sprite: "nexus:7286" }],
+      ]),
+      cleanedChoices: [],
+    },
   };
 
   // V1.2：中文功能简介（预置机翻 / 手动 / 原版中文；原生中文 Mod 自动识别为 manifest_cn）
@@ -3644,6 +3674,180 @@ const handlers: Record<string, Handler> = {
     const detail = mockGetNpcDetail(state.suites, state.assets, p);
     if (!detail) fail("NOT_FOUND", `未找到 NPC：${p.npc_id}`);
     return detail;
+  },
+  // Q. NPC 外观选择（内置 SMAPI 模组联动）
+  get_npc_look_status: (): NpcLookStatus => mockGetNpcLookStatus(st().npcLook),
+  install_npc_look_mod: (): NpcLookModActionResult => {
+    guardGame();
+    const state = st();
+    const look = state.npcLook;
+    const prev = { installed: look.installed, enabled: look.enabled, ver: look.installedVersion };
+    let action: NpcLookModActionResult["action"] = "already_ready";
+    let message = `内置模组已是最新启用态（v${look.bundledVersion}），已刷新外观列表`;
+    let job_id: string | null = null;
+    if (!look.installed) {
+      look.installed = true;
+      look.enabled = true;
+      look.installedVersion = look.bundledVersion;
+      action = "installed";
+      message = `已安装内置模组「模组管家·NPC 外观选择」v${look.bundledVersion}`;
+      job_id = recordJob(
+        { job_type: "install", summary: message, affected_count: 1, can_rollback: true, duration_ms: 45 },
+        () => {
+          look.installed = prev.installed;
+          look.enabled = prev.enabled;
+          look.installedVersion = prev.ver;
+        },
+      );
+    } else if (!look.enabled) {
+      look.enabled = true;
+      look.installedVersion = look.bundledVersion;
+      action = prev.ver !== look.bundledVersion ? "updated_and_enabled" : "enabled";
+      message = "已启用内置模组「模组管家·NPC 外观选择」";
+      job_id = recordJob(
+        { job_type: "toggle", summary: message, affected_count: 1, can_rollback: true, duration_ms: 18 },
+        () => {
+          look.enabled = prev.enabled;
+          look.installedVersion = prev.ver;
+        },
+      );
+    }
+    look.looksGeneratedAt = iso();
+    emit("npc_looks_updated", 5, 5, "已同步 NPC 外观配置 looks.json", job_id, { generated_at: look.looksGeneratedAt });
+    return { job_id, action, message, status: mockGetNpcLookStatus(look), cleaned_choices: [] };
+  },
+  disable_npc_look_mod: (): NpcLookModActionResult => {
+    guardGame();
+    const state = st();
+    const look = state.npcLook;
+    if (!look.installed) {
+      return {
+        job_id: null,
+        action: "not_installed",
+        message: "尚未安装内置模组「模组管家·NPC 外观选择」",
+        status: mockGetNpcLookStatus(look),
+        cleaned_choices: [],
+      };
+    }
+    if (!look.enabled) {
+      return {
+        job_id: null,
+        action: "already_disabled",
+        message: "内置模组已处于停用状态",
+        status: mockGetNpcLookStatus(look),
+        cleaned_choices: [],
+      };
+    }
+    look.enabled = false;
+    const message = "已停用内置模组「模组管家·NPC 外观选择」";
+    const job_id = recordJob(
+      { job_type: "toggle", summary: message, affected_count: 1, can_rollback: true, duration_ms: 16 },
+      () => {
+        look.enabled = true;
+      },
+    );
+    return { job_id, action: "disabled", message, status: mockGetNpcLookStatus(look), cleaned_choices: [] };
+  },
+  get_npc_look_summary: (): NpcLookSummaryResponse => mockGetNpcLookSummary(st().npcLook),
+  get_npc_look_candidates: (p: NpcDetailRequest): NpcLookCandidatesResponse => {
+    const res = mockGetNpcLookCandidates(st().npcLook, p.npc_id);
+    if (!res) fail("NOT_FOUND", `未找到可切换外观的 NPC：${p.npc_id}`);
+    return res;
+  },
+  set_npc_look_choice: (p: SetNpcLookChoiceRequest): SetNpcLookChoiceResult => {
+    const state = st();
+    const look = state.npcLook;
+    if (!look.installed) fail("INVALID_INPUT", "尚未安装内置模组「模组管家·NPC 外观选择」");
+    const seed = findMockNpcLookSeed(p.npc_id);
+    if (!seed) fail("NOT_FOUND", `未找到 NPC：${p.npc_id}`);
+    if (!["portrait", "sprite", "both"].includes(p.kind)) fail("INVALID_INPUT", `无效的外观类型：${p.kind}`);
+    const optId = p.option_id && p.option_id.trim() ? p.option_id.trim() : null;
+    const cur = look.choices.get(seed.npc_id) ?? { portrait: null, sprite: null };
+    let appliedPortrait = false;
+    let appliedSprite = false;
+
+    if (p.kind === "portrait") {
+      if (optId && !seed.portrait_options.some((o) => o.id === optId)) fail("NOT_FOUND", `立绘候选不存在：${optId}`);
+      cur.portrait = optId;
+      appliedPortrait = true;
+    } else if (p.kind === "sprite") {
+      if (optId && !seed.sprite_options.some((o) => o.id === optId)) fail("NOT_FOUND", `行走图候选不存在：${optId}`);
+      cur.sprite = optId;
+      appliedSprite = true;
+    } else {
+      if (optId) {
+        const hasP = seed.portrait_options.some((o) => o.id === optId);
+        const hasS = seed.sprite_options.some((o) => o.id === optId);
+        if (!hasP && !hasS) fail("NOT_FOUND", `候选套不存在：${optId}`);
+        cur.portrait = hasP ? optId : null;
+        cur.sprite = hasS ? optId : null;
+        appliedPortrait = hasP;
+        appliedSprite = hasS;
+      } else {
+        cur.portrait = null;
+        cur.sprite = null;
+        appliedPortrait = true;
+        appliedSprite = true;
+      }
+    }
+
+    if (cur.portrait === null && cur.sprite === null) look.choices.delete(seed.npc_id);
+    else look.choices.set(seed.npc_id, cur);
+
+    const optName = optId
+      ? (seed.portrait_options.find((o) => o.id === optId)?.name ??
+        seed.sprite_options.find((o) => o.id === optId)?.name ??
+        optId)
+      : "默认";
+    const message =
+      p.kind === "both"
+        ? optId === null
+          ? `已将「${seed.display_name}」的立绘与行走图恢复默认`
+          : appliedPortrait && appliedSprite
+            ? `已将「${seed.display_name}」的立绘与行走图切换为「${optName}」`
+            : appliedPortrait
+              ? `已将「${seed.display_name}」切换为「${optName}」（仅含立绘，行走图保持默认）`
+              : `已将「${seed.display_name}」切换为「${optName}」（仅含行走图，立绘保持默认）`
+        : optId === null
+          ? `已将「${seed.display_name}」的${p.kind === "portrait" ? "立绘" : "行走图"}恢复默认`
+          : `已将「${seed.display_name}」的${p.kind === "portrait" ? "立绘" : "行走图"}切换为「${optName}」`;
+
+    return {
+      npc_id: seed.npc_id,
+      display_name: seed.display_name,
+      kind: p.kind,
+      selected_portrait_id: cur.portrait,
+      selected_sprite_id: cur.sprite,
+      applied_portrait: appliedPortrait,
+      applied_sprite: appliedSprite,
+      portraiture_managed: seed.portraiture_managed,
+      message,
+    };
+  },
+  reset_npc_look_choices: (p: ResetNpcLookChoicesRequest): ResetNpcLookChoicesResult => {
+    const look = st().npcLook;
+    const kind = p.kind ?? "both";
+    const filter = p.npc_ids?.length ? new Set(p.npc_ids.map((x) => x.toLowerCase())) : null;
+    const resetIds: string[] = [];
+    for (const [npcId, entry] of [...look.choices.entries()]) {
+      if (filter && !filter.has(npcId.toLowerCase())) continue;
+      let touched = false;
+      if ((kind === "both" || kind === "portrait") && entry.portrait !== null) {
+        entry.portrait = null;
+        touched = true;
+      }
+      if ((kind === "both" || kind === "sprite") && entry.sprite !== null) {
+        entry.sprite = null;
+        touched = true;
+      }
+      if (touched) resetIds.push(npcId);
+      if (entry.portrait === null && entry.sprite === null) look.choices.delete(npcId);
+    }
+    return {
+      reset_count: resetIds.length,
+      reset_npc_ids: resetIds,
+      message: resetIds.length ? `已将 ${resetIds.length} 位角色的外观选择重置为默认` : "当前没有需要重置的自定义外观选择",
+    };
   },
 };
 

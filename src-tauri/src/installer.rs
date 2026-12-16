@@ -1081,6 +1081,7 @@ impl Engine {
                 json!({"job_id":job}),
             )
         })?;
+        report.npc_look_cleaned_choices = self.sync_npc_looks_if_installed().unwrap_or_default();
         self.emit(
             "install_progress",
             &job,

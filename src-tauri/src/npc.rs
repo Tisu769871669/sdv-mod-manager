@@ -8,9 +8,9 @@ use std::io::Read;
 
 const MAX_JSON_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_XNB_DECOMPRESSED: usize = 24 * 1024 * 1024;
-const MAX_IMAGE_BYTES: u64 = 6 * 1024 * 1024;
-const MAX_INCLUDE_DEPTH: usize = 16;
-const MAX_INCLUDES_PER_COMPONENT: usize = 1024;
+pub(crate) const MAX_IMAGE_BYTES: u64 = 6 * 1024 * 1024;
+pub(crate) const MAX_INCLUDE_DEPTH: usize = 16;
+pub(crate) const MAX_INCLUDES_PER_COMPONENT: usize = 1024;
 
 /// 原版 NPC 静态元数据定义
 #[derive(Debug, Clone, Copy)]
@@ -473,7 +473,7 @@ pub fn match_giftable_vanilla_npc(name: &str) -> Option<&'static str> {
         .map(|v| v.id)
 }
 
-fn is_non_npc_asset(name: &str) -> bool {
+pub(crate) fn is_non_npc_asset(name: &str) -> bool {
     let lower = name.trim().to_ascii_lowercase();
     NON_NPC_VANILLA_ASSETS.contains(&lower.as_str())
         || lower.starts_with("toddler_")
@@ -550,14 +550,21 @@ fn decompress_lz4_block(src: &[u8], max_out: usize) -> AppResult<Vec<u8>> {
                 }
             }
         }
+        let copy_lit = lit_len.min(max_out - out.len());
+        let end_copy = pos.checked_add(copy_lit).ok_or_else(invalid)?;
+        if end_copy > src.len() {
+            return Err(AppError::invalid("LZ4 字面量长度超出输入"));
+        }
+        out.extend_from_slice(&src[pos..end_copy]);
+        if out.len() >= max_out {
+            break;
+        }
         let end_lit = pos.checked_add(lit_len).ok_or_else(invalid)?;
         if end_lit > src.len() {
             return Err(AppError::invalid("LZ4 字面量长度超出输入"));
         }
-        let copy_lit = lit_len.min(max_out - out.len());
-        out.extend_from_slice(&src[pos..pos + copy_lit]);
         pos = end_lit;
-        if pos >= src.len() || out.len() >= max_out {
+        if pos >= src.len() {
             break;
         }
         if pos + 2 > src.len() {
@@ -741,7 +748,7 @@ pub fn xnb_dimensions(path: &Path) -> Option<(u32, u32)> {
 }
 
 /// 将 RGBA 像素编码为 PNG 字节流
-fn encode_rgba_png(width: u32, height: u32, rgba: &[u8]) -> AppResult<Vec<u8>> {
+pub(crate) fn encode_rgba_png(width: u32, height: u32, rgba: &[u8]) -> AppResult<Vec<u8>> {
     let mut buf = Vec::new();
     {
         let mut encoder = png::Encoder::new(&mut buf, width, height);
@@ -757,8 +764,8 @@ fn encode_rgba_png(width: u32, height: u32, rgba: &[u8]) -> AppResult<Vec<u8>> {
     Ok(buf)
 }
 
-/// 解码本地 XNB Texture2D 文件为 PNG Data URL（供原版立绘与 .xnb 美化包预览复用）
-pub fn xnb_to_png_data_url_with_dims(path: &Path, limit: u64) -> AppResult<(u32, u32, String)> {
+/// 解码本地 XNB Texture2D 文件为 PNG 字节流与宽高（供原版立绘/行走图缓存与 .xnb 美化包复用）
+pub(crate) fn decode_xnb_to_png_bytes(path: &Path, limit: u64) -> AppResult<(u32, u32, Vec<u8>)> {
     let m = path.symlink_metadata()?;
     if link(&m) || !m.is_file() || m.len() > limit {
         return Err(invalid());
@@ -772,6 +779,12 @@ pub fn xnb_to_png_data_url_with_dims(path: &Path, limit: u64) -> AppResult<(u32,
     }
     let (w, h, rgba) = decode_xnb_inner(&bytes, false)?;
     let png_bytes = encode_rgba_png(w, h, &rgba)?;
+    Ok((w, h, png_bytes))
+}
+
+/// 解码本地 XNB Texture2D 文件为 PNG Data URL（供原版立绘与 .xnb 美化包预览复用）
+pub fn xnb_to_png_data_url_with_dims(path: &Path, limit: u64) -> AppResult<(u32, u32, String)> {
+    let (w, h, png_bytes) = decode_xnb_to_png_bytes(path, limit)?;
     Ok((
         w,
         h,
@@ -1223,7 +1236,7 @@ fn has_npc_json_keywords(s: &str) -> bool {
     .is_match(s)
 }
 
-fn read_json_bounded_inner(path: &Path, filter_npc_keywords: bool) -> Option<Value> {
+pub(crate) fn read_json_bounded_inner(path: &Path, filter_npc_keywords: bool) -> Option<Value> {
     let meta = path.symlink_metadata().ok()?;
     if link(&meta) || !meta.is_file() || meta.len() > MAX_JSON_BYTES {
         return None;
@@ -1254,7 +1267,7 @@ fn read_json_bounded_inner(path: &Path, filter_npc_keywords: bool) -> Option<Val
     jsonc::parse(bytes).ok()
 }
 
-fn read_json_bounded(path: &Path) -> Option<Value> {
+pub(crate) fn read_json_bounded(path: &Path) -> Option<Value> {
     read_json_bounded_inner(path, false)
 }
 
@@ -1278,13 +1291,13 @@ fn is_safe_index_segment(s: &str) -> bool {
 }
 
 /// 组件目录内全量安全文件内存索引（仅在首次解析 Include 或图片/事件 FromFile 时按需惰性构建）
-struct CompFileIndex {
+pub(crate) struct CompFileIndex {
     /// 小写规范相对路径 -> (绝对路径, 原始相对路径)
     by_lower: HashMap<String, (PathBuf, String)>,
 }
 
 impl CompFileIndex {
-    fn scan(comp_dir: &Path) -> Self {
+    pub(crate) fn scan(comp_dir: &Path) -> Self {
         let mut by_lower = HashMap::new();
         for entry in walkdir::WalkDir::new(comp_dir)
             .follow_links(false)
@@ -1331,20 +1344,20 @@ impl CompFileIndex {
         Self { by_lower }
     }
 
-    fn get(&self, rel: &str) -> Option<&(PathBuf, String)> {
+    pub(crate) fn get(&self, rel: &str) -> Option<&(PathBuf, String)> {
         self.by_lower.get(&rel.to_ascii_lowercase())
     }
 }
 
 /// 按需惰性构建的组件文件索引包装器（纯内联 EditData 模组零磁盘目录遍历）
-struct LazyCompFiles<'a> {
-    mods_root: &'a Path,
-    comp_dir: &'a Path,
+pub(crate) struct LazyCompFiles<'a> {
+    pub(crate) mods_root: &'a Path,
+    pub(crate) comp_dir: &'a Path,
     cell: std::cell::OnceCell<CompFileIndex>,
 }
 
 impl<'a> LazyCompFiles<'a> {
-    fn new(mods_root: &'a Path, comp_dir: &'a Path) -> Self {
+    pub(crate) fn new(mods_root: &'a Path, comp_dir: &'a Path) -> Self {
         Self {
             mods_root,
             comp_dir,
@@ -1352,13 +1365,13 @@ impl<'a> LazyCompFiles<'a> {
         }
     }
 
-    fn index(&self) -> &CompFileIndex {
+    pub(crate) fn index(&self) -> &CompFileIndex {
         self.cell.get_or_init(|| CompFileIndex::scan(self.comp_dir))
     }
 }
 
 /// 在双花括号 token 外部按逗号切分多目标或多文件列表
-fn split_outside_tokens(raw: &str) -> Vec<&str> {
+pub(crate) fn split_outside_tokens(raw: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let bytes = raw.as_bytes();
     let mut depth: usize = 0;
@@ -1609,7 +1622,7 @@ impl TokenContext {
     }
 }
 
-fn json_scalar_str(v: &Value) -> Option<String> {
+pub(crate) fn json_scalar_str(v: &Value) -> Option<String> {
     match v {
         Value::String(s) => Some(s.trim().to_owned()),
         Value::Bool(b) => Some(if *b { "true" } else { "false" }.into()),
@@ -1619,7 +1632,7 @@ fn json_scalar_str(v: &Value) -> Option<String> {
 }
 
 /// 解析 Content Patcher Priority 字符串为可比较整数
-fn parse_cp_priority(raw: Option<&str>) -> (i32, String) {
+pub(crate) fn parse_cp_priority(raw: Option<&str>) -> (i32, String) {
     let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
         return (0, "Default".into());
     };
@@ -1739,7 +1752,7 @@ struct ComponentExtract {
     patches: Vec<RawPatchRecord>,
 }
 
-fn png_dimensions(p: &Path) -> (u32, u32) {
+pub(crate) fn png_dimensions(p: &Path) -> (u32, u32) {
     let mut h = [0u8; 24];
     if fs::File::open(p)
         .and_then(|mut f| f.read_exact(&mut h))
@@ -1793,7 +1806,7 @@ fn build_preview_asset(
 }
 
 /// 在组件根目录范围内规范化带 . / .. 的相对路径；若试图越界逃出组件根目录则返回 None
-fn normalize_rel_path(base_dir: &str, rel: &str) -> Option<String> {
+pub(crate) fn normalize_rel_path(base_dir: &str, rel: &str) -> Option<String> {
     let mut stack: Vec<&str> = Vec::new();
     for seg in base_dir.split(['/', '\\']).chain(rel.split(['/', '\\'])) {
         match seg {
@@ -2300,7 +2313,7 @@ fn parse_cp_doc(
     }
 }
 
-fn target_field_strings(change: &Value) -> Vec<String> {
+pub(crate) fn target_field_strings(change: &Value) -> Vec<String> {
     scanner::field(change, "TargetField")
         .as_array()
         .map(|arr| {
@@ -2775,6 +2788,9 @@ fn extract_component(
     let Ok(comp_dir) = checked(mods_root, &comp.rel_path) else {
         return out;
     };
+    if comp.is_builtin {
+        return out;
+    }
 
     let uid_lower = comp.unique_id.to_ascii_lowercase();
     if uid_lower == "platonymous.portraiture" || uid_lower.ends_with(".portraiture") {
@@ -3438,7 +3454,7 @@ fn summarize_visual_variants(
 /// 计算模组库与本地 config.json 状态的组合指纹
 fn compute_fingerprint(game_dir: &str, mods_root: &Path, suites: &[ModSuite]) -> String {
     let mut buf = format!("npc_v2|{game_dir}|{}|", txt(mods_root));
-    for s in suites {
+    for s in suites.iter().filter(|s| !s.is_builtin) {
         buf.push_str(&s.suite_key);
         buf.push(':');
         buf.push_str(&s.enabled_state);
@@ -4325,7 +4341,7 @@ fn strip_common_variant_suffix(name: &str) -> &str {
     }
 }
 
-fn decode_vanilla_portrait_ref(game_dir: &Path, xnb_stem: &str) -> Option<NpcAvatarRef> {
+pub(crate) fn decode_vanilla_portrait_ref(game_dir: &Path, xnb_stem: &str) -> Option<NpcAvatarRef> {
     if !game_dir.is_absolute() {
         return None;
     }
@@ -4347,7 +4363,7 @@ fn decode_vanilla_portrait_ref(game_dir: &Path, xnb_stem: &str) -> Option<NpcAva
 // ─────────────────────── Engine IPC 命令入口 ───────────────────────
 
 impl Engine {
-    fn ensure_npc_cache(&mut self) -> AppResult<(Arc<NpcCache>, bool)> {
+    pub(crate) fn ensure_npc_cache(&mut self) -> AppResult<(Arc<NpcCache>, bool)> {
         let suites = self.lib()?.suites.clone();
         let game_dir_str = self.cfg.public.game_dir.clone();
         let mods_root = self.mods().to_owned();

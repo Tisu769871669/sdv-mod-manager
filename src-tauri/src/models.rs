@@ -127,6 +127,9 @@ pub struct ScanResponse {
     pub job_id: String,
     pub scan_ms: u64,
     pub overview: OverviewResponse,
+    /// 本次扫描同步 looks.json 时清理掉的失效 NPC 外观选择（已回退默认）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub npc_look_cleaned_choices: Vec<NpcLookCleanedChoice>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -180,6 +183,9 @@ pub struct ModComponent {
     /// i18n/ 与 config.json 之外的 JSON 值里直写了玩家可见的中文（不含注释、LogName、ConfigSchema）
     #[serde(default)]
     pub cjk_visible_json: bool,
+    /// 是否为模组管家内置组件（如 SdvModManager.NpcLook）：不查更新、不进汉化流程、不进互斥组建议
+    #[serde(default)]
+    pub is_builtin: bool,
     pub dependencies: Vec<DependencyRef>,
 }
 
@@ -250,6 +256,9 @@ pub struct ModSuite {
     pub smapi_log_warning_count: u64,
     pub missing_zh_keys: u64,
     pub changed_en_keys: u64,
+    /// 是否为模组管家内置组件套件（不查更新、不进汉化流程、不进互斥组建议）
+    #[serde(default)]
+    pub is_builtin: bool,
     pub components: Vec<ModComponent>,
     pub translation_pairings: Vec<TranslationPairing>,
 }
@@ -336,6 +345,9 @@ pub struct ToggleModsResult {
     pub skipped_count: u64,
     pub affected_dependents: Vec<DependentSummary>,
     pub renamed_paths: Vec<RenamedPathPair>,
+    /// 本次启停同步 looks.json 时清理掉的失效 NPC 外观选择（已回退默认）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub npc_look_cleaned_choices: Vec<NpcLookCleanedChoice>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -595,6 +607,9 @@ pub struct ProfileSwitchReport {
     pub disabled_count: u64,
     pub unchanged_count: u64,
     pub missing_components: Vec<String>,
+    /// 本次切换预设同步 looks.json 时清理掉的失效 NPC 外观选择
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub npc_look_cleaned_choices: Vec<NpcLookCleanedChoice>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1003,6 +1018,9 @@ pub struct InstallJobReport {
     /// 本次任务中新版有不同措辞但未采用的总条数
     #[serde(default)]
     pub skipped_wording_diff_count: u64,
+    /// 本次安装/更新同步 looks.json 时清理掉的失效 NPC 外观选择
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub npc_look_cleaned_choices: Vec<NpcLookCleanedChoice>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1120,6 +1138,9 @@ pub struct JobReport {
     pub message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub orphan_translations: Option<Vec<ModSuite>>,
+    /// 本次卸载/还原/回滚同步 looks.json 时清理掉的失效 NPC 外观选择
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub npc_look_cleaned_choices: Vec<NpcLookCleanedChoice>,
 }
 
 // ── F. Portable Settings ─────────────────────────────────────────────────
@@ -1220,6 +1241,9 @@ pub struct ExclusiveSelectResult {
     pub job_id: Option<String>,
     pub enabled_suite_keys: Vec<String>,
     pub disabled_suite_keys: Vec<String>,
+    /// 本次互斥切换同步 looks.json 时清理掉的失效 NPC 外观选择
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub npc_look_cleaned_choices: Vec<NpcLookCleanedChoice>,
 }
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SuggestExclusiveRequest {
@@ -2144,4 +2168,166 @@ pub struct NpcDetailResponse {
     pub vanilla_is_portrait_sheet: bool,
     /// 按 7 大类别分组的改动详情列表
     pub groups: Vec<NpcEditCategoryGroup>,
+}
+
+// ── Q. NPC 外观选择（内置 SMAPI 模组联动） ────────────────────────────────
+
+/// 同步 looks.json 时从 choices.json 清理掉的单条失效选择记录
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NpcLookCleanedChoice {
+    pub npc_id: String,
+    pub display_name: String,
+    /// `"portrait"` | `"sprite"`
+    pub kind: String,
+    pub removed_option_id: String,
+    pub reason: String,
+}
+
+/// 内置 NPC 外观选择模组的安装与生成状态
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct NpcLookStatus {
+    pub installed: bool,
+    pub enabled: bool,
+    pub installed_version: Option<String>,
+    pub bundled_version: String,
+    pub update_available: bool,
+    pub rel_path: Option<String>,
+    pub looks_generated_at: Option<String>,
+    pub looks_exists: bool,
+    pub switchable_npc_count: u64,
+    pub customized_npc_count: u64,
+    #[serde(default)]
+    pub cleaned_choices: Vec<NpcLookCleanedChoice>,
+}
+
+/// 安装、启用、更新或停用内置外观选择模组的结果
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct NpcLookModActionResult {
+    pub job_id: Option<String>,
+    /// `"installed"` | `"enabled"` | `"updated"` | `"updated_and_enabled"` | `"already_ready"` | `"disabled"` | `"already_disabled"` | `"not_installed"`
+    pub action: String,
+    pub message: String,
+    pub status: NpcLookStatus,
+    #[serde(default)]
+    pub cleaned_choices: Vec<NpcLookCleanedChoice>,
+}
+
+/// 按套（立绘与行走图 options 按 id 取并集）合并后的候选套摘要
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NpcLookSetSummary {
+    /// 稳定 id：套件 suite_key，原版为 `"vanilla"`
+    pub id: String,
+    pub name: String,
+    pub has_portrait: bool,
+    pub has_sprite: bool,
+}
+
+/// 单个可切换外观 NPC 的汇总条目（供图鉴卡片角标与筛选使用）
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct NpcLookNpcSummary {
+    pub npc_id: String,
+    pub display_name: String,
+    pub portraiture_managed: bool,
+    pub portrait_option_count: u64,
+    pub sprite_option_count: u64,
+    pub portrait_default_option_id: Option<String>,
+    pub sprite_default_option_id: Option<String>,
+    /// `None` 表示默认
+    pub selected_portrait_id: Option<String>,
+    /// `None` 表示默认
+    pub selected_sprite_id: Option<String>,
+    pub has_custom_choice: bool,
+    pub has_partial_option: bool,
+    pub sets: Vec<NpcLookSetSummary>,
+}
+
+/// get_npc_look_summary 顶层响应
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct NpcLookSummaryResponse {
+    pub status: NpcLookStatus,
+    pub switchable_npc_count: u64,
+    pub portrait_switchable_count: u64,
+    pub sprite_switchable_count: u64,
+    pub customized_npc_count: u64,
+    pub items: Vec<NpcLookNpcSummary>,
+}
+
+/// 单个外观候选项的前端展示模型（含缩略图、partial 说明与当前选中态）
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct NpcLookOptionView {
+    pub id: String,
+    pub name: String,
+    pub is_default: bool,
+    pub is_selected: bool,
+    pub partial: bool,
+    pub notes: Vec<String>,
+    pub variant_count: u64,
+    pub variant_labels: Vec<String>,
+    /// 复用 NpcAvatarRef：模组选项走 suite_key + asset_id（配合 read_preview_images），原版或无对应组件路径时提供内联 data_url
+    pub preview: Option<NpcAvatarRef>,
+}
+
+/// 立绘或行走图单个槽位的候选列表与当前选择
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct NpcLookSlotCandidates {
+    pub default_option_id: Option<String>,
+    /// `None` 表示当前选「默认」
+    pub selected_option_id: Option<String>,
+    pub options: Vec<NpcLookOptionView>,
+}
+
+/// get_npc_look_candidates 响应
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct NpcLookCandidatesResponse {
+    pub npc_id: String,
+    pub display_name: String,
+    pub portraiture_managed: bool,
+    pub mod_installed: bool,
+    pub mod_enabled: bool,
+    pub portrait: NpcLookSlotCandidates,
+    pub sprite: NpcLookSlotCandidates,
+    pub sets: Vec<NpcLookSetSummary>,
+}
+
+/// set_npc_look_choice 请求参数（游戏运行中也可调用，写入 choices.json 由内置模组轮询热切换）
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SetNpcLookChoiceRequest {
+    pub npc_id: String,
+    /// `"portrait"` | `"sprite"` | `"both"`
+    pub kind: String,
+    /// `None` 表示恢复默认；`kind == "both"` 时对不存在该套的类型写默认
+    pub option_id: Option<String>,
+}
+
+/// set_npc_look_choice 响应
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SetNpcLookChoiceResult {
+    pub npc_id: String,
+    pub display_name: String,
+    pub kind: String,
+    pub selected_portrait_id: Option<String>,
+    pub selected_sprite_id: Option<String>,
+    pub applied_portrait: bool,
+    pub applied_sprite: bool,
+    pub portraiture_managed: bool,
+    pub message: String,
+}
+
+/// reset_npc_look_choices 请求参数
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ResetNpcLookChoicesRequest {
+    /// 为空或 None 时重置全部 NPC
+    #[serde(default)]
+    pub npc_ids: Option<Vec<String>>,
+    /// `"both"`（默认）| `"portrait"` | `"sprite"`
+    #[serde(default)]
+    pub kind: Option<String>,
+}
+
+/// reset_npc_look_choices 响应
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ResetNpcLookChoicesResult {
+    pub reset_count: u64,
+    pub reset_npc_ids: Vec<String>,
+    pub message: String,
 }
