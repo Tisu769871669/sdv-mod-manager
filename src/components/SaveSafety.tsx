@@ -439,7 +439,6 @@ const AFFECTED_TITLE: [keyof Pick<VersionChangeCheck, "unmet_api_mods" | "unmet_
 
 function VersionChangeModal({ v, onDone }: { v: VersionChangeCheck; onDone: (c: VersionChoice) => void }) {
   const total = v.unmet_api_mods.length + v.unmet_game_mods.length + v.compat_problem_mods.length;
-  const gameUnknown = v.game_changed && !v.old_game_version && !v.new_game_version;
   return (
     <Modal
       open
@@ -470,8 +469,7 @@ function VersionChangeModal({ v, onDone }: { v: VersionChangeCheck; onDone: (c: 
       <div className="space-y-3" data-testid="version-change-dialog">
         <p className="text-callout font-medium text-ink">{v.summary_zh}</p>
         <div className="space-y-1.5">
-          <VerRow label="星露谷" from={v.old_game_version} to={v.new_game_version} changed={v.game_changed && !gameUnknown} />
-          {gameUnknown && <p className="px-3 text-footnote text-ink-2">检测到游戏文件变了，读不出具体版本号。</p>}
+          <VerRow label="星露谷" from={v.old_game_version} to={v.new_game_version} changed={v.game_changed} />
           <VerRow label="SMAPI" from={v.old_smapi_version} to={v.new_smapi_version} changed={v.smapi_changed} />
         </div>
         {v.smapi_lagging_behind_game && (

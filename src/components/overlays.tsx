@@ -247,7 +247,7 @@ export function Modal({
           <div className="flex min-w-0 items-center gap-2.5">
             {icon}
             <div className="min-w-0">
-              <h2 className="text-title3 font-semibold text-ink">{title}</h2>
+              <h2 className="text-title3 font-semibold [overflow-wrap:anywhere] text-ink">{title}</h2>
               {subtitle && <p className="mt-0.5 text-footnote text-ink-3">{subtitle}</p>}
             </div>
           </div>
