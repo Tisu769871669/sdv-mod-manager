@@ -4110,8 +4110,9 @@ pub fn build_npc_sets(entry: &LooksNpcEntry) -> Vec<NpcLookSetSummary> {
 
 /// 原子写入 `looks.json`；若既有文件有效且 `version` 与 `npcs` 完全未变，则跳过写盘（返回 `false`）。
 pub fn write_looks_if_changed(looks_path: &Path, next: &LooksFile) -> AppResult<bool> {
-    if looks_path.is_file() {
-        if let Ok(bytes) = fs::read(looks_path) {
+    let lp = long_path(looks_path);
+    if lp.is_file() {
+        if let Ok(bytes) = fs::read(&lp) {
             if let Ok(existing) = serde_json::from_slice::<LooksFile>(&bytes) {
                 if existing.version == next.version && existing.npcs == next.npcs {
                     return Ok(false);
@@ -4119,7 +4120,7 @@ pub fn write_looks_if_changed(looks_path: &Path, next: &LooksFile) -> AppResult<
             }
         }
     }
-    if let Some(parent) = looks_path.parent() {
+    if let Some(parent) = lp.parent() {
         fs::create_dir_all(parent)?;
     }
     let bytes = serde_json::to_vec_pretty(next)?;
@@ -4132,10 +4133,11 @@ pub fn clean_choices_file(
     choices_path: &Path,
     looks: &LooksFile,
 ) -> AppResult<Vec<NpcLookCleanedChoice>> {
-    if !choices_path.is_file() {
+    let lp = long_path(choices_path);
+    if !lp.is_file() {
         return Ok(Vec::new());
     }
-    let raw = match fs::read(choices_path) {
+    let raw = match fs::read(&lp) {
         Ok(b) => b,
         Err(_) => return Ok(Vec::new()),
     };
@@ -4256,15 +4258,16 @@ impl Engine {
             .find(|c| c.is_builtin)
             .cloned();
         if let Some(c) = found {
-            let dir = checked(self.mods(), &c.rel_path)?;
-            if dir.is_dir() {
-                return Ok(Some(BuiltinInstallInfo {
-                    dir,
-                    rel_path: c.rel_path.clone(),
-                    enabled: c.enabled,
-                    installed_version: c.installed_version.clone(),
-                    comp: Some(c),
-                }));
+            if let Ok(dir) = checked_existing(self.mods(), &c.rel_path) {
+                if long_path(&dir).is_dir() {
+                    return Ok(Some(BuiltinInstallInfo {
+                        dir,
+                        rel_path: c.rel_path.clone(),
+                        enabled: c.enabled,
+                        installed_version: c.installed_version.clone(),
+                        comp: Some(c),
+                    }));
+                }
             }
         }
         // 兜底检查默认安装位置
@@ -4296,7 +4299,8 @@ impl Engine {
     /// 安全读取 `choices.json`；遇到损坏或半写状态时保留上一次成功读到的内容，不崩溃
     fn read_choices_resilient(&mut self, dir: &Path) -> ChoicesFile {
         let path = dir.join("choices.json");
-        if !path.is_file() {
+        let lp = long_path(&path);
+        if !lp.is_file() {
             let empty = ChoicesFile {
                 version: 1,
                 npcs: BTreeMap::new(),
@@ -4304,7 +4308,7 @@ impl Engine {
             self.last_good_choices = Some(empty.clone());
             return empty;
         }
-        match fs::read(&path)
+        match fs::read(&lp)
             .ok()
             .and_then(|b| serde_json::from_slice::<ChoicesFile>(&b).ok())
         {
@@ -4322,10 +4326,11 @@ impl Engine {
     /// 安全读取磁盘上的 `looks.json`；遇到损坏或半写状态时保留上一次成功读到的内容
     fn read_looks_resilient(&mut self, dir: &Path) -> Option<LooksFile> {
         let path = dir.join("looks.json");
-        if !path.is_file() {
+        let lp = long_path(&path);
+        if !lp.is_file() {
             return None;
         }
-        match fs::read(&path)
+        match fs::read(&lp)
             .ok()
             .and_then(|b| serde_json::from_slice::<LooksFile>(&b).ok())
         {
@@ -4442,12 +4447,10 @@ impl Engine {
         self.guard()?;
         let start = Instant::now();
         let job = id();
-        let dst = checked(self.mods(), target_rel)?;
+        let dst = checked_existing(self.mods(), target_rel)?;
         let backup_dir = checked(&self.root, &format!("backups/{job}"))?;
         fs::create_dir(&backup_dir)?;
-        let tmp = tempfile::Builder::new()
-            .prefix(".sdv-mm-")
-            .tempdir_in(self.mods())?;
+        let tmp = LongTempDir::new_in(".sdv-mm-", self.mods())?;
         let staged = tmp.path().join("new0");
         fs::create_dir_all(&staged)?;
 
@@ -4461,19 +4464,19 @@ impl Engine {
             ..Default::default()
         };
 
-        let saved_backup = if dst.is_dir() {
+        let saved_backup = if long_path(&dst).is_dir() {
             // 备份旧目录供后悔药完整撤销
             let zip = backup_dir.join("0.zip");
             staging::zip_tree(&dst, &zip)?;
             // 保留 config.json、choices.json 与 cache/
             for keep_file in ["config.json", "choices.json"] {
                 let src_f = dst.join(keep_file);
-                if src_f.is_file() {
-                    fs::copy(&src_f, staged.join(keep_file))?;
+                if long_path(&src_f).is_file() {
+                    fs::copy(long_path(&src_f), staged.join(keep_file))?;
                 }
             }
             let src_cache = dst.join("cache");
-            if src_cache.is_dir() {
+            if long_path(&src_cache).is_dir() {
                 staging::copy_tree(&src_cache, &staged.join("cache"))?;
             }
             moves.push((dst.clone(), tmp.path().join("old0")));

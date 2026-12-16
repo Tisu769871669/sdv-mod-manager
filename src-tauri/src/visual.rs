@@ -15,10 +15,11 @@ pub fn safe(s: &str) -> String {
 }
 pub fn atomic(path: &Path, data: &[u8]) -> AppResult<()> {
     use std::io::Write;
-    let mut file = tempfile::NamedTempFile::new_in(path.parent().ok_or_else(invalid)?)?;
+    let lp = long_path(path);
+    let mut file = tempfile::NamedTempFile::new_in(lp.parent().ok_or_else(invalid)?)?;
     file.write_all(data)?;
     file.as_file().sync_all()?;
-    file.persist(path).map_err(|e| e.error)?;
+    file.persist(&lp).map_err(|e| e.error)?;
     Ok(())
 }
 fn mime(bytes: &[u8]) -> AppResult<&'static str> {

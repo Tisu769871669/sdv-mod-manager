@@ -53,36 +53,42 @@ pub fn toggle_path(c: &ModComponent, on: bool) -> AppResult<RenamedPathPair> {
     } else {
         format!(".{}", c.folder_name)
     };
-    leaf(&name)?;
+    // 本机已装组件允许目录名带尾随点或空格，仍拒绝设备名与控制字符
+    leaf_existing(&name)?;
     Ok(RenamedPathPair {
         from: c.rel_path.clone(),
         to: txt(Path::new(&c.rel_path).with_file_name(name)).replace('\\', "/"),
     })
 }
 pub(super) fn relocate(a: &Path, b: &Path) -> AppResult<()> {
-    if !a.is_dir() || b.try_exists()? {
+    let la = long_path(a);
+    let lb = long_path(b);
+    if !la.is_dir() || lb.try_exists()? {
         return Err(AppError::invalid(format!(
             "源目录缺失或目标已存在：{}",
             txt(b)
         )));
     }
-    let parent = b.parent().ok_or_else(invalid)?;
-    fs::create_dir_all(parent)?;
-    match fs::rename(a, b) {
+    let b_parent = b.parent().ok_or_else(invalid)?;
+    fs::create_dir_all(long_path(b_parent))?;
+    match fs::rename(&la, &lb) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => {
-            // 跨盘先完整复制到目标盘临时目录，再切换可见目录。
-            let tmp = tempfile::tempdir_in(parent)?;
+            // 跨盘先完整复制到目标盘临时目录，再切换可见目录；通过 LongTempDir 按长路径清理含尾随点或空格的旧目录。
+            let tmp = LongTempDir::new_in(".sdv-mm-", b_parent)?;
             staging::copy_tree(a, tmp.path())?;
-            let old = tempfile::tempdir_in(a.parent().ok_or_else(invalid)?)?;
+            let a_parent = a.parent().ok_or_else(invalid)?;
+            let old = LongTempDir::new_in(".sdv-mm-", a_parent)?;
             let hidden = old.path().join("old");
-            fs::rename(a, &hidden)?;
-            if let Err(e) = fs::rename(tmp.path(), b) {
+            fs::rename(&la, long_path(&hidden))?;
+            if let Err(e) = fs::rename(long_path(tmp.path()), &lb) {
                 let keep = old.keep();
-                fs::rename(keep.join("old"), a)?;
-                fs::remove_dir(keep)?;
+                fs::rename(long_path(&keep.join("old")), &la)?;
+                fs::remove_dir(long_path(&keep))?;
                 return Err(e.into());
             }
+            let _ = tmp.keep();
+            old.close()?;
             Ok(())
         }
         Err(e) => Err(e.into()),
@@ -181,9 +187,12 @@ impl Engine {
         let mut moves = vec![];
         let mut targets = HashSet::new();
         for p in pairs {
-            let a = checked(self.mods(), &p.from)?;
-            let b = checked(self.mods(), &p.to)?;
-            if !a.is_dir() || b.try_exists()? || !targets.insert(txt(&b).to_lowercase()) {
+            let a = checked_existing(self.mods(), &p.from)?;
+            let b = checked_existing(self.mods(), &p.to)?;
+            if !long_path(&a).is_dir()
+                || long_path(&b).try_exists()?
+                || !targets.insert(txt(&b).to_lowercase())
+            {
                 return Err(AppError::invalid(format!("目录冲突：{}", p.to)));
             }
             moves.push((a, b))
@@ -352,8 +361,8 @@ impl Engine {
             let tid = id();
             for c in &s.components {
                 u.moves.push((
-                    checked(self.mods(), &c.rel_path)?,
-                    checked(&self.root, &format!("trash/{tid}/{}", c.rel_path))?,
+                    checked_existing(self.mods(), &c.rel_path)?,
+                    checked_existing(&self.root, &format!("trash/{tid}/{}", c.rel_path))?,
                 ))
             }
             u.trash.push(TrashEntry {
@@ -390,9 +399,10 @@ impl Engine {
     pub fn purge_trash(&self, p: TrashIdPayload) -> AppResult<SimpleOk> {
         let t: TrashEntry = self.db.need("trash_entries", &p.trash_id)?;
         let dir = checked(&self.root, &format!("trash/{}", leaf(&t.trash_id)?))?;
-        let pending = tempfile::tempdir_in(self.root.join("trash"))?;
+        // 通过 LongTempDir 以 \\?\ 长路径递归删除，避免回收站目录内含尾随点或空格文件时清理失败
+        let pending = LongTempDir::new_in(".purge-", &self.root.join("trash"))?;
         let old = pending.path().join("purge");
-        if let Err(e) = fs::rename(&dir, &old) {
+        if let Err(e) = fs::rename(long_path(&dir), long_path(&old)) {
             if e.kind() != std::io::ErrorKind::NotFound {
                 return Err(e.into());
             }
@@ -405,8 +415,8 @@ impl Engine {
             .transaction(|| self.consume(&t.job_id, Some(&t.trash_id)))
         {
             let keep = pending.keep();
-            fs::rename(keep.join("purge"), dir)?;
-            fs::remove_dir(keep)?;
+            fs::rename(long_path(&keep.join("purge")), long_path(&dir))?;
+            fs::remove_dir(long_path(&keep))?;
             return Err(e);
         }
         pending.close()?;
@@ -503,7 +513,7 @@ impl Engine {
                 } else {
                     &self.root
                 };
-                checked(
+                checked_existing(
                     root,
                     &txt(path.strip_prefix(root).map_err(|_| unsafe_path())?),
                 )?;
@@ -557,14 +567,15 @@ impl Engine {
     }
     pub fn open_path_in_explorer(&self, p: PathPayload) -> AppResult<SimpleOk> {
         let path = Path::new(&p.path);
-        if !path.is_absolute() || !path.exists() {
+        let lp = long_path(path);
+        if !path.is_absolute() || !lp.exists() {
             return Err(invalid());
         }
         if !cfg!(windows) {
             return Err(AppError::new("UNSUPPORTED_PLATFORM", "需要 Windows"));
         }
         let mut cmd = std::process::Command::new("explorer.exe");
-        if path.is_file() {
+        if lp.is_file() {
             cmd.arg("/select,");
         }
         cmd.arg(path).spawn()?;

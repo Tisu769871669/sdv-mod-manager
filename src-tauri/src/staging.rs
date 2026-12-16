@@ -5,13 +5,20 @@ pub fn archive(e: impl std::fmt::Display) -> AppError {
 }
 pub fn files(root: &Path) -> AppResult<Vec<PathBuf>> {
     let mut paths = vec![];
-    for e in walkdir::WalkDir::new(root).follow_links(false) {
+    // Windows 上走 \\?\ 长路径遍历，保留尾随点与空格项，再还原为 root 原前缀形式以兼容 strip_prefix
+    let walk_root = long_path(root);
+    for e in walkdir::WalkDir::new(&walk_root).follow_links(false) {
         let e = e.map_err(archive)?;
         if link(&long_path(e.path()).symlink_metadata()?) {
             return Err(unsafe_path());
         }
         if e.file_type().is_file() {
-            paths.push(e.into_path())
+            let rel = e.path().strip_prefix(&walk_root).map_err(|_| invalid())?;
+            paths.push(if rel.as_os_str().is_empty() {
+                root.to_owned()
+            } else {
+                root.join(rel)
+            });
         }
     }
     paths.sort();
@@ -74,36 +81,47 @@ pub(super) fn file_error(rel: &str, e: AppError) -> AppError {
     AppError::with_details(e.error, message, json!({ "file": rel }))
 }
 pub fn zip_tree(src: &Path, dst: &Path) -> AppResult<()> {
-    if !src.is_dir() {
+    if !long_path(src).is_dir() {
         return Err(AppError::not_found(txt(src)));
     }
     fs::create_dir_all(dst.parent().ok_or_else(invalid)?)?;
-    let mut z = zip::ZipWriter::new(fs::File::create_new(dst)?);
-    let root = long_path(src);
-    for entry in walkdir::WalkDir::new(&root).min_depth(1) {
-        let e = entry.map_err(archive)?;
-        let path = e.path();
-        if link(&path.symlink_metadata()?) {
-            return Err(unsafe_path());
+    let out_file = fs::File::create_new(dst)?;
+    let res = (|| -> AppResult<()> {
+        let mut z = zip::ZipWriter::new(out_file);
+        let root = long_path(src);
+        for entry in walkdir::WalkDir::new(&root).min_depth(1) {
+            let e = entry.map_err(archive)?;
+            let path = e.path();
+            if link(&path.symlink_metadata()?) {
+                return Err(unsafe_path());
+            }
+            let name = txt(path.strip_prefix(&root).map_err(|_| invalid())?).replace('\\', "/");
+            // 与 extract_backup / copy_tree 对称：允许尾随点或空格，拒绝设备名与非法字符并按文件点名报错
+            for part in name.split('/') {
+                leaf_existing(part).map_err(|e| file_error(&name, e))?;
+            }
+            let options = zip::write::SimpleFileOptions::default();
+            if e.file_type().is_dir() {
+                z.add_directory(name, options).map_err(archive)?;
+                continue;
+            }
+            let mut f = fs::File::open(path).map_err(|e| file_error(&name, e.into()))?;
+            z.start_file(name.as_str(), options).map_err(archive)?;
+            std::io::copy(&mut f, &mut z).map_err(|e| file_error(&name, e.into()))?;
         }
-        let name = txt(path.strip_prefix(&root).map_err(|_| invalid())?).replace('\\', "/");
-        let options = zip::write::SimpleFileOptions::default();
-        if e.file_type().is_dir() {
-            z.add_directory(name, options).map_err(archive)?;
-            continue;
-        }
-        let mut f = fs::File::open(path).map_err(|e| file_error(&name, e.into()))?;
-        z.start_file(name.as_str(), options).map_err(archive)?;
-        std::io::copy(&mut f, &mut z).map_err(|e| file_error(&name, e.into()))?;
+        z.finish().map_err(archive)?.sync_all()?;
+        Ok(())
+    })();
+    if res.is_err() {
+        let _ = fs::remove_file(dst);
     }
-    z.finish().map_err(archive)?.sync_all()?;
-    Ok(())
+    res
 }
 /// 解开管理器自己做的备份 zip（回滚用）。文件名按 `leaf_existing` 放宽，和 `zip_tree` 对称（Q5）。
 pub fn extract_backup(path: &Path, dst: &Path) -> AppResult<()> {
     fs::create_dir_all(long_path(dst))?;
     let mut budget = 16u64 << 30;
-    let mut z = zip::ZipArchive::new(fs::File::open(path)?).map_err(archive)?;
+    let mut z = zip::ZipArchive::new(fs::File::open(long_path(path))?).map_err(archive)?;
     for i in 0..z.len() {
         let mut f = z.by_index(i).map_err(archive)?;
         if f.is_symlink() {
@@ -294,7 +312,7 @@ pub(super) fn chinese_default(path: &Path) -> bool {
 ///   或新包是英文且策略不是 `keep_new`（安装时并入 zh.json，见 `installer::preserve`）→ 不算丢；
 /// - 其余（新包同路径没有中文、或被删掉）→ 算丢。
 pub(super) fn direct_cn_loss(old: &Path, new: &Path, strategy: &str) -> AppResult<Vec<String>> {
-    if !old.is_dir() {
+    if !long_path(old).is_dir() {
         return Ok(vec![]);
     }
     let rel = |root: &Path, p: &Path| -> AppResult<String> {
@@ -318,7 +336,7 @@ pub(super) fn direct_cn_loss(old: &Path, new: &Path, strategy: &str) -> AppResul
             }
             continue;
         }
-        if !scanner::direct_cn_candidate(&lower, p.metadata()?.len())
+        if !scanner::direct_cn_candidate(&lower, long_path(&p).metadata()?.len())
             || !scanner::visible_cjk_file(&p)
         {
             continue;
@@ -366,7 +384,8 @@ pub(super) fn renamed_target<'a>(
 }
 
 pub(super) fn missing_top_level(old: &Path, new: &Path) -> AppResult<Option<String>> {
-    for entry in fs::read_dir(old)? {
+    // 旧目录顶层可能含尾随点或空格的历史名称，按本机已有名称（leaf_existing + long_path）放宽核对
+    for entry in fs::read_dir(long_path(old))? {
         let entry = entry?;
         let name = txt(entry.file_name());
         let kind = entry.file_type()?;
@@ -375,7 +394,8 @@ pub(super) fn missing_top_level(old: &Path, new: &Path) -> AppResult<Option<Stri
         {
             continue;
         }
-        let dst = checked(new, &name)?;
+        let dst = checked_existing(new, &name).map_err(|e| file_error(&name, e))?;
+        let dst = long_path(&dst);
         if !(kind.is_dir() && dst.is_dir() || kind.is_file() && dst.is_file()) {
             return Ok(Some(name));
         }
@@ -560,11 +580,11 @@ impl Engine {
                     if partial {
                         incomplete += 1;
                     } else if !deps::newer(&c.installed_version, &v.installed_version) {
-                        let old = checked(&root, &v.rel_path)?;
+                        let old = checked_existing(&root, &v.rel_path)?;
                         let new = file.parent().ok_or_else(invalid)?;
                         if c.installed_version == v.installed_version
                             && paths.len() == 2
-                            && old.join("content.json").is_file()
+                            && long_path(&old.join("content.json")).is_file()
                             && new.join("content.json").is_file()
                         {
                             direct = true;
@@ -577,7 +597,7 @@ impl Engine {
                     // 覆盖式（只有词典、缺 DLL）照旧按套件风险拦；整包替换要看新包是否真的会冲掉中文。
                     item.direct_cn_warning |= s.direct_cn_risk
                         && (partial || {
-                            let old = checked(&root, &v.rel_path)?;
+                            let old = checked_existing(&root, &v.rel_path)?;
                             let new = file.parent().ok_or_else(invalid)?;
                             direct_cn_loss(&old, new, &strategy)
                                 .map_or(true, |lost| !lost.is_empty())
@@ -690,7 +710,7 @@ impl Engine {
             }
             Ok(())
         }) {
-            fs::remove_dir_all(published)?;
+            fs::remove_dir_all(long_path(&published))?;
             return Err(error);
         }
         self.emit(
@@ -885,7 +905,7 @@ impl Engine {
     pub fn remove_staging_item(&self, p: StageIdPayload) -> AppResult<SimpleOk> {
         let item: StagingItem = self.db.need("staging_items", &p.stage_id)?;
         let dir = self.stage_dir(&p.stage_id)?;
-        if let Err(e) = fs::remove_dir_all(dir.parent().ok_or_else(invalid)?) {
+        if let Err(e) = fs::remove_dir_all(long_path(dir.parent().ok_or_else(invalid)?)) {
             if e.kind() != std::io::ErrorKind::NotFound {
                 return Err(e.into());
             }

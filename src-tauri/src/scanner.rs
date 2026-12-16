@@ -248,7 +248,8 @@ fn parse_one(root: &Path, dir: &Path, files: &[&FileInfo]) -> AppResult<Cached> 
         let lower = r.to_ascii_lowercase();
         match lower.as_str() {
             "content.json" => {
-                c.cjk_in_content_or_manifest |= cjk(&String::from_utf8_lossy(&fs::read(&f.path)?))
+                c.cjk_in_content_or_manifest |=
+                    cjk(&String::from_utf8_lossy(&fs::read(long_path(&f.path))?))
             }
             "config.json" => c.has_config = true,
             "i18n/default.json" => {
@@ -444,12 +445,14 @@ fn group(mut mods: Vec<Cached>) -> Vec<ModSuite> {
 impl Engine {
     fn local(&self, job: &str) -> AppResult<(Vec<Cached>, Vec<DependencyIssue>, Vec<String>)> {
         let root = self.mods();
-        if !root.is_absolute() || !root.is_dir() {
+        if !root.is_absolute() || !long_path(root).is_dir() {
             return Err(AppError::not_found("请在设置中指定 Mods 目录"));
         }
         let mut categories = vec![];
         let mut paths = vec![];
-        for e in jwalk::WalkDir::new(root)
+        // Windows 上以 \\?\ 长路径作为遍历根，保留尾随点或空格的文件与目录，收集后再还原为常规 root 前缀路径
+        let walk_root = long_path(root);
+        for e in jwalk::WalkDir::new(&*walk_root)
             .skip_hidden(false)
             .follow_links(false)
             .process_read_dir(|_, _, _, entries| {
@@ -458,7 +461,9 @@ impl Engine {
                         !e.file_type.is_symlink()
                             && (!e.file_type.is_dir()
                                 || (!e.file_name.to_string_lossy().starts_with(".sdv-mm-")
-                                    && e.path().symlink_metadata().is_ok_and(|m| !link(&m))))
+                                    && long_path(&e.path())
+                                        .symlink_metadata()
+                                        .is_ok_and(|m| !link(&m))))
                             && (!e.file_type.is_dir()
                                 || !matches!(
                                     e.file_name.to_string_lossy().to_ascii_lowercase().as_str(),
@@ -475,11 +480,13 @@ impl Engine {
         {
             let e = e.map_err(|e| AppError::new("IO_ERROR", e.to_string()))?;
             if e.file_type.is_file() {
-                paths.push(e.path())
+                let ep = e.path();
+                let rel = ep.strip_prefix(&*walk_root).map_err(|_| invalid())?;
+                paths.push(root.join(rel))
             } else if e.depth == 1
                 && e.file_type.is_dir()
                 && !e.file_name.to_string_lossy().starts_with('.')
-                && !e.path().join("manifest.json").is_file()
+                && !long_path(&e.path().join("manifest.json")).is_file()
             {
                 categories.push(txt(&e.file_name))
             }
@@ -487,7 +494,7 @@ impl Engine {
         let files: Vec<_> = paths
             .into_par_iter()
             .map(|path| -> AppResult<_> {
-                let m = path.symlink_metadata()?;
+                let m = long_path(&path).symlink_metadata()?;
                 if link(&m) {
                     return Err(unsafe_path());
                 }

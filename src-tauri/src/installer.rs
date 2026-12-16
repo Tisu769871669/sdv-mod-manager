@@ -29,14 +29,14 @@ fn replacement_actions(root: &Path, dir: &Path, s: &ModSuite) -> AppResult<Vec<A
                 continue;
             }
             let rel = parts[start.map_or(0, |n| n + 1)..].join("/");
-            let base = checked(root, &c.rel_path)?;
-            let dst = checked(&base, &rel)?;
-            if dst.is_file()
+            let base = checked_existing(root, &c.rel_path)?;
+            let dst = checked_existing(&base, &rel)?;
+            if long_path(&dst).is_file()
                 && !dst
                     .ancestors()
                     .skip(1)
                     .take_while(|d| *d != base)
-                    .any(|d| d.join("manifest.json").exists())
+                    .any(|d| long_path(&d.join("manifest.json")).exists())
             {
                 matches.push((c.rel_path.clone(), rel));
             }
@@ -134,8 +134,8 @@ pub fn merge(old: &Value, new: &Value, strategy: &str) -> AppResult<Value> {
 fn english_dicts(dirs: &[&Path]) -> AppResult<Vec<Value>> {
     let mut out = vec![];
     for d in dirs {
-        let p = checked(d, "i18n/default.json")?;
-        if p.is_file() && !staging::chinese_default(&p) {
+        let p = checked_existing(d, "i18n/default.json")?;
+        if long_path(&p).is_file() && !staging::chinese_default(&p) {
             if let Ok(v) = sdv_glossary::read_index_dict(&p) {
                 out.push(v)
             }
@@ -145,8 +145,8 @@ fn english_dicts(dirs: &[&Path]) -> AppResult<Vec<Value>> {
 }
 /// 目录里被换成中文的 `i18n/default.json`（与 `staging::chinese_default` 同一判定）。
 fn chinese_default_dict(dir: &Path) -> AppResult<Option<Value>> {
-    let p = checked(dir, "i18n/default.json")?;
-    if !p.is_file() || !staging::chinese_default(&p) {
+    let p = checked_existing(dir, "i18n/default.json")?;
+    if !long_path(&p).is_file() || !staging::chinese_default(&p) {
         return Ok(None);
     }
     Ok(sdv_glossary::read_index_dict(&p)
@@ -345,19 +345,20 @@ fn install_dictionary(
     jsonc::write(&file, &merged)
 }
 fn guard_content(old: &Path, new: &Path) -> AppResult<()> {
-    let manifest = jsonc::read(checked(old, "manifest.json")?)?;
+    let manifest = jsonc::read(checked_existing(old, "manifest.json")?)?;
     let missing_entry = if let Some(entry) = scanner::field(&manifest, "EntryDll")
         .as_str()
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        checked(old, entry)?.is_file() && !checked(new, entry)?.is_file()
+        long_path(&checked_existing(old, entry)?).is_file()
+            && !long_path(&checked(new, entry)?).is_file()
     } else {
         false
     };
     fn core(dir: &Path) -> AppResult<bool> {
-        Ok(dir.join("content.json").is_file()
-            || dir.join("assets").is_dir()
+        Ok(long_path(&dir.join("content.json")).is_file()
+            || long_path(&dir.join("assets")).is_dir()
             || staging::files(dir)?
                 .iter()
                 .any(|p| staging::ext(p) == "dll"))
@@ -389,8 +390,11 @@ fn preserve(
     suites: &[ModSuite],
     r: &mut InstallActionResult,
 ) -> AppResult<()> {
-    if config && old.join("config.json").is_file() {
-        fs::copy(old.join("config.json"), dst.join("config.json"))?;
+    if config && long_path(&old.join("config.json")).is_file() {
+        fs::copy(
+            long_path(&old.join("config.json")),
+            long_path(&dst.join("config.json")),
+        )?;
         r.preserved_configs += 1
     }
     let kept = keep_runtime_files(old, dst)?;
@@ -406,7 +410,7 @@ fn preserve(
             ),
         );
     }
-    if strategy == "keep_new" || !old.join("i18n").is_dir() {
+    if strategy == "keep_new" || !long_path(&old.join("i18n")).is_dir() {
         return Ok(());
     }
     // 英文参照只用新包的 default.json；旧 default.json 若已是中文，它本身就是要保住的译文。
@@ -544,8 +548,8 @@ impl Engine {
                 let mut winners = vec![];
                 for pair in choices {
                     let english =
-                        checked(&root, &format!("{}/i18n/default.json", pair.1.rel_path))?;
-                    if !english.is_file() {
+                        checked_existing(&root, &format!("{}/i18n/default.json", pair.1.rel_path))?;
+                    if !long_path(&english).is_file() {
                         continue;
                     }
                     let v = sdv_glossary::read_index_dict(&english)?;
@@ -571,8 +575,8 @@ impl Engine {
         let strategy = self.cfg.public.default_i18n_strategy.clone();
         let actions = self.plan_item(i, allow, &strategy)?;
         for a in actions.iter().filter(|a| !a.overlay) {
-            let dst = checked(self.mods(), &a.rel)?;
-            if dst.exists() {
+            let dst = checked_existing(self.mods(), &a.rel)?;
+            if long_path(&dst).exists() {
                 guard_content(&dst, &a.src)?;
             }
         }
@@ -745,7 +749,7 @@ impl Engine {
                     let (s, c) = matches[0];
                     // 整包替换：只有新包真的会冲掉旧目录里的中文才拦（与暂存时的判定一致）。
                     if s.direct_cn_risk && !allow {
-                        let old = checked(&mods, &c.rel_path)?;
+                        let old = checked_existing(&mods, &c.rel_path)?;
                         let lost = staging::direct_cn_loss(&old, src, strategy)
                             .unwrap_or_else(|_| vec![c.rel_path.clone()]);
                         if !lost.is_empty() {
@@ -864,8 +868,8 @@ impl Engine {
                 return Err(AppError::invalid("多个压缩包将覆盖同一组件"));
             }
             for a in actions.iter().filter(|a| !a.overlay) {
-                let dst = checked(self.mods(), &a.rel)?;
-                if dst.exists() {
+                let dst = checked_existing(self.mods(), &a.rel)?;
+                if long_path(&dst).exists() {
                     guard_content(&dst, &a.src)?;
                 }
             }
@@ -885,9 +889,7 @@ impl Engine {
         let sub = if base.is_some() { "/translation" } else { "" };
         let backup = checked(&self.root, &format!("backups/{job}{sub}"))?;
         fs::create_dir(&backup)?;
-        let tmp = tempfile::Builder::new()
-            .prefix(".sdv-mm-")
-            .tempdir_in(self.mods())?;
+        let tmp = LongTempDir::new_in(".sdv-mm-", self.mods())?;
         let mut u = Undo {
             install_root: Some(self.mods().to_owned()),
             stages: items,
@@ -906,13 +908,13 @@ impl Engine {
             );
             let mut written = HashSet::new();
             for a in actions {
-                let dst = checked(self.mods(), &a.rel)?;
+                let dst = checked_existing(self.mods(), &a.rel)?;
                 let w = if let Some(w) = working.get(&a.rel) {
                     PathBuf::clone(w)
                 } else {
                     let n = working.len();
                     let w = tmp.path().join(format!("new{n}"));
-                    let saved = if dst.exists() {
+                    let saved = if long_path(&dst).exists() {
                         let zip = backup.join(format!("{n}.zip"));
                         staging::zip_tree(&dst, &zip)?;
                         if a.overlay {
@@ -955,7 +957,7 @@ impl Engine {
                         // 新包把中文放进 default.json（汉化整合包）时转成 zh.json、保留原英文；
                         // 旧 default.json 本来也是中文（国人原创模组）就直接用新包。
                         let chinese = staging::chinese_default(&path)
-                            && dst.join(&rel).is_file()
+                            && long_path(&dst.join(&rel)).is_file()
                             && !staging::chinese_default(&dst.join(&rel));
                         if chinese
                             || (staging::zh_dictionary(&rel)
@@ -971,19 +973,22 @@ impl Engine {
                                 r,
                             )?;
                             if chinese {
-                                fs::copy(dst.join(&rel), w.join(&rel))?;
+                                fs::copy(long_path(&dst.join(&rel)), w.join(&rel))?;
                             } else {
                                 fs::remove_file(w.join(&rel))?;
                             }
                         }
                     }
-                    if dst.join("i18n/default.json").is_file()
+                    if long_path(&dst.join("i18n/default.json")).is_file()
                         && !w.join("i18n/default.json").exists()
                     {
                         fs::create_dir_all(w.join("i18n"))?;
-                        fs::copy(dst.join("i18n/default.json"), w.join("i18n/default.json"))?;
+                        fs::copy(
+                            long_path(&dst.join("i18n/default.json")),
+                            w.join("i18n/default.json"),
+                        )?;
                     }
-                    if dst.exists() {
+                    if long_path(&dst).exists() {
                         guard_content(&dst, &w)?;
                         preserve(
                             &dst,
@@ -1097,19 +1102,17 @@ impl Engine {
         &self,
         u: &Undo,
         moves: &mut Vec<(PathBuf, PathBuf)>,
-    ) -> AppResult<tempfile::TempDir> {
-        let tmp = tempfile::Builder::new()
-            .prefix(".sdv-mm-")
-            .tempdir_in(self.mods())?;
+    ) -> AppResult<LongTempDir> {
+        let tmp = LongTempDir::new_in(".sdv-mm-", self.mods())?;
         if u.install_root.as_deref() != Some(self.mods()) {
             return Err(AppError::invalid("当前 Mods 路径与安装时不同"));
         }
         for (i, (rel, backup)) in u.install.iter().enumerate() {
-            let dst = checked(self.mods(), rel)?;
-            if !dst.is_dir() {
+            let dst = checked_existing(self.mods(), rel)?;
+            if !long_path(&dst).is_dir() {
                 return Err(AppError::not_found(rel));
             }
-            let c = scanner::manifest(&checked(&dst, "manifest.json")?)?;
+            let c = scanner::manifest(&checked_existing(&dst, "manifest.json")?)?;
             if u.installed_ids.get(rel) != Some(&(c.unique_id, c.installed_version)) {
                 return Err(AppError::invalid("安装后组件已换版，请先回滚较新的事务"));
             }

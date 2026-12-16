@@ -200,7 +200,7 @@ impl Engine {
     ) -> AppResult<VaultSnapshotSummary> {
         let snapshot_id = id();
         let destination = checked(&self.root, &format!("vault/{snapshot_id}"))?;
-        let temp = tempfile::tempdir_in(checked(&self.root, "vault")?)?;
+        let temp = LongTempDir::new_in(".vault-", &checked(&self.root, "vault")?)?;
         let root = temp.path();
         let mut r = VaultSnapshotSummary {
             snapshot_id,
@@ -212,26 +212,27 @@ impl Engine {
         };
         let mods = self.mods().to_path_buf();
         for c in self.lib()?.suites.iter().flat_map(|s| &s.components) {
-            let src = checked(&mods, &c.rel_path)?;
-            let dst = checked(root, &c.rel_path)?;
+            let src = checked_existing(&mods, &c.rel_path)?;
+            let dst = checked_existing(root, &c.rel_path)?;
             for name in ["manifest.json", "config.json", "i18n"] {
-                let p = checked(&src, name)?;
-                if p.is_dir() {
+                let p = checked_existing(&src, name)?;
+                if long_path(&p).is_dir() {
                     staging::copy_tree(&p, &dst.join(name))?
-                } else if p.is_file() {
-                    fs::create_dir_all(&dst)?;
-                    fs::copy(p, dst.join(name))?;
+                } else if long_path(&p).is_file() {
+                    fs::create_dir_all(long_path(&dst))?;
+                    fs::copy(long_path(&p), long_path(&dst.join(name)))?;
                 }
             }
             r.mod_count += 1;
         }
         for f in staging::files(root)? {
             r.file_count += 1;
-            r.size_bytes += f.metadata()?.len()
+            r.size_bytes += long_path(&f).metadata()?.len()
         }
-        fs::rename(root, &destination)?;
+        let keep = temp.keep();
+        fs::rename(long_path(&keep), long_path(&destination))?;
         if let Err(error) = self.db.put("vault_snapshots", &r.snapshot_id, &r) {
-            fs::remove_dir_all(&destination)?;
+            fs::remove_dir_all(long_path(&destination))?;
             return Err(error);
         }
         self.invalidate_library();

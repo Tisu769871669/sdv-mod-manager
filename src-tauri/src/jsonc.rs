@@ -137,7 +137,8 @@ fn clean(mut b: Vec<u8>, mut comments: Option<&mut Vec<u8>>) -> AppResult<Value>
     Ok(serde_json::from_slice(&b)?)
 }
 pub fn read(p: impl AsRef<Path>) -> AppResult<Value> {
-    parse(fs::read(p)?)
+    // Windows 上走 \\?\ 长路径读取，兼容尾随点或空格路径
+    parse(fs::read(long_path(p.as_ref()))?)
 }
 
 /// 旧文件里的注释和它们所属的 key（按 key 路径记录，数组元素记作 `[序号]`）。
@@ -448,8 +449,9 @@ pub(super) fn render(v: &Value, mut c: Comments) -> String {
 // 写回时保留旧文件里的注释：行内注释和紧贴 key 上方的注释跟着这个 key 走。
 pub(super) fn write(path: &Path, v: &Value) -> AppResult<()> {
     let mut out = vec![];
-    if path.is_file() {
-        let bytes = fs::read(path)?;
+    let lp = long_path(path);
+    if lp.is_file() {
+        let bytes = fs::read(&lp)?;
         let located = decode(bytes.clone())
             .ok()
             .and_then(|b| String::from_utf8(b).ok())

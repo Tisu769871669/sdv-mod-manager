@@ -373,7 +373,7 @@ impl Engine {
             let mut size = 0;
             let mut latest = std::time::UNIX_EPOCH;
             for f in &files {
-                if let Ok(m) = f.metadata() {
+                if let Ok(m) = long_path(f).metadata() {
                     size += m.len();
                     latest = latest.max(m.modified().unwrap_or(std::time::UNIX_EPOCH));
                 }

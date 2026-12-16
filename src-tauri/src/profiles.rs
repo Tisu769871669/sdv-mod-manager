@@ -222,7 +222,7 @@ impl Engine {
                 game_version: field("gameVersion"),
                 size_bytes: files
                     .iter()
-                    .map(|x| x.metadata().map(|m| m.len()).unwrap_or(0))
+                    .map(|x| long_path(x).metadata().map(|m| m.len()).unwrap_or(0))
                     .sum(),
                 last_played_at,
                 backup_count: backups.iter().filter(|x| x.save_folder == folder).count() as _,
@@ -269,11 +269,11 @@ impl Engine {
         self.guard()?;
         let b: SaveBackupRecord = self.db.need("save_backups", &p.backup_id)?;
         let path = self.save_path(&b.save_folder)?;
-        let temp = tempfile::tempdir_in(path.parent().ok_or_else(invalid)?)?;
+        let temp = LongTempDir::new_in(".sdv-mm-", path.parent().ok_or_else(invalid)?)?;
         let new = temp.path().join("new");
         staging::extract_backup(Path::new(&b.archive_path), &new)?;
         let mut moves = vec![];
-        if path.exists() {
+        if long_path(&path).exists() {
             self.backup_save(BackupSaveRequest {
                 save_folder: b.save_folder,
                 label: Some("还原前自动备份".into()),
@@ -281,7 +281,9 @@ impl Engine {
             moves.push((path.clone(), temp.path().join("old")))
         }
         moves.push((new, path));
-        self.execute(&moves, ok)
+        let res = self.execute(&moves, ok)?;
+        temp.close()?;
+        Ok(res)
     }
     pub fn launch_game(&self, p: LaunchGameRequest) -> AppResult<LaunchGameResult> {
         self.guard()?;

@@ -54,7 +54,7 @@ impl Engine {
     pub(super) fn execute_install<T>(
         &self,
         moves: &[(PathBuf, PathBuf)],
-        temp: Option<tempfile::TempDir>,
+        temp: Option<LongTempDir>,
         install: &[(String, Option<PathBuf>)],
         commit: impl FnOnce() -> AppResult<T>,
     ) -> AppResult<T> {
@@ -72,8 +72,8 @@ impl Engine {
             })
         });
         if result.is_ok() {
-            // 已提交后清理失败不能把安装误报成未提交。启动时会单独报告残留目录。
-            let _ = fs::remove_dir_all(dir);
+            // 已提交后清理失败不能把安装误报成未提交。启动时会单独报告残留目录；使用 long_path 删除含尾随点/空格的旧目录。
+            let _ = fs::remove_dir_all(long_path(&dir));
         } else if let Err(e) = self.recover_one(job) {
             return Err(AppError::with_details(
                 "IO_ERROR",
@@ -102,8 +102,8 @@ impl Engine {
         }
         let mut paths = vec![];
         for (from, to) in &plan.moves {
-            let a = checked(self.mods(), from)?;
-            let b = checked(self.mods(), to)?;
+            let a = checked_existing(self.mods(), from)?;
+            let b = checked_existing(self.mods(), to)?;
             if (a.parent() == Some(&temp)) == (b.parent() == Some(&temp)) || a == temp || b == temp
             {
                 return Err(unsafe_path());
@@ -112,12 +112,14 @@ impl Engine {
         }
         // 未执行的 new→dst 仍有源目录。只反转源消失、目标存在的步骤，可重复恢复。
         for (a, b) in paths.iter().rev() {
-            if !a.try_exists()? {
-                if !b.is_dir() {
+            let la = long_path(a);
+            let lb = long_path(b);
+            if !la.try_exists()? {
+                if !lb.is_dir() {
                     return Err(AppError::invalid("缺少中断事务的源和目标目录"));
                 }
-                fs::rename(b, a)?;
-            } else if b.parent() == Some(&temp) && b.try_exists()? {
+                fs::rename(&lb, &la)?;
+            } else if b.parent() == Some(&temp) && lb.try_exists()? {
                 return Err(AppError::invalid("目标已由其他程序重建，保留原目录待核对"));
             }
         }

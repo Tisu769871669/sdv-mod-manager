@@ -32,7 +32,8 @@ fn portable_path(root: &Path, value: &mut Value, area: &str, store: bool) -> App
         }
         return Err(unsafe_path());
     }
-    let full = checked(root, &txt(&relative))?;
+    // 回收站等受管目录内可能保存带尾随点或空格的本机已有组件目录，按 checked_existing 校验越界、链接与设备名
+    let full = checked_existing(root, &txt(&relative))?;
     *value = json!(if store { relative } else { full });
     Ok(())
 }

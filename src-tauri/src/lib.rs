@@ -62,7 +62,7 @@ fn now() -> String {
     chrono::Utc::now().to_rfc3339()
 }
 fn stamp(p: &Path) -> AppResult<String> {
-    Ok(chrono::DateTime::<chrono::Utc>::from(p.metadata()?.modified()?).to_rfc3339())
+    Ok(chrono::DateTime::<chrono::Utc>::from(long_path(p).metadata()?.modified()?).to_rfc3339())
 }
 fn id() -> String {
     uuid::Uuid::new_v4().simple().to_string()
@@ -186,11 +186,42 @@ fn checked(root: &Path, rel: &str) -> AppResult<PathBuf> {
     Ok(p)
 }
 fn write_json(p: &Path, v: &impl serde::Serialize) -> AppResult<()> {
-    let mut tmp = tempfile::NamedTempFile::new_in(p.parent().ok_or_else(invalid)?)?;
+    let lp = long_path(p);
+    let mut tmp = tempfile::NamedTempFile::new_in(lp.parent().ok_or_else(invalid)?)?;
     serde_json::to_writer_pretty(&mut tmp, v)?;
     tmp.as_file().sync_all()?;
-    tmp.persist(p).map_err(|e| e.error)?;
+    tmp.persist(&lp).map_err(|e| e.error)?;
     Ok(())
+}
+/// 退出作用域或显式关闭时按 `long_path` 清理临时目录，避免含尾随点或空格的子项在 Windows 上删不掉而残留。
+pub(crate) struct LongTempDir(Option<PathBuf>);
+impl LongTempDir {
+    pub(crate) fn new_in(prefix: &str, dir: &Path) -> AppResult<Self> {
+        let raw = tempfile::Builder::new()
+            .prefix(prefix)
+            .tempdir_in(long_path(dir))?;
+        let name = raw.keep().file_name().ok_or_else(invalid)?.to_owned();
+        Ok(Self(Some(dir.join(name))))
+    }
+    pub(crate) fn path(&self) -> &Path {
+        self.0.as_deref().expect("临时目录有效")
+    }
+    pub(crate) fn keep(mut self) -> PathBuf {
+        self.0.take().expect("临时目录有效")
+    }
+    pub(crate) fn close(mut self) -> std::io::Result<()> {
+        if let Some(p) = self.0.take() {
+            fs::remove_dir_all(long_path(&p))?;
+        }
+        Ok(())
+    }
+}
+impl Drop for LongTempDir {
+    fn drop(&mut self) {
+        if let Some(p) = self.0.take() {
+            let _ = fs::remove_dir_all(long_path(&p));
+        }
+    }
 }
 fn block<T>(f: impl std::future::Future<Output = T>) -> T {
     tauri::async_runtime::block_on(f)

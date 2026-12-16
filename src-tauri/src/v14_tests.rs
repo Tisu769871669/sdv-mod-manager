@@ -398,7 +398,10 @@ fn v14_q5_trailing_dot_files_survive_backup_and_rollback() -> Result {
         Some("uid:A".into()),
     )?;
     let job = apply(&mut e, &i)?.job_id;
-    assert_eq!(fs::read_to_string(a.join("assets/old name."))?, "旧文件");
+    assert_eq!(
+        fs::read_to_string(long_path(&a.join("assets/old name.")))?,
+        "旧文件"
+    );
     // 本体更新：新包没有这些文件，备份里有；撤销时从备份还原（extract_backup）
     let j = e.stage(
         &pkg(
@@ -416,11 +419,28 @@ fn v14_q5_trailing_dot_files_survive_backup_and_rollback() -> Result {
     )?;
     let job2 = apply(&mut e, &j)?.job_id;
     e.rollback_job(JobIdPayload { job_id: job2 })?;
-    assert_eq!(fs::read_to_string(a.join("assets/old name."))?, "旧文件");
-    assert_eq!(fs::read_to_string(a.join("data /save.json"))?, "{\"x\":1}");
+    assert_eq!(
+        fs::read_to_string(long_path(&a.join("assets/old name.")))?,
+        "旧文件"
+    );
+    assert_eq!(
+        fs::read_to_string(long_path(&a.join("data /save.json")))?,
+        "{\"x\":1}"
+    );
     e.rollback_job(JobIdPayload { job_id: job })?;
-    assert!(!a.join("i18n/zh.json").exists());
-    assert_eq!(fs::read_to_string(a.join("assets/old name."))?, "旧文件");
+    assert!(!long_path(&a.join("i18n/zh.json")).exists());
+    assert_eq!(
+        fs::read_to_string(long_path(&a.join("assets/old name.")))?,
+        "旧文件"
+    );
+    // 校验 Mods 根下未残留 .sdv-mm-* 临时目录
+    let residues: Vec<_> = fs::read_dir(long_path(e.mods()))?
+        .flatten()
+        .map(|x| txt(x.file_name()))
+        .filter(|n| n.starts_with(".sdv-mm-"))
+        .collect();
+    assert!(residues.is_empty(), "存在残留临时目录: {residues:?}");
+    let _ = fs::remove_dir_all(long_path(t.path()));
     Ok(())
 }
 
@@ -433,6 +453,412 @@ fn v14_q5_unhandled_name_is_reported_by_file() -> Result {
     let err = staging::copy_tree(&src, &t.path().join("dst")).expect_err("设备名应拒绝");
     assert!(err.message.contains("sub/aux.txt"), "{}", err.message);
     assert_eq!(err.details.as_ref().unwrap()["file"], "sub/aux.txt");
+    // zip_tree 与 copy_tree / extract_backup 对称：同样按文件点名拒绝设备名，避免本体更新写入无法回滚的备份
+    let zerr =
+        staging::zip_tree(&src, &t.path().join("bad.zip")).expect_err("zip_tree 应拒绝设备名");
+    assert_eq!(zerr.error, "PATH_TRAVERSAL");
+    assert!(zerr.message.contains("sub/aux.txt"), "{}", zerr.message);
+    assert_eq!(zerr.details.as_ref().unwrap()["file"], "sub/aux.txt");
+    assert!(!t.path().join("bad.zip").exists());
+    let _ = fs::remove_dir_all(long_path(t.path()));
+    Ok(())
+}
+
+/// Q5：模组目录内含 `notes.` 和 `data \x.json` 时扫描不报错，两个文件都计入磁盘大小，尾随空格目录未被跳过
+#[test]
+fn v14_q5_scan_counts_trailing_dot_and_space_entries() -> Result {
+    let (t, mut e) = sandbox()?;
+    let a = e.mods().join("分类/A");
+    let m_body = json!({"Name":"A","UniqueID":"A","Version":"1.0"}).to_string();
+    let notes_body = "player-notes";
+    let x_body = r#"{"msg":"直改可见中文"}"#;
+    file(a.join("manifest.json"), &m_body)?;
+    put(&a, &[("notes.", notes_body), ("data /x.json", x_body)])?;
+
+    // 验证磁盘上确为原始名称（尾随点和尾随空格未被截断）
+    let top_names: Vec<String> = fs::read_dir(long_path(&a))?
+        .flatten()
+        .map(|d| txt(d.file_name()))
+        .collect();
+    assert!(top_names.iter().any(|n| n == "notes."), "{top_names:?}");
+    assert!(top_names.iter().any(|n| n == "data "), "{top_names:?}");
+
+    let resp = e.scan_mods(Default::default())?;
+    assert_eq!(resp.overview.counts.total_suites, 1);
+    let s = e.suite("uid:A")?;
+    let expected_bytes = (m_body.len() + notes_body.len() + x_body.len()) as u64;
+    assert_eq!(
+        s.disk_bytes, expected_bytes,
+        "两个特殊文件名均应计入组件体积"
+    );
+    assert!(
+        s.components[0].cjk_visible_json && s.direct_cn_risk,
+        "尾随空格目录 data /x.json 内的可见中文应被扫描识别"
+    );
+
+    // 验证 direct_cn_loss 遍历含尾随点和空格目录时不报错，并准确指出将被冲掉的中文文件
+    let new_dir = t.path().join("new_pkg");
+    put(
+        &new_dir,
+        &[(
+            "manifest.json",
+            r#"{"Name":"A","UniqueID":"A","Version":"2.0"}"#,
+        )],
+    )?;
+    let lost = staging::direct_cn_loss(&a, &new_dir, "merge_missing")?;
+    assert_eq!(lost, vec!["data /x.json".to_string()]);
+    let _ = fs::remove_dir_all(long_path(t.path()));
+    Ok(())
+}
+
+/// Q5：旧模组顶层有 `notes.` 和 `data ` 时，同版本替换暂存与内容守卫不报 PATH_TRAVERSAL
+#[test]
+fn v14_q5_same_version_replace_with_trailing_top_level_no_traversal() -> Result {
+    let (t, mut e) = sandbox()?;
+    let a = e.mods().join("分类/A");
+    manifest(
+        &e,
+        "分类/A",
+        json!({"Name":"A","UniqueID":"A","Version":"1.0"}),
+    )?;
+    put(
+        &a,
+        &[
+            ("content.json", r#"{"Format":"2.0","Changes":[]}"#),
+            ("assets/pic.png", "png"),
+            ("notes.", "顶层尾随点文件"),
+            ("data /x.json", r#"{"a":1}"#),
+        ],
+    )?;
+
+    // missing_top_level 自身遇到同构目录应返回 None，不报 PATH_TRAVERSAL
+    assert_eq!(staging::missing_top_level(&a, &a)?, None);
+
+    // 同版本（1.0）多文件新包缺少旧顶层 notes. / data 时，暂存应进入 needs_review，而非报 PATH_TRAVERSAL
+    let same_ver_zip = pkg(
+        &t,
+        &[
+            (
+                "A/manifest.json",
+                r#"{"Name":"A","UniqueID":"A","Version":"1.0"}"#,
+            ),
+            ("A/content.json", r#"{"Format":"2.0","Changes":[]}"#),
+            ("A/assets/pic.png", "png2"),
+        ],
+    )?;
+    let staged = e.stage(&same_ver_zip, None, None)?;
+    assert_eq!(staged.status, "needs_review");
+    let note = staged.conflict_note.as_deref().unwrap_or_default();
+    assert!(
+        note.contains("新包缺少原组件的"),
+        "应提示缺少原组件顶层项而非越界报错: {note}"
+    );
+
+    // 同版本双文件直改覆盖包（manifest.json + content.json）可正常安装并保留 notes. 与 data /x.json
+    let direct_zip = pkg(
+        &t,
+        &[
+            (
+                "A/manifest.json",
+                r#"{"Name":"A","UniqueID":"A","Version":"1.0"}"#,
+            ),
+            ("A/content.json", r#"{"Format":"2.0","Changes":[]}"#),
+        ],
+    )?;
+    let direct_item = e.stage(&direct_zip, None, None)?;
+    assert_eq!(direct_item.role, "overlay_translation");
+    assert_eq!(direct_item.status, "ready");
+    apply(&mut e, &direct_item)?;
+    assert_eq!(
+        fs::read_to_string(long_path(&a.join("notes.")))?,
+        "顶层尾随点文件"
+    );
+    assert_eq!(
+        fs::read_to_string(long_path(&a.join("data /x.json")))?,
+        r#"{"a":1}"#
+    );
+    let _ = fs::remove_dir_all(long_path(t.path()));
+    Ok(())
+}
+
+/// Q5（排查项 5）：卸载到回收站、从回收站找回、永久清除（含组件内与组件目录名自身的尾随点/空格）均不报错
+#[test]
+fn v14_q5_trash_uninstall_restore_and_purge() -> Result {
+    let (t, mut e) = sandbox()?;
+    let a = e.mods().join("分类/A");
+    manifest(
+        &e,
+        "分类/A",
+        json!({"Name":"A","UniqueID":"A","Version":"1.0"}),
+    )?;
+    put(&a, &[("notes.", "备注"), ("data /x.json", r#"{"v":1}"#)])?;
+
+    // 组件目录自身带尾随空格
+    let b = e.mods().join("分类/B ");
+    manifest(
+        &e,
+        "分类/B ",
+        json!({"Name":"B","UniqueID":"B","Version":"1.0"}),
+    )?;
+    put(&b, &[("readme.", "说明")])?;
+
+    // 1. 卸载到回收站
+    e.uninstall_suites(UninstallRequest {
+        suite_keys: vec!["uid:A".into(), "uid:B".into()],
+        include_orphan_translations: false,
+    })?;
+    assert!(!long_path(&a).exists());
+    assert!(!long_path(&b).exists());
+    let trash = e.list_trash()?;
+    assert_eq!(trash.len(), 2);
+
+    // 2. 从回收站找回 A，核对特殊文件原样还在
+    let ta = trash.iter().find(|x| x.suite_key == "uid:A").unwrap();
+    e.restore_trash(TrashIdPayload {
+        trash_id: ta.trash_id.clone(),
+    })?;
+    assert_eq!(fs::read_to_string(long_path(&a.join("notes.")))?, "备注");
+    assert_eq!(
+        fs::read_to_string(long_path(&a.join("data /x.json")))?,
+        r#"{"v":1}"#
+    );
+
+    // 3. 再次卸载 A，并永久清除 A 与 B（验证 purge_trash 的长路径递归删除不报 os error 2/3，且被清除目录不残留）
+    e.uninstall_suites(UninstallRequest {
+        suite_keys: vec!["uid:A".into()],
+        include_orphan_translations: false,
+    })?;
+    let to_purge = e.list_trash()?;
+    assert_eq!(to_purge.len(), 2);
+    for item in &to_purge {
+        e.purge_trash(TrashIdPayload {
+            trash_id: item.trash_id.clone(),
+        })?;
+        assert!(
+            !long_path(&e.root.join("trash").join(&item.trash_id)).exists(),
+            "已永久清除的回收站目录不应残留: {}",
+            item.trash_id
+        );
+    }
+    assert!(e.list_trash()?.is_empty());
+    let _ = fs::remove_dir_all(long_path(t.path()));
+    Ok(())
+}
+
+/// Q5（排查项 5）：启停切换与闪退二分排查在含尾随点/空格文件及目录名时正常运作
+#[test]
+fn v14_q5_toggle_and_bisect_with_trailing_names() -> Result {
+    let (t, mut e) = sandbox()?;
+    let a = e.mods().join("分类/A ");
+    manifest(
+        &e,
+        "分类/A ",
+        json!({"Name":"A","UniqueID":"A","Version":"1.0"}),
+    )?;
+    put(&a, &[("notes.", "留存"), ("data /x.json", "{}")])?;
+    manifest(
+        &e,
+        "分类/B",
+        json!({"Name":"B","UniqueID":"B","Version":"1.0"}),
+    )?;
+
+    // 启停切换：分类/A  -> 分类/.A  -> 分类/A
+    e.toggle_mods(ToggleModsRequest {
+        target_type: "suite".into(),
+        targets: vec!["uid:A".into()],
+        enable: false,
+        cascade_dependents: false,
+        dry_run: false,
+    })?;
+    assert!(!long_path(&a).exists());
+    assert!(long_path(&e.mods().join("分类/.A ")).is_dir());
+
+    e.toggle_mods(ToggleModsRequest {
+        target_type: "suite".into(),
+        targets: vec!["uid:A".into()],
+        enable: true,
+        cascade_dependents: false,
+        dry_run: false,
+    })?;
+    assert_eq!(fs::read_to_string(long_path(&a.join("notes.")))?, "留存");
+
+    // 闪退二分排查：启动、回答一轮、收尾恢复
+    let st = e.bisect_start(BisectStartRequest {
+        symptom: "launch_crash".into(),
+        scope: "all".into(),
+        recent_days: None,
+    })?;
+    assert_eq!(st.total_units, 2);
+    e.bisect_answer(BisectAnswerRequest {
+        answer: "bad".into(),
+    })?;
+    let fin = e.bisect_finish(BisectFinishRequest {
+        mode: "restore".into(),
+    })?;
+    assert!(fin.skipped_paths.is_empty());
+    assert_eq!(fs::read_to_string(long_path(&a.join("notes.")))?, "留存");
+    let _ = fs::remove_dir_all(long_path(t.path()));
+    Ok(())
+}
+
+/// Q5（排查项 5）：批量自动安装遇到设备名 `aux.txt` 时明确点名报错、不残留临时目录，同一批其他模组照常装上
+#[test]
+fn v14_q5_batch_auto_install_names_aux_and_installs_others() -> Result {
+    let (t, mut e) = sandbox()?;
+    let bad = e.mods().join("分类/Bad");
+    manifest(
+        &e,
+        "分类/Bad",
+        json!({"Name":"Bad","UniqueID":"Bad","Version":"1.0"}),
+    )?;
+    put(
+        &bad,
+        &[
+            ("i18n/default.json", r#"{"k":"Hi"}"#),
+            ("sub/aux.txt", "device"),
+        ],
+    )?;
+
+    let good = e.mods().join("分类/Good");
+    manifest(
+        &e,
+        "分类/Good",
+        json!({"Name":"Good","UniqueID":"Good","Version":"1.0"}),
+    )?;
+    put(
+        &good,
+        &[
+            ("i18n/default.json", r#"{"k":"Hi"}"#),
+            ("notes.", "保留"),
+            ("data /x.json", r#"{"n":1}"#),
+        ],
+    )?;
+
+    // Bad 做本体更新（走 zip_tree 备份），Good 做覆盖汉化（走 zip_tree + copy_tree）
+    let s_bad = e.stage(
+        &pkg(
+            &t,
+            &[
+                (
+                    "Bad/manifest.json",
+                    r#"{"Name":"Bad","UniqueID":"Bad","Version":"2.0"}"#,
+                ),
+                ("Bad/assets/a.png", "img"),
+            ],
+        )?,
+        None,
+        Some("uid:Bad".into()),
+    )?;
+    let s_good = e.stage(
+        &pkg(&t, &[("Good/i18n/zh.json", r#"{"k":"你好"}"#)])?,
+        None,
+        Some("uid:Good".into()),
+    )?;
+
+    let out = e.install_auto_items(
+        vec![s_good.stage_id.clone(), s_bad.stage_id.clone()],
+        "merge_missing",
+    )?;
+    assert_eq!(out.installed_count, 1);
+    assert_eq!(out.failures.len(), 1);
+    let (failed_item, err) = &out.failures[0];
+    assert_eq!(failed_item.stage_id, s_bad.stage_id);
+    assert!(err.message.contains("sub/aux.txt"), "{}", err.message);
+    assert_eq!(jsonc::read(good.join("i18n/zh.json"))?["k"], "你好");
+    assert_eq!(fs::read_to_string(long_path(&good.join("notes.")))?, "保留");
+
+    // 整批失败回退时创建的 .sdv-mm-* 临时目录（内含 Good 的 notes. 与 data ）必须已被彻底清掉
+    let residues: Vec<_> = fs::read_dir(long_path(e.mods()))?
+        .flatten()
+        .map(|x| txt(x.file_name()))
+        .filter(|n| n.starts_with(".sdv-mm-"))
+        .collect();
+    assert!(residues.is_empty(), "回退后不应残留临时目录: {residues:?}");
+    let _ = fs::remove_dir_all(long_path(t.path()));
+    Ok(())
+}
+
+/// Q5（排查项 5）：翻译金库快照与 NPC 换装列表遇到尾随点/空格文件时不报错，坏贴图跳过、正常候选照常生成
+#[test]
+fn v14_q5_vault_snapshot_and_npc_look_skip_trailing_files_cleanly() -> Result {
+    let (t, mut e) = sandbox()?;
+    let png = crate::npc::encode_rgba_png(128, 192, &vec![200u8; 128 * 192 * 4])?;
+
+    // 美化包 1：含正常贴图 + 尾随点文件 + 尾随空格目录 + 指向尾随点贴图的无效补丁，以及 i18n/notes.
+    let p1 = e.mods().join("美化/Pack1");
+    manifest(
+        &e,
+        "美化/Pack1",
+        json!({
+            "Name": "美化包一",
+            "UniqueID": "Test.Pack1",
+            "Version": "1.0",
+            "ContentPackFor": { "UniqueID": "Pathoschild.ContentPatcher" }
+        }),
+    )?;
+    file(p1.join("assets/Abigail.png"), &png)?;
+    file(p1.join("assets/Haley.png."), &png)?;
+    put(
+        &p1,
+        &[
+            ("notes.", "说明"),
+            ("data /x.json", r#"{"a":1}"#),
+            ("i18n/zh.json", r#"{"title":"一"}"#),
+            ("i18n/notes.", "词典目录杂项"),
+            (
+                "content.json",
+                r#"{
+                    "Format": "2.0.0",
+                    "Changes": [
+                        { "Action": "Load", "Target": "Portraits/Abigail", "FromFile": "assets/Abigail.png" },
+                        { "Action": "Load", "Target": "Portraits/Haley", "FromFile": "assets/Haley.png." }
+                    ]
+                }"#,
+            ),
+        ],
+    )?;
+
+    // 美化包 2：给 Abigail 提供第二套候选，使其成为可切换角色
+    let p2 = e.mods().join("美化/Pack2");
+    manifest(
+        &e,
+        "美化/Pack2",
+        json!({
+            "Name": "美化包二",
+            "UniqueID": "Test.Pack2",
+            "Version": "1.0",
+            "ContentPackFor": { "UniqueID": "Pathoschild.ContentPatcher" }
+        }),
+    )?;
+    file(p2.join("assets/Abigail.png"), &png)?;
+    put(
+        &p2,
+        &[(
+            "content.json",
+            r#"{
+                "Format": "2.0.0",
+                "Changes": [
+                    { "Action": "Load", "Target": "Portraits/Abigail", "FromFile": "assets/Abigail.png" }
+                ]
+            }"#,
+        )],
+    )?;
+
+    // 1. 翻译金库快照：i18n/ 下含 notes. 时复制与统计体积不报错
+    let snap = e.create_vault_snapshot(VaultSnapshotRequest {
+        label: "Q5金库快照".into(),
+    })?;
+    assert!(snap.file_count >= 3);
+
+    // 2. NPC 外观换装：安装内置模组、汇总与候选查询均不报错，Haley 的坏贴图被安全跳过，Abigail 两套正常列出
+    e.install_npc_look_mod()?;
+    let summary = e.get_npc_look_summary()?;
+    assert_eq!(summary.switchable_npc_count, 1);
+    let cand = e.get_npc_look_candidates(NpcDetailRequest {
+        npc_id: "Abigail".into(),
+    })?;
+    assert_eq!(cand.portrait.options.len(), 2);
+    let _ = fs::remove_dir_all(long_path(t.path()));
     Ok(())
 }
 

@@ -152,8 +152,9 @@ fn compute_zh_diff(
         }
     }
     for (target_name, new_map) in by_target_file {
-        let local_path = checked(mods_root, &format!("{target_rel_path}/i18n/{target_name}"))?;
-        let old_map = if local_path.is_file() {
+        let local_path =
+            checked_existing(mods_root, &format!("{target_rel_path}/i18n/{target_name}"))?;
+        let old_map = if long_path(&local_path).is_file() {
             sdv_glossary::read_index_dict(&local_path)
                 .ok()
                 .and_then(|v| v.as_object().cloned())
@@ -208,10 +209,10 @@ fn dir_files_identical(src: &Path, dst: &Path) -> bool {
             return false;
         };
         let df = dst.join(rel);
-        if !df.is_file() {
+        if !long_path(&df).is_file() {
             return false;
         }
-        if fs::read(&sf).ok() != fs::read(&df).ok() {
+        if fs::read(long_path(&sf)).ok() != fs::read(long_path(&df)).ok() {
             return false;
         }
     }
@@ -348,8 +349,9 @@ fn match_zh_root<'a>(
         let mut best = 0usize;
         let mut winners = vec![];
         for &pair in &choices {
-            let english = checked(mods_root, &format!("{}/i18n/default.json", pair.1.rel_path))?;
-            if !english.is_file() {
+            let english =
+                checked_existing(mods_root, &format!("{}/i18n/default.json", pair.1.rel_path))?;
+            if !long_path(&english).is_file() {
                 continue;
             }
             let Ok(v) = sdv_glossary::read_index_dict(&english) else {
@@ -429,7 +431,7 @@ pub(super) fn populate_collection_sub_targets(
             continue;
         }
         if let Some((s, v)) = local_match {
-            let local_dir = checked(mods_root, &v.rel_path)?;
+            let local_dir = checked_existing(mods_root, &v.rel_path)?;
             let src_dir = m_path.parent().ok_or_else(invalid)?;
             if !dir_files_identical(src_dir, &local_dir)
                 && deps::newer(&v.installed_version, &c.installed_version)

@@ -47,9 +47,10 @@ pub(crate) fn real_env_dir(var: &str) -> Option<PathBuf> {
     }
 }
 fn file(p: impl AsRef<Path>, data: impl AsRef<[u8]>) -> Result {
-    let p = p.as_ref();
+    // 测试落盘走 long_path，按原名创建尾随点或空格路径（模拟玩家用 7-Zip 解出的形态）
+    let p = long_path(p.as_ref());
     fs::create_dir_all(p.parent().ok_or_else(invalid)?)?;
-    fs::write(p, data)?;
+    fs::write(&p, data)?;
     Ok(())
 }
 fn add(e: &Engine, name: &str, dep: &str) -> Result {
