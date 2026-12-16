@@ -46,6 +46,7 @@ mod scanner;
 mod scheduler;
 use scheduler::{dispatch, AppState};
 mod npc;
+mod npc_look;
 mod sdv_glossary;
 mod smapi_client;
 mod smapi_log;
@@ -210,6 +211,9 @@ struct Engine {
     library: Option<scanner::Library>,
     local_glossary: Option<Vec<(String, String)>>,
     npc_cache: Option<Arc<npc::NpcCache>>,
+    last_good_looks: Option<npc_look::LooksFile>,
+    last_good_choices: Option<npc_look::ChoicesFile>,
+    last_npc_look_cleaned: Vec<NpcLookCleanedChoice>,
 }
 impl Engine {
     fn open(root: PathBuf, cfg: config::Config, logs: PathBuf) -> AppResult<Self> {
@@ -240,6 +244,9 @@ impl Engine {
             library: None,
             local_glossary: None,
             npc_cache: None,
+            last_good_looks: None,
+            last_good_choices: None,
+            last_npc_look_cleaned: Vec::new(),
             #[cfg(test)]
             events: Mutex::default(),
             game_running: ops::running,
@@ -448,6 +455,13 @@ adopt_i18n_wording(payload:AdoptI18nWordingRequest)->AdoptI18nWordingResult;
 mark_queue_download_waiting(payload:QueueDownloadTrackRequest)->SimpleOk;
 list_npcs()->NpcListResponse;
 get_npc_detail(payload:NpcDetailRequest)->NpcDetailResponse;
+get_npc_look_status()->NpcLookStatus;
+install_npc_look_mod()->NpcLookModActionResult;
+disable_npc_look_mod()->NpcLookModActionResult;
+get_npc_look_summary()->NpcLookSummaryResponse;
+get_npc_look_candidates(payload:NpcDetailRequest)->NpcLookCandidatesResponse;
+set_npc_look_choice(payload:SetNpcLookChoiceRequest)->SetNpcLookChoiceResult;
+reset_npc_look_choices(payload:ResetNpcLookChoicesRequest)->ResetNpcLookChoicesResult;
 }
 fn receive(app: &tauri::AppHandle, args: Vec<String>) {
     if let Some(w) = app.get_webview_window("main") {
@@ -594,7 +608,14 @@ pub fn run() {
             adopt_i18n_wording,
             mark_queue_download_waiting,
             list_npcs,
-            get_npc_detail
+            get_npc_detail,
+            get_npc_look_status,
+            install_npc_look_mod,
+            disable_npc_look_mod,
+            get_npc_look_summary,
+            get_npc_look_candidates,
+            set_npc_look_choice,
+            reset_npc_look_choices
         ])
         .run(tauri::generate_context!())
         .expect("无法启动 SDV Mod Manager")

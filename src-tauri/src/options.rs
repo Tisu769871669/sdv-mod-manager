@@ -89,7 +89,8 @@ fn static_includes(paths: &mut Vec<String>, from: &str) {
 
 impl Patches {
     fn inspect(root: &Path, suite: &ModSuite, farm: bool) -> Option<Self> {
-        if suite.priority_tier == "framework"
+        if suite.is_builtin
+            || suite.priority_tier == "framework"
             || suite.localization_mode == "standalone_translation_mod"
         {
             return None;
@@ -501,6 +502,9 @@ impl Engine {
             }
         }
         r.job_id = self.perform(&pairs, p.dry_run, "toggle", None)?;
+        if !p.dry_run && !pairs.is_empty() {
+            r.npc_look_cleaned_choices = self.sync_npc_looks_if_installed().unwrap_or_default();
+        }
         Ok(r)
     }
     pub fn suggest_exclusive_candidates(

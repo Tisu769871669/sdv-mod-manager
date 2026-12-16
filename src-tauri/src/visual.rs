@@ -348,6 +348,7 @@ impl Engine {
         }
         jsonc::write(&path, &v)?;
         self.invalidate_library();
+        let _ = self.sync_npc_looks_if_installed();
         self.record(&id(), "save_config", 1, start, None)?;
         self.config_file(&c)
     }
@@ -361,6 +362,7 @@ impl Engine {
             &bytes,
         )?;
         self.invalidate_library();
+        let _ = self.sync_npc_looks_if_installed();
         self.config_file(&c)
     }
 }

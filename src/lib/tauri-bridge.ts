@@ -148,6 +148,14 @@ import type {
   NpcDetailRequest,
   NpcDetailResponse,
   NpcListResponse,
+  NpcLookStatus,
+  NpcLookModActionResult,
+  NpcLookSummaryResponse,
+  NpcLookCandidatesResponse,
+  SetNpcLookChoiceRequest,
+  SetNpcLookChoiceResult,
+  ResetNpcLookChoicesRequest,
+  ResetNpcLookChoicesResult,
 } from "./ipc-types";
 
 export function isTauriRuntime(): boolean {
@@ -471,4 +479,15 @@ export const api = {
   bisectRestoreSaves: () => invokeCommand<BisectState>("bisect_restore_saves"),
   bisectReport: () => invokeCommand<BisectReport>("bisect_report"),
   bisectFinish: (payload: BisectFinishRequest) => invokeCommand<BisectFinishResult>("bisect_finish", payload),
+  // Q. NPC Look Selection & Built-in SMAPI Mod
+  getNpcLookStatus: () => invokeCommand<NpcLookStatus>("get_npc_look_status"),
+  installNpcLookMod: () => invokeCommand<NpcLookModActionResult>("install_npc_look_mod"),
+  disableNpcLookMod: () => invokeCommand<NpcLookModActionResult>("disable_npc_look_mod"),
+  getNpcLookSummary: () => invokeCommand<NpcLookSummaryResponse>("get_npc_look_summary"),
+  getNpcLookCandidates: (payload: NpcDetailRequest) =>
+    invokeCommand<NpcLookCandidatesResponse>("get_npc_look_candidates", payload),
+  setNpcLookChoice: (payload: SetNpcLookChoiceRequest) =>
+    invokeCommand<SetNpcLookChoiceResult>("set_npc_look_choice", payload),
+  resetNpcLookChoices: (payload: ResetNpcLookChoicesRequest) =>
+    invokeCommand<ResetNpcLookChoicesResult>("reset_npc_look_choices", payload),
 };

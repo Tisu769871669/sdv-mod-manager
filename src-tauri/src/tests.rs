@@ -765,14 +765,14 @@ fn contract_registration() {
     }
     assert_eq!(
         handlers.split(',').filter(|s| !s.trim().is_empty()).count(),
-        104
+        111
     );
     let registered: HashSet<_> = handlers
         .split(',')
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .collect();
-    assert_eq!(registered.len(), 104);
+    assert_eq!(registered.len(), 111);
     for name in [
         "sync_suite_summaries",
         "translate_suite_summaries",
@@ -788,6 +788,13 @@ fn contract_registration() {
         "get_suite_guide",
         "save_suite_note",
         "list_all_hotkeys",
+        "get_npc_look_status",
+        "install_npc_look_mod",
+        "disable_npc_look_mod",
+        "get_npc_look_summary",
+        "get_npc_look_candidates",
+        "set_npc_look_choice",
+        "reset_npc_look_choices",
     ] {
         assert_eq!(
             handlers.split(',').filter(|x| x.trim() == name).count(),

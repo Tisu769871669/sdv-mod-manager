@@ -90,7 +90,13 @@ fn source<'a>(c: &'a ModComponent, kind: &str) -> Option<&'a str> {
         .find(|(t, _)| t.eq_ignore_ascii_case(kind))
         .map(|(_, s)| s.trim())
 }
+pub fn is_builtin_uid(uid: &str) -> bool {
+    uid.trim().eq_ignore_ascii_case("SdvModManager.NpcLook")
+}
 pub fn standalone(c: &ModComponent) -> bool {
+    if c.is_builtin {
+        return false;
+    }
     let s = format!("{} {}", c.name, c.unique_id);
     re!(r"(?i)汉化|translation").is_match(&c.name)
         || (!c.dependencies.is_empty() && nexus_client::chinese(&s))
@@ -163,22 +169,27 @@ fn parse_manifest(v: &Value) -> AppResult<ModComponent> {
         }
     }
     let name = string(v, "Name").unwrap_or_else(|| uid.clone());
+    let is_builtin = is_builtin_uid(&uid);
     Ok(ModComponent {
         unique_id: uid,
         author: string(v, "Author").unwrap_or_default(),
         installed_version: string(v, "Version").unwrap_or_else(|| "0".into()),
         minimum_api_version: string(v, "MinimumApiVersion"),
-        cjk_in_content_or_manifest: cjk(&name)
-            || cjk(&string(v, "Description").unwrap_or_default()),
+        cjk_in_content_or_manifest: !is_builtin
+            && (cjk(&name) || cjk(&string(v, "Description").unwrap_or_default())),
+        is_builtin,
         name,
-        raw_update_keys: raw
-            .iter()
-            .map(|x| {
-                x.as_str()
-                    .map(String::from)
-                    .unwrap_or_else(|| x.to_string())
-            })
-            .collect(),
+        raw_update_keys: if is_builtin {
+            vec![]
+        } else {
+            raw.iter()
+                .map(|x| {
+                    x.as_str()
+                        .map(String::from)
+                        .unwrap_or_else(|| x.to_string())
+                })
+                .collect()
+        },
         dependencies,
         ..Default::default()
     })
@@ -255,8 +266,8 @@ fn parse_one(root: &Path, dir: &Path, files: &[&FileInfo]) -> AppResult<Cached> 
             _ => {}
         }
         // i18n/ 与 config.json 之外的 JSON（含 content.json、manifest、assets/Data 子文件）里直写的玩家可见中文。
-        // 这里只是“候选”，暂存时再拿新包逐文件比对是否真的会丢（`staging::direct_cn_loss`）。
-        if !c.cjk_visible_json && direct_cn_candidate(&lower, f.size) {
+        // 内置组件（SdvModManager.NpcLook）不参与汉化与直改中文风险检测。
+        if !c.is_builtin && !c.cjk_visible_json && direct_cn_candidate(&lower, f.size) {
             c.cjk_visible_json = visible_cjk_file(&f.path);
         }
     }
@@ -346,7 +357,10 @@ fn group(mut mods: Vec<Cached>) -> Vec<ModSuite> {
             let mixed_direct = cs
                 .iter()
                 .any(|x| x.has_i18n_zh && x.cjk_visible_json && !is_native(x));
-            let mode = if standalone(c) {
+            let is_builtin = cs.iter().any(|x| x.is_builtin);
+            let mode = if is_builtin {
+                "native_cn"
+            } else if standalone(c) {
                 "standalone_translation_mod"
             } else if (!direct.is_empty() && !native) || cn_default_only {
                 "direct_content_cn"
@@ -380,19 +394,45 @@ fn group(mut mods: Vec<Cached>) -> Vec<ModSuite> {
                 }
                 .into(),
                 disk_bytes: cs.iter().map(|c| c.disk_bytes).sum(),
-                priority_tier: tier(c),
+                priority_tier: if is_builtin {
+                    "framework".into()
+                } else {
+                    tier(c)
+                },
                 localization_mode: mode.into(),
-                direct_cn_risk: mode == "direct_content_cn"
-                    || (mode != "standalone_translation_mod" && mixed_direct),
-                nexus_mod_id: nexus.map(String::from),
-                github_repo: repo.map(String::from),
-                update_source: nexus
-                    .map(|_| "nexus".into())
-                    .or_else(|| repo.map(|_| "github".into())),
-                base_url: nexus
-                    .map(nexus_client::page)
-                    .or_else(|| repo.map(|r| format!("https://github.com/{r}/releases/latest"))),
-                missing_zh_keys: xs.iter().map(|x| x.missing).sum(),
+                direct_cn_risk: !is_builtin
+                    && (mode == "direct_content_cn"
+                        || (mode != "standalone_translation_mod" && mixed_direct)),
+                nexus_mod_id: if is_builtin {
+                    None
+                } else {
+                    nexus.map(String::from)
+                },
+                github_repo: if is_builtin {
+                    None
+                } else {
+                    repo.map(String::from)
+                },
+                update_source: if is_builtin {
+                    None
+                } else {
+                    nexus
+                        .map(|_| "nexus".into())
+                        .or_else(|| repo.map(|_| "github".into()))
+                },
+                base_url: if is_builtin {
+                    None
+                } else {
+                    nexus
+                        .map(nexus_client::page)
+                        .or_else(|| repo.map(|r| format!("https://github.com/{r}/releases/latest")))
+                },
+                missing_zh_keys: if is_builtin {
+                    0
+                } else {
+                    xs.iter().map(|x| x.missing).sum()
+                },
+                is_builtin,
                 components: cs,
                 smapi_status: "unknown".into(),
                 ..Default::default()
@@ -503,8 +543,8 @@ impl Engine {
                 .map(|f| format!("{}:{}:{}", txt(&f.path), f.mtime, f.size))
                 .collect::<Vec<_>>()
                 .join("|");
-            // 指纹缓存新增简介与中文 default.json 标记，旧记录需重新解析一次。
-            let fingerprint = format!("v5|{fingerprint}");
+            // 指纹缓存新增内置组件标记，旧记录需重新解析一次。
+            let fingerprint = format!("v6|{fingerprint}");
             let cached: Option<String> = q
                 .query_row(
                     rusqlite::params![txt(dir), fingerprint, bytes as i64],
@@ -566,6 +606,11 @@ impl Engine {
         let n = mods.len() + issues.len();
         for x in &mut mods {
             let c = &mut x.c;
+            if c.is_builtin {
+                c.normalized_update_keys.clear();
+                c.is_subordinate = false;
+                continue;
+            }
             let remote = self.remote(&c.unique_id)?;
             (c.normalized_update_keys, c.is_subordinate) =
                 normalize(&c.raw_update_keys, &c.unique_id, remote.nexus.as_deref())
@@ -574,10 +619,14 @@ impl Engine {
         let mut metadata = HashMap::new();
         if p.check_remote || p.check_smapi || p.check_paired_translations {
             let t = Instant::now();
+            // 内置组件不查远端更新
             metadata = self.check_updates(
                 &p,
                 job,
-                mods.iter_mut().map(|x| &mut x.c).collect(),
+                mods.iter_mut()
+                    .filter(|x| !x.c.is_builtin)
+                    .map(|x| &mut x.c)
+                    .collect(),
                 &versions,
             )?;
             remote_time = t.elapsed()
@@ -636,10 +685,12 @@ impl Engine {
     pub fn scan_mods(&mut self, p: ScanRequest) -> AppResult<ScanResponse> {
         let job_id = id();
         self.refresh(p, &job_id)?;
+        let cleaned = self.sync_npc_looks_if_installed().unwrap_or_default();
         Ok(ScanResponse {
             job_id,
             scan_ms: self.lib()?.ms,
             overview: self.get_overview()?,
+            npc_look_cleaned_choices: cleaned,
         })
     }
 }

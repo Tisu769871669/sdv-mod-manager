@@ -1,7 +1,7 @@
 //! V1.4 闪退二分排查。
 //!
 //! 每轮停掉一半嫌疑模组，玩家启动游戏试一下，告诉管家「还出问题 / 正常 / 说不准」，范围减半。
-//! - 单位是“套件”（一个模组的所有组件一起开关）；SMAPI 自带组件不参与；
+//! - 单位是“套件”（一个模组的所有组件一起开关）；SMAPI 自带组件和管家内置模组不参与，也不进快照；
 //! - 开着的模组，它必需的前置（含内容包的框架）一定开着；前置被停掉时，依赖它的模组一起停；
 //! - 开始时把所有组件的启用状态、所有存档的备份记进数据库，管家重启后能继续，随时能恢复原样；
 //! - 启用/停用都走现有的事务切换（`.` 前缀改名），不删任何文件。
@@ -274,9 +274,10 @@ fn canonical(rel: &str) -> String {
         format!("{dir}/{name}").to_lowercase()
     }
 }
-/// SMAPI 自带的组件（ConsoleCommands、SaveBackup）不参与排查。
+/// SMAPI 自带的组件（ConsoleCommands、SaveBackup）和管家内置模组（NPC 外观选择）不参与排查：
+/// 不进候选、不进快照，排查期间和收尾时都不会去开关它们。
 fn builtin(c: &ModComponent) -> bool {
-    c.unique_id.to_ascii_lowercase().starts_with("smapi.")
+    c.is_builtin || c.unique_id.to_ascii_lowercase().starts_with("smapi.")
 }
 const DEFAULT_RECENT_DAYS: u32 = 7;
 const KEY: &str = "current";
@@ -457,6 +458,7 @@ impl Engine {
         let snapshot = suites
             .iter()
             .flat_map(|s| &s.components)
+            .filter(|c| !builtin(c))
             .map(|c| (canonical(&c.rel_path), c.enabled))
             .collect();
         // 开始前给所有存档各备份一次
@@ -487,7 +489,17 @@ impl Engine {
         };
         self.apply_round(&mut s)?;
         self.db.put("bisect", KEY, &s)?;
+        self.sync_npc_looks_during_bisect();
         self.bisect_view(&s)
+    }
+    /// 有没有进行中（或待收尾）的排查。排查期间同步 NPC 外观时不清理 choices.json，
+    /// 免得被暂时停掉的美化模组上的选择被当成失效删掉。
+    pub(crate) fn bisect_in_progress(&self) -> bool {
+        matches!(self.db.get::<serde_json::Value>("bisect", KEY), Ok(Some(_)))
+    }
+    /// 每轮切换后让 looks.json 跟上当前启用的模组（不清理选择）；失败不影响排查。
+    fn sync_npc_looks_during_bisect(&mut self) {
+        let _ = self.sync_npc_looks_if_installed();
     }
     /// 本轮每个组件应有的启用状态（规范路径 → 是否启用）
     fn round_targets(s: &Session) -> HashMap<String, bool> {
@@ -665,6 +677,7 @@ impl Engine {
         if p.answer == "reapply" {
             self.apply_round(&mut s)?;
             self.db.put("bisect", KEY, &s)?;
+            self.sync_npc_looks_during_bisect();
             return self.bisect_view(&s);
         }
         if !matches!(p.answer.as_str(), "bad" | "good" | "skip") {
@@ -698,6 +711,9 @@ impl Engine {
             self.apply_round(&mut next)?;
         }
         self.db.put("bisect", KEY, &next)?;
+        if p.answer != "skip" {
+            self.sync_npc_looks_during_bisect();
+        }
         self.bisect_view(&next)
     }
     /// 把排查期间被改过的存档恢复到排查前的备份
@@ -757,6 +773,9 @@ impl Engine {
         let mut skipped = s.skipped_paths.clone();
         let (job_id, n) = self.apply_targets(&targets, "bisect_restore", &mut skipped)?;
         self.db.del("bisect", KEY)?;
+        // 排查结束：按恢复后的启用状态重新生成 looks.json，这时才清理真正失效的外观选择
+        // （例如保持停用的嫌疑模组上的选择），并照常发 npc_looks_updated 通知界面。
+        let _ = self.sync_npc_looks_if_installed();
         Ok(BisectFinishResult {
             restored_count: n as _,
             kept_disabled: kept,

@@ -61,7 +61,8 @@ export type AppEventType =
   | "nxm_received"
   | "profile_switched"
   | "smapi_launch_update"
-  | "game_status_changed";
+  | "game_status_changed"
+  | "npc_looks_updated";
 
 export interface AppEvent {
   event_type: AppEventType;
@@ -166,6 +167,8 @@ export interface ScanResponse {
   job_id: string;
   scan_ms: number;
   overview: OverviewResponse;
+  /** 本次扫描同步 looks.json 时清理掉的失效 NPC 外观选择（已回退默认） */
+  npc_look_cleaned_choices?: NpcLookCleanedChoice[];
 }
 
 export interface DetectedPaths {
@@ -214,6 +217,8 @@ export interface ModComponent {
   cn_default_json?: boolean;
   /** i18n/ 与 config.json 之外的 JSON 里直写了玩家可见中文 */
   cjk_visible_json?: boolean;
+  /** 是否为模组管家内置组件（如 SdvModManager.NpcLook） */
+  is_builtin?: boolean;
   dependencies: DependencyRef[];
 }
 
@@ -273,6 +278,8 @@ export interface ModSuite {
   smapi_log_warning_count: number;
   missing_zh_keys: number;
   changed_en_keys: number;
+  /** 是否为模组管家内置组件套件（不查更新、不进汉化、不进互斥组建议） */
+  is_builtin?: boolean;
   components: ModComponent[];
   translation_pairings: TranslationPairing[];
   thumbnail_url: string | null;
@@ -345,6 +352,7 @@ export interface ToggleModsResult {
   skipped_count: number;
   affected_dependents: DependentSummary[];
   renamed_paths: Array<{ from: string; to: string }>;
+  npc_look_cleaned_choices?: NpcLookCleanedChoice[];
 }
 
 export interface TagCount {
@@ -593,6 +601,7 @@ export interface ProfileSwitchReport {
   disabled_count: number;
   unchanged_count: number;
   missing_components: string[];
+  npc_look_cleaned_choices?: NpcLookCleanedChoice[];
 }
 
 export interface SaveGameInfo {
@@ -915,6 +924,7 @@ export interface InstallJobReport {
   results: InstallActionResult[];
   /** 本次安装任务中新版措辞不同但未采用的总条数 */
   skipped_wording_diff_count?: number;
+  npc_look_cleaned_choices?: NpcLookCleanedChoice[];
 }
 
 export interface VaultSnapshotRequest {
@@ -1023,6 +1033,7 @@ export interface JobReport {
   affected_count: number;
   message: string;
   orphan_translations?: ModSuite[];
+  npc_look_cleaned_choices?: NpcLookCleanedChoice[];
 }
 
 // ── F. Portable Settings ─────────────────────────────────────────────────
@@ -1113,6 +1124,7 @@ export interface ExclusiveSelectResult {
   job_id: string | null;
   enabled_suite_keys: string[];
   disabled_suite_keys: string[];
+  npc_look_cleaned_choices?: NpcLookCleanedChoice[];
 }
 
 export interface SuggestExclusiveRequest {
@@ -2040,4 +2052,141 @@ export interface BisectFinishResult {
   kept_disabled: BisectUnitView[];
   skipped_paths: string[];
   job_id: string | null;
+}
+
+// ── Q. NPC 外观选择（内置 SMAPI 模组联动） ────────────────────────────────
+
+export type NpcLookKind = "portrait" | "sprite" | "both";
+
+export interface NpcLookCleanedChoice {
+  npc_id: string;
+  display_name: string;
+  kind: "portrait" | "sprite" | string;
+  removed_option_id: string;
+  reason: string;
+}
+
+export interface NpcLookStatus {
+  installed: boolean;
+  enabled: boolean;
+  installed_version: string | null;
+  bundled_version: string;
+  update_available: boolean;
+  rel_path: string | null;
+  looks_generated_at: string | null;
+  looks_exists: boolean;
+  switchable_npc_count: number;
+  customized_npc_count: number;
+  cleaned_choices: NpcLookCleanedChoice[];
+}
+
+export type NpcLookModAction =
+  | "installed"
+  | "enabled"
+  | "updated"
+  | "updated_and_enabled"
+  | "already_ready"
+  | "disabled"
+  | "already_disabled"
+  | "not_installed";
+
+export interface NpcLookModActionResult {
+  job_id: string | null;
+  action: NpcLookModAction | string;
+  message: string;
+  status: NpcLookStatus;
+  cleaned_choices: NpcLookCleanedChoice[];
+}
+
+export interface NpcLookSetSummary {
+  /** 稳定 id：套件 suite_key，原版为 "vanilla" */
+  id: string;
+  name: string;
+  has_portrait: boolean;
+  has_sprite: boolean;
+}
+
+export interface NpcLookNpcSummary {
+  npc_id: string;
+  display_name: string;
+  portraiture_managed: boolean;
+  portrait_option_count: number;
+  sprite_option_count: number;
+  portrait_default_option_id: string | null;
+  sprite_default_option_id: string | null;
+  /** null 表示默认 */
+  selected_portrait_id: string | null;
+  /** null 表示默认 */
+  selected_sprite_id: string | null;
+  has_custom_choice: boolean;
+  has_partial_option: boolean;
+  sets: NpcLookSetSummary[];
+}
+
+export interface NpcLookSummaryResponse {
+  status: NpcLookStatus;
+  switchable_npc_count: number;
+  portrait_switchable_count: number;
+  sprite_switchable_count: number;
+  customized_npc_count: number;
+  items: NpcLookNpcSummary[];
+}
+
+export interface NpcLookOptionView {
+  id: string;
+  name: string;
+  is_default: boolean;
+  is_selected: boolean;
+  partial: boolean;
+  notes: string[];
+  variant_count: number;
+  variant_labels: string[];
+  preview: NpcAvatarRef | null;
+}
+
+export interface NpcLookSlotCandidates {
+  default_option_id: string | null;
+  selected_option_id: string | null;
+  options: NpcLookOptionView[];
+}
+
+export interface NpcLookCandidatesResponse {
+  npc_id: string;
+  display_name: string;
+  portraiture_managed: boolean;
+  mod_installed: boolean;
+  mod_enabled: boolean;
+  portrait: NpcLookSlotCandidates;
+  sprite: NpcLookSlotCandidates;
+  sets: NpcLookSetSummary[];
+}
+
+export interface SetNpcLookChoiceRequest {
+  npc_id: string;
+  kind: NpcLookKind;
+  /** null 表示恢复默认；kind === "both" 时对不存在该套的类型写默认 */
+  option_id: string | null;
+}
+
+export interface SetNpcLookChoiceResult {
+  npc_id: string;
+  display_name: string;
+  kind: NpcLookKind | string;
+  selected_portrait_id: string | null;
+  selected_sprite_id: string | null;
+  applied_portrait: boolean;
+  applied_sprite: boolean;
+  portraiture_managed: boolean;
+  message: string;
+}
+
+export interface ResetNpcLookChoicesRequest {
+  npc_ids?: string[] | null;
+  kind?: NpcLookKind | null;
+}
+
+export interface ResetNpcLookChoicesResult {
+  reset_count: number;
+  reset_npc_ids: string[];
+  message: string;
 }

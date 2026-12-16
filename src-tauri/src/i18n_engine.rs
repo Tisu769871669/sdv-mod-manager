@@ -335,6 +335,13 @@ impl Engine {
     }
     pub fn get_i18n_diff(&mut self, p: SuiteKeyPayload) -> AppResult<I18nDiffResponse> {
         let s = self.suite(&p.suite_key)?;
+        if s.is_builtin {
+            return Ok(I18nDiffResponse {
+                suite_key: s.suite_key,
+                display_name: s.display_name,
+                components: vec![],
+            });
+        }
         let snapshots = self.db.all::<VaultSnapshotSummary>("vault_snapshots")?;
         self.diff(&s, snapshots.first().map(|v| Path::new(&v.path)))
     }
