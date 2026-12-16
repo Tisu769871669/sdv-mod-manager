@@ -282,7 +282,8 @@ impl Engine {
         }
         moves.push((new, path));
         let res = self.execute(&moves, ok)?;
-        temp.close()?;
+        // 存档已由 execute 还原到位，旧存档临时副本尽力清理、失败只忽略，不能让已完成的还原报错
+        let _ = temp.close();
         Ok(res)
     }
     pub fn launch_game(&self, p: LaunchGameRequest) -> AppResult<LaunchGameResult> {

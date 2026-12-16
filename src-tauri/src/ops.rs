@@ -88,7 +88,8 @@ pub(super) fn relocate(a: &Path, b: &Path) -> AppResult<()> {
                 return Err(e.into());
             }
             let _ = tmp.keep();
-            old.close()?;
+            // 目录已成功切到目标位置且原路径已移走，旧副本尽力清理、失败只忽略，避免杀毒软件等短暂占用导致已生效搬移报错并打乱回滚记录；残留目录启动时会单独报告。
+            let _ = old.close();
             Ok(())
         }
         Err(e) => Err(e.into()),

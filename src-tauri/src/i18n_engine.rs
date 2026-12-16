@@ -230,7 +230,11 @@ impl Engine {
             r.size_bytes += long_path(&f).metadata()?.len()
         }
         let keep = temp.keep();
-        fs::rename(long_path(&keep), long_path(&destination))?;
+        if let Err(error) = fs::rename(long_path(&keep), long_path(&destination)) {
+            // 重命名失败时尽力删掉已脱离自动清理的临时目录，避免在 vault 下留下残留
+            let _ = fs::remove_dir_all(long_path(&keep));
+            return Err(error.into());
+        }
         if let Err(error) = self.db.put("vault_snapshots", &r.snapshot_id, &r) {
             fs::remove_dir_all(long_path(&destination))?;
             return Err(error);
