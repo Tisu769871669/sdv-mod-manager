@@ -2,6 +2,7 @@ import { lazy, Suspense, type ReactNode } from "react";
 import { AppProvider, useApp, type ViewId } from "./lib/app-context";
 import { ConfirmProvider, ToastProvider } from "./components/overlays";
 import { ModActionsProvider } from "./components/DisableImpactModal";
+import { SaveSafetyProvider } from "./components/SaveSafety";
 import { DropOverlay } from "./components/DropOverlay";
 import { ModDetailDrawer } from "./components/ModDetailDrawer";
 import { ErrorBoundary } from "./components/ErrorBoundary";
@@ -62,9 +63,11 @@ export default function App() {
     <ToastProvider>
       <ConfirmProvider>
         <AppProvider>
-          <ModActionsProvider>
-            <Root />
-          </ModActionsProvider>
+          <SaveSafetyProvider>
+            <ModActionsProvider>
+              <Root />
+            </ModActionsProvider>
+          </SaveSafetyProvider>
         </AppProvider>
       </ConfirmProvider>
     </ToastProvider>

@@ -1,16 +1,18 @@
 // 首页：现在能不能玩 + 开始游戏（封面模糊拼贴 + 季节色调渐变网格）、需要处理（紧凑编号清单）、
 // 我的农场 / 常用操作、有新版本货架、按分类浏览。
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ArrowUpRight, Check, ChevronRight, FileArchive, FileText, FolderOpen, Play, Sparkles, Vault, Wand2 } from "lucide-react";
+import { ArrowUpRight, Check, ChevronDown, ChevronRight, FileArchive, FileText, FolderOpen, Play, Sparkles, Vault, Wand2, Wheat } from "lucide-react";
 import type { ModSuite } from "../lib/ipc-types";
 import { api, isTauriRuntime, openExternalUrl, pickArchiveFiles } from "../lib/tauri-bridge";
 import { useApp } from "../lib/app-context";
 import { cx, formatBytes, formatNumber, formatRelative } from "../lib/format";
-import { useToast } from "../components/overlays";
+import { Popover, useToast } from "../components/overlays";
+import { MismatchBanner } from "../components/SaveSafety";
+import { useAsync } from "../lib/hooks";
 import { ModAvatar } from "../components/ModAvatar";
-import { Button, Num, Skeleton, Switch } from "../components/ui";
+import { Button, Menu, MenuItem, Num, Skeleton, Switch } from "../components/ui";
 import { greeting, useAmbientMotion } from "./theme";
-import { enabledSuites, hasUpdate, prettyCategory, useAllSuites, useHomeModel, useLaunch, type Todo } from "./model";
+import { enabledSuites, hasUpdate, launchLabel, prettyCategory, useAllSuites, useHomeModel, useLaunch, type Todo } from "./model";
 
 /** 分区进入视口时轻微上浮渐入（只用在首页和发现页） */
 export function Reveal({ children, className, delay = 0 }: { children: ReactNode; className?: string; delay?: number }) {
@@ -61,14 +63,17 @@ function HeroBackdrop({ covers, running }: { covers: ModSuite[]; running: boolea
 const KIND_NUM: Record<Todo["kind"], string> = { fix: "text-danger", update: "text-ink", install: "text-ink", tip: "text-ink-3" };
 
 export default function HomePage() {
-  const { navigate, gameRunning } = useApp();
+  const { navigate, version } = useApp();
   const toast = useToast();
   const m = useHomeModel();
   const L = useLaunch();
   const list = useAllSuites();
+  const saves = useAsync(() => api.listSaves(), [version]);
+  const [savesOpen, setSavesOpen] = useState(false);
+  const recentSaves = useMemo(() => [...(saves.data ?? [])].sort((a, b) => b.last_played_at.localeCompare(a.last_played_at)).slice(0, 5), [saves.data]);
   const o = m.o;
   const c = o?.counts;
-  const running = L.gameRunning || L.launch.phase === "starting";
+  const running = L.playing;
   const all = list.data?.items;
   const covers = useMemo(() => (all ?? []).filter((s) => s.thumbnail_url && s.enabled_state !== "disabled").slice(0, 12), [all]);
   const updatable = useMemo(() => (all ?? []).filter(hasUpdate).sort((a, b) => Number(!!b.thumbnail_url) - Number(!!a.thumbnail_url)), [all]);
@@ -110,8 +115,8 @@ export default function HomePage() {
   return (
     <div className="scroll-thin min-h-0 flex-1 overflow-y-auto">
       {/* ── Hero（顶栏压在上面，内容从顶栏下滚过） ── */}
-      <section className="relative isolate pt-[var(--bar-h)]" aria-labelledby="home-h">
-        <HeroBackdrop covers={covers} running={running || gameRunning} />
+      <section className="relative isolate z-10 pt-[var(--bar-h)]" aria-labelledby="home-h">
+        <HeroBackdrop covers={covers} running={running} />
         <div className="mx-auto flex min-h-[250px] w-full max-w-[1440px] flex-col justify-center gap-3 px-10 pt-8 pb-10 2xl:min-h-[300px]">
           <p className="text-footnote font-medium text-ink-3">{greeting()}，农场主</p>
           <h1 id="home-h" className="max-w-[640px] text-display font-semibold text-ink">
@@ -131,7 +136,7 @@ export default function HomePage() {
               <div className="flex h-12 min-w-[300px] items-center gap-4 rounded-full bg-surface px-5 shadow-card" role="status">
                 <span className={cx("size-2 rounded-full bg-accent", L.launch.phase !== "ready" && "animate-pulse")} />
                 <div className="min-w-0 flex-1">
-                  <p className="text-footnote font-medium text-ink">{L.launch.phase === "ready" ? "游戏已就绪" : L.launch.phase === "starting" ? "正在启动游戏…" : `正在加载模组 ${L.pct}%`}</p>
+                  <p className="text-footnote font-medium text-ink" data-testid="home-launch-state">{launchLabel(L.launch, L.pct)}</p>
                   <div className="mt-1.5 h-1 overflow-hidden rounded-full bg-fill-3" role="progressbar" aria-valuenow={L.launch.phase === "ready" ? 100 : L.pct} aria-valuemin={0} aria-valuemax={100} aria-label="加载进度">
                     <div className="h-full rounded-full bg-accent transition-[width] duration-500" style={{ width: `${L.launch.phase === "ready" ? 100 : L.pct}%` }} />
                   </div>
@@ -143,18 +148,65 @@ export default function HomePage() {
                 )}
               </div>
             ) : (
-              <Button
-                variant="primary"
-                size="xl"
-                data-testid="home-play"
-                className="rounded-full pr-8 pl-6 shadow-accent"
-                icon={<Play className="size-4 fill-current" />}
-                loading={L.launching}
-                disabled={m.status === "blocked"}
-                onClick={L.start}
-              >
-                开始游戏
-              </Button>
+              <div className="relative flex rounded-full shadow-accent">
+                <Button
+                  variant="primary"
+                  size="xl"
+                  data-testid="home-play"
+                  className="rounded-l-full rounded-r-none pr-6 pl-6"
+                  icon={<Play className="size-4 fill-current" />}
+                  loading={L.launching}
+                  disabled={m.status === "blocked"}
+                  onClick={L.start}
+                >
+                  开始游戏
+                </Button>
+                {/* V1.5 F3：从最近的存档开始游戏（自动换成存档绑定的方案） */}
+                <Button
+                  variant="primary"
+                  size="xl"
+                  className="rounded-l-none rounded-r-full pr-4 pl-2.5 shadow-split"
+                  aria-label="从最近的存档开始游戏"
+                  aria-expanded={savesOpen}
+                  aria-haspopup="menu"
+                  title="从最近的存档开始游戏"
+                  disabled={m.status === "blocked" || L.launching}
+                  data-testid="home-play-saves"
+                  onClick={() => setSavesOpen((v) => !v)}
+                >
+                  <ChevronDown className="size-4" />
+                </Button>
+                <Popover open={savesOpen} onClose={() => setSavesOpen(false)} anchorClass="left-0 top-full mt-2" className="w-[340px] max-w-[calc(100vw-48px)]">
+                  <p className="px-4 pt-3 text-caption text-ink-3">用存档绑定的玩法方案开始游戏，需要时会先换好模组</p>
+                  <Menu label="最近的存档">
+                    {saves.data == null ? (
+                      <Skeleton className="m-2 h-10" />
+                    ) : recentSaves.length === 0 ? (
+                      <p className="px-3 py-2 text-footnote text-ink-3">没找到存档</p>
+                    ) : (
+                      recentSaves.map((s) => (
+                        <MenuItem
+                          key={s.folder_name}
+                          icon={<Wheat />}
+                          hint={
+                            <span className="block truncate" title={s.bound_profile_names?.join("、") || undefined}>
+                              {s.bound_profile_names?.length ? `方案「${s.bound_profile_names.join("」「")}」` : "没绑定方案"} · {formatRelative(s.last_played_at)}玩过
+                            </span>
+                          }
+                          onClick={() => {
+                            setSavesOpen(false);
+                            void L.startFromSave(s, L.backupOn);
+                          }}
+                        >
+                          <span className="block truncate" title={s.farm_name}>
+                            {s.farm_name}
+                          </span>
+                        </MenuItem>
+                      ))
+                    )}
+                  </Menu>
+                </Popover>
+              </div>
             )}
             <label className="flex cursor-pointer items-center gap-2.5 text-footnote text-ink-2">
               <Switch size="sm" checked={L.backupOn} onChange={L.setBackupPref} label="开玩前自动备份存档" />
@@ -165,6 +217,11 @@ export default function HomePage() {
       </section>
 
       <div className="mx-auto w-full max-w-[1440px]">
+      {o?.save_profile_mismatch && (
+        <div className="px-10 pb-8">
+          <MismatchBanner notice={o.save_profile_mismatch} />
+        </div>
+      )}
       <div className="grid items-start gap-8 px-10 pb-10 xl:grid-cols-[minmax(0,1fr)_300px] 2xl:grid-cols-[minmax(0,1fr)_340px] 2xl:gap-12">
         {/* ── 需要处理：紧凑编号清单 ── */}
         <Reveal>

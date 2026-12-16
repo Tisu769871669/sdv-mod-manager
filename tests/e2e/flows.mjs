@@ -492,6 +492,332 @@ await flow("闪退二分排查：备份存档 → 每轮启动并确认 → 找�
   await page.getByText(/闪退排查结束：恢复/).first().waitFor();
 });
 
+// ── V1.5：存档安全提醒 / 版本变化拦截 / 从存档启动 / 汉化总览 / 嵌套停用 ──
+const FIELD_NAMES =
+  /\b(save_content(_risks)?|adds_to_save|summary_zh|label_zh|reason_kind|via_suite_name|active_bound_save_\w+|parent_disabled(_warning)?|disabled_parent_name|version_change|acknowledge_version_change|backup_all_saves|unmet_(api|game)(_mods)?|compat_(problem_mods|broken|unofficial)|smapi_lagging_behind_game|advice_zh|launch_for_save|choose_profile|needs_\w+_confirm|launched_unbound|binding_state|candidate_profiles|save_profile_mismatch|rebind_to_played|played_profile_\w+|bound_profile_\w+|message_zh|builtin_i18n|native_cn|overlay_(paired|unpaired)|standalone_translation_mod|direct_content_cn|no_text|untranslated_with_text|has_i18n_default|note_zh|title_zh|description_zh|hint_zh|dry_run|detected_via|loaded_save_folders|null|undefined|NaN)\b/;
+/** 界面上不能出现内部字段名（只检查这次新加的弹窗、提醒条和页面） */
+async function noFieldNames(scope, where) {
+  const text = await scope.innerText();
+  const m = text.match(FIELD_NAMES);
+  if (m) throw new Error(`${where} 出现了内部字段名「${m[0]}」`);
+}
+const v15Dialog = (id) => page.getByTestId(id);
+const gameRunningNow = async () => (await mockCall("get_health")).game_running;
+async function waitGameExit() {
+  const t0 = Date.now();
+  while (await gameRunningNow()) {
+    if (Date.now() - t0 > 20000) throw new Error("游戏 20 秒内没有退出");
+    await page.waitForTimeout(200);
+  }
+  await page.waitForTimeout(400);
+}
+/** F5-1：退出后首页卡片立即复位：没有「正在加载模组」，开始游戏按钮回来了 */
+async function homeResetAfterExit() {
+  await nav("首页");
+  await page.getByTestId("home-play").waitFor({ timeout: 3000 });
+  if (await page.getByTestId("home-launch-state").count()) throw new Error("游戏退出后首页仍显示加载卡片");
+  if (/正在加载模组\s*\d+%|游戏加载中/.test(await page.locator("body").innerText())) throw new Error("游戏退出后仍残留「正在加载模组」或「游戏加载中」");
+}
+const refreshCore = async () => {
+  await page.getByRole("button", { name: /检查更新/ }).first().click();
+  await toast(/个模组有新版本|都是最新/);
+};
+const libSearch = async (q) => {
+  await nav("我的模组");
+  await page.getByLabel(/搜索我的模组/).fill(q);
+  await page.locator("main [data-row-index]").first().waitFor();
+};
+await page.evaluate(() => localStorage.setItem("sdv.mock.quickExit", "1"));
+
+await flow("V1.5 F1 停用会往存档里加东西的模组：确认框 → 先备份存档再停用 → 撤销", async () => {
+  await libSearch("Sunberry Village");
+  const sw = page.locator("main").getByRole("switch", { name: /^停用 Sunberry Village$/ });
+  await sw.click();
+  const impact = page.getByRole("dialog").filter({ hasText: /依赖/ });
+  if (await impact.waitFor({ timeout: 1500 }).then(() => true, () => false)) await impact.getByRole("button", { name: "只停用这一个" }).click();
+  const dlg = v15Dialog("save-risk-dialog");
+  await dlg.waitFor();
+  await dlg.getByText("Sunberry Village").first().waitFor();
+  await dlg.getByText(/新增角色/).first().waitFor();
+  await page.getByRole("dialog").last().getByText(/别读用到它们的存档，至少别存档/).waitFor();
+  await page.getByRole("dialog").last().getByText(/向日葵农场/).waitFor();
+  await noFieldNames(page.getByRole("dialog").last(), "存档风险确认框");
+  const before = (await mockCall("list_save_backups", { save_folder: "Sunflower_352718935" })).length;
+  await page.getByTestId("save-risk-backup").click();
+  await toast(/已备份存档「向日葵农场」/);
+  await toast(/已停用：Sunberry Village/);
+  const after = await mockCall("list_save_backups", { save_folder: "Sunflower_352718935" });
+  if (after.length !== before + 1 || after[0].label !== "停用模组前备份") throw new Error("应先给绑定的存档做一份「停用模组前备份」");
+  await page.getByRole("status").filter({ hasText: "已停用：Sunberry Village" }).locator("[data-toast-action]").filter({ hasText: "撤销" }).first().click();
+  await toast(/已撤销/);
+  await page.waitForFunction(() => document.querySelector('main [role=switch][aria-label="停用 Sunberry Village"]')?.getAttribute("aria-checked") === "true");
+});
+
+await flow("V1.5 F1 确认框点「取消」不停用；没有风险时不多弹窗", async () => {
+  await libSearch("Sunberry Village");
+  await page.locator("main").getByRole("switch", { name: /^停用 Sunberry Village$/ }).click();
+  const impact = page.getByRole("dialog").filter({ hasText: /依赖/ });
+  if (await impact.waitFor({ timeout: 1500 }).then(() => true, () => false)) await impact.getByRole("button", { name: "只停用这一个" }).click();
+  await v15Dialog("save-risk-dialog").waitFor();
+  await page.getByRole("dialog").last().getByRole("button", { name: "取消" }).click();
+  await v15Dialog("save-risk-dialog").waitFor({ state: "detached" });
+  await page.waitForTimeout(300);
+  if ((await page.locator("main").getByRole("switch", { name: /^停用 Sunberry Village$/ }).getAttribute("aria-checked")) !== "true") throw new Error("取消后不应停用");
+  // 没有风险的模组：和以前一样直接停用，不弹任何确认框
+  await libSearch("Lookup Anything");
+  await page.locator("main").getByRole("switch", { name: /^停用 Lookup Anything$/ }).click();
+  await toast(/已停用：Lookup Anything/);
+  if (await page.getByRole("dialog").count()) throw new Error("没有存档风险时不应弹出任何确认框");
+  await page.waitForFunction(() => {
+    const x = document.querySelector('main [role=switch][aria-label$="Lookup Anything"]');
+    return x && x.getAttribute("aria-checked") === "false" && !x.disabled;
+  });
+  await page.locator("main").getByRole("switch", { name: /Lookup Anything$/ }).click();
+  await toast(/已启用：Lookup Anything/);
+});
+
+await flow("V1.5 F1 卸载前预览风险 → 仍然卸载 → 撤销", async () => {
+  await libSearch("Lurking in the Dark");
+  await page.locator("main").getByRole("button", { name: /^Lurking in the Dark，/ }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "卸载" }).click();
+  await v15Dialog("save-risk-dialog").waitFor();
+  await page.getByRole("dialog").last().getByText(/新增地点 3 处/).waitFor();
+  if (!(await mockCall("list_suites", { search: "Lurking in the Dark" })).items.length) throw new Error("预览阶段不应真的卸载");
+  await page.getByRole("dialog").last().getByRole("button", { name: "仍然卸载" }).click();
+  await toast(/已卸载：Lurking in the Dark/);
+  await page.getByRole("status").filter({ hasText: "已卸载：Lurking in the Dark" }).locator("[data-toast-action]").filter({ hasText: "撤销" }).first().click();
+  await toast(/已撤销卸载/);
+});
+
+await flow("V1.5 F1 切换玩法方案：对话框提示 → 确认框 → 仍然切换；切回来没有多余弹窗", async () => {
+  await nav("我的模组");
+  await page.getByTitle("当前玩法方案：点击切换").click();
+  await page.getByRole("menuitem", { name: /原版\+功能/ }).click();
+  await page.getByTestId("switch-save-risk").waitFor();
+  await page.getByRole("dialog").last().getByRole("button", { name: /应用切换/ }).click();
+  await v15Dialog("save-risk-dialog").waitFor();
+  await noFieldNames(page.getByRole("dialog").last(), "切换方案风险确认框");
+  await page.getByRole("dialog").last().getByRole("button", { name: "仍然切换" }).click();
+  await toast(/已切换到方案「原版\+功能/);
+  await page.getByTitle("当前玩法方案：点击切换").click();
+  await page.getByRole("menuitem", { name: /全量扩展/ }).click();
+  await page.getByRole("dialog").last().getByText(/将启用/).waitFor();
+  if (await page.getByTestId("switch-save-risk").count()) throw new Error("切回全量扩展不会停用模组，不应提示存档风险");
+  await page.getByRole("dialog").last().getByRole("button", { name: /应用切换/ }).click();
+  await toast(/已切换到方案「全量扩展/);
+  if (await v15Dialog("save-risk-dialog").count()) throw new Error("没有风险时不应弹出存档风险确认框");
+});
+
+await flow("V1.5 F1 多选一换选：换下会往存档里加东西的农场地图前先提醒，取消则不变", async () => {
+  await nav("玩法方案");
+  await page.locator("main").getByRole("tab", { name: /多选一/ }).click();
+  await page.locator("main").getByRole("radio", { name: /Immersive Farm 2/ }).first().click();
+  await v15Dialog("save-risk-dialog").waitFor();
+  await page.getByRole("dialog").last().getByText(/新增农场类型/).first().waitFor();
+  await page.getByRole("dialog").last().getByRole("button", { name: "取消" }).click();
+  await page.waitForTimeout(300);
+  const g = (await mockCall("list_exclusive_groups")).find((x) => x.id === "farm_maps");
+  if (g.conflict_suite_keys.length !== 2) throw new Error("取消后农场地图不应变化");
+});
+
+await flow("V1.5 F1 我的模组筛选「会往存档里加东西」+ 详情里写明加了什么", async () => {
+  await nav("我的模组");
+  await page.getByTestId("filter-adds-to-save").click();
+  const n = Number((await page.locator("main").getByText(/清除筛选（\d+ 个结果）/).innerText()).match(/（(\d+)/)[1]);
+  const want = (await mockCall("list_suites", { adds_to_save_only: true })).total;
+  if (n !== want) throw new Error(`筛选结果 ${n} 个，应为 ${want} 个`);
+  await page.getByLabel(/搜索我的模组/).fill("Ridgeside");
+  await page.locator("main").getByRole("button", { name: /^Ridgeside Village，/ }).click();
+  const d = page.getByTestId("drawer-save-content");
+  await d.waitFor();
+  if (!/会往存档里加东西：.*新增角色/.test(await d.innerText())) throw new Error("详情里应写明「会往存档里加东西：…」");
+  await noFieldNames(d, "详情抽屉");
+  await page.keyboard.press("Escape");
+  await page.getByTestId("filter-adds-to-save").click();
+});
+
+await flow("V1.5 F2 版本变化：先备份全部存档再启动 → 退出后首页立即复位 → 同一变化只拦一次", async () => {
+  await mockCall("mock_v15_scenario", { version_change: "game_only" });
+  await nav("首页");
+  await page.getByTestId("home-play").click();
+  const dlg = v15Dialog("version-change-dialog");
+  await dlg.waitFor();
+  await dlg.getByText(/1\.6\.14/).first().waitFor();
+  await dlg.getByText(/可能有问题的模组/).waitFor();
+  await noFieldNames(page.getByRole("dialog").last(), "版本变化检查框");
+  if (await gameRunningNow()) throw new Error("拦截时不应启动游戏");
+  const saves = (await mockCall("list_saves")).length;
+  await page.getByTestId("version-backup-launch").click();
+  await toast(new RegExp(`已备份全部 ${saves} 个存档`));
+  await toast(/游戏启动中/);
+  await waitGameExit();
+  await homeResetAfterExit();
+  await page.getByTestId("home-play").click();
+  await toast(/游戏启动中/);
+  if (await v15Dialog("version-change-dialog").count()) throw new Error("同一次版本变化不应再拦第二次");
+  await waitGameExit();
+  await homeResetAfterExit();
+});
+
+await flow("V1.5 F2 版本变化：「去检查更新」跳到更新页，「仍然启动」直接启动", async () => {
+  await mockCall("mock_v15_scenario", { version_change: "both" });
+  await nav("首页");
+  await page.getByTestId("home-play").click();
+  await v15Dialog("version-change-dialog").waitFor();
+  await page.getByRole("dialog").last().getByRole("button", { name: "去检查更新" }).click();
+  await page.locator("main").getByRole("heading", { level: 1, name: /更新与安装/ }).waitFor();
+  if (await gameRunningNow()) throw new Error("去检查更新时不应启动游戏");
+  await page.getByTitle(/^开始游戏/).click();
+  await v15Dialog("version-change-dialog").waitFor();
+  await page.getByTestId("version-launch").click();
+  await toast(/游戏启动中/);
+  await waitGameExit();
+});
+
+await flow("V1.5 F3 从存档启动：绑定了多个方案 → 选一个 → 备份这个存档并启动", async () => {
+  await nav("玩法方案");
+  await page.locator("main").getByRole("tab", { name: /存档与备份/ }).click();
+  await page.locator("main article").filter({ hasText: "向日葵农场" }).getByTestId("save-play").click();
+  const dlg = v15Dialog("choose-profile-dialog");
+  await dlg.waitFor();
+  if ((await dlg.getByRole("radio").count()) !== 2) throw new Error("向日葵农场绑定了两套方案，应列出 2 个候选");
+  await noFieldNames(page.getByRole("dialog").last(), "选择方案弹窗");
+  await dlg.getByRole("radio", { name: /全量扩展/ }).click();
+  await page.getByTestId("choose-profile-go").click();
+  await toast(/已自动备份存档/);
+  await toast(/游戏启动中/);
+  await waitGameExit();
+});
+
+await flow("V1.5 F3 从存档启动：要换方案且会停用存档相关模组 → F1 确认框 → 切换并启动", async () => {
+  await nav("玩法方案");
+  await page.locator("main").getByRole("tab", { name: /存档与备份/ }).click();
+  await page.locator("main article").filter({ hasText: "溪谷农场" }).getByTestId("save-play").click();
+  await v15Dialog("save-risk-dialog").waitFor();
+  await page.getByRole("dialog").last().getByText(/要先换成方案「原版\+功能/).waitFor();
+  await page.getByTestId("save-risk-backup").click();
+  await toast(/已先备份存档/);
+  await toast(/已换成方案「原版\+功能/);
+  await toast(/游戏启动中/);
+  await waitGameExit();
+  const o = await mockCall("get_overview");
+  if (o.active_profile_id !== "profile_vanilla") throw new Error("应已切到存档绑定的方案");
+  // 切回主方案（不停用任何模组，没有存档风险）
+  await page.getByTitle("当前玩法方案：点击切换").click();
+  await page.getByRole("menuitem", { name: /全量扩展/ }).click();
+  await page.getByRole("dialog").last().getByRole("button", { name: /应用切换/ }).click();
+  await toast(/已切换到方案「全量扩展/);
+});
+
+await flow("V1.5 F3 从存档启动：没绑定方案 → 照常启动并提示可以绑定", async () => {
+  await nav("玩法方案");
+  await page.locator("main").getByRole("tab", { name: /存档与备份/ }).click();
+  await page.locator("main article").filter({ hasText: "月光农场" }).getByTestId("save-play").click();
+  await toast(/「月光农场」还没绑定玩法方案/);
+  await page.getByRole("status").filter({ hasText: "还没绑定玩法方案" }).getByText(/要把当前方案「全量扩展/).waitFor();
+  await waitGameExit();
+});
+
+await flow("V1.5 F3 首页开始游戏旁的下拉：列出最近的存档", async () => {
+  await nav("首页");
+  await page.getByTestId("home-play-saves").click();
+  const menu = page.getByRole("menu", { name: "最近的存档" });
+  await menu.waitFor();
+  if ((await menu.getByRole("menuitem").count()) < 3) throw new Error("下拉应列出最近的存档");
+  await menu.getByRole("menuitem", { name: /溪谷农场/ }).waitFor();
+  await page.keyboard.press("Escape");
+});
+
+await flow("V1.5 F3 玩了绑定别的方案的存档 → 首页提醒 → 改成绑定方案 A / 不再提醒 / 切到方案 B", async () => {
+  // 用当前方案（全量扩展）玩了绑定「原版+功能」的溪谷农场
+  await mockCall("mock_v15_scenario", { loaded_save: "Riverside_418820771" });
+  await nav("首页");
+  await page.getByTestId("home-play").click();
+  await toast(/游戏启动中/);
+  await waitGameExit();
+  await homeResetAfterExit();
+  const banner = page.getByTestId("mismatch-banner");
+  await banner.waitFor();
+  await banner.getByText(/上次你用「全量扩展 · 主存档」玩了绑定「原版\+功能 · 纯净档」的存档「溪谷农场」/).waitFor();
+  await noFieldNames(banner, "不一致提醒条");
+  await banner.getByRole("button", { name: /改成绑定方案「全量扩展/ }).click();
+  await toast(/改成绑定方案「全量扩展/);
+  await banner.waitFor({ state: "detached" });
+  const rv = (await mockCall("list_saves")).find((x) => x.folder_name === "Riverside_418820771");
+  if (!rv.bound_profile_ids.includes("profile_full") || rv.bound_profile_ids.includes("profile_vanilla")) throw new Error("溪谷农场应改成只绑定「全量扩展」");
+  // 还原绑定，再试「不再提醒」和「切到方案 B」
+  await mockCall("update_profile", { profile_id: "profile_full", bound_save_folder: "Sunflower_352718935" });
+  await mockCall("update_profile", { profile_id: "profile_vanilla", bound_save_folder: "Riverside_418820771" });
+  await mockCall("mock_v15_scenario", { mismatch: true });
+  await refreshCore();
+  await banner.waitFor();
+  await banner.getByRole("button", { name: "不再提醒" }).click();
+  await banner.waitFor({ state: "detached" });
+  await mockCall("mock_v15_scenario", { mismatch: true });
+  await refreshCore();
+  await banner.getByRole("button", { name: /切到方案「原版\+功能/ }).click();
+  await page.getByRole("dialog").last().getByRole("button", { name: /应用切换/ }).click();
+  await v15Dialog("save-risk-dialog").waitFor();
+  await page.getByRole("dialog").last().getByRole("button", { name: "仍然切换" }).click();
+  await toast(/已切换到方案「原版\+功能/);
+  await banner.waitFor({ state: "detached" });
+  await page.getByTitle("当前玩法方案：点击切换").click();
+  await page.getByRole("menuitem", { name: /全量扩展/ }).click();
+  await page.getByRole("dialog").last().getByRole("button", { name: /应用切换/ }).click();
+  await toast(/已切换到方案「全量扩展/);
+});
+
+await flow("V1.5 F4 汉化总览：8 类计数可展开 → 第 8 类「去补翻」带上这个模组 → 第 4 类自动识别", async () => {
+  await nav("汉化中心");
+  const ov = page.getByTestId("l10n-overview");
+  await ov.waitFor();
+  const want = await mockCall("get_localization_overview");
+  const groups = page.locator("[data-l10n-group]");
+  if ((await groups.count()) !== 8) throw new Error("应显示 8 类");
+  const sum = want.groups.reduce((n, g) => n + g.count, 0);
+  if (sum !== want.total_suites) throw new Error(`8 类加起来 ${sum}，总数 ${want.total_suites}`);
+  await page.getByTestId("l10n-hint").getByText("只有装了外部汉化的模组需要登记汉化来源").waitFor();
+  const g8 = page.locator("[data-l10n-group=untranslated_with_text]");
+  await g8.locator("button[aria-expanded]").click();
+  const firstI18n = want.groups.find((g) => g.kind === "untranslated_with_text").items.find((x) => x.has_i18n_default);
+  if (want.groups.find((g) => g.kind === "untranslated_with_text").items.some((x) => !x.has_i18n_default)) await page.getByTestId("l10n-no-i18n-note").waitFor();
+  await noFieldNames(ov, "汉化总览");
+  await g8.locator("li").filter({ hasText: firstI18n.display_name }).getByTestId("l10n-translate").click();
+  await page.locator("main").getByRole("tab", { name: /补翻缺的中文/, selected: true }).waitFor();
+  await page.locator("main section").getByRole("button", { name: firstI18n.display_name }).first().waitFor();
+  await page.locator("main").getByRole("tab", { name: /^总览/ }).click();
+  await page.getByTestId("l10n-discover").click();
+  await page.getByRole("dialog").last().getByText(/批量发现结果/).waitFor();
+  await page.keyboard.press("Escape");
+});
+
+await flow("V1.5 F5 随父模组停用：显示并计入停用数；单独启用时提醒", async () => {
+  await libSearch("AHM Extra Treats");
+  const row = page.locator("main [data-row-index]").first();
+  await row.getByText("随父模组停用").waitFor();
+  const tip = await row.locator("[title]", { hasText: "随父模组停用" }).first().getAttribute("title");
+  if (!/Animal Husbandry Mod/.test(tip ?? "")) throw new Error("悬停说明里应写明是哪个父模组");
+  await page.locator("main").getByRole("tab", { name: /已停用/ }).click();
+  await row.getByText("AHM Extra Treats").waitFor();
+  const o = await mockCall("get_overview");
+  const ahm = (await mockCall("list_suites", { search: "AHM Extra Treats" })).items[0];
+  if (!ahm.parent_disabled) throw new Error("mock 应把它标为随父模组停用");
+  const disabledInList = Number((await page.locator("main").getByRole("tab", { name: /已停用/ }).innerText()).match(/\d+/)[0]);
+  if (disabledInList !== o.counts.disabled_suites) throw new Error(`「已停用」${disabledInList} 个，首页口径 ${o.counts.disabled_suites} 个`);
+  await page.locator("main").getByRole("tab", { name: /^全部/ }).click();
+  const sw = () => page.locator("main").getByRole("switch", { name: /AHM Extra Treats/ });
+  await sw().click();
+  await toast(/已停用：AHM Extra Treats/);
+  await page.waitForFunction(() => {
+    const x = [...document.querySelectorAll("main [role=switch]")].find((el) => /AHM Extra Treats/.test(el.getAttribute("aria-label") ?? ""));
+    return x && x.getAttribute("aria-checked") === "false" && !x.disabled;
+  });
+  await sw().click();
+  await toast(/父模组「Animal Husbandry Mod」停用中，单独启用它也不会被游戏加载/);
+});
+
+await page.evaluate(() => localStorage.removeItem("sdv.mock.quickExit"));
+
 await flow("开始游戏", async () => {
   await nav("首页");
   await page.getByTestId("home-play").click();

@@ -7,7 +7,7 @@ import { lookCleanedNames } from "./npc-look-words";
 
 export type ViewId = "overview" | "library" | "search" | "diagnostics" | "updates" | "workshop" | "profiles" | "history" | "settings" | "npcs";
 
-export type LibraryBucket = "all" | "enabled" | "disabled" | "updatable" | "issues" | "direct_cn" | "compat_problem" | "compat_unofficial";
+export type LibraryBucket = "all" | "enabled" | "disabled" | "updatable" | "issues" | "direct_cn" | "compat_problem" | "compat_unofficial" | "adds_to_save";
 
 export interface NavIntent {
   tab?: string;
@@ -222,7 +222,20 @@ export function AppProvider({ children }: { children: ReactNode }) {
           const d = (ev.data && typeof ev.data === "object" ? ev.data : {}) as { running?: boolean; game_running?: boolean; exit?: GameExitVerdict };
           const running = !!(d.running ?? d.game_running);
           setGameRunning(running);
-          if (!running) setLaunchState((l) => ({ ...l, phase: "exited", message: ev.message }));
+          // V1.5 F5-1：一退出就把首页加载卡片复位（进度归零），不再残留「正在加载模组 100%」
+          if (!running) setLaunchState({ phase: "exited", message: ev.message, current: 0, total: 0, errors: 0, warnings: 0 });
+          else setLaunchState((l) => (l.phase === "exited" || l.phase === "idle" ? { ...l, phase: "loading", current: 0, total: 0 } : l));
+          // V1.5 F3：这次玩的存档绑定了别的方案 → 不在首页时弹一条提醒（首页有提醒条）
+          if (!running && d.exit?.save_profile_mismatch && viewRef.current !== "overview") {
+            const m = d.exit.save_profile_mismatch;
+            toastRef.current.push({
+              tone: "warning",
+              title: "存档和玩法方案对不上",
+              message: m.message_zh,
+              duration: 12000,
+              action: { label: "去首页处理", onClick: () => navRef.current("overview") },
+            });
+          }
           if (!running && d.exit) {
             const exit = d.exit;
             setLastExit(exit);
@@ -251,6 +264,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
         case "smapi_launch_update": {
           const d = (ev.data ?? {}) as { phase?: string; errors?: number; warnings?: number };
           const phase = d.phase === "ready" ? "ready" : d.phase === "exited" ? "exited" : "loading";
+          if (phase === "exited") {
+            setGameRunning(false);
+            setLaunchState((l) => ({ ...l, phase, message: ev.message, current: 0, total: 0 }));
+            break;
+          }
           setLaunchState((l) => ({
             phase,
             message: ev.message,

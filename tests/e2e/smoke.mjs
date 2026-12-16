@@ -118,6 +118,7 @@ await check("—", "Ctrl+K 命令面板拼音首字母搜模组并打开详情",
 await check("O01-O07", "首页：状态 / 待办 / 农场概况 / SMAPI 升级 / 方案 / 常用操作 / 有新版本货架 / 分类", async () => {
   await nav("首页");
   await page.getByTestId("todo-list").waitFor();
+  await page.getByTestId("home-play-saves").waitFor();
   await see("我的农场");
   await see(/可升级到/);
   await see("当前玩法方案");
@@ -133,6 +134,16 @@ await check("O05", "点货架封面 → 更新页并定位该模组", async () =
 
 // ── 我的模组 ──
 await nav("我的模组");
+await check("L18", "V1.5：「会往存档里加东西」筛选 + 随父模组停用计入停用", async () => {
+  await page.getByTestId("filter-adds-to-save").click();
+  await main.getByText(/清除筛选（\d+ 个结果）/).waitFor();
+  await page.getByTestId("filter-adds-to-save").click();
+  await main.getByRole("tab", { name: /已停用/ }).click();
+  await page.getByLabel(/搜索我的模组/).fill("AHM Extra");
+  await main.getByText("随父模组停用").first().waitFor();
+  await page.getByLabel(/搜索我的模组/).fill("");
+  await main.getByRole("tab", { name: /^全部/ }).click();
+});
 await check("L01", "状态筛选（已停用）", async () => {
   await main.getByRole("tab", { name: /已停用/ }).click();
   await page.waitForFunction(() => document.querySelectorAll('[role=switch][aria-checked="false"]').length > 3);
@@ -345,6 +356,8 @@ await check("P09", "新存档方案向导（2 步）", async () => {
 });
 await check("P10,P11", "存档与备份：立即备份 / 备份历史 / 还原", async () => {
   await main.getByRole("tab", { name: /存档与备份/ }).click();
+  // V1.5 F3：每个存档都有「用这个存档的方案开始游戏」
+  if ((await page.getByTestId("save-play").count()) !== (await main.locator("article").count())) throw new Error("每个存档都应有「用这个存档的方案开始游戏」");
   await main.getByRole("button", { name: "立即备份" }).first().click();
   await page.getByRole("status").first().waitFor();
   await main.getByRole("button", { name: /备份历史/ }).first().click();
@@ -353,7 +366,16 @@ await check("P10,P11", "存档与备份：立即备份 / 备份历史 / 还原",
 
 // ── 汉化中心 ──
 await nav("汉化中心");
+await check("W00", "V1.5 汉化总览：8 类计数 + 一句话说明 + 第 4 / 8 类按钮", async () => {
+  await page.getByTestId("l10n-overview").waitFor();
+  if ((await page.locator("[data-l10n-group]").count()) !== 8) throw new Error("总览应有 8 类");
+  await see("只有装了外部汉化的模组需要登记汉化来源", main);
+  await page.getByTestId("l10n-discover").waitFor();
+  await page.locator("[data-l10n-group=untranslated_with_text] button[aria-expanded]").click();
+  await page.getByTestId("l10n-translate").first().waitFor();
+});
 await check("W01-W04", "汉化来源：自动识别 / 手动添加 / 导入导出 / 列表操作", async () => {
+  await main.getByRole("tab", { name: /^汉化来源/ }).click();
   await main.getByRole("button", { name: /自动识别汉化来源/ }).click();
   await see(/一键绑定/, dialog());
   await closeDialog();

@@ -5,6 +5,7 @@ import { api } from "../lib/tauri-bridge";
 import { useApp } from "../lib/app-context";
 import { Modal, ModalIcon, useConfirm, useToast } from "./overlays";
 import { Button, Checkbox } from "./ui";
+import { useSaveSafety } from "./SaveSafety";
 
 type TargetType = DisableImpactRequest["target_type"];
 
@@ -36,6 +37,7 @@ export function ModActionsProvider({ children }: { children: ReactNode }) {
   const toast = useToast();
   const confirm = useConfirm();
   const { bump, navigate } = useApp();
+  const { confirmSaveRisk } = useSaveSafety();
   const [impact, setImpact] = useState<ImpactState | null>(null);
   const [pending, setPending] = useState<Set<string>>(new Set());
   const pendingRef = useRef(pending);
@@ -63,6 +65,12 @@ export function ModActionsProvider({ children }: { children: ReactNode }) {
             if (choice === "cancel") return false;
             cascade = choice === "cascade";
           }
+          // V1.5 F1：要停用的（含连带失效的下游）里有会往存档里加东西的模组 → 先提醒，可先备份存档
+          const risks = preview.save_content_risks ?? [];
+          if (risks.length > 0) {
+            const ok = await confirmSaveRisk({ risks, verb: "停用", boundFolder: preview.active_bound_save_folder, boundFarmName: preview.active_bound_save_farm_name });
+            if (!ok) return false;
+          }
         }
         const res = await api.toggleMods({
           target_type: args.target_type,
@@ -88,6 +96,8 @@ export function ModActionsProvider({ children }: { children: ReactNode }) {
           action: { label: "撤销", onClick: () => void undo() },
           duration: 7000,
         });
+        // V1.5 F5-2：单独启用了随父模组停用的子模组
+        if (res.parent_disabled_warning) toast.push({ tone: "warning", title: "它还是不会被加载", message: res.parent_disabled_warning, duration: 9000 });
         bump();
         return true;
       } catch (e) {
@@ -97,7 +107,7 @@ export function ModActionsProvider({ children }: { children: ReactNode }) {
         mark(args.targets, false);
       }
     },
-    [bump, navigate, toast],
+    [bump, navigate, toast, confirmSaveRisk],
   );
 
   const uninstall = useCallback(
@@ -105,7 +115,15 @@ export function ModActionsProvider({ children }: { children: ReactNode }) {
       if (suites.length === 0) return false;
       try {
         const keys = suites.map((s) => s.suite_key);
-        const rep = await api.uninstallSuites({ suite_keys: keys, include_orphan_translations: false });
+        // V1.5 F1：先预览，卸载的模组里有会往存档里加东西的 → 先提醒
+        const pre = await api.uninstallSuites({ suite_keys: keys, include_orphan_translations: false, dry_run: true });
+        let rep = pre;
+        // 不支持预览的后端会直接卸载（返回里没有预览标记），这时就当已经卸载完成
+        if (pre.dry_run === true) {
+          const ok = await confirmSaveRisk({ risks: pre.save_content_risks ?? [], verb: "卸载" });
+          if (!ok) return false;
+          rep = await api.uninstallSuites({ suite_keys: keys, include_orphan_translations: false });
+        }
         const orphans = rep.orphan_translations ?? [];
         const undo = async () => {
           try {
@@ -154,7 +172,7 @@ export function ModActionsProvider({ children }: { children: ReactNode }) {
         return false;
       }
     },
-    [bump, confirm, navigate, toast],
+    [bump, confirm, navigate, toast, confirmSaveRisk],
   );
 
   return (

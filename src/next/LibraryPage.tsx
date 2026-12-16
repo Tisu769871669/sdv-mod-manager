@@ -1,6 +1,6 @@
 // 我的模组：列表 / 封面网格两种视图（均为虚拟滚动，不做逐行动画）、即时搜索（含拼音首字母）、分类与标签筛选、批量操作
 import { memo, useDeferredValue, useMemo, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
-import { ArrowDownUp, BookText, Ellipsis, FolderInput, FolderPlus, Images, Keyboard, LayoutGrid, Languages, List, Power, PowerOff, RefreshCw, Tag as TagIcon, Tags, Trash2, X } from "lucide-react";
+import { ArrowDownUp, BookText, Ellipsis, FolderInput, FolderPlus, Images, Keyboard, LayoutGrid, Languages, List, Power, PowerOff, RefreshCw, ShieldAlert, Tag as TagIcon, Tags, Trash2, X } from "lucide-react";
 import type { ModSuite } from "../lib/ipc-types";
 import { api, isTauriRuntime } from "../lib/tauri-bridge";
 import { useApp, useIntent } from "../lib/app-context";
@@ -11,7 +11,7 @@ import { useModActions } from "../components/DisableImpactModal";
 import { avatarStore, ModAvatar } from "../components/ModAvatar";
 import { useSummaryBatch } from "../components/SummaryTools";
 import { Badge, Button, CheckboxBox, Field, Input, Menu, MenuItem, MenuSeparator, SearchBox, Segmented, Select, Skeleton, Switch } from "../components/ui";
-import { BUCKET_LABEL, bucketCounts, compatFilter, filterSuites, prettyCategory, useAllSuites, type Bucket } from "./model";
+import { BUCKET_LABEL, bucketCounts, compatFilter, filterSuites, isOff, prettyCategory, useAllSuites, type Bucket } from "./model";
 import { VirtualGrid, VirtualList } from "./Virtual";
 import { statusChips, zhLabel } from "./words";
 import { setUi } from "./ui-store";
@@ -38,7 +38,7 @@ function sortSuites(items: ModSuite[], key: SortKey) {
   return [...items].sort((a, b) => {
     switch (key) {
       case "status":
-        return (a.enabled_state === "disabled" ? 1 : 0) - (b.enabled_state === "disabled" ? 1 : 0) || name(a, b);
+        return (isOff(a) ? 1 : 0) - (isOff(b) ? 1 : 0) || name(a, b);
       case "category":
         return collator.compare(a.category, b.category) || name(a, b);
       case "size":
@@ -60,7 +60,7 @@ export default function LibraryPage() {
   const list = useAllSuites();
   const tags = useAsync(() => api.listAllTags(), [list.data]);
   const summary = useSummaryBatch();
-  const [bucket, setBucket] = useState<Bucket | "direct_cn" | "compat_problem" | "compat_unofficial">("all");
+  const [bucket, setBucket] = useState<Bucket | "direct_cn" | "compat_problem" | "compat_unofficial" | "adds_to_save">("all");
   const [category, setCategory] = useState<string | null>(null);
   const [tag, setTag] = useState<string | null>(null);
   const [query, setQuery] = useState("");
@@ -86,7 +86,8 @@ export default function LibraryPage() {
   const directCn = useMemo(() => all.filter((s) => s.localization_mode === "direct_content_cn").length, [all]);
   const compatProblem = useMemo(() => all.filter((s) => compatFilter(s, "compat_problem")).length, [all]);
   const compatUnofficial = useMemo(() => all.filter((s) => compatFilter(s, "compat_unofficial")).length, [all]);
-  const special = bucket === "direct_cn" || bucket === "compat_problem" || bucket === "compat_unofficial";
+  const addsToSave = useMemo(() => all.filter((s) => s.adds_to_save).length, [all]);
+  const special = bucket === "direct_cn" || bucket === "compat_problem" || bucket === "compat_unofficial" || bucket === "adds_to_save";
   const sorted = useMemo(() => sortSuites(all, sort), [all, sort]);
   const items = useMemo(() => {
     let r =
@@ -94,11 +95,13 @@ export default function LibraryPage() {
         ? sorted.filter((s) => s.localization_mode === "direct_content_cn")
         : bucket === "compat_problem" || bucket === "compat_unofficial"
           ? sorted.filter((s) => compatFilter(s, bucket))
-          : sorted;
-    r = filterSuites(r, bucket === "direct_cn" || bucket === "compat_problem" || bucket === "compat_unofficial" ? "all" : bucket, category, q);
+          : bucket === "adds_to_save"
+            ? sorted.filter((s) => s.adds_to_save)
+            : sorted;
+    r = filterSuites(r, special ? "all" : bucket, category, q);
     if (tag) r = r.filter((s) => s.tags.includes(tag));
     return r;
-  }, [sorted, bucket, category, q, tag]);
+  }, [sorted, bucket, category, q, tag, special]);
   const cats = overview?.categories ?? [];
   const catInfo = cats.find((c) => c.name === category);
   const selected = all.filter((s) => sel.has(s.suite_key));
@@ -261,6 +264,17 @@ export default function LibraryPage() {
             title="作者没更新，但有网友做的非官方修复版"
           >
             有修复版 <span className="num text-ink-4">{compatUnofficial}</span>
+          </FilterButton>
+        )}
+        {(addsToSave > 0 || bucket === "adds_to_save") && (
+          <FilterButton
+            data-testid="filter-adds-to-save"
+            active={bucket === "adds_to_save"}
+            onClick={() => setBucket(bucket === "adds_to_save" ? "all" : "adds_to_save")}
+            title="会往存档里加物品、地点、角色、建筑、作物或农场类型的模组。停用它们前要小心，存档里用到的东西可能会出问题"
+          >
+            <ShieldAlert className="size-3.5" />
+            会往存档里加东西 <span className="num text-ink-4">{addsToSave}</span>
           </FilterButton>
         )}
         {directCn > 0 && (
@@ -530,7 +544,7 @@ function ItemFlags({ s, max = 2 }: { s: ModSuite; max?: number }) {
 }
 
 const Row = memo(function Row({ s, checked, selecting, busy, locked, onCheck, onToggle, onOpen, onExplorer }: ItemProps) {
-  const off = s.enabled_state === "disabled";
+  const off = isOff(s);
   const zh = zhLabel(s);
   return (
     <div
@@ -542,7 +556,7 @@ const Row = memo(function Row({ s, checked, selecting, busy, locked, onCheck, on
       )}
     >
       <CheckboxBox ariaLabel={`选择 ${s.display_name}`} checked={checked} onChange={onCheck} className={cx("transition-opacity", selecting || checked ? "opacity-100" : "opacity-0 group-hover:opacity-100 focus-within:opacity-100")} />
-      <button type="button" data-row-focus="" onClick={onOpen} className="flex min-w-0 items-center gap-4 rounded-sm text-left" aria-label={`${s.display_name}，${off ? "已停用" : "已启用"}，查看详情`}>
+      <button type="button" data-row-focus="" onClick={onOpen} className="flex min-w-0 items-center gap-4 rounded-sm text-left" aria-label={`${s.display_name}，${s.parent_disabled ? "随父模组停用" : off ? "已停用" : "已启用"}，查看详情`}>
         <span className={cx("shrink-0 transition-[filter,opacity] duration-200", off && "opacity-45 grayscale")}>
           <ModAvatar suite={s} size="lg" className="!size-10 !rounded-sm" />
         </span>
@@ -574,14 +588,14 @@ const Row = memo(function Row({ s, checked, selecting, busy, locked, onCheck, on
         {s.last_load_ms ? <span className={cx(s.last_load_ms > 1000 && "text-warning")}> · {formatMs(s.last_load_ms)}</span> : null}
       </span>
       <span className="flex items-center justify-end">
-        <Switch size="sm" checked={s.enabled_state === "enabled"} partial={s.enabled_state === "partial"} busy={busy} disabled={locked} label={`${off ? "启用" : "停用"} ${s.display_name}`} onChange={onToggle} />
+        <Switch size="sm" checked={s.enabled_state === "enabled"} partial={s.enabled_state === "partial"} busy={busy} disabled={locked} label={`${s.enabled_state === "disabled" ? "启用" : "停用"} ${s.display_name}`} onChange={onToggle} />
       </span>
     </div>
   );
 }, sameItem);
 
 const Card = memo(function Card({ s, checked, selecting, busy, locked, onCheck, onToggle, onOpen }: ItemProps) {
-  const off = s.enabled_state === "disabled";
+  const off = isOff(s);
   const flag = statusChips(s).find((c) => c.tone === "danger" || c.tone === "warning" || c.tone === "accent");
   return (
     <div className="group relative flex h-full flex-col">
@@ -590,7 +604,7 @@ const Card = memo(function Card({ s, checked, selecting, busy, locked, onCheck, 
         data-row-focus=""
         onClick={onOpen}
         className={cx("lift relative block aspect-[16/10] w-full overflow-hidden rounded-card bg-fill shadow-card", checked && "ring-2 ring-accent ring-offset-2 ring-offset-canvas")}
-        aria-label={`${s.display_name}，${off ? "已停用" : "已启用"}，查看详情`}
+        aria-label={`${s.display_name}，${s.parent_disabled ? "随父模组停用" : off ? "已停用" : "已启用"}，查看详情`}
       >
         <span className={cx("block size-full transition-[transform,filter,opacity] duration-500 ease-[var(--ease-soft)] group-hover:scale-[1.03]", off && "opacity-40 grayscale")}>
           <ModAvatar suite={s} cover />
@@ -618,7 +632,7 @@ const Card = memo(function Card({ s, checked, selecting, busy, locked, onCheck, 
             )}
           </p>
         </div>
-        <Switch size="sm" checked={s.enabled_state === "enabled"} partial={s.enabled_state === "partial"} busy={busy} disabled={locked} label={`${off ? "启用" : "停用"} ${s.display_name}`} onChange={onToggle} />
+        <Switch size="sm" checked={s.enabled_state === "enabled"} partial={s.enabled_state === "partial"} busy={busy} disabled={locked} label={`${s.enabled_state === "disabled" ? "启用" : "停用"} ${s.display_name}`} onChange={onToggle} />
       </div>
     </div>
   );

@@ -6,11 +6,13 @@ import { useApp } from "../lib/app-context";
 import { formatNumber } from "../lib/format";
 import { Modal, ModalIcon, useToast } from "./overlays";
 import { Button, ErrorState, Spinner } from "./ui";
+import { riskSummary, useSaveSafety } from "./SaveSafety";
 
 /** 切换方案：先 dry_run 预览最小差分（+N 启用 / -M 停用），确认后执行。 */
 export function ProfileSwitchDialog({ profile, onClose }: { profile: ModProfile | null; onClose: () => void }) {
   const { bump, gameRunning } = useApp();
   const toast = useToast();
+  const { confirmSaveRisk } = useSaveSafety();
   const [preview, setPreview] = useState<ProfileSwitchReport | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [applying, setApplying] = useState(false);
@@ -31,6 +33,18 @@ export function ProfileSwitchDialog({ profile, onClose }: { profile: ModProfile 
 
   if (!profile) return null;
   const apply = async () => {
+    // V1.5 F1：切换会停用会往存档里加东西的模组 → 先提醒（可先备份切换前方案绑定的存档）
+    const risks = preview?.save_content_risks ?? [];
+    if (risks.length > 0) {
+      const ok = await confirmSaveRisk({
+        risks,
+        verb: "切换",
+        context: `要切到方案「${profile.name}」。`,
+        boundFolder: preview?.active_bound_save_folder,
+        boundFarmName: preview?.active_bound_save_farm_name,
+      });
+      if (!ok) return;
+    }
     setApplying(true);
     try {
       const r = await api.switchProfile({ profile_id: profile.id, dry_run: false });
@@ -95,6 +109,17 @@ export function ProfileSwitchDialog({ profile, onClose }: { profile: ModProfile 
                   方案中有 {preview.missing_components.length} 个组件已不在 Mods/ 中（将被忽略）
                 </p>
                 <p className="num mt-1 truncate text-caption">{preview.missing_components.slice(0, 4).join("、")}</p>
+              </div>
+            )}
+            {(preview.save_content_risks?.length ?? 0) > 0 && (
+              <div className="rounded-sm bg-warning-soft/60 px-3 py-2 text-caption text-ink-2" data-testid="switch-save-risk">
+                <p className="flex items-center gap-1.5 font-semibold text-warning">
+                  <TriangleAlert className="size-3.5" />
+                  要停用的里有 {preview.save_content_risks!.length} 个会往存档里加东西
+                </p>
+                <p className="mt-1 line-clamp-2 break-words" title={preview.save_content_risks!.map((r) => `${r.display_name}：${riskSummary(r)}`).join("\n")}>
+                  {preview.save_content_risks!.map((r) => r.display_name).join("、")}。应用前会再问你一次，可以先备份存档。
+                </p>
               </div>
             )}
             {gameRunning && (

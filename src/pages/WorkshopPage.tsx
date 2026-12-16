@@ -2,6 +2,10 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Bot,
   Check,
+  ChevronDown,
+  ChevronRight,
+  Info,
+  PieChart,
   Download,
   ExternalLink,
   FileJson,
@@ -16,6 +20,8 @@ import type {
   BatchDiscoverResponse,
   I18nDiffResponse,
   I18nEntryDiff,
+  LocalizationOverviewGroup,
+  LocalizationOverviewResponse,
   ModSuite,
   TranslateI18nRequest,
   TranslateI18nResponse,
@@ -30,14 +36,14 @@ import { ModAvatar } from "../components/ModAvatar";
 import { PairingModal, type PairingDraft } from "../components/PairingModal";
 import { Badge, Button, EmptyState, ErrorState, Field, IconButton, Input, LoadingBlock, ProgressBar, SearchBox, Segmented, Select, SourcePill, Textarea, VersionJump, ViewHeader } from "../components/ui";
 
-type Tab = "pairings" | "i18n";
+type Tab = "overview" | "pairings" | "i18n";
 
 export default function WorkshopPage() {
   const { overview } = useApp();
-  const [tab, setTab] = useState<Tab>("pairings");
+  const [tab, setTab] = useState<Tab>("overview");
   const [suiteKey, setSuiteKey] = useState<string | null>(null);
   useIntent("workshop", (i) => {
-    if (i.tab === "pairings" || i.tab === "i18n") setTab(i.tab);
+    if (i.tab === "overview" || i.tab === "pairings" || i.tab === "i18n") setTab(i.tab);
     if (i.suiteKey) {
       setTab("i18n");
       setSuiteKey(i.suiteKey);
@@ -50,13 +56,216 @@ export default function WorkshopPage() {
           value={tab}
           onChange={setTab}
           items={[
+            { value: "overview", label: "总览", icon: <PieChart className="size-3.5" /> },
             { value: "pairings", label: "汉化来源", icon: <Link2 className="size-3.5" />, count: overview?.counts.paired_translations },
             { value: "i18n", label: "补翻缺的中文", icon: <FileJson className="size-3.5" /> },
           ]}
         />
       </ViewHeader>
-      {tab === "pairings" ? <PairingsTab /> : <I18nTab suiteKey={suiteKey} setSuiteKey={setSuiteKey} />}
+      {tab === "overview" ? (
+        <OverviewTab
+          onTranslate={(k) => {
+            setSuiteKey(k);
+            setTab("i18n");
+          }}
+        />
+      ) : tab === "pairings" ? (
+        <PairingsTab />
+      ) : (
+        <I18nTab suiteKey={suiteKey} setSuiteKey={setSuiteKey} />
+      )}
     </>
+  );
+}
+
+// ─────────────────────────── V1.5 F4 汉化总览 ───────────────────────────
+
+/** 8 类分成 4 段给分布条用：有中文 / 来源待登记 / 没有文字 / 还缺中文 */
+const SEGMENT: Record<string, "zh" | "todo" | "none" | "missing"> = {
+  builtin_i18n: "zh",
+  native_cn: "zh",
+  overlay_paired: "zh",
+  standalone_translation_mod: "zh",
+  direct_content_cn: "zh",
+  overlay_unpaired: "todo",
+  no_text: "none",
+  untranslated_with_text: "missing",
+};
+const SEGMENT_STYLE = {
+  zh: { label: "有中文", cls: "bg-accent" },
+  todo: { label: "汉化来源待登记", cls: "bg-warning" },
+  none: { label: "没有文字", cls: "bg-ink-4" },
+  missing: { label: "还缺中文", cls: "bg-danger" },
+} as const;
+
+function OverviewTab({ onTranslate }: { onTranslate: (suiteKey: string) => void }) {
+  const { version, bump } = useApp();
+  const toast = useToast();
+  const data = useAsync<LocalizationOverviewResponse>(() => api.getLocalizationOverview(), [version]);
+  const suites = useAsync(() => api.listSuites({ sort: "name" }), [version]);
+  const [open, setOpen] = useState<Set<string>>(new Set());
+  const [batch, setBatch] = useState<BatchDiscoverResponse | null>(null);
+  const [draft, setDraft] = useState<PairingDraft | null>(null);
+  const [discovering, setDiscovering] = useState(false);
+  const discover = async () => {
+    setDiscovering(true);
+    try {
+      setBatch(await api.discoverPairingsBatch({ suite_keys: null, only_unpaired_overlay: true, limit: 60 }));
+    } catch (e) {
+      toast.error("没能自动识别", e);
+    } finally {
+      setDiscovering(false);
+    }
+  };
+  const toggle = (k: string) =>
+    setOpen((p) => {
+      const n = new Set(p);
+      if (n.has(k)) n.delete(k);
+      else n.add(k);
+      return n;
+    });
+
+  if (data.error && !data.data) return <ErrorState error={data.error} onRetry={data.reload} />;
+  if (!data.data) return <LoadingBlock rows={8} />;
+  const d = data.data;
+  const seg = { zh: 0, todo: 0, none: 0, missing: 0 };
+  for (const g of d.groups) seg[SEGMENT[g.kind] ?? "none"] += g.count;
+  const total = Math.max(1, d.total_suites);
+  return (
+    <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-8 pt-1 pb-8" data-testid="l10n-overview">
+      <section className="card mb-4 px-5 py-4">
+        <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+          <h2 className="text-title3 font-semibold text-ink">
+            一共 <span className="num">{d.total_suites}</span> 个模组的中文情况
+          </h2>
+          <span className="text-footnote text-ink-3">
+            {d.excluded_builtin_count > 0 && <>不算管家内置和 SMAPI 自带的 <span className="num">{d.excluded_builtin_count}</span> 个 · </>}
+            已登记汉化来源 <span className="num">{d.total_pairings}</span> 条
+          </span>
+        </div>
+        <div className="mt-3 flex h-2 overflow-hidden rounded-full bg-fill-3" aria-hidden>
+          {(Object.keys(SEGMENT_STYLE) as (keyof typeof SEGMENT_STYLE)[]).map((k) =>
+            seg[k] ? <span key={k} className={SEGMENT_STYLE[k].cls} style={{ width: `${(seg[k] / total) * 100}%` }} /> : null,
+          )}
+        </div>
+        <ul className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-caption text-ink-2">
+          {(Object.keys(SEGMENT_STYLE) as (keyof typeof SEGMENT_STYLE)[]).map((k) => (
+            <li key={k} className="flex items-center gap-1.5">
+              <span className={cx("size-2 rounded-full", SEGMENT_STYLE[k].cls)} />
+              {SEGMENT_STYLE[k].label} <span className="num font-medium text-ink">{seg[k]}</span>
+            </li>
+          ))}
+        </ul>
+        <p className="mt-3 flex items-start gap-1.5 text-footnote text-ink" data-testid="l10n-hint">
+          <Info className="mt-0.5 size-3.5 shrink-0 text-accent-ink" />
+          <span className="min-w-0">
+            <b className="font-medium">只有装了外部汉化的模组需要登记汉化来源</b>
+            <span className="text-ink-2">（就是下面第 3、4 类）。登记以后，模组更新时管家能提醒你把汉化一起装上。</span>
+          </span>
+        </p>
+      </section>
+      <div className="space-y-2.5">
+        {d.groups.map((g) => (
+          <OverviewGroup
+            key={g.kind}
+            g={g}
+            open={open.has(g.kind)}
+            onToggle={() => toggle(g.kind)}
+            action={
+              g.kind === "overlay_unpaired" && g.count > 0 ? (
+                <Button size="sm" variant="primary" icon={<Sparkles className="size-3.5" />} loading={discovering} onClick={discover} data-testid="l10n-discover">
+                  自动识别汉化来源
+                </Button>
+              ) : null
+            }
+            renderItemAction={(it) =>
+              g.kind === "untranslated_with_text" ? (
+                it.has_i18n_default ? (
+                  <Button size="xs" variant="tinted" icon={<Wand2 className="size-3" />} onClick={() => onTranslate(it.suite_key)} data-testid="l10n-translate">
+                    去补翻
+                  </Button>
+                ) : (
+                  <span className="shrink-0 text-caption text-ink-3" title={NO_I18N_HINT}>
+                    暂时补不了
+                  </span>
+                )
+              ) : g.kind === "overlay_unpaired" ? (
+                <Button size="xs" variant="ghost" icon={<Plus className="size-3" />} onClick={() => setDraft({ suite_key: it.suite_key, suite_name: it.display_name })}>
+                  手动登记
+                </Button>
+              ) : null
+            }
+          />
+        ))}
+      </div>
+      <PairingModal draft={draft} suites={suites.data?.items} onClose={() => setDraft(null)} onSaved={bump} />
+      <BatchDiscoverModal result={batch} onClose={() => setBatch(null)} onBind={(x) => setDraft(x)} onChanged={bump} />
+    </div>
+  );
+}
+
+const NO_I18N_HINT = "这个模组的文字直接写在内容文件里，没有单独的词典文件（i18n）。管家的补翻只能翻词典文件，这种要走另一种方式（比如找现成的汉化包），暂时补不了。";
+
+function OverviewGroup({
+  g,
+  open,
+  onToggle,
+  action,
+  renderItemAction,
+}: {
+  g: LocalizationOverviewGroup;
+  open: boolean;
+  onToggle: () => void;
+  action: React.ReactNode;
+  renderItemAction: (it: LocalizationOverviewGroup["items"][number]) => React.ReactNode;
+}) {
+  const { openSuite } = useApp();
+  const tone = SEGMENT[g.kind] ?? "none";
+  return (
+    <section className="card overflow-hidden" data-l10n-group={g.kind}>
+      <div className="flex items-center gap-3 px-4 py-3">
+        <button type="button" onClick={onToggle} aria-expanded={open} disabled={g.count === 0} className="flex min-w-0 flex-1 items-center gap-3 text-left disabled:cursor-default">
+          <span className={cx("num grid size-7 shrink-0 place-items-center rounded-full text-caption font-semibold text-on-accent", SEGMENT_STYLE[tone].cls)}>{g.order}</span>
+          <span className="min-w-0 flex-1">
+            <span className="block truncate text-callout font-medium text-ink" title={g.title_zh}>
+              {g.title_zh}
+            </span>
+            <span className="block text-caption leading-snug text-ink-3">{g.description_zh}</span>
+          </span>
+          <span className="num shrink-0 text-title3 font-semibold text-ink">{g.count}</span>
+          {g.count > 0 ? (
+            open ? <ChevronDown className="size-4 shrink-0 text-ink-3" /> : <ChevronRight className="size-4 shrink-0 text-ink-3" />
+          ) : (
+            <span className="size-4 shrink-0" />
+          )}
+        </button>
+        {action}
+      </div>
+      {open && g.kind === "untranslated_with_text" && g.items.some((x) => !x.has_i18n_default) && (
+        <p className="flex items-start gap-1.5 border-t border-sep bg-fill px-4 py-2 text-caption text-ink-2" data-testid="l10n-no-i18n-note">
+          <Info className="mt-px size-3.5 shrink-0 text-ink-3" />
+          <span className="min-w-0">标着「暂时补不了」的，{NO_I18N_HINT.replace(/^这个模组的/, "")}</span>
+        </p>
+      )}
+      {open && g.items.length > 0 && (
+        <ul className="scroll-thin max-h-[360px] overflow-y-auto border-t border-sep">
+          {g.items.map((it) => (
+            <li key={it.suite_key} className="relative flex items-center gap-3 px-4 py-2 after:absolute after:right-4 after:bottom-0 after:left-14 after:h-px after:bg-sep last:after:hidden">
+              <span className="w-7 shrink-0" />
+              <span className="min-w-0 flex-1">
+                <button type="button" className="block max-w-full truncate text-left text-footnote font-medium text-ink hover:text-accent-ink hover:underline" title={it.display_name} onClick={() => openSuite(it.suite_key, "pairing")}>
+                  {it.display_name}
+                </button>
+                <span className="block truncate text-caption text-ink-3" title={it.note_zh}>
+                  {it.category.replace(/^\[\d+\]\s*/, "")} · {it.note_zh}
+                </span>
+              </span>
+              {renderItemAction(it)}
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
   );
 }
 

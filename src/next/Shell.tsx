@@ -267,11 +267,11 @@ function useScrolledUnderBar(view: ViewId) {
 }
 
 function TopBar({ under }: { under: boolean }) {
-  const { navigate, profiles, view, overview, bump, setLastScanMs, settings, gameRunning } = useApp();
+  const { navigate, profiles, view, overview, bump, setLastScanMs, settings } = useApp();
   const toast = useToast();
   const L = useLaunch();
   const active = profiles.find((p) => p.is_active);
-  const running = L.gameRunning || L.launch.phase === "starting";
+  const running = L.playing;
   const [profileOpen, setProfileOpen] = useState(false);
   const [launchOpen, setLaunchOpen] = useState(false);
   const [switchTarget, setSwitchTarget] = useState<ModProfile | null>(null);
@@ -369,7 +369,7 @@ function TopBar({ under }: { under: boolean }) {
         (running ? (
           <Button size="sm" variant="tinted" onClick={() => L.launch.errors > 0 && navigate("diagnostics", { tab: "log" })} className="rounded-full">
             <span className={cx("size-1.5 rounded-full bg-accent", L.launch.phase !== "ready" && "animate-pulse")} />
-            {L.launch.phase === "ready" ? "游戏进行中" : L.launch.phase === "starting" ? "正在启动…" : `加载中 ${L.pct}%`}
+            {L.launch.phase === "ready" ? "游戏进行中" : L.launch.phase === "starting" ? "正在启动…" : L.launch.phase === "loading" ? `加载中 ${L.pct}%` : "游戏运行中"}
             {L.launch.phase === "ready" && L.launch.errors > 0 && <span className="num text-danger">{L.launch.errors} 处报错</span>}
           </Button>
         ) : (
@@ -377,7 +377,7 @@ function TopBar({ under }: { under: boolean }) {
             <button
               type="button"
               onClick={L.start}
-              disabled={L.launching || gameRunning}
+              disabled={L.launching || L.gameRunning}
               className="press relative flex h-8 items-center gap-1.5 rounded-l-full bg-accent pr-2.5 pl-3.5 text-footnote font-medium text-on-accent transition-colors hover:bg-accent-hover disabled:opacity-50"
               title={`开始游戏 · 加载 ${L.enabled} 个模组`}
             >

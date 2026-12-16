@@ -525,15 +525,18 @@ const scenes = [
   }],
   ["汉化中心·汉化来源", async (p) => {
     await nav(p, "汉化中心");
+    await tab(p, "汉化来源");
     await p.locator("main table tbody tr").first().waitFor();
   }],
   ["汉化中心·自动识别弹窗", async (p) => {
     await nav(p, "汉化中心");
+    await tab(p, "汉化来源");
     await p.locator("main").getByRole("button", { name: /自动识别汉化来源/ }).click();
     await dialog(p).getByText(/一键绑定/).first().waitFor();
   }],
   ["汉化中心·手动添加弹窗", async (p) => {
     await nav(p, "汉化中心");
+    await tab(p, "汉化来源");
     await p.locator("main").getByRole("button", { name: "手动添加" }).click();
     await dialog(p).getByText(/汉化页面链接/).first().waitFor();
   }],
@@ -658,6 +661,128 @@ const scenes = [
       const { mockInvoke } = await import("/src/lib/mock-backend.ts");
       await mockInvoke("update_settings", { nexus_api_key: "" });
     });
+  }],
+  // ── V1.5：存档安全提醒 / 版本变化拦截 / 从存档启动 / 汉化总览 / 嵌套停用 ──
+  ["V1.5·首页·最近存档下拉", async (p) => {
+    await nav(p, "首页");
+    await p.getByTestId("home-play-saves").click();
+    await p.getByRole("menu", { name: "最近的存档" }).getByRole("menuitem").first().waitFor();
+  }, null, { noScroll: true }],
+  ["V1.5·首页·存档和方案不一致提醒", async (p) => {
+    await mockCall(p, "mock_v15_scenario", { mismatch: true });
+    await nav(p, "首页");
+    await p.getByTitle("查询所有模组、汉化和 SMAPI 有没有新版本").click();
+    await p.getByTestId("mismatch-banner").waitFor();
+    await p.getByRole("status").filter({ hasText: /新版本|最新/ }).first().waitFor();
+    await p.locator("[role=status] button[aria-label=关闭]").first().click();
+  }, async (p) => {
+    await mockCall(p, "mock_v15_scenario", { mismatch: false });
+  }],
+  ["V1.5·确认框·停用会往存档里加东西", async (p) => {
+    await nav(p, "我的模组");
+    await p.getByLabel(/搜索我的模组/).fill("SuperLong");
+    await p.locator("main").getByRole("switch", { name: /^停用 \[CP\]SuperLong/ }).first().click();
+    await p.getByTestId("save-risk-dialog").waitFor();
+  }],
+  ["V1.5·确认框·卸载（没绑定存档时选一个）", async (p) => {
+    await mockCall(p, "update_profile", { profile_id: "profile_full", bound_save_folder: "" });
+    await nav(p, "我的模组");
+    // 检查更新会刷新方案列表（当前方案的绑定变成「没绑定」）
+    await p.getByTitle("查询所有模组、汉化和 SMAPI 有没有新版本").click();
+    await p.getByRole("status").filter({ hasText: /新版本|最新/ }).first().waitFor();
+    await p.locator("[role=status] button[aria-label=关闭]").first().click();
+    await p.getByLabel(/搜索我的模组/).fill("SuperLong");
+    await p.locator("main").getByRole("button", { name: new RegExp(`^${STRESS_MOD.replace(/[[\]]/g, "\\$&")}`) }).first().click();
+    await p.getByRole("dialog", { name: "模组详情" }).getByRole("button", { name: "卸载" }).click();
+    await p.getByTestId("save-risk-dialog").waitFor();
+    await p.getByLabel("要备份的存档").waitFor();
+  }, async (p) => {
+    await mockCall(p, "update_profile", { profile_id: "profile_full", bound_save_folder: "Sunflower_352718935" });
+  }],
+  ["V1.5·确认框·切换方案（对话框提示）", async (p) => {
+    await nav(p, "我的模组");
+    await p.getByTitle("当前玩法方案：点击切换").click();
+    await p.getByRole("menuitem", { name: /原版\+功能/ }).click();
+    await p.getByTestId("switch-save-risk").waitFor();
+  }],
+  ["V1.5·确认框·切换方案风险", async (p) => {
+    await nav(p, "我的模组");
+    await p.getByTitle("当前玩法方案：点击切换").click();
+    await p.getByRole("menuitem", { name: /原版\+功能/ }).click();
+    await p.getByTestId("switch-save-risk").waitFor();
+    await dialog(p).getByRole("button", { name: /应用切换/ }).click();
+    await p.getByTestId("save-risk-dialog").waitFor();
+  }],
+  ["V1.5·确认框·多选一换选", async (p) => {
+    await nav(p, "玩法方案");
+    await tab(p, "多选一");
+    await p.locator("main").getByRole("radio", { name: /Immersive Farm 2/ }).first().click();
+    await p.getByTestId("save-risk-dialog").waitFor();
+  }],
+  ["V1.5·版本变化检查框", async (p) => {
+    await mockCall(p, "mock_v15_scenario", { version_change: "game_only" });
+    await nav(p, "我的模组");
+    await p.getByTitle(/^开始游戏/).click();
+    await p.getByTestId("version-change-dialog").waitFor();
+  }, async (p) => {
+    await mockCall(p, "mock_v15_scenario", { version_change: null });
+  }],
+  ["V1.5·版本变化检查框·读不出版本号", async (p) => {
+    await mockCall(p, "mock_v15_scenario", { version_change: "unknown" });
+    await nav(p, "我的模组");
+    await p.getByTitle(/^开始游戏/).click();
+    await p.getByTestId("version-change-dialog").waitFor();
+  }, async (p) => {
+    await mockCall(p, "mock_v15_scenario", { version_change: null });
+  }],
+  ["V1.5·从存档启动·多方案选择框", async (p) => {
+    await nav(p, "玩法方案");
+    await tab(p, "存档与备份");
+    await p.locator("main article").first().getByTestId("save-play").click();
+    await p.getByTestId("choose-profile-dialog").waitFor();
+  }],
+  ["V1.5·从存档启动·切换方案风险", async (p) => {
+    await nav(p, "玩法方案");
+    await tab(p, "存档与备份");
+    await p.locator("main article").filter({ hasText: "溪谷农场" }).getByTestId("save-play").click();
+    await p.getByTestId("save-risk-dialog").waitFor();
+  }],
+  ["V1.5·我的模组·会往存档里加东西筛选", async (p) => {
+    await nav(p, "我的模组");
+    await p.getByTestId("filter-adds-to-save").click();
+    await p.locator("main [data-row-index]").first().waitFor();
+  }, async (p) => {
+    if ((await p.getByTestId("filter-adds-to-save").getAttribute("aria-pressed")) === "true") await p.getByTestId("filter-adds-to-save").click();
+  }],
+  ["V1.5·我的模组·随父模组停用", async (p) => {
+    await nav(p, "我的模组");
+    await p.getByLabel(/搜索我的模组/).fill("AHM Extra");
+    await p.locator("main").getByText("随父模组停用").first().waitFor();
+  }],
+  ["V1.5·详情抽屉·随父模组停用", async (p) => {
+    await nav(p, "我的模组");
+    await p.getByLabel(/搜索我的模组/).fill("AHM Extra");
+    await p.locator("main").getByRole("button", { name: /^AHM Extra Treats，/ }).click();
+    await p.getByTestId("drawer-parent-disabled").waitFor();
+    await p.getByRole("dialog", { name: "模组详情" }).getByRole("tab", { name: /^组件/ }).click();
+    await settle(p, 300);
+  }],
+  ["V1.5·详情抽屉·会往存档里加东西", async (p) => {
+    await nav(p, "我的模组");
+    await p.getByLabel(/搜索我的模组/).fill("SuperLong");
+    await p.locator("main").getByRole("button", { name: new RegExp(`^${STRESS_MOD.replace(/[[\]]/g, "\\$&")}`) }).first().click();
+    await p.getByTestId("drawer-save-content").waitFor();
+  }],
+  ["V1.5·汉化中心·总览", async (p) => {
+    await nav(p, "汉化中心");
+    await p.getByTestId("l10n-overview").waitFor();
+  }],
+  ["V1.5·汉化中心·总览展开第 4、8 类", async (p) => {
+    await nav(p, "汉化中心");
+    await p.getByTestId("l10n-overview").waitFor();
+    await p.locator("[data-l10n-group=overlay_unpaired] button[aria-expanded]").click();
+    await p.locator("[data-l10n-group=untranslated_with_text] button[aria-expanded]").click();
+    await p.getByTestId("l10n-no-i18n-note").waitFor();
   }],
   ["设置", async (p) => {
     await nav(p, "设置");

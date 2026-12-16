@@ -1,10 +1,11 @@
 // 新界面共享数据模型：首页「能不能玩 + 待办」、全量模组列表、启动游戏。
 import { useCallback, useMemo, useState } from "react";
+import type { LaunchState } from "../lib/app-context";
+import { useSaveSafety } from "../components/SaveSafety";
 import type { ModSuite } from "../lib/ipc-types";
 import { api } from "../lib/tauri-bridge";
 import { useApp, type ViewId, type NavIntent } from "../lib/app-context";
 import { useAsync } from "../lib/hooks";
-import { useToast } from "../components/overlays";
 import { matchSuite } from "./search";
 
 export type TodoKind = "fix" | "update" | "install" | "tip";
@@ -145,6 +146,11 @@ export const BUCKET_LABEL: Record<Bucket, string> = {
   issues: "有问题",
 };
 
+/** 停用口径：已停用，或随父模组停用（V1.5 F5-2：外层父模组停了，SMAPI 实际不会加载它） */
+export function isOff(s: ModSuite) {
+  return s.enabled_state === "disabled" || !!s.parent_disabled;
+}
+
 export function hasIssue(s: ModSuite) {
   // V1.4：「可能直改中文」只是扫描阶段的候选，更新时还会逐文件核对，不算问题
   return s.missing_dep_count > 0 || s.smapi_log_error_count > 0 || !!s.compat?.is_problem;
@@ -155,8 +161,8 @@ export function hasUpdate(s: ModSuite) {
 
 export function filterSuites(items: ModSuite[], bucket: Bucket, category: string | null, query: string) {
   return items.filter((s) => {
-    if (bucket === "enabled" && s.enabled_state === "disabled") return false;
-    if (bucket === "disabled" && s.enabled_state !== "disabled") return false;
+    if (bucket === "enabled" && isOff(s)) return false;
+    if (bucket === "disabled" && !isOff(s)) return false;
     if (bucket === "updatable" && !hasUpdate(s)) return false;
     if (bucket === "issues" && !hasIssue(s)) return false;
     if (category && s.category !== category) return false;
@@ -167,7 +173,7 @@ export function filterSuites(items: ModSuite[], bucket: Bucket, category: string
 export function bucketCounts(items: ModSuite[]): Record<Bucket, number> {
   const r: Record<Bucket, number> = { all: items.length, enabled: 0, disabled: 0, updatable: 0, issues: 0 };
   for (const s of items) {
-    if (s.enabled_state === "disabled") r.disabled++;
+    if (isOff(s)) r.disabled++;
     else r.enabled++;
     if (hasUpdate(s)) r.updatable++;
     if (hasIssue(s)) r.issues++;
@@ -180,34 +186,31 @@ export function prettyCategory(c: string) {
   return c.replace(/^\[\d+\]\s*/, "");
 }
 
-/** 开始游戏（含启动前备份存档） */
+/**
+ * 游戏是否在跑（给首页卡片、顶栏、底栏用）。
+ * V1.5 F5-1：收到「已退出」后立即算作没在跑，哪怕随后的刷新还读到了旧的进程状态，也不会残留「正在加载模组 100%」。
+ */
+export function isPlaying(gameRunning: boolean, launch: Pick<LaunchState, "phase">) {
+  return (gameRunning && launch.phase !== "exited") || launch.phase === "starting";
+}
+
+/** 首页 / 顶栏卡片上的进度文字 */
+export function launchLabel(launch: Pick<LaunchState, "phase">, pct: number) {
+  return launch.phase === "ready" ? "游戏已就绪" : launch.phase === "starting" ? "正在启动游戏…" : launch.phase === "loading" ? `正在加载模组 ${pct}%` : "游戏正在运行";
+}
+
+/** 开始游戏（含启动前备份存档；版本变化拦截、从存档启动在 SaveSafetyProvider 里） */
 export function useLaunch() {
-  const { overview, settings, setLaunch, bump, launch, gameRunning } = useApp();
-  const toast = useToast();
-  const [launching, setLaunching] = useState(false);
+  const { overview, settings, launch, gameRunning } = useApp();
+  const { startGame, startFromSave, launching, launchingSave } = useSaveSafety();
   const [backupPref, setBackupPref] = useState<boolean | null>(null);
   const backupOn = backupPref ?? settings?.auto_backup_save_on_launch ?? true;
   const c = overview?.counts;
   const enabled = c ? enabledSuites(c) : 0;
-  const start = useCallback(async () => {
-    setLaunching(true);
-    setLaunch({ phase: "starting", message: "正在启动游戏…", current: 0, total: enabled, errors: 0, warnings: 0 });
-    try {
-      const r = await api.launchGame({ backup_bound_save: backupOn, extra_args: settings?.launch_args || null });
-      if (r.backup_created) toast.success("已自动备份存档", `${r.backup_created.farm_name} · ${r.backup_created.label}`);
-      if (r.warning) toast.warning("启动提示", r.warning);
-      toast.info("游戏启动中", "正在加载模组，稍等片刻就能进游戏");
-      setLaunch({ phase: "loading", message: "正在加载模组…" });
-      bump();
-    } catch (e) {
-      setLaunch({ phase: "idle" });
-      toast.error("没能启动游戏", e);
-    } finally {
-      setLaunching(false);
-    }
-  }, [backupOn, settings, setLaunch, enabled, toast, bump]);
-  const pct = launch.total > 0 ? Math.round((launch.current / launch.total) * 100) : 0;
-  return { start, launching, backupOn, setBackupPref, enabled, launch, gameRunning, pct };
+  const start = useCallback(() => startGame(backupOn), [startGame, backupOn]);
+  const pct = launch.total > 0 ? Math.min(100, Math.round((launch.current / launch.total) * 100)) : 0;
+  const playing = isPlaying(gameRunning, launch);
+  return { start, startFromSave, launching, launchingSave, backupOn, setBackupPref, enabled, launch, gameRunning: gameRunning && launch.phase !== "exited", playing, pct };
 }
 
 /** 兼容状态筛选（资产库的「已损坏」「有修复版」快捷筛选） */

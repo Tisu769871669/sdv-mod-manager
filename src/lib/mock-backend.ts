@@ -217,6 +217,15 @@ import {
 } from "./mock-npcs";
 import { mockBisect, mockBisectActive, mockCulpritEnabled, type BisectHost } from "./mock-bisect";
 import type { GameExitVerdict, RollbackJobsRequest, RollbackJobsResult } from "./ipc-types";
+import type {
+  LaunchForSaveRequest,
+  LaunchForSaveResponse,
+  LocalizationOverviewResponse,
+  ResolveSaveProfileMismatchRequest,
+  SaveProfileMismatchNotice,
+  VersionChangeCheck,
+} from "./ipc-types";
+import { boundSaveOf, buildLocalizationOverview, buildMismatch, buildVersionChange, countsAsDisabled, saveContentFor, saveRisks, syncNestedPaths, V15_SEEDS, type VersionScenario } from "./mock-v15";
 
 // ─────────────────────────── helpers ───────────────────────────
 
@@ -359,6 +368,8 @@ interface State {
   wordingDiffsByJob: Map<string, I18nWordingDiffItem[]>;
   /** NPC 外观选择与内置 SMAPI 模组状态 */
   npcLook: MockNpcLookState;
+  /** V1.5：版本变化拦截（null = 指纹没变）、存档-方案不一致提醒、下次启动时「读的是哪个存档」 */
+  v15: { versionChange: VersionChangeCheck | null; mismatch: SaveProfileMismatchNotice | null; nextLoadedSave: string | null };
 }
 
 interface ChangelogCache {
@@ -523,7 +534,7 @@ const RODNEY_SEED: SuiteSeed = {
 function createState(): State {
   const stress = Stress.stressEnabled();
   if (stress) for (const c of Stress.STRESS_CATALOG) if (!NEXUS_CATALOG.some((x) => x.id === c.id)) NEXUS_CATALOG.push(c);
-  const core = stress ? [...CORE_SUITES, ...Stress.STRESS_SUITES] : CORE_SUITES;
+  const core = stress ? [...CORE_SUITES, ...V15_SEEDS, ...Stress.STRESS_SUITES] : [...CORE_SUITES, ...V15_SEEDS];
   const coreManifests = core.reduce((n, s) => n + s.comps.length, 0);
   const seeds = [...core, RODNEY_SEED, ...buildFillerSuites(585, coreManifests)];
   const used = new Set<string>();
@@ -621,7 +632,7 @@ function createState(): State {
   const profiles = [
     mkProfile("profile_full", "全量扩展 · 主存档", "SVE + 东斯卡普 + 里村 + 阳莓村 全开，日常主力档", "#2f6b4f", current, "Sunflower_352718935", 60 * 24 * 41),
     mkProfile("profile_vanilla", "原版+功能 · 纯净档", "关闭所有大型扩展与 NPC，保留功能性与美化", "#2e6699", vanillaPlus, "Riverside_418820771", 60 * 24 * 18),
-    mkProfile("profile_sve", "SVE 单开测试", "仅保留 SVE 系列，用于排查兼容问题", "#c98324", sveOnly, null, 60 * 24 * 3),
+    mkProfile("profile_sve", "SVE 单开测试", "仅保留 SVE 系列，用于排查兼容问题", "#c98324", sveOnly, "Sunflower_352718935", 60 * 24 * 3),
   ];
   profiles[0].is_active = true;
   const profileStates = new Map<string, Record<string, boolean>>([
@@ -638,6 +649,11 @@ function createState(): State {
     {
       folder_name: "Riverside_418820771", path: `${SAVES_DIR}\\Riverside_418820771`, farm_name: "溪谷农场", farmer_name: "晴空",
       days_played: 87, game_version: "1.6.15", size_bytes: 3_402_118, last_played_at: now(60 * 24 * 6), backup_count: 0, bound_profile_ids: ["profile_vanilla"],
+    },
+    // V1.5 F3：没有绑定任何方案的存档（从它开始游戏会提示把当前方案绑定给它）
+    {
+      folder_name: "Moonlight_520131400", path: `${SAVES_DIR}\\Moonlight_520131400`, farm_name: "月光农场", farmer_name: "小月",
+      days_played: 23, game_version: "1.6.15", size_bytes: 1_204_552, last_played_at: now(60 * 24 * 15), backup_count: 0, bound_profile_ids: [],
     },
   ];
   const backups: SaveBackupRecord[] = [
@@ -723,6 +739,7 @@ function createState(): State {
       ]),
       cleanedChoices: [],
     },
+    v15: { versionChange: null, mismatch: null, nextLoadedSave: null },
   };
 
   // V1.2：中文功能简介（预置机翻 / 手动 / 原版中文；原生中文 Mod 自动识别为 manifest_cn）
@@ -807,10 +824,30 @@ function createState(): State {
 
   if (stress) applyStress(st);
   refreshAll(st);
+  applyV15Scenario(st);
   seedJobs(st);
   seedStaging(st);
   if (stress) applyStressLate(st);
   return st;
+}
+
+/**
+ * V1.5 演示开关：localStorage["sdv.mock.v15"] = '{"version_change":"game_only","mismatch":true}'
+ * （version_change 可选 game_only / smapi_only / both / unknown）。默认全关，常规 e2e 数据不受影响。
+ */
+function applyV15Scenario(st: State) {
+  let cfg: { version_change?: VersionScenario; mismatch?: boolean } = {};
+  try {
+    cfg = JSON.parse((typeof localStorage !== "undefined" && localStorage.getItem("sdv.mock.v15")) || "{}");
+  } catch {
+    cfg = {};
+  }
+  if (cfg.version_change) st.v15.versionChange = buildVersionChange(cfg.version_change, st.suites);
+  if (cfg.mismatch) {
+    const active = st.profiles.find((x) => x.id === st.activeProfileId) ?? null;
+    const sv = st.saves.find((x) => x.bound_profile_ids.length > 0 && !(active && x.bound_profile_ids.includes(active.id)));
+    if (sv) st.v15.mismatch = buildMismatch(sv, active, st.profiles);
+  }
 }
 
 /** 极端数据（src/lib/mock-stress.ts）：长名字 / 长路径 / 长文件名，供窄窗口布局回归使用 */
@@ -1027,6 +1064,7 @@ function applyLogCounts(st: State, rep: SmapiLogReport) {
 }
 
 function refreshAll(st: State) {
+  syncNestedPaths(st.suites);
   const idx = compIndex(st);
   for (const s of st.suites) {
     s.component_count = s.components.length;
@@ -1071,14 +1109,24 @@ function refreshAll(st: State) {
   for (const sv of st.saves) {
     sv.backup_count = st.backups.filter((b) => b.save_folder === sv.folder_name).length;
     sv.bound_profile_ids = st.profiles.filter((p) => p.bound_save_folder === sv.folder_name).map((p) => p.id);
+    sv.bound_profile_names = st.profiles.filter((p) => p.bound_save_folder === sv.folder_name).map((p) => p.name);
   }
+  for (const s of st.suites) {
+    s.save_content = saveContentFor(s.display_name);
+    s.adds_to_save = s.save_content.length > 0;
+  }
+  // 切到了存档绑定的方案 → 不一致提醒自动清除
+  const m = st.v15.mismatch;
+  if (m && st.activeProfileId && m.bound_profile_ids.includes(st.activeProfileId)) st.v15.mismatch = null;
 }
 
 /** i18n map 的 key 以组件初始 rel_path（启用态）为准，便于启停后仍可定位。 */
 function i18nKeyPath(c: ModComponent): string {
-  const parts = c.rel_path.split("/");
-  parts[parts.length - 1] = parts[parts.length - 1].replace(/^\./, "");
-  return parts.join("/");
+  // V1.5：嵌套子组件的父目录也可能带 `.`（随父模组停用），全部去掉
+  return c.rel_path
+    .split("/")
+    .map((x) => x.replace(/^\./, ""))
+    .join("/");
 }
 
 function computeDual(s: ModSuite): DualTrackStatus {
@@ -1227,8 +1275,8 @@ function categoriesNodes(state: State): CategoryNode[] {
     return {
       name,
       total: xs.length,
-      enabled: xs.filter((s) => s.enabled_state === "enabled").length,
-      disabled: xs.filter((s) => s.enabled_state === "disabled").length,
+      enabled: xs.filter((s) => s.enabled_state === "enabled" && !s.parent_disabled).length,
+      disabled: xs.filter(countsAsDisabled).length,
       updatable: xs.filter((s) => s.has_base_update).length,
       issues: xs.filter(hasIssues).length,
       disk_bytes: xs.reduce((n, s) => n + s.disk_bytes, 0),
@@ -1261,6 +1309,7 @@ function overview(): OverviewResponse {
     nexus_account_mode: state.settings.nexus_account_mode,
     active_profile_id: ap?.id ?? null,
     active_profile_name: ap?.name ?? null,
+    save_profile_mismatch: state.v15.mismatch ? clone(state.v15.mismatch) : null,
     stardrop_path_mismatch: {
       detected: true,
       stardrop_path: "D:\\steam\\steamapps\\common\\Stardew Valley\\Mods_Stardrop",
@@ -1269,9 +1318,10 @@ function overview(): OverviewResponse {
     counts: {
       total_manifests: xs.reduce((n, s) => n + s.component_count, 0),
       total_suites: xs.length,
-      enabled_suites: xs.filter((s) => s.enabled_state === "enabled").length,
-      disabled_suites: xs.filter((s) => s.enabled_state === "disabled").length,
-      partial_suites: xs.filter((s) => s.enabled_state === "partial").length,
+      // V1.5 F5-2：随父模组停用的套件计入停用数
+      enabled_suites: xs.filter((s) => s.enabled_state === "enabled" && !s.parent_disabled).length,
+      disabled_suites: xs.filter(countsAsDisabled).length,
+      partial_suites: xs.filter((s) => s.enabled_state === "partial" && !s.parent_disabled).length,
       base_updatable: xs.filter((s) => !s.deferred_until_translation && s.has_base_update).length,
       both_updatable_synced: xs.filter((s) => !s.deferred_until_translation && s.dual_track_status === "both_updatable_synced").length,
       translation_lagging: xs.filter((s) => !s.deferred_until_translation && s.dual_track_status === "translation_lagging").length,
@@ -1466,6 +1516,7 @@ function applySelection(state: State, groupId: string, selected: string | null, 
     (want ? enabled : disabled).push(key);
     for (const c of diff) changed.push({ c, to: want });
   }
+  const risks = saveRisks(state.suites, changed.filter((x) => !x.to).map((x) => x.c), []);
   let job_id: string | null = null;
   if (!dryRun && changed.length) {
     changed.forEach(({ c, to }) => setCompEnabled(c, to));
@@ -1476,7 +1527,7 @@ function applySelection(state: State, groupId: string, selected: string | null, 
     );
     refreshAll(state);
   }
-  return { group_id: g.id, selected_suite_key: selected, job_id, enabled_suite_keys: enabled, disabled_suite_keys: disabled };
+  return { group_id: g.id, selected_suite_key: selected, job_id, enabled_suite_keys: enabled, disabled_suite_keys: disabled, save_content_risks: risks };
 }
 
 // ─────────────────────────── V1.1 · 素材预览 / 指南 / 快捷键 ───────────────────────────
@@ -1903,6 +1954,7 @@ const handlers: Record<string, Handler> = {
     if (q.priority_tier) xs = xs.filter((x) => x.priority_tier === q.priority_tier);
     if (q.tag) xs = xs.filter((x) => x.tags.includes(q.tag!));
     if (q.has_issues_only) xs = xs.filter(hasIssues);
+    if (q.adds_to_save_only) xs = xs.filter((x) => !!x.adds_to_save);
     if (q.compat_status) xs = xs.filter((x) => compatMatches(x.compat, q.compat_status));
     if (q.updatable_only) xs = xs.filter((x) => x.has_base_update || x.dual_track_status === "translation_only_update");
     if (q.has_pairing !== null && q.has_pairing !== undefined) xs = xs.filter((x) => (x.translation_pairings.length > 0) === q.has_pairing);
@@ -1947,8 +1999,15 @@ const handlers: Record<string, Handler> = {
     return { suite: clone(s), dependents, smapi_log_entries };
   },
   preview_disable_impact: (p: DisableImpactRequest): DisableImpactResponse => {
-    const comps = resolveTargets(st(), p.target_type, p.targets);
-    return { target_component_count: comps.length, affected_dependents: computeImpact(st(), comps) };
+    const state = st();
+    const comps = resolveTargets(state, p.target_type, p.targets);
+    const affected = computeImpact(state, comps);
+    return {
+      target_component_count: comps.length,
+      affected_dependents: affected,
+      save_content_risks: saveRisks(state.suites, comps, affected),
+      ...boundSaveOf(state.profiles, state.activeProfileId, state.saves),
+    };
   },
   toggle_mods: async (p: ToggleModsRequest): Promise<ToggleModsResult> => {
     const state = st();
@@ -1956,6 +2015,8 @@ const handlers: Record<string, Handler> = {
     const comps = resolveTargets(state, p.target_type, p.targets);
     if (comps.length === 0) fail("NOT_FOUND", "未找到要切换的目标 Mod");
     const affected = p.enable ? [] : computeImpact(state, comps);
+    // V1.5 F1：停用前的存档内容风险（下游会连带失效，不管选不选一起停用都算）
+    const risks = p.enable ? [] : saveRisks(state.suites, comps, affected);
     const all = [...comps];
     if (!p.enable && p.cascade_dependents) {
       const ids = new Set(affected.map((a) => a.unique_id));
@@ -2000,7 +2061,14 @@ const handlers: Record<string, Handler> = {
       refreshAll(state);
     }
     const cleaned = !p.dry_run && changedComps.length > 0 ? syncLooks(state) : [];
-    return { job_id, changed_count: p.dry_run ? renamed.length : changedComps.length, skipped_count: skipped, affected_dependents: affected, renamed_paths: renamed, npc_look_cleaned_choices: cleaned };
+    // V1.5 F5-2：单独启用随父模组停用的子模组，而外层父模组这次没有一起启用 → 提醒
+    const hidden = p.enable ? comps.find((c) => c.parent_disabled && !comps.some((x) => x !== c && c.rel_path.startsWith(x.rel_path + "/"))) : undefined;
+    const parentName = hidden ? (hidden.disabled_parent_name ?? "外层文件夹") : null;
+    return {
+      job_id, changed_count: p.dry_run ? renamed.length : changedComps.length, skipped_count: skipped, affected_dependents: affected, renamed_paths: renamed, npc_look_cleaned_choices: cleaned,
+      save_content_risks: risks,
+      parent_disabled_warning: parentName ? `父模组「${parentName}」停用中，单独启用它也不会被游戏加载。` : null,
+    };
   },
   list_all_tags: (): TagCount[] => {
     const m = new Map<string, number>();
@@ -2046,13 +2114,20 @@ const handlers: Record<string, Handler> = {
     return clone(s);
   },
   uninstall_suites: async (p: UninstallRequest): Promise<JobReport> => {
-    guardGame();
+    if (!p.dry_run) guardGame();
     const state = st();
     const targets = p.suite_keys.map(findSuite);
     const ids = new Set(targets.flatMap((s) => s.components.map((c) => c.unique_id)));
     const orphans = state.suites.filter(
       (s) => !p.suite_keys.includes(s.suite_key) && s.localization_mode === "standalone_translation_mod" && s.components.some((c) => c.dependencies.some((d) => ids.has(d.unique_id))),
     );
+    // V1.5 F1：卸载预览只算风险与孤儿汉化包，不动任何文件
+    const targetComps = targets.flatMap((s) => s.components);
+    const risks = saveRisks(state.suites, targetComps, computeImpact(state, targetComps));
+    if (p.dry_run) {
+      await sleep(40);
+      return { job_id: "", status: "completed", affected_count: targets.length, message: "预览：没有移动任何文件", orphan_translations: clone(orphans), dry_run: true, save_content_risks: risks };
+    }
     const removeList = p.include_orphan_translations ? [...targets, ...orphans] : targets;
     const job_id = newId("job");
     const trashIds: string[] = [];
@@ -2086,6 +2161,8 @@ const handlers: Record<string, Handler> = {
       job_id, status: "completed", affected_count: removeList.length,
       message: `已移入回收站 ./data/trash/${job_id}/，可随时原样还原`,
       orphan_translations: p.include_orphan_translations ? [] : clone(orphans),
+      dry_run: false,
+      save_content_risks: risks,
     };
   },
   list_trash: (): TrashEntry[] => clone(st().trash),
@@ -2211,6 +2288,9 @@ const handlers: Record<string, Handler> = {
         else toDisable.push(c);
       }
     const missing = Object.keys(snap).filter((k) => !known.has(k) && snap[k]);
+    // V1.5 F1：切换前计算（风险要按切换前的启用状态算）
+    const risks = saveRisks(state.suites, toDisable, []);
+    const bound = boundSaveOf(state.profiles, state.activeProfileId, state.saves);
     let job_id: string | null = null;
     if (!p.dry_run) {
       const total = toEnable.length + toDisable.length;
@@ -2240,6 +2320,7 @@ const handlers: Record<string, Handler> = {
     return {
       profile_id: prof.id, profile_name: prof.name, job_id, enabled_count: toEnable.length, disabled_count: toDisable.length,
       unchanged_count: unchanged, missing_components: missing,
+      save_content_risks: risks, ...bound,
     };
   },
   list_saves: (): SaveGameInfo[] => clone(st().saves),
@@ -2273,12 +2354,26 @@ const handlers: Record<string, Handler> = {
   launch_game: async (p: LaunchGameRequest): Promise<LaunchGameResult> => {
     const state = st();
     if (state.gameRunning) fail("GAME_RUNNING", "游戏已在运行中");
+    // V1.5 F2：游戏或 SMAPI 的文件指纹变了 → 先不启动，把检查结果交给前端（每次变化只拦一次）
+    if (state.v15.versionChange && !p.acknowledge_version_change && !mockBisectActive()) {
+      return { launched: false, pid: null, backup_created: null, backups_created: [], warning: null, version_change: clone(state.v15.versionChange) };
+    }
+    state.v15.versionChange = null;
+    const backupsAll: SaveBackupRecord[] = [];
+    if (p.backup_all_saves) {
+      for (const sv of state.saves) backupsAll.push((await handlers.backup_save({ save_folder: sv.folder_name, label: "版本变化后启动前备份" } as never)) as SaveBackupRecord);
+    }
     let backup: SaveBackupRecord | null = null;
     const active = state.profiles.find((x) => x.id === state.activeProfileId);
     const saveFolder = p.save_folder_override ?? active?.bound_save_folder ?? null;
+    // V1.5 F3：这次「读的是哪个存档」——指定了就是它，否则是方案绑定的存档，再否则是最近玩的那个
+    const loadedSave =
+      state.v15.nextLoadedSave ?? saveFolder ?? [...state.saves].sort((a, b) => b.last_played_at.localeCompare(a.last_played_at))[0]?.folder_name ?? null;
+    state.v15.nextLoadedSave = null;
+    const playedProfile = active ?? null;
     // 闪退排查期间开始时已备份全部存档，不再每轮备份
     if (p.backup_bound_save && saveFolder && !mockBisectActive()) {
-      backup = (await handlers.backup_save({ save_folder: saveFolder, label: "启动前自动备份" } as never)) as SaveBackupRecord;
+      backup = (await handlers.backup_save({ save_folder: saveFolder, label: p.save_folder_override ? "按存档启动前自动备份" : "启动前自动备份" } as never)) as SaveBackupRecord;
     }
     state.gameRunning = true;
     const pid = 10000 + Math.floor(Math.random() * 50000);
@@ -2289,7 +2384,9 @@ const handlers: Record<string, Handler> = {
     const culprit = mockCulpritEnabled(bisectHost);
     const forcedCrash = typeof localStorage !== "undefined" && localStorage.getItem("sdv.mock.crash") === "1";
     const crash = culprit ?? forcedCrash;
-    const quick = mockBisectActive() || forcedCrash;
+    // e2e：localStorage["sdv.mock.quickExit"]="1" 时游戏 1 秒后正常退出（验证退出后首页复位、存档-方案不一致等）
+    const quickExit = typeof localStorage !== "undefined" && localStorage.getItem("sdv.mock.quickExit") === "1";
+    const quick = mockBisectActive() || forcedCrash || quickExit;
     void (async () => {
       const steps = 6;
       for (let i = 1; i <= steps; i++) {
@@ -2315,12 +2412,23 @@ const handlers: Record<string, Handler> = {
             exit_code: 0, exit_code_text: "0", run_secs: runSecs, launched_at: launchedAt, exited_at: iso(), crash_log_found: false, mods_loaded: true, excerpt: [], log_snapshot: null,
           };
       if (forcedCrash) localStorage.removeItem("sdv.mock.crash");
+      // V1.5 F3：读过的存档绑定了别的方案 → 记一条不一致提醒
+      const sv = loadedSave ? state.saves.find((x) => x.folder_name === loadedSave) : undefined;
+      if (sv) {
+        sv.last_played_at = iso();
+        const notice = buildMismatch(sv, playedProfile, state.profiles);
+        if (notice) state.v15.mismatch = notice;
+      }
+      lastExit.loaded_save_folders = sv ? [sv.folder_name] : [];
+      lastExit.save_profile_mismatch = state.v15.mismatch ? clone(state.v15.mismatch) : null;
       emit("game_status_changed", 0, 0, lastExit.title_zh, null, { running: false, game_running: false, exit: lastExit });
-      emit("smapi_launch_update", total, total, "游戏已退出，SMAPI-latest.txt 已更新", null, { phase: "exited" });
+      // V1.5 F5-1：退出时进度归零（current 0 / total 0）
+      emit("smapi_launch_update", 0, 0, "游戏已退出，SMAPI-latest.txt 已更新", null, { phase: "exited" });
     })();
     return {
-      launched: true, pid, backup_created: backup,
+      launched: true, pid, backup_created: backup, backups_created: backupsAll,
       warning: saveFolder ? null : "当前预设未绑定存档，已跳过启动前自动备份",
+      version_change: null,
     };
   },
 
@@ -4038,6 +4146,93 @@ const bisectHost: BisectHost = {
   recent: () => new Set(st().suites.filter((s) => s.enabled_state === "enabled" && !s.components.some((c) => c.unique_id.toLowerCase().startsWith("smapi."))).slice(3, 12).map((s) => s.suite_key)),
 };
 Object.assign(handlers, mockBisect(bisectHost), {
+  // ── V1.5 ──
+  launch_for_save: async (p: LaunchForSaveRequest): Promise<LaunchForSaveResponse> => {
+    const state = st();
+    const sv = state.saves.find((x) => x.folder_name === p.save_folder);
+    if (!sv) fail("NOT_FOUND", `找不到存档：${p.save_folder}`);
+    if (!p.dry_run && state.gameRunning) fail("GAME_RUNNING", "游戏已在运行中");
+    const active = state.profiles.find((x) => x.id === state.activeProfileId) ?? null;
+    const bound = state.profiles.filter((x) => x.bound_save_folder === sv.folder_name);
+    const base = {
+      save_folder: sv.folder_name, farm_name: sv.farm_name, candidate_profiles: [] as ModProfile[], applied_profile: null as ModProfile | null,
+      active_profile: null as ModProfile | null, switch_report: null as ProfileSwitchReport | null, extra_backup_created: null as SaveBackupRecord | null,
+      version_change: null as VersionChangeCheck | null, launch_result: null as LaunchGameResult | null,
+    };
+    const launch = (backupSave: boolean) =>
+      handlers.launch_game({
+        backup_bound_save: backupSave, save_folder_override: sv.folder_name, extra_args: p.extra_args ?? null,
+        acknowledge_version_change: p.acknowledge_version_change, backup_all_saves: p.backup_all_saves,
+      } as never) as Promise<LaunchGameResult>;
+    if (bound.length === 0) {
+      if (state.v15.versionChange && !p.acknowledge_version_change)
+        return { ...base, status: "needs_version_confirm", binding_state: "unbound", active_profile: clone(active), version_change: clone(state.v15.versionChange), message: "游戏或 SMAPI 的版本变了，先确认一下" };
+      if (p.dry_run) return { ...base, status: "dry_run", binding_state: "unbound", active_profile: clone(active), message: "这个存档没有绑定玩法方案" };
+      state.v15.nextLoadedSave = sv.folder_name;
+      const r = await launch(p.backup_save ?? state.settings.auto_backup_save_on_launch);
+      return { ...base, status: "launched_unbound", binding_state: "unbound", active_profile: clone(active), launch_result: r, message: `存档「${sv.farm_name}」没有绑定玩法方案，已按当前的模组启动游戏` };
+    }
+    const binding = bound.length > 1 ? "multiple" : "single";
+    if (bound.length > 1 && !p.chosen_profile_id)
+      return { ...base, status: "choose_profile", binding_state: binding, candidate_profiles: clone(bound), active_profile: clone(active), message: "这个存档绑定了多个玩法方案，请选一个" };
+    let target = bound[0];
+    if (p.chosen_profile_id) {
+      const chosen = state.profiles.find((x) => x.id === p.chosen_profile_id);
+      if (!chosen) fail("NOT_FOUND", "选的玩法方案不存在");
+      if (!bound.includes(chosen)) fail("INVALID_INPUT", "选的玩法方案没有绑定这个存档");
+      target = chosen;
+    }
+    const preview = (await handlers.switch_profile({ profile_id: target.id, dry_run: true } as never)) as ProfileSwitchReport;
+    const needSwitch = target.id !== state.activeProfileId || preview.enabled_count + preview.disabled_count > 0;
+    if (needSwitch && (preview.save_content_risks?.length ?? 0) > 0 && !p.confirm_save_risk)
+      return { ...base, status: "needs_save_risk_confirm", binding_state: binding, applied_profile: clone(target), active_profile: clone(active), switch_report: preview, message: "切换方案会停用一些会往存档里加东西的模组，先确认一下" };
+    if (state.v15.versionChange && !p.acknowledge_version_change)
+      return { ...base, status: "needs_version_confirm", binding_state: binding, applied_profile: clone(target), active_profile: clone(active), switch_report: preview, version_change: clone(state.v15.versionChange), message: "游戏或 SMAPI 的版本变了，先确认一下" };
+    if (p.dry_run) return { ...base, status: "dry_run", binding_state: binding, applied_profile: clone(target), active_profile: clone(active), switch_report: preview, message: "预检通过" };
+    let extra: SaveBackupRecord | null = null;
+    if (p.extra_backup_save_folder) extra = (await handlers.backup_save({ save_folder: p.extra_backup_save_folder, label: "切换方案前备份" } as never)) as SaveBackupRecord;
+    const report = needSwitch ? ((await handlers.switch_profile({ profile_id: target.id, dry_run: false } as never)) as ProfileSwitchReport) : preview;
+    const r = await launch(true);
+    const applied = state.profiles.find((x) => x.id === target.id)!;
+    return {
+      ...base, status: "launched", binding_state: binding, applied_profile: clone(applied), switch_report: report, extra_backup_created: extra, launch_result: r,
+      message: needSwitch ? `已切换到方案「${applied.name}」、备份存档「${sv.farm_name}」并启动游戏` : `已备份存档「${sv.farm_name}」并启动游戏`,
+    };
+  },
+  resolve_save_profile_mismatch: (p: ResolveSaveProfileMismatchRequest): SimpleOk => {
+    const state = st();
+    const m = state.v15.mismatch;
+    if (p.action !== "dismiss" && p.action !== "rebind_to_played") fail("INVALID_INPUT", "不认识的处理方式");
+    if (!m) return { ok: true, message: "没有要处理的提醒" };
+    if (p.action === "rebind_to_played") {
+      if (!m.played_profile_id) fail("INVALID_INPUT", "上次没有选方案，没法改绑定");
+      const played = state.profiles.find((x) => x.id === m.played_profile_id);
+      if (!played) fail("NOT_FOUND", "上次用的玩法方案已经删掉了");
+      for (const x of state.profiles) if (x.bound_save_folder === m.save_folder && x.id !== played.id) x.bound_save_folder = null;
+      played.bound_save_folder = m.save_folder;
+      played.updated_at = iso();
+    }
+    state.v15.mismatch = null;
+    refreshAll(state);
+    return { ok: true, message: p.action === "dismiss" ? "以后不再提醒这一次" : `存档「${m.farm_name}」已改成绑定方案「${m.played_profile_name}」` };
+  },
+  get_localization_overview: async (): Promise<LocalizationOverviewResponse> => {
+    await sleep(80);
+    const state = st();
+    return buildLocalizationOverview(state.suites, state.pairings.length, state.npcLook.installed ? 3 : 2, hash);
+  },
+  /** 仅 Mock：演示 / e2e 用的 V1.5 场景开关 */
+  mock_v15_scenario: (p: { version_change?: VersionScenario | null; mismatch?: boolean; loaded_save?: string | null }): SimpleOk => {
+    const state = st();
+    if (p.version_change !== undefined) state.v15.versionChange = p.version_change ? buildVersionChange(p.version_change, state.suites) : null;
+    if (p.loaded_save !== undefined) state.v15.nextLoadedSave = p.loaded_save;
+    if (p.mismatch !== undefined) {
+      const active = state.profiles.find((x) => x.id === state.activeProfileId) ?? null;
+      const sv = state.saves.find((x) => x.bound_profile_ids.length > 0 && !(active && x.bound_profile_ids.includes(active.id)));
+      state.v15.mismatch = p.mismatch && sv ? buildMismatch(sv, active, state.profiles) : null;
+    }
+    return { ok: true, message: "ok" };
+  },
   get_last_game_exit: () => lastExit,
   rollback_jobs: async (p: RollbackJobsRequest): Promise<RollbackJobsResult> => {
     if (!p.job_ids.length) fail("INVALID_INPUT", "没有要撤销的事务");
