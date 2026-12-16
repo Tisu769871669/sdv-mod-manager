@@ -560,10 +560,13 @@ export function PortraiturePackCard({
                 {f.planned_renames.length > 0 && (
                   <details className="mt-1 text-caption text-ink-3">
                     <summary className="cursor-pointer select-none">装的时候会顺手改 {f.planned_renames.length} 个文件名，Portraiture 才认得</summary>
-                    <ul className="mt-1 space-y-0.5 break-all">
+                    <ul className="mt-1 space-y-0.5">
                       {f.planned_renames.map((r) => (
-                        <li key={r.from_rel_path}>
-                          <span className="num">{r.from_rel_path}</span> → <span className="num text-ink-2">{r.to_filename}</span>（{r.reason}）
+                        <li key={r.from_rel_path} className="flex flex-wrap items-baseline gap-x-1">
+                          <span className="num min-w-0 break-all">{r.from_rel_path}</span>
+                          <span className="shrink-0">→</span>
+                          <span className="num whitespace-nowrap text-ink-2">{r.to_filename}</span>
+                          <span className="min-w-0">（{r.reason}）</span>
                         </li>
                       ))}
                     </ul>
