@@ -204,6 +204,7 @@ function Setup({ onStarted }: { onStarted: (s: BisectState) => void }) {
             <Li>{p?.saves_count ? `开始前给你的 ${p.saves_count} 个存档各备份一次` : "开始前给你的存档各备份一次"}</Li>
             <Li>只给模组文件夹改名来开关，不删任何文件；随时可以「中止并恢复原样」</Li>
             <Li>前置和依赖它的模组一起开关，不会出现「前置停了、内容包还开着」</Li>
+            <Li>排查时会临时停掉一些会往存档里加东西的模组（新增物品、地点、角色的那种），所以开始前已备份全部存档，排查中存档被改过也会提醒你</Li>
             {p && p.builtin_names.length > 0 && <Li>SMAPI 自带的 {p.builtin_names.join("、")} 不参与</Li>}
           </ul>
         </section>

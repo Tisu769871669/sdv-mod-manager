@@ -10,6 +10,7 @@ import {
   ChevronDown,
   ChevronRight,
   CircleAlert,
+  Play,
   Columns2,
   Copy,
   Home,
@@ -34,6 +35,7 @@ import { Modal, ModalIcon, useConfirm, useToast } from "../components/overlays";
 import { ProfileSwitchDialog } from "../components/ProfileSwitchDialog";
 import { ModAvatar } from "../components/ModAvatar";
 import { StyleCompareModal } from "../components/StyleCompareModal";
+import { useSaveSafety } from "../components/SaveSafety";
 import { Badge, Button, Checkbox, EmptyState, ErrorState, Field, IconButton, Input, LoadingBlock, ProgressBar, SearchBox, Segmented, Select, Spinner, ViewHeader } from "../components/ui";
 
 type Tab = "profiles" | "exclusive" | "saves";
@@ -374,6 +376,7 @@ function ExclusiveTab({
   const { bump, gameRunning } = useApp();
   const toast = useToast();
   const confirm = useConfirm();
+  const { selectExclusive } = useSaveSafety();
   const [busy, setBusy] = useState<string | null>(null);
   const [editing, setEditing] = useState<ExclusiveGroup | "new" | null>(null);
   const [suggestOpen, setSuggestOpen] = useState(false);
@@ -386,7 +389,8 @@ function ExclusiveTab({
     }
     setBusy(`${g.id}:${key ?? "none"}`);
     try {
-      const r = await api.selectExclusiveOption({ group_id: g.id, selected_suite_key: key, dry_run: false });
+      const r = await selectExclusive(g.id, key);
+      if (!r) return;
       const name = key ? suiteMap.get(key)?.display_name : "原版默认";
       toast.success(`「${g.name}」已切换为：${name}`, `启用 ${r.enabled_suite_keys.length} 个 · 停用 ${r.disabled_suite_keys.length} 个（可在后悔药撤销）`);
       bump();
@@ -1076,7 +1080,9 @@ function SavesTab({ saves, error, reload }: { saves: SaveGameInfo[] | undefined;
 }
 
 function SaveCard({ save: s, profiles }: { save: SaveGameInfo; profiles: ModProfile[] }) {
-  const { version, bump, gameRunning } = useApp();
+  const { version, bump, gameRunning, launch } = useApp();
+  const { startFromSave, launching, launchingSave } = useSaveSafety();
+  const playing = gameRunning && launch.phase !== "exited";
   const toast = useToast();
   const confirm = useConfirm();
   const [open, setOpen] = useState(false);
@@ -1152,18 +1158,32 @@ function SaveCard({ save: s, profiles }: { save: SaveGameInfo; profiles: ModProf
             {s.bound_profile_ids.length === 0 ? (
               <span className="text-caption text-ink-4">未绑定方案</span>
             ) : (
-              s.bound_profile_ids.map((id) => {
+              s.bound_profile_ids.map((id, i) => {
                 const p = profiles.find((x) => x.id === id);
+                const name = p?.name ?? s.bound_profile_names?.[i] ?? "已删除的方案";
                 return (
-                  <span key={id} className="inline-flex max-w-full min-w-0 items-center gap-1.5 text-caption text-ink-2" title={p?.name ?? id}>
+                  <span key={id} className="inline-flex max-w-full min-w-0 items-center gap-1.5 text-caption text-ink-2" title={name}>
                     <span className="size-2 shrink-0 rounded-full" style={{ background: p?.color ?? "var(--c-ink-4)" }} />
-                    <span className="truncate">{p?.name ?? id}</span>
+                    <span className="truncate">{name}</span>
                   </span>
                 );
               })
             )}
           </div>
         </div>
+        {/* V1.5 F3：用这个存档绑定的方案开始游戏 */}
+        <Button
+          size="sm"
+          variant="primary"
+          icon={<Play className="size-3.5 fill-current" />}
+          loading={launchingSave === s.folder_name}
+          disabled={playing || launching}
+          title={playing ? "游戏正在运行" : s.bound_profile_ids.length === 0 ? "这个存档没绑定方案，会按现在的模组开始游戏" : s.bound_profile_ids.length > 1 ? "这个存档绑定了多套方案，开始前会让你选一套" : "会先换成这个存档绑定的方案，再开始游戏"}
+          onClick={() => startFromSave(s)}
+          data-testid="save-play"
+        >
+          用这个存档的方案开始游戏
+        </Button>
         <Button size="sm" variant="secondary" icon={<Archive className="size-3.5" />} loading={busy} onClick={backup}>
           立即备份
         </Button>

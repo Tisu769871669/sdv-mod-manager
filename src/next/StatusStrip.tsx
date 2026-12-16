@@ -46,7 +46,7 @@ export function StatusStrip() {
         {running.length > 3 && <span className="num">+{running.length - 3}</span>}
       </div>
       <div className="flex shrink-0 items-center gap-4">
-        {gameRunning && (
+        {gameRunning && launch.phase !== "exited" && (
           <span className="flex items-center gap-1 font-medium text-accent-ink">
             <Gamepad2 className="size-3.5" />
             {launch.phase === "ready" ? "游戏进行中（这时不能改模组）" : "游戏加载中"}

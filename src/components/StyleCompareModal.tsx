@@ -7,11 +7,13 @@ import { cx, formatNumber } from "../lib/format";
 import { Modal, ModalIcon, useToast } from "./overlays";
 import { AssetThumb, ImageLightbox, PortraitCrop, type LightboxImage } from "./AssetPreviewTab";
 import { Badge, Button, ErrorState, LoadingBlock } from "./ui";
+import { useSaveSafety } from "./SaveSafety";
 
 /** 互斥画风并排 PK：立绘矩阵（portrait_matrix）/ 封面大卡（cover_cards） */
 export function StyleCompareModal({ group, onClose }: { group: ExclusiveGroup | null; onClose: () => void }) {
   const { bump, gameRunning } = useApp();
   const toast = useToast();
+  const { selectExclusive } = useSaveSafety();
   const [data, setData] = useState<ExclusiveComparisonResponse | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [tick, setTick] = useState(0);
@@ -45,7 +47,8 @@ export function StyleCompareModal({ group, onClose }: { group: ExclusiveGroup | 
     }
     setBusy(key ?? "__none");
     try {
-      const r = await api.selectExclusiveOption({ group_id: group.id, selected_suite_key: key, dry_run: false });
+      const r = await selectExclusive(group.id, key);
+      if (!r) return;
       const name = key ? data?.members.find((m) => m.suite_key === key)?.display_name ?? key : "原版默认";
       toast.success(`「${group.name}」已选用：${name}`, `启用 ${r.enabled_suite_keys.length} 个 · 停用 ${r.disabled_suite_keys.length} 个（可在后悔药撤销）`);
       bump();

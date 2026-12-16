@@ -16,6 +16,7 @@ import {
   Plus,
   RotateCcw,
   Search,
+  ShieldAlert,
   Sparkles,
   Tag,
   Trash2,
@@ -35,6 +36,8 @@ import { AssetPreviewTab } from "./AssetPreviewTab";
 import { SuiteGuideTab } from "./SuiteGuideTab";
 import { CompatBadge, CompatPanel } from "./CompatInfo";
 import { compatNeedsAttention } from "../lib/labels";
+import { riskSummary } from "./SaveSafety";
+import { parentDisabledHint } from "../next/words";
 import { Badge, Button, Chip, EmptyState, ErrorState, IconButton, LoadingBlock, Segmented, Select, SourcePill, Spinner, Switch, TONE_TEXT, VersionJump } from "./ui";
 
 type Tab = DrawerTab;
@@ -94,7 +97,7 @@ function DrawerBody({ suiteKey }: { suiteKey: string }) {
     );
 
   const s = detail.suite;
-  const enabled = s.enabled_state !== "disabled";
+  const enabled = s.enabled_state !== "disabled" && !s.parent_disabled;
   const busy = pending.has(s.suite_key);
   const dual = DUAL_TRACK[s.dual_track_status];
   const loc = LOCALIZATION[s.localization_mode];
@@ -226,6 +229,26 @@ function DrawerBody({ suiteKey }: { suiteKey: string }) {
               <span className="num">{formatBytes(s.disk_bytes)}</span>
               {s.last_load_ms != null && <span className="num">加载 {formatMs(s.last_load_ms)}</span>}
             </div>
+            {/* V1.5 F1：会往存档里加东西 */}
+            {s.adds_to_save && (s.save_content?.length ?? 0) > 0 && (
+              <p className="mt-2 flex items-start gap-1.5 text-caption text-ink-2" data-testid="drawer-save-content" title="停用或卸载它之前，管家会先提醒你备份存档">
+                <ShieldAlert className="mt-px size-3.5 shrink-0 text-warning" />
+                <span className="min-w-0 break-words">
+                  <b className="font-medium text-ink">会往存档里加东西：</b>
+                  {riskSummary({ save_content: s.save_content ?? [] })}
+                </span>
+              </p>
+            )}
+            {/* V1.5 F5-2：随父模组停用 */}
+            {s.parent_disabled && (
+              <p className="mt-2 flex items-start gap-1.5 text-caption text-ink-2" data-testid="drawer-parent-disabled">
+                <CircleAlert className="mt-px size-3.5 shrink-0 text-warning" />
+                <span className="min-w-0 break-words">
+                  <b className="font-medium text-ink">随父模组停用：</b>
+                  {parentDisabledHint(s.disabled_parent_name)}。
+                </span>
+              </p>
+            )}
           </div>
           <div className="flex shrink-0 flex-col items-end gap-2">
             <div className="flex items-center gap-1">
@@ -243,7 +266,7 @@ function DrawerBody({ suiteKey }: { suiteKey: string }) {
             </div>
             <div className="flex items-center gap-2">
               <span className={cx("text-caption font-medium", enabled ? "text-accent-ink" : "text-ink-3")}>
-                {s.enabled_state === "partial" ? `部分启用 ${s.enabled_count}/${s.component_count}` : enabled ? "已启用" : "已停用"}
+                {s.parent_disabled ? "随父模组停用" : s.enabled_state === "partial" ? `部分启用 ${s.enabled_count}/${s.component_count}` : enabled ? "已启用" : "已停用"}
               </span>
               <Switch
                 checked={s.enabled_state === "enabled"}
@@ -343,6 +366,11 @@ function DrawerBody({ suiteKey }: { suiteKey: string }) {
                     <p className={cx("truncate text-footnote font-medium", c.enabled ? "text-ink" : "text-ink-3")} title={c.name}>
                       {c.name}
                       {c.is_subordinate && <span className="ml-1.5 text-caption font-normal text-ink-4">从属组件</span>}
+                      {c.parent_disabled && c.enabled && (
+                        <span className="ml-1.5 text-caption font-normal text-warning" title={parentDisabledHint(c.disabled_parent_name)}>
+                          随父模组停用
+                        </span>
+                      )}
                     </p>
                     <p className="num truncate text-caption text-ink-3" title={c.rel_path}>
                       {c.rel_path}

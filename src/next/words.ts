@@ -28,6 +28,7 @@ export interface StatusChip {
 
 export function statusChips(s: ModSuite): StatusChip[] {
   const out: StatusChip[] = [];
+  if (s.parent_disabled) out.push({ label: "随父模组停用", tone: "warning", hint: parentDisabledHint(s.disabled_parent_name) });
   if (s.missing_dep_count > 0) out.push({ label: `缺 ${s.missing_dep_count} 个前置`, tone: "danger", hint: "缺少它依赖的模组，进游戏不会生效" });
   const compat = s.compat?.status;
   if (compat && compatNeedsAttention(compat)) out.push({ label: COMPAT_STATUS[compat].short, tone: COMPAT_STATUS[compat].tone, hint: s.compat.explain_zh || COMPAT_STATUS[compat].hint });
@@ -40,5 +41,11 @@ export function statusChips(s: ModSuite): StatusChip[] {
 }
 
 export function stateWord(s: ModSuite) {
+  if (s.parent_disabled) return "随父模组停用";
   return s.enabled_state === "enabled" ? "已启用" : s.enabled_state === "partial" ? "部分启用" : "已停用";
+}
+
+/** V1.5 F5-2：随父模组停用的说明 */
+export function parentDisabledHint(parent: string | null | undefined) {
+  return `它放在「${parent || "外层文件夹"}」里面，外面这个停用了，游戏就不会加载它；把「${parent || "外层文件夹"}」启用后它才会生效`;
 }
