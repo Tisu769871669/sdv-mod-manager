@@ -109,19 +109,20 @@ impl Engine {
         }
         let m: ModProfile = self.db.need("profiles", &p.profile_id)?;
         let mut states: States = self.db.need("profile_states", &p.profile_id)?;
+        let (active_bound_save_folder, active_bound_save_farm_name) =
+            self.active_bound_save_info()?;
         self.invalidate_library();
-        let cs: Vec<_> = self
-            .lib()?
-            .suites
-            .iter()
-            .flat_map(|s| &s.components)
-            .collect();
+        let suites = self.lib()?.suites.clone();
+        let cs: Vec<_> = suites.iter().flat_map(|s| &s.components).collect();
         let mut r = ProfileSwitchReport {
             profile_id: m.id,
             profile_name: m.name,
+            active_bound_save_folder,
+            active_bound_save_farm_name,
             ..Default::default()
         };
         let mut pairs = vec![];
+        let mut disabling = vec![];
         for c in &cs {
             let mut on = states.remove(&key(c));
             if on.is_none() && cs.iter().filter(|x| x.unique_id == c.unique_id).count() == 1 {
@@ -133,6 +134,9 @@ impl Engine {
                 }
             }
             if let Some(v) = on.filter(|v| *v != c.enabled) {
+                if !v && c.enabled {
+                    disabling.push((*c).clone());
+                }
                 pairs.push(ops::toggle_path(c, v)?);
                 if v {
                     r.enabled_count += 1
@@ -143,6 +147,7 @@ impl Engine {
                 r.unchanged_count += 1
             }
         }
+        r.save_content_risks = save_content::risks_for_disabling(&suites, &disabling);
         r.missing_components = states.into_keys().collect();
         r.missing_components.sort();
         r.job_id = self.perform(&pairs, p.dry_run, "switch_profile", Some(&p.profile_id))?;

@@ -21,8 +21,9 @@ fn v15_contract_placeholders_and_serde_defaults() -> Result {
         .unwrap_err();
     assert_eq!(err2.error, "NOT_IMPLEMENTED");
 
-    let err3 = e.get_localization_overview().unwrap_err();
-    assert_eq!(err3.error, "NOT_IMPLEMENTED");
+    let loc_ov = e.get_localization_overview()?;
+    assert_eq!(loc_ov.groups.len(), 8);
+    assert_eq!(loc_ov.total_suites, 0);
 
     // 2. 验证旧版 V1.4 JSON（不含任何 V1.5 新增字段）反序列化完全向后兼容，默认值安全生效
     let legacy_comp: ModComponent = serde_json::from_value(json!({

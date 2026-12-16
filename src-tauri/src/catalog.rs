@@ -368,6 +368,7 @@ impl Engine {
                         .is_none_or(|b| b != s.translation_pairings.is_empty())
                     && (!p.has_issues_only.unwrap_or(false) || issue(s))
                     && (!p.updatable_only.unwrap_or(false) || s.has_base_update || paired_update(s))
+                    && (!p.adds_to_save_only.unwrap_or(false) || s.adds_to_save)
                     && compat::matches(&s.compat, p.compat_status.as_deref().unwrap_or_default())
                     && search(s)
             })

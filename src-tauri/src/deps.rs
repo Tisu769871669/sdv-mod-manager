@@ -238,12 +238,18 @@ impl Engine {
         &mut self,
         p: DisableImpactRequest,
     ) -> AppResult<DisableImpactResponse> {
+        let (active_bound_save_folder, active_bound_save_farm_name) =
+            self.active_bound_save_info()?;
         let ss = &self.lib()?.suites;
         let cs = select(ss, &p.target_type, &p.targets)?;
+        let enabled_targets: Vec<ModComponent> = cs.iter().filter(|c| c.enabled).cloned().collect();
+        let save_content_risks = save_content::risks_for_disabling(ss, &enabled_targets);
         Ok(DisableImpactResponse {
             target_component_count: cs.len() as _,
             affected_dependents: impact(ss, &cs, true),
-            ..Default::default()
+            save_content_risks,
+            active_bound_save_folder,
+            active_bound_save_farm_name,
         })
     }
     pub fn get_dependency_graph(&mut self) -> AppResult<DependencyGraphResponse> {

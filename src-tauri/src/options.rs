@@ -485,7 +485,9 @@ impl Engine {
             self.guard()?
         }
         self.invalidate_library();
+        let suites = self.lib()?.suites.clone();
         let mut pairs = vec![];
+        let mut disabling = vec![];
         let mut r = ExclusiveSelectResult {
             group_id: p.group_id,
             selected_suite_key: p.selected_suite_key,
@@ -498,9 +500,13 @@ impl Engine {
                 r.disabled_suite_keys.push(s.suite_key)
             }
             for c in s.components.iter().filter(|c| c.enabled != on) {
+                if !on && c.enabled {
+                    disabling.push(c.clone());
+                }
                 pairs.push(ops::toggle_path(c, on)?)
             }
         }
+        r.save_content_risks = save_content::risks_for_disabling(&suites, &disabling);
         r.job_id = self.perform(&pairs, p.dry_run, "toggle", None)?;
         if !p.dry_run && !pairs.is_empty() {
             r.npc_look_cleaned_choices = self.sync_npc_looks_if_installed().unwrap_or_default();

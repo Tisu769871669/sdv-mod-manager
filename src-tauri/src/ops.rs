@@ -230,10 +230,15 @@ impl Engine {
         }
         let ss = &self.lib()?.suites;
         let mut cs = deps::select(ss, &p.target_type, &p.targets)?;
-        let affected = if p.enable {
-            vec![]
+        let (affected, save_content_risks) = if p.enable {
+            (vec![], vec![])
         } else {
-            deps::impact(ss, &cs, true)
+            let enabled_targets: Vec<ModComponent> =
+                cs.iter().filter(|c| c.enabled).cloned().collect();
+            (
+                deps::impact(ss, &cs, true),
+                save_content::risks_for_disabling(ss, &enabled_targets),
+            )
         };
         if p.cascade_dependents && !affected.is_empty() {
             cs.extend(
@@ -267,6 +272,7 @@ impl Engine {
             affected_dependents: affected,
             renamed_paths: pairs,
             npc_look_cleaned_choices: cleaned,
+            save_content_risks,
             ..Default::default()
         })
     }
@@ -344,11 +350,14 @@ impl Engine {
         self.suite(&p.suite_key)
     }
     pub fn uninstall_suites(&mut self, p: UninstallRequest) -> AppResult<JobReport> {
-        self.guard()?;
+        if !p.dry_run {
+            self.guard()?;
+        }
         let start = Instant::now();
         let job = id();
         let suites = &self.lib()?.suites;
         let cs = deps::select(suites, "suite", &p.suite_keys)?;
+        let save_content_risks = save_content::risks_for_uninstalling(suites, &p.suite_keys, &cs);
         let deps = deps::impact(suites, &cs, false);
         let paired: HashSet<_> = suites
             .iter()
@@ -375,6 +384,18 @@ impl Engine {
             })
             .cloned()
             .collect();
+        if p.dry_run {
+            return Ok(JobReport {
+                job_id: String::new(),
+                status: "dry_run".into(),
+                affected_count: targets.len() as u64,
+                message: format!("预览卸载 {} 个模组", targets.len()),
+                orphan_translations: Some(orphans),
+                npc_look_cleaned_choices: Vec::new(),
+                dry_run: true,
+                save_content_risks,
+            });
+        }
         let mut u = Undo::default();
         for s in targets {
             let tid = id();
@@ -415,6 +436,7 @@ impl Engine {
             })
         })?;
         report.orphan_translations = Some(orphans);
+        report.save_content_risks = save_content_risks;
         self.invalidate_library();
         report.npc_look_cleaned_choices = self.sync_npc_looks_if_installed().unwrap_or_default();
         Ok(report)

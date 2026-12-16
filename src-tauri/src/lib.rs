@@ -32,6 +32,7 @@ use http::{Redirects, RequestExt};
 mod i18n_engine;
 mod installer;
 mod jsonc;
+mod localization_overview;
 pub mod models;
 mod nexus_bundle;
 mod nexus_client;
@@ -42,6 +43,7 @@ mod prereq;
 mod preview;
 mod profiles;
 mod recovery;
+mod save_content;
 mod scanner;
 mod scheduler;
 use scheduler::{dispatch, AppState};
@@ -318,10 +320,6 @@ impl Engine {
         _p: ResolveSaveProfileMismatchRequest,
     ) -> AppResult<SimpleOk> {
         Err(AppError::not_implemented("resolve_save_profile_mismatch"))
-    }
-    /// V1.5 F4 契约占位：返回全库模组按中文情况划分的 8 类计数与名单
-    fn get_localization_overview(&mut self) -> AppResult<LocalizationOverviewResponse> {
-        Err(AppError::not_implemented("get_localization_overview"))
     }
     fn emit(
         &self,

@@ -4363,6 +4363,42 @@ pub(crate) fn decode_vanilla_portrait_ref(game_dir: &Path, xnb_stem: &str) -> Op
 // ─────────────────────── Engine IPC 命令入口 ───────────────────────
 
 impl Engine {
+    /// 复用角色图鉴的模组新增非幕后角色识别结果（已建图鉴缓存时直接零开销复用；未建缓存时跳过原版 XNB 立绘解码且不提前污染 `from_cache`）。
+    pub(crate) fn collect_custom_npcs_by_suite(
+        &self,
+        suites: &[ModSuite],
+    ) -> HashMap<String, Vec<String>> {
+        let mut out: HashMap<String, Vec<String>> = HashMap::new();
+        if suites.is_empty() {
+            return out;
+        }
+        let mods_root = self.mods();
+        let fp = compute_fingerprint(&self.cfg.public.game_dir, mods_root, suites);
+        let cards: Vec<NpcSummaryCard> = if let Some(cached) =
+            self.npc_cache.as_ref().filter(|c| c.fingerprint == fp)
+        {
+            cached.cards.clone()
+        } else if let Ok(Some(persisted)) = self.db.get::<NpcCache>("meta", "npc_gallery_cache_v1")
+        {
+            if persisted.fingerprint == fp {
+                persisted.cards
+            } else {
+                build_npc_cache(Path::new(""), mods_root, suites, String::new()).cards
+            }
+        } else {
+            build_npc_cache(Path::new(""), mods_root, suites, String::new()).cards
+        };
+
+        for card in cards {
+            if card.source == "mod" && card.backstage_kind.is_none() {
+                if let Some(sk) = card.source_suite_key {
+                    out.entry(sk).or_default().push(card.display_name);
+                }
+            }
+        }
+        out
+    }
+
     pub(crate) fn ensure_npc_cache(&mut self) -> AppResult<(Arc<NpcCache>, bool)> {
         let suites = self.lib()?.suites.clone();
         let game_dir_str = self.cfg.public.game_dir.clone();
