@@ -1,0 +1,10 @@
+{
+  "Name": "模组管家·NPC 外观选择",
+  "Author": "SdvModManager",
+  "Version": "1.0.0",
+  "Description": "与模组管家联动的 NPC 立绘与行走图外观选择及热切换内置模组。",
+  "UniqueID": "SdvModManager.NpcLook",
+  "EntryDll": "SdvModManager.NpcLook.dll",
+  "MinimumApiVersion": "4.0.0",
+  "UpdateKeys": []
+}

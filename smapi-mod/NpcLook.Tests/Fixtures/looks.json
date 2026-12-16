@@ -1,0 +1,444 @@
+{
+  "version": 1,
+  "generatedAt": "2026-12-16T10:30:00Z",
+  "npcs": {
+    "Abigail": {
+      "displayName": "阿比盖尔",
+      "portraitureManaged": false,
+      "portrait": {
+        "defaultOptionId": "nexus:1839",
+        "options": [
+          {
+            "id": "nexus:1839",
+            "name": "OhoDavi 二次元立绘",
+            "partial": false,
+            "notes": [],
+            "variants": [
+              {
+                "texture": { "file": "D:/MockMods/OhoDavi/assets/Abigail/Abigail_Winter.png" },
+                "season": "Winter",
+                "indoors": true,
+                "outdoors": true,
+                "isIslandAttire": false,
+                "condition": null,
+                "label": "冬装"
+              },
+              {
+                "texture": { "file": "D:/MockMods/OhoDavi/assets/Abigail/Beach.png" },
+                "season": null,
+                "indoors": true,
+                "outdoors": true,
+                "isIslandAttire": true,
+                "condition": null,
+                "label": "海滩装"
+              },
+              {
+                "texture": { "file": "D:/MockMods/OhoDavi/assets/Abigail/Normal.png" },
+                "season": null,
+                "indoors": true,
+                "outdoors": true,
+                "isIslandAttire": false,
+                "condition": null,
+                "label": "常服"
+              }
+            ]
+          },
+          {
+            "id": "nexus:21356",
+            "name": "Fisharia 二次元",
+            "partial": false,
+            "notes": ["由管家从 XNB 解码至 cache 目录"],
+            "variants": [
+              {
+                "texture": { "file": "D:/MockMods/SdvModManager.NpcLook/cache/fisharia_Abigail_Winter.png" },
+                "season": "Winter",
+                "indoors": true,
+                "outdoors": true,
+                "isIslandAttire": false,
+                "condition": null,
+                "label": "冬装"
+              },
+              {
+                "texture": { "file": "D:/MockMods/SdvModManager.NpcLook/cache/fisharia_Abigail_Beach.png" },
+                "season": null,
+                "indoors": true,
+                "outdoors": true,
+                "isIslandAttire": true,
+                "condition": null,
+                "label": "海滩装"
+              },
+              {
+                "texture": { "file": "D:/MockMods/SdvModManager.NpcLook/cache/fisharia_Abigail.png" },
+                "season": null,
+                "indoors": true,
+                "outdoors": true,
+                "isIslandAttire": false,
+                "condition": null,
+                "label": "常服"
+              }
+            ]
+          }
+        ]
+      },
+      "sprite": {
+        "defaultOptionId": "vanilla",
+        "options": [
+          {
+            "id": "vanilla",
+            "name": "原版行走图",
+            "partial": false,
+            "notes": [],
+            "variants": [
+              {
+                "texture": { "file": "D:/MockMods/SdvModManager.NpcLook/cache/vanilla_sprite_Abigail_Winter.png" },
+                "season": "Winter",
+                "indoors": true,
+                "outdoors": true,
+                "isIslandAttire": false,
+                "condition": null,
+                "label": "冬装"
+              },
+              {
+                "texture": { "file": "D:/MockMods/SdvModManager.NpcLook/cache/vanilla_sprite_Abigail_Beach.png" },
+                "season": null,
+                "indoors": true,
+                "outdoors": true,
+                "isIslandAttire": true,
+                "condition": null,
+                "label": "海滩装"
+              },
+              {
+                "texture": { "file": "D:/MockMods/SdvModManager.NpcLook/cache/vanilla_sprite_Abigail.png" },
+                "season": null,
+                "indoors": true,
+                "outdoors": true,
+                "isIslandAttire": false,
+                "condition": null,
+                "label": "常服"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "Jas": {
+      "displayName": "贾斯",
+      "portraitureManaged": true,
+      "portrait": {
+        "defaultOptionId": "nexus:1839",
+        "options": [
+          {
+            "id": "nexus:1839",
+            "name": "OhoDavi 二次元立绘",
+            "partial": false,
+            "notes": [],
+            "variants": [
+              {
+                "texture": { "file": "D:/MockMods/OhoDavi/assets/Jas_Winter.png" },
+                "season": "Winter",
+                "indoors": true,
+                "outdoors": true,
+                "isIslandAttire": false,
+                "condition": null,
+                "label": "冬装"
+              },
+              {
+                "texture": { "file": "D:/MockMods/OhoDavi/assets/Jas.png" },
+                "season": null,
+                "indoors": true,
+                "outdoors": true,
+                "isIslandAttire": false,
+                "condition": null,
+                "label": "常服"
+              }
+            ]
+          },
+          {
+            "id": "nexus:21356",
+            "name": "Fisharia 二次元",
+            "partial": false,
+            "notes": [],
+            "variants": [
+              {
+                "texture": { "file": "D:/MockMods/SdvModManager.NpcLook/cache/fisharia_Jas_Winter.png" },
+                "season": "Winter",
+                "indoors": true,
+                "outdoors": true,
+                "isIslandAttire": false,
+                "condition": null,
+                "label": "冬装"
+              },
+              {
+                "texture": { "file": "D:/MockMods/SdvModManager.NpcLook/cache/fisharia_Jas.png" },
+                "season": null,
+                "indoors": true,
+                "outdoors": true,
+                "isIslandAttire": false,
+                "condition": null,
+                "label": "常服"
+              }
+            ]
+          },
+          {
+            "id": "vanilla",
+            "name": "原版像素立绘",
+            "partial": false,
+            "notes": [],
+            "variants": [
+              {
+                "texture": { "file": "D:/MockMods/SdvModManager.NpcLook/cache/vanilla_Jas_Winter.png" },
+                "season": "Winter",
+                "indoors": true,
+                "outdoors": true,
+                "isIslandAttire": false,
+                "condition": null,
+                "label": "冬装"
+              },
+              {
+                "texture": { "file": "D:/MockMods/SdvModManager.NpcLook/cache/vanilla_Jas.png" },
+                "season": null,
+                "indoors": true,
+                "outdoors": true,
+                "isIslandAttire": false,
+                "condition": null,
+                "label": "常服"
+              }
+            ]
+          }
+        ]
+      },
+      "sprite": {
+        "defaultOptionId": "vanilla",
+        "options": [
+          {
+            "id": "vanilla",
+            "name": "原版像素行走图",
+            "partial": false,
+            "notes": [],
+            "variants": [
+              {
+                "texture": { "file": "D:/MockMods/SdvModManager.NpcLook/cache/vanilla_sprite_Jas.png" },
+                "season": null,
+                "indoors": true,
+                "outdoors": true,
+                "isIslandAttire": false,
+                "condition": null,
+                "label": "常服"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "Alissa": {
+      "displayName": "艾丽莎",
+      "portraitureManaged": false,
+      "portrait": {
+        "defaultOptionId": "nexus:alissa-base",
+        "options": [
+          {
+            "id": "nexus:alissa-base",
+            "name": "Alissa 原生 1.6 外观",
+            "partial": false,
+            "notes": [],
+            "variants": [
+              {
+                "texture": { "asset": "Portraits/Alissa_Spring_Rain" },
+                "season": "Spring",
+                "indoors": false,
+                "outdoors": true,
+                "isIslandAttire": false,
+                "condition": "WEATHER Here Rain",
+                "label": "春雨室外"
+              },
+              {
+                "texture": { "asset": "Portraits/Alissa_Spring" },
+                "season": "Spring",
+                "indoors": true,
+                "outdoors": true,
+                "isIslandAttire": false,
+                "condition": null,
+                "label": "春装"
+              },
+              {
+                "texture": { "asset": "Portraits/Alissa" },
+                "season": null,
+                "indoors": true,
+                "outdoors": true,
+                "isIslandAttire": false,
+                "condition": null,
+                "label": "常服"
+              }
+            ]
+          },
+          {
+            "id": "nexus:alissa-nyapu",
+            "name": "Nyapu 风格艾丽莎",
+            "partial": false,
+            "notes": [],
+            "variants": [
+              {
+                "texture": { "asset": "Mods/Nyapu.Alissa/Portraits/Winter_Outdoor" },
+                "season": "Winter",
+                "indoors": false,
+                "outdoors": true,
+                "isIslandAttire": false,
+                "condition": "!IS_EVENT",
+                "label": "冬日外出"
+              },
+              {
+                "texture": { "asset": "Mods/Nyapu.Alissa/Portraits/Default" },
+                "season": null,
+                "indoors": true,
+                "outdoors": true,
+                "isIslandAttire": false,
+                "condition": null,
+                "label": "常服"
+              }
+            ]
+          }
+        ]
+      },
+      "sprite": {
+        "defaultOptionId": "nexus:alissa-base",
+        "options": [
+          {
+            "id": "nexus:alissa-base",
+            "name": "Alissa 原生行走图",
+            "partial": false,
+            "notes": [],
+            "variants": [
+              {
+                "texture": { "asset": "Characters/Alissa_Winter" },
+                "season": "Winter",
+                "indoors": true,
+                "outdoors": true,
+                "isIslandAttire": false,
+                "condition": "DAY_OF_WEEK Friday",
+                "label": "冬季周五"
+              },
+              {
+                "texture": { "asset": "Characters/Alissa" },
+                "season": null,
+                "indoors": true,
+                "outdoors": true,
+                "isIslandAttire": false,
+                "condition": null,
+                "label": "常服"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "Wizard": {
+      "displayName": "法师",
+      "portraitureManaged": false,
+      "portrait": {
+        "defaultOptionId": "nexus:1839",
+        "options": [
+          {
+            "id": "nexus:1839",
+            "name": "OhoDavi 法师立绘",
+            "partial": false,
+            "notes": [],
+            "variants": [
+              {
+                "texture": { "file": "D:/MockMods/OhoDavi/assets/Wizard.png" },
+                "season": null,
+                "indoors": true,
+                "outdoors": true,
+                "isIslandAttire": false,
+                "condition": null,
+                "label": "常服"
+              }
+            ]
+          },
+          {
+            "id": "nexus:21356",
+            "name": "Fisharia 法师立绘",
+            "partial": false,
+            "notes": [],
+            "variants": [
+              {
+                "texture": { "file": "D:/MockMods/SdvModManager.NpcLook/cache/fisharia_Wizard.png" },
+                "season": null,
+                "indoors": true,
+                "outdoors": true,
+                "isIslandAttire": false,
+                "condition": "PLAYER_HEARTS Current Wizard 4",
+                "label": "四心好感"
+              },
+              {
+                "texture": { "file": "D:/MockMods/SdvModManager.NpcLook/cache/fisharia_Wizard_Base.png" },
+                "season": null,
+                "indoors": true,
+                "outdoors": true,
+                "isIslandAttire": false,
+                "condition": null,
+                "label": "常服"
+              }
+            ]
+          }
+        ]
+      },
+      "sprite": {
+        "defaultOptionId": "vanilla",
+        "options": [
+          {
+            "id": "nexus:30139",
+            "name": "季节魔法长袍行走图",
+            "partial": false,
+            "notes": [],
+            "variants": [
+              {
+                "texture": { "file": "D:/MockMods/WizardSprites/Wizard_Winter_Outdoor.png" },
+                "season": "Winter",
+                "indoors": false,
+                "outdoors": true,
+                "isIslandAttire": false,
+                "condition": "WEATHER Here Snow",
+                "label": "冬雪外出斗篷"
+              },
+              {
+                "texture": { "file": "D:/MockMods/WizardSprites/Wizard_Indoors.png" },
+                "season": null,
+                "indoors": true,
+                "outdoors": false,
+                "isIslandAttire": false,
+                "condition": null,
+                "label": "塔内便服"
+              },
+              {
+                "texture": { "file": "D:/MockMods/WizardSprites/Wizard.png" },
+                "season": null,
+                "indoors": true,
+                "outdoors": true,
+                "isIslandAttire": false,
+                "condition": null,
+                "label": "常服"
+              }
+            ]
+          },
+          {
+            "id": "vanilla",
+            "name": "原版法师行走图",
+            "partial": false,
+            "notes": [],
+            "variants": [
+              {
+                "texture": { "file": "D:/MockMods/SdvModManager.NpcLook/cache/vanilla_sprite_Wizard.png" },
+                "season": null,
+                "indoors": true,
+                "outdoors": true,
+                "isIslandAttire": false,
+                "condition": null,
+                "label": "常服"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  }
+}
