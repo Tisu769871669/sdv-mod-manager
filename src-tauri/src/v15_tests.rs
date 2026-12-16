@@ -5,21 +5,19 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 fn v15_contract_placeholders_and_serde_defaults() -> Result {
     let (_t, mut e) = sandbox()?;
 
-    // 1. 验证三个第一阶段契约占位命令均已注册并明确返回 NOT_IMPLEMENTED
+    // 1. 验证 B2 已实现的 F3 命令生效（空沙盒无该存档返回 NOT_FOUND，dismiss 提醒正常返回 ok），F4 仍由 B1 分支实现
     let err1 = e
         .launch_for_save(LaunchForSaveRequest {
             save_folder: "太阳_413137557".into(),
             ..Default::default()
         })
         .unwrap_err();
-    assert_eq!(err1.error, "NOT_IMPLEMENTED");
+    assert_eq!(err1.error, "NOT_FOUND");
 
-    let err2 = e
-        .resolve_save_profile_mismatch(ResolveSaveProfileMismatchRequest {
-            action: "dismiss".into(),
-        })
-        .unwrap_err();
-    assert_eq!(err2.error, "NOT_IMPLEMENTED");
+    let ok2 = e.resolve_save_profile_mismatch(ResolveSaveProfileMismatchRequest {
+        action: "dismiss".into(),
+    })?;
+    assert!(ok2.ok);
 
     let err3 = e.get_localization_overview().unwrap_err();
     assert_eq!(err3.error, "NOT_IMPLEMENTED");

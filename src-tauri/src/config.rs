@@ -91,30 +91,40 @@ pub fn drift(game: &str, mods: &str) -> StardropDriftInfo {
     }
     d
 }
-pub fn versions(game: &str, log: &Path) -> (Option<String>, Option<String>) {
-    let get = |name: &str| -> Option<String> {
-        let s = fs::read_to_string(Path::new(game).join(format!("{name}.deps.json"))).ok()?;
-        let v = s.split_once(&format!("\"{name}/"))?.1.split('"').next()?;
-        Some(v.split('.').take(3).collect::<Vec<_>>().join("."))
-    };
-    let (mut g, mut a) = (get("Stardew Valley"), get("StardewModdingAPI"));
-    if a.is_none() {
-        for name in [
-            "SMAPI.deps.json",
-            "SMAPI.Toolkit.deps.json",
-            "SMAPI.runtimeconfig.json",
-        ] {
-            let p = Path::new(game).join("smapi-internal").join(name);
-            if let Ok(text) = fs::read_to_string(p) {
-                if let Some(c) = re!(r"(?:SMAPI(?:\.Toolkit)?|StardewModdingAPI)/(\d+\.\d+\.\d+)")
-                    .captures(&text)
-                {
-                    a = Some(c[1].into());
-                    break;
-                }
+/// 从 `<name>.deps.json` 提取三段式版本号（回退辅助）
+pub(super) fn deps_json_version(game_dir: &Path, name: &str) -> Option<String> {
+    let s = fs::read_to_string(game_dir.join(format!("{name}.deps.json"))).ok()?;
+    let v = s.split_once(&format!("\"{name}/"))?.1.split('"').next()?;
+    Some(v.split('.').take(3).collect::<Vec<_>>().join("."))
+}
+
+/// 从 `smapi-internal` 目录下的配置文件提取 SMAPI 版本号（回退辅助）
+pub(super) fn smapi_internal_version(game_dir: &Path) -> Option<String> {
+    for name in [
+        "SMAPI.deps.json",
+        "SMAPI.Toolkit.deps.json",
+        "SMAPI.runtimeconfig.json",
+    ] {
+        let p = game_dir.join("smapi-internal").join(name);
+        if let Ok(text) = fs::read_to_string(p) {
+            if let Some(c) =
+                re!(r"(?:SMAPI(?:\.Toolkit)?|StardewModdingAPI)/(\d+\.\d+\.\d+)").captures(&text)
+            {
+                return Some(c[1].into());
             }
         }
     }
+    None
+}
+
+pub fn versions(game: &str, log: &Path) -> (Option<String>, Option<String>) {
+    let game_dir = Path::new(game);
+    // V1.5 F2：优先直接读取两份核心 DLL 的 PE 版本资源，避免被未更新的旧日志头或复制自游戏的 deps.json 误导
+    let mut g = pe_version::read_normalized_version(&game_dir.join("Stardew Valley.dll"))
+        .or_else(|| deps_json_version(game_dir, "Stardew Valley"));
+    let mut a = pe_version::read_normalized_version(&game_dir.join("StardewModdingAPI.dll"))
+        .or_else(|| deps_json_version(game_dir, "StardewModdingAPI"))
+        .or_else(|| smapi_internal_version(game_dir));
     if g.is_none() || a.is_none() {
         use std::io::BufRead;
         if let Ok(f) = fs::File::open(log.join("SMAPI-latest.txt")) {

@@ -147,6 +147,7 @@ impl Engine {
         r.missing_components.sort();
         r.job_id = self.perform(&pairs, p.dry_run, "switch_profile", Some(&p.profile_id))?;
         if !p.dry_run {
+            self.clear_mismatch_if_resolved(&p.profile_id)?;
             r.npc_look_cleaned_choices = self.sync_npc_looks_if_installed().unwrap_or_default();
             self.emit(
                 "profile_switched",
@@ -291,48 +292,100 @@ impl Engine {
         let _ = temp.close();
         Ok(res)
     }
-    pub fn launch_game(&self, p: LaunchGameRequest) -> AppResult<LaunchGameResult> {
+    pub fn launch_game(&mut self, p: LaunchGameRequest) -> AppResult<LaunchGameResult> {
+        self.launch_game_inner(p, None, "启动前备份")
+    }
+
+    /// 启动游戏核心实现（供 `launch_game` 与 `launch_for_save` 共同复用）：
+    /// - 执行 F2 游戏/SMAPI 版本变化检查与基线记录；
+    /// - 支持版本确认时的 `backup_all_saves` 全量备份或单存档备份；
+    /// - 采用专用等待线程 + 异步通道事件驱动捕获进程退出，排空残留进程后依次推送退出判定与清零加载进度事件（F5-1）。
+    fn launch_game_inner(
+        &mut self,
+        p: LaunchGameRequest,
+        override_should_backup: Option<bool>,
+        backup_label: &str,
+    ) -> AppResult<LaunchGameResult> {
         self.guard()?;
-        let cfg = &self.cfg.public;
-        let game = Path::new(&cfg.game_dir);
-        let exe = checked(game, "StardewModdingAPI.exe")?;
+        let game = PathBuf::from(&self.cfg.public.game_dir);
+        let exe = checked(&game, "StardewModdingAPI.exe")?;
         if !exe.is_file() {
             return Err(AppError::not_found("找不到 StardewModdingAPI.exe"));
         }
+        let args = shell_words::split(
+            p.extra_args
+                .as_deref()
+                .unwrap_or(&self.cfg.public.launch_args),
+        )
+        .map_err(|_| invalid())?;
+
+        // 闪退排查期间每轮都要启动游戏：开始排查时已经给所有存档备份过，不再每轮重复备份，也不重复弹版本拦截。
+        let bisecting = self.db.get::<Value>("bisect", "current")?.is_some();
+        if !bisecting {
+            let (vc, new_baseline) =
+                self.check_version_change_on_launch(p.acknowledge_version_change)?;
+            if let Some(check) = vc {
+                return Ok(LaunchGameResult {
+                    launched: false,
+                    version_change: Some(check),
+                    ..Default::default()
+                });
+            }
+            if let Some(b) = new_baseline {
+                self.save_version_baseline(&b)?;
+            }
+        }
+
         let folder = p.save_folder_override.or(self
             .list_profiles()?
             .into_iter()
-            .find(|p| p.is_active)
-            .and_then(|p| p.bound_save_folder));
+            .find(|pr| pr.is_active)
+            .and_then(|pr| pr.bound_save_folder));
         let mut result = LaunchGameResult::default();
-        // 闪退排查期间每轮都要启动游戏：开始排查时已经给所有存档备份过，不再每轮重复备份。
-        let bisecting = self.db.get::<Value>("bisect", "current")?.is_some();
-        if (p.backup_bound_save || cfg.auto_backup_save_on_launch) && !bisecting {
+        let should_backup_single = override_should_backup
+            .unwrap_or(p.backup_bound_save || self.cfg.public.auto_backup_save_on_launch);
+
+        if p.backup_all_saves && !bisecting {
+            for s in self.list_saves()? {
+                let b = self.backup_save(BackupSaveRequest {
+                    save_folder: s.folder_name.clone(),
+                    label: Some("版本更新前全量备份".into()),
+                })?;
+                if folder.as_deref() == Some(s.folder_name.as_str()) {
+                    result.backup_created = Some(b.clone());
+                }
+                result.backups_created.push(b);
+            }
+        } else if should_backup_single && !bisecting {
             if let Some(f) = folder {
                 result.backup_created = Some(self.backup_save(BackupSaveRequest {
                     save_folder: f,
-                    label: Some("启动前备份".into()),
+                    label: Some(backup_label.into()),
                 })?)
             } else {
                 result.warning = Some("未绑定存档，跳过备份".into())
             }
         }
-        let args = shell_words::split(p.extra_args.as_deref().unwrap_or(&cfg.launch_args))
-            .map_err(|_| invalid())?;
+
         let app = self.app.clone();
+        #[cfg(test)]
+        let test_events = (self.events.clone(), self.full_events.clone());
         let log = self.logs.join("SMAPI-latest.txt");
         let (root, logs) = (self.root.clone(), self.logs.clone());
+        let saves_dir = PathBuf::from(&self.cfg.public.saves_dir);
+        let pre_save_mtimes = crash::snapshot_save_info_mtimes(&saves_dir);
         let mut last = stamp(&log).ok();
         let launched = std::time::SystemTime::now();
         let started = Instant::now();
         let mut child = std::process::Command::new(exe)
-            .current_dir(game)
+            .current_dir(&game)
             .args(args)
             .spawn()?;
+        let pid = child.id();
         result.launched = true;
-        result.pid = Some(child.id());
-        event(
-            &app,
+        result.pid = Some(pid);
+
+        self.emit(
             "game_status_changed",
             "",
             1,
@@ -340,49 +393,127 @@ impl Engine {
             "SMAPI 已启动",
             Some(json!({"game_running":true,"running":true,"pid":result.pid})),
         );
+
+        // 专用系统等待线程直接阻塞在子进程句柄上，退出瞬间 0ms 通过 oneshot 唤醒异步任务
+        let (tx, mut rx) = tokio::sync::oneshot::channel::<Option<i64>>();
+        std::thread::spawn(move || {
+            let code = child.wait().ok().and_then(|s| s.code()).map(i64::from);
+            let _ = tx.send(code);
+        });
+
         tauri::async_runtime::spawn(async move {
             let mut following = true;
-            let exit_code;
-            loop {
-                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-                match child.try_wait() {
-                    Ok(None) => {}
-                    Ok(Some(status)) => {
-                        exit_code = status.code().map(i64::from);
-                        break;
+            let mut baseline_synced = false;
+            let mut interval = tokio::time::interval(std::time::Duration::from_millis(500));
+            interval.tick().await;
+            let exit_code = loop {
+                tokio::select! {
+                    res = &mut rx => {
+                        break res.ok().flatten();
                     }
-                    Err(_) => {
-                        exit_code = None;
-                        break;
+                    _ = interval.tick(), if following => {
+                        if stamp(&log).ok() != last {
+                            last = stamp(&log).ok();
+                            if let Ok(r) = smapi_log::parse(&log, &[]) {
+                                if !baseline_synced
+                                    && (r.game_version.is_some() || r.smapi_version.is_some())
+                                {
+                                    pe_version::sync_baseline_from_smapi_log(
+                                        &root,
+                                        &game,
+                                        r.game_version.as_deref(),
+                                        r.smapi_version.as_deref(),
+                                    );
+                                    baseline_synced = true;
+                                }
+                                following = r.total_load_ms.is_none();
+                                let payload = Some(json!({
+                                    "mods": r.loaded_mod_count,
+                                    "packs": r.content_pack_count,
+                                    "errors": r.errors.len(),
+                                    "warnings": r.warnings.len(),
+                                    "load_ms": r.total_load_ms,
+                                    "phase": if following { "loading" } else { "ready" }
+                                }));
+                                #[cfg(test)]
+                                push_test_event(
+                                    &test_events,
+                                    "smapi_launch_update",
+                                    usize::from(!following),
+                                    1,
+                                    "SMAPI 加载进度",
+                                    &payload,
+                                );
+                                event(
+                                    &app,
+                                    "smapi_launch_update",
+                                    "",
+                                    usize::from(!following),
+                                    1,
+                                    "SMAPI 加载进度",
+                                    payload,
+                                );
+                            }
+                        }
                     }
                 }
-                if following && stamp(&log).ok() != last {
-                    last = stamp(&log).ok();
-                    if let Ok(r) = smapi_log::parse(&log, &[]) {
-                        following = r.total_load_ms.is_none();
-                        event(
-                            &app,
-                            "smapi_launch_update",
-                            "",
-                            usize::from(!following),
-                            1,
-                            "SMAPI 加载进度",
-                            Some(
-                                json!({"mods":r.loaded_mod_count,"packs":r.content_pack_count,"errors":r.errors.len(),"warnings":r.warnings.len(),"load_ms":r.total_load_ms,
-                                "phase":if following {"loading"} else {"ready"}}),
-                            ),
-                        )
-                    }
+            };
+
+            // 若极快启动退出但已写出新日志头，仍尝试同步一次日志头版本基线
+            if !baseline_synced && stamp(&log).ok() != last {
+                if let Ok(r) = smapi_log::parse(&log, &[]) {
+                    pe_version::sync_baseline_from_smapi_log(
+                        &root,
+                        &game,
+                        r.game_version.as_deref(),
+                        r.smapi_version.as_deref(),
+                    );
                 }
             }
-            // V1.4：判断这次是正常退出、闪退还是说不准，结果随事件发给前端，也存一份供二分排查读取。
-            let verdict = crash::record_exit(
+
+            // V1.5 F5-1：登记已退出 PID 并等待系统进程表排空残留进程（上限 1.5s，步进 50ms），
+            // 确保前端收到退出事件回调 get_health / get_overview 时 game_running 必定为 false
+            ops::wait_until_stopped(Some(pid), std::time::Duration::from_millis(1500)).await;
+
+            // V1.4 + V1.5 F3：判定退出类型、流式解析本次读过的存档并记录可能的方案绑定不一致提醒
+            let verdict = crash::record_exit_with_saves(
                 &root,
                 &logs,
+                saves_dir.is_dir().then_some(saves_dir.as_path()),
+                Some(&pre_save_mtimes),
                 exit_code,
                 launched,
                 started.elapsed().as_secs(),
             );
+
+            let exit_payload = Some(json!({"game_running":false,"running":false,"exit":verdict}));
+            let reset_payload = Some(json!({
+                "phase": "exited",
+                "mods": 0,
+                "packs": 0,
+                "errors": 0,
+                "warnings": 0,
+                "load_ms": Value::Null
+            }));
+            #[cfg(test)]
+            {
+                push_test_event(
+                    &test_events,
+                    "game_status_changed",
+                    0,
+                    1,
+                    &verdict.title_zh,
+                    &exit_payload,
+                );
+                push_test_event(
+                    &test_events,
+                    "smapi_launch_update",
+                    0,
+                    0,
+                    &verdict.title_zh,
+                    &reset_payload,
+                );
+            }
             event(
                 &app,
                 "game_status_changed",
@@ -390,9 +521,473 @@ impl Engine {
                 0,
                 1,
                 &verdict.title_zh,
-                Some(json!({"game_running":false,"running":false,"exit":verdict})),
-            )
+                exit_payload,
+            );
+            event(
+                &app,
+                "smapi_launch_update",
+                "",
+                0,
+                0,
+                &verdict.title_zh,
+                reset_payload,
+            );
         });
         Ok(result)
     }
+
+    /// V1.5 F3：读取当前仍然有效的「存档与玩法方案不一致」提醒（若玩家已切到绑定方案或已解绑则自动消除）
+    pub(super) fn current_save_profile_mismatch(
+        &self,
+    ) -> AppResult<Option<SaveProfileMismatchNotice>> {
+        let Some(mut notice) = self
+            .db
+            .get::<SaveProfileMismatchNotice>("meta", crash::MISMATCH_META_KEY)?
+        else {
+            return Ok(None);
+        };
+        let mut profiles = self.list_profiles()?;
+        profiles.sort_by(|a, b| a.created_at.cmp(&b.created_at).then(a.id.cmp(&b.id)));
+        let bound: Vec<&ModProfile> = profiles
+            .iter()
+            .filter(|p| p.bound_save_folder.as_deref() == Some(notice.save_folder.as_str()))
+            .collect();
+        // 若该存档已被全部解绑，或当前激活方案已属于该存档绑定的方案，则不一致已消除
+        if bound.is_empty() || bound.iter().any(|p| p.is_active) {
+            let _ = self.db.del("meta", crash::MISMATCH_META_KEY);
+            return Ok(None);
+        }
+        notice.bound_profile_ids = bound.iter().map(|p| p.id.clone()).collect();
+        notice.bound_profile_names = bound.iter().map(|p| p.name.clone()).collect();
+        Ok(Some(notice))
+    }
+
+    /// 当玩家通过 `switch_profile` 切换到某个方案后，若该方案正是待处理提醒存档所绑定的方案，自动清除提醒
+    pub(super) fn clear_mismatch_if_resolved(&self, switched_profile_id: &str) -> AppResult<()> {
+        let Some(notice) = self
+            .db
+            .get::<SaveProfileMismatchNotice>("meta", crash::MISMATCH_META_KEY)?
+        else {
+            return Ok(());
+        };
+        let resolved = notice
+            .bound_profile_ids
+            .iter()
+            .any(|id| id == switched_profile_id)
+            || self
+                .db
+                .get::<ModProfile>("profiles", switched_profile_id)?
+                .is_some_and(|p| {
+                    p.bound_save_folder.as_deref() == Some(notice.save_folder.as_str())
+                });
+        if resolved {
+            let _ = self.db.del("meta", crash::MISMATCH_META_KEY);
+        }
+        Ok(())
+    }
+
+    /// V1.5 F3：关闭或改绑「上次游玩存档与绑定方案不一致」提醒
+    pub fn resolve_save_profile_mismatch(
+        &mut self,
+        p: ResolveSaveProfileMismatchRequest,
+    ) -> AppResult<SimpleOk> {
+        match p.action.as_str() {
+            "dismiss" => {
+                if self
+                    .db
+                    .get::<Value>("meta", crash::MISMATCH_META_KEY)?
+                    .is_some()
+                {
+                    self.db.del("meta", crash::MISMATCH_META_KEY)?;
+                }
+                ok()
+            }
+            "rebind_to_played" => {
+                let notice: SaveProfileMismatchNotice = self
+                    .db
+                    .get("meta", crash::MISMATCH_META_KEY)?
+                    .ok_or_else(|| AppError::not_found("没有待处理的存档方案不一致提醒"))?;
+                let played_id = notice
+                    .played_profile_id
+                    .filter(|s| !s.trim().is_empty())
+                    .ok_or_else(|| {
+                        AppError::invalid("上次游玩时未选择任何玩法方案，无法直接改绑")
+                    })?;
+                leaf(&notice.save_folder)?;
+                let mut target: ModProfile = self
+                    .db
+                    .get("profiles", &played_id)?
+                    .ok_or_else(|| AppError::not_found("目标玩法方案已被删除"))?;
+                let all_profiles: Vec<ModProfile> = self.db.all("profiles")?;
+                self.db.transaction(|| {
+                    for mut other in all_profiles {
+                        if other.id != played_id
+                            && other.bound_save_folder.as_deref()
+                                == Some(notice.save_folder.as_str())
+                        {
+                            other.bound_save_folder = None;
+                            other.updated_at = now();
+                            self.db.put("profiles", &other.id, &other)?;
+                        }
+                    }
+                    target.bound_save_folder = Some(notice.save_folder.clone());
+                    target.updated_at = now();
+                    self.db.put("profiles", &target.id, &target)?;
+                    self.db.del("meta", crash::MISMATCH_META_KEY)?;
+                    Ok(())
+                })?;
+                ok()
+            }
+            _ => Err(AppError::invalid(
+                "不支持的处理动作，仅支持 dismiss 或 rebind_to_played",
+            )),
+        }
+    }
+
+    /// V1.5 F3：按指定存档自动匹配绑定的玩法方案、执行风险与版本预检、切换方案并备份启动游戏
+    pub fn launch_for_save(&mut self, p: LaunchForSaveRequest) -> AppResult<LaunchForSaveResponse> {
+        self.guard()?;
+        let save_dir = self.save_path(&p.save_folder)?;
+        let info_path = checked(&save_dir, "SaveGameInfo")?;
+        if !long_path(&save_dir).is_dir() || !long_path(&info_path).is_file() {
+            return Err(AppError::not_found(format!(
+                "找不到存档：{}",
+                p.save_folder
+            )));
+        }
+        let (farm_name, _) =
+            crash::read_save_names(Some(Path::new(&self.cfg.public.saves_dir)), &p.save_folder);
+
+        let mut profiles = self.list_profiles()?;
+        profiles.sort_by(|a, b| a.created_at.cmp(&b.created_at).then(a.id.cmp(&b.id)));
+        let active_profile = profiles.iter().find(|x| x.is_active).cloned();
+        let bound_profiles: Vec<ModProfile> = profiles
+            .iter()
+            .filter(|x| x.bound_save_folder.as_deref() == Some(p.save_folder.as_str()))
+            .cloned()
+            .collect();
+        let binding_state = match bound_profiles.len() {
+            0 => "unbound",
+            1 => "single",
+            _ => "multiple",
+        }
+        .to_owned();
+
+        let chosen_id = p
+            .chosen_profile_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if let Some(cid) = chosen_id {
+            let Some(found) = profiles.iter().find(|x| x.id == cid) else {
+                return Err(AppError::not_found(format!("找不到指定的玩法方案：{cid}")));
+            };
+            if found.bound_save_folder.as_deref() != Some(p.save_folder.as_str()) {
+                return Err(AppError::invalid("指定的玩法方案未绑定该存档"));
+            }
+        }
+
+        // 分支 1：该存档未绑定任何方案 -> 走 F2 版本检查后直接启动，并返回当前 active_profile 供前端询问是否绑定
+        if binding_state == "unbound" {
+            let bisecting = self.db.get::<Value>("bisect", "current")?.is_some();
+            if !bisecting {
+                let (vc, _) = self.check_version_change_on_launch(p.acknowledge_version_change)?;
+                if let Some(check) = vc {
+                    return Ok(LaunchForSaveResponse {
+                        status: "needs_version_confirm".into(),
+                        binding_state,
+                        save_folder: p.save_folder,
+                        farm_name,
+                        active_profile,
+                        version_change: Some(check),
+                        message: "检测到游戏或 SMAPI 版本变化，请先确认是否继续启动".into(),
+                        ..Default::default()
+                    });
+                }
+            }
+            if p.dry_run {
+                return Ok(LaunchForSaveResponse {
+                    status: "dry_run".into(),
+                    binding_state,
+                    save_folder: p.save_folder,
+                    farm_name: farm_name.clone(),
+                    active_profile,
+                    message: format!(
+                        "存档「{farm_name}」尚未绑定玩法方案，将按当前模组状态直接启动"
+                    ),
+                    ..Default::default()
+                });
+            }
+            let should_backup = p
+                .backup_save
+                .unwrap_or(self.cfg.public.auto_backup_save_on_launch);
+            let lr = self.launch_game_inner(
+                LaunchGameRequest {
+                    backup_bound_save: should_backup,
+                    save_folder_override: Some(p.save_folder.clone()),
+                    extra_args: p.extra_args,
+                    acknowledge_version_change: p.acknowledge_version_change,
+                    backup_all_saves: p.backup_all_saves,
+                },
+                Some(should_backup),
+                "按存档启动前自动备份",
+            )?;
+            return Ok(LaunchForSaveResponse {
+                status: "launched_unbound".into(),
+                binding_state,
+                save_folder: p.save_folder,
+                farm_name: farm_name.clone(),
+                active_profile,
+                launch_result: Some(lr),
+                message: format!("存档「{farm_name}」未绑定玩法方案，已按当前模组状态启动游戏"),
+                ..Default::default()
+            });
+        }
+
+        // 分支 2：该存档绑定了多个方案且玩家尚未选定 -> 返回候选方案列表
+        if binding_state == "multiple" && chosen_id.is_none() {
+            let count = bound_profiles.len();
+            return Ok(LaunchForSaveResponse {
+                status: "choose_profile".into(),
+                binding_state,
+                save_folder: p.save_folder,
+                farm_name: farm_name.clone(),
+                candidate_profiles: bound_profiles,
+                active_profile,
+                message: format!("存档「{farm_name}」绑定了 {count} 个玩法方案，请选择要用哪一个"),
+                ..Default::default()
+            });
+        }
+
+        // 分支 3：已确定唯一目标方案（single，或 multiple 已传合法 chosen_profile_id）
+        let target_profile = match chosen_id {
+            Some(cid) => bound_profiles
+                .into_iter()
+                .find(|x| x.id == cid)
+                .ok_or_else(invalid)?,
+            None => bound_profiles.into_iter().next().ok_or_else(invalid)?,
+        };
+
+        let preview_report = self.switch_profile(SwitchProfileRequest {
+            profile_id: target_profile.id.clone(),
+            dry_run: true,
+        })?;
+        #[cfg(test)]
+        let preview_report = {
+            let mut r = preview_report;
+            self.inject_test_save_risks_for_switch(
+                &target_profile.id,
+                active_profile.as_ref(),
+                &mut r,
+            )?;
+            r
+        };
+
+        // F1 存档内容风险确认拦截（复用 switch_profile dry_run 产出的 save_content_risks）
+        if !preview_report.save_content_risks.is_empty() && !p.confirm_save_risk {
+            return Ok(LaunchForSaveResponse {
+                status: "needs_save_risk_confirm".into(),
+                binding_state,
+                save_folder: p.save_folder,
+                farm_name,
+                applied_profile: Some(target_profile),
+                active_profile,
+                switch_report: Some(preview_report),
+                message: "切换玩法方案会停用往存档里加过内容的模组，请先确认风险".into(),
+                ..Default::default()
+            });
+        }
+
+        // F2 游戏或 SMAPI 版本变化拦截
+        let bisecting = self.db.get::<Value>("bisect", "current")?.is_some();
+        if !bisecting {
+            let (vc, _) = self.check_version_change_on_launch(p.acknowledge_version_change)?;
+            if let Some(check) = vc {
+                return Ok(LaunchForSaveResponse {
+                    status: "needs_version_confirm".into(),
+                    binding_state,
+                    save_folder: p.save_folder,
+                    farm_name,
+                    applied_profile: Some(target_profile),
+                    active_profile,
+                    switch_report: Some(preview_report),
+                    version_change: Some(check),
+                    message: "检测到游戏或 SMAPI 版本变化，请先确认是否继续启动".into(),
+                    ..Default::default()
+                });
+            }
+        }
+
+        if p.dry_run {
+            return Ok(LaunchForSaveResponse {
+                status: "dry_run".into(),
+                binding_state,
+                save_folder: p.save_folder,
+                farm_name: farm_name.clone(),
+                applied_profile: Some(target_profile.clone()),
+                active_profile,
+                switch_report: Some(preview_report),
+                message: format!(
+                    "预检通过：将切换到方案「{}」、备份存档「{}」并启动游戏",
+                    target_profile.name, farm_name
+                ),
+                ..Default::default()
+            });
+        }
+
+        // 正式切换前先完成启动器、命令行参数与额外备份存档的存在性校验，防止半途切完方案却因找不到启动器而报错
+        let game_dir = Path::new(&self.cfg.public.game_dir);
+        let exe = checked(game_dir, "StardewModdingAPI.exe")?;
+        if !exe.is_file() {
+            return Err(AppError::not_found("找不到 StardewModdingAPI.exe"));
+        }
+        let _ = shell_words::split(
+            p.extra_args
+                .as_deref()
+                .unwrap_or(&self.cfg.public.launch_args),
+        )
+        .map_err(|_| invalid())?;
+        let extra_folder = p
+            .extra_backup_save_folder
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if let Some(extra) = extra_folder {
+            let extra_dir = self.save_path(extra)?;
+            if !long_path(&extra_dir).is_dir()
+                || !long_path(&checked(&extra_dir, "SaveGameInfo")?).is_file()
+            {
+                return Err(AppError::not_found(format!(
+                    "找不到要额外备份的存档：{extra}"
+                )));
+            }
+        }
+
+        let extra_backup_created = if let Some(extra) = extra_folder {
+            Some(self.backup_save(BackupSaveRequest {
+                save_folder: extra.to_owned(),
+                label: Some("切换玩法方案前备份".into()),
+            })?)
+        } else {
+            None
+        };
+
+        // 若原本就处于目标方案且磁盘无目录漂移，跳过重命名与空切换事务
+        let already_on_target = active_profile
+            .as_ref()
+            .is_some_and(|a| a.id == target_profile.id)
+            && preview_report.enabled_count == 0
+            && preview_report.disabled_count == 0;
+        let final_report = if already_on_target {
+            self.clear_mismatch_if_resolved(&target_profile.id)?;
+            preview_report
+        } else {
+            self.switch_profile(SwitchProfileRequest {
+                profile_id: target_profile.id.clone(),
+                dry_run: false,
+            })?
+        };
+
+        let applied = self
+            .list_profiles()?
+            .into_iter()
+            .find(|x| x.id == target_profile.id)
+            .unwrap_or(ModProfile {
+                is_active: true,
+                ..target_profile
+            });
+
+        let lr = self.launch_game_inner(
+            LaunchGameRequest {
+                backup_bound_save: true,
+                save_folder_override: Some(p.save_folder.clone()),
+                extra_args: p.extra_args,
+                acknowledge_version_change: p.acknowledge_version_change,
+                backup_all_saves: p.backup_all_saves,
+            },
+            Some(true),
+            "按存档启动前自动备份",
+        )?;
+
+        Ok(LaunchForSaveResponse {
+            status: "launched".into(),
+            binding_state,
+            save_folder: p.save_folder,
+            farm_name: farm_name.clone(),
+            applied_profile: Some(applied.clone()),
+            active_profile: Some(applied.clone()),
+            switch_report: Some(final_report),
+            extra_backup_created,
+            launch_result: Some(lr),
+            message: format!(
+                "已切换到方案「{}」、备份存档「{}」并启动游戏",
+                applied.name, farm_name
+            ),
+            ..Default::default()
+        })
+    }
+
+    /// 仅供单元测试在 B1 合流前模拟 F1 停用风险注入，验证 `launch_for_save` 的 `needs_save_risk_confirm` 分支
+    #[cfg(test)]
+    fn inject_test_save_risks_for_switch(
+        &mut self,
+        target_profile_id: &str,
+        active_profile: Option<&ModProfile>,
+        report: &mut ProfileSwitchReport,
+    ) -> AppResult<()> {
+        if !report.save_content_risks.is_empty() || self.test_save_risk_suites.is_empty() {
+            return Ok(());
+        }
+        let states: States = self.db.need("profile_states", target_profile_id)?;
+        let suites = self.lib()?.suites.clone();
+        for s in &suites {
+            let Some(entries) = self.test_save_risk_suites.get(&s.suite_key) else {
+                continue;
+            };
+            let will_disable = s
+                .components
+                .iter()
+                .any(|c| c.enabled && states.get(&key(c)).copied() == Some(false));
+            if will_disable {
+                report.save_content_risks.push(SaveContentRiskItem {
+                    suite_key: s.suite_key.clone(),
+                    display_name: s.display_name.clone(),
+                    category: s.category.clone(),
+                    reason_kind: "direct".into(),
+                    via_suite_name: None,
+                    save_content: entries.clone(),
+                });
+            }
+        }
+        if !report.save_content_risks.is_empty() {
+            if let Some(folder) = active_profile.and_then(|p| p.bound_save_folder.clone()) {
+                let (farm, _) =
+                    crash::read_save_names(Some(Path::new(&self.cfg.public.saves_dir)), &folder);
+                report.active_bound_save_folder = Some(folder);
+                report.active_bound_save_farm_name = Some(farm);
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+fn push_test_event(
+    sinks: &(RawEventSink, FullEventSink),
+    kind: &str,
+    current: usize,
+    total: usize,
+    msg: &str,
+    data: &Option<Value>,
+) {
+    sinks.0.lock().unwrap().push((kind.into(), data.clone()));
+    sinks.1.lock().unwrap().push(AppEvent {
+        event_type: kind.into(),
+        job_id: None,
+        current: current as u64,
+        total: total as u64,
+        message: msg.into(),
+        timestamp: now(),
+        data: data.clone(),
+    });
 }

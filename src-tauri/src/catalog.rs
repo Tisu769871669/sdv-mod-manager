@@ -231,16 +231,15 @@ impl Engine {
             cat.disk_bytes += s.disk_bytes;
             cat.updatable += (active && has_update) as u64;
             cat.issues += issue(s) as u64;
-            match s.enabled_state.as_str() {
-                "enabled" => {
-                    c.enabled_suites += 1;
-                    cat.enabled += 1
-                }
-                "disabled" => {
-                    c.disabled_suites += 1;
-                    cat.disabled += 1
-                }
-                _ => c.partial_suites += 1,
+            // V1.5 F5-2：随父模组或外层 `.` 目录停用的套件统一计入停用数，避免首页「这次会加载 N 个模组」虚高
+            if s.enabled_state == "disabled" || s.parent_disabled {
+                c.disabled_suites += 1;
+                cat.disabled += 1
+            } else if s.enabled_state == "enabled" {
+                c.enabled_suites += 1;
+                cat.enabled += 1
+            } else {
+                c.partial_suites += 1
             }
             c.total_manifests += s.component_count;
             c.github_auto_updatable += s.auto_downloadable as u64;
@@ -288,7 +287,7 @@ impl Engine {
             active_profile_id: h.active_profile_id,
             active_profile_name: h.active_profile_name,
             stardrop_path_mismatch: config::drift(&cfg.game_dir, &cfg.mods_dir),
-            ..Default::default()
+            save_profile_mismatch: self.current_save_profile_mismatch()?,
         })
     }
     pub fn list_suites(&mut self, p: SuiteQuery) -> AppResult<SuiteListResponse> {
@@ -358,8 +357,13 @@ impl Engine {
             .suites
             .iter()
             .filter(|s| {
+                let effective_enabled = if s.parent_disabled {
+                    "disabled"
+                } else {
+                    s.enabled_state.as_str()
+                };
                 matches(&p.category, &s.category)
-                    && matches(&p.enabled_filter, &s.enabled_state)
+                    && matches(&p.enabled_filter, effective_enabled)
                     && matches(&p.dual_track_status, &s.dual_track_status)
                     && matches(&p.priority_tier, &s.priority_tier)
                     && matches(&p.localization_mode, &s.localization_mode)

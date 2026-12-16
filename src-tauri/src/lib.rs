@@ -38,6 +38,7 @@ mod nexus_client;
 mod nxm;
 mod ops;
 mod options;
+mod pe_version;
 mod prereq;
 mod preview;
 mod profiles;
@@ -226,10 +227,19 @@ impl Drop for LongTempDir {
 fn block<T>(f: impl std::future::Future<Output = T>) -> T {
     tauri::async_runtime::block_on(f)
 }
+#[cfg(test)]
+pub(crate) type RawEventSink = Arc<Mutex<Vec<(String, Option<Value>)>>>;
+#[cfg(test)]
+pub(crate) type FullEventSink = Arc<Mutex<Vec<AppEvent>>>;
+
 struct Engine {
     session: Option<scheduler::Session>,
     #[cfg(test)]
-    events: Mutex<Vec<(String, Option<Value>)>>,
+    events: RawEventSink,
+    #[cfg(test)]
+    full_events: FullEventSink,
+    #[cfg(test)]
+    test_save_risk_suites: HashMap<String, Vec<SaveContentEntry>>,
     game_running: fn() -> bool,
     root: PathBuf,
     db: db::Db,
@@ -282,7 +292,11 @@ impl Engine {
             last_npc_look_cleaned: Vec::new(),
             npc_look_memo: None,
             #[cfg(test)]
-            events: Mutex::default(),
+            events: Arc::default(),
+            #[cfg(test)]
+            full_events: Arc::default(),
+            #[cfg(test)]
+            test_save_risk_suites: HashMap::new(),
             game_running: ops::running,
         };
         engine.recover_installs()?;
@@ -308,18 +322,7 @@ impl Engine {
     fn detect_game_paths(&self) -> AppResult<DetectedPaths> {
         Ok(config::detect())
     }
-    /// V1.5 F3 契约占位：按指定存档自动切换绑定方案、备份该存档并启动游戏
-    fn launch_for_save(&mut self, _p: LaunchForSaveRequest) -> AppResult<LaunchForSaveResponse> {
-        Err(AppError::not_implemented("launch_for_save"))
-    }
-    /// V1.5 F3 契约占位：关闭或改绑「上次游玩存档与绑定方案不一致」提醒
-    fn resolve_save_profile_mismatch(
-        &mut self,
-        _p: ResolveSaveProfileMismatchRequest,
-    ) -> AppResult<SimpleOk> {
-        Err(AppError::not_implemented("resolve_save_profile_mismatch"))
-    }
-    /// V1.5 F4 契约占位：返回全库模组按中文情况划分的 8 类计数与名单
+    /// V1.5 F4 契约占位（由 B1 分支实现）：返回全库模组按中文情况划分的 8 类计数与名单
     fn get_localization_overview(&mut self) -> AppResult<LocalizationOverviewResponse> {
         Err(AppError::not_implemented("get_localization_overview"))
     }
@@ -333,10 +336,21 @@ impl Engine {
         data: Option<Value>,
     ) {
         #[cfg(test)]
-        self.events
-            .lock()
-            .unwrap()
-            .push((kind.into(), data.clone()));
+        {
+            self.events
+                .lock()
+                .unwrap()
+                .push((kind.into(), data.clone()));
+            self.full_events.lock().unwrap().push(AppEvent {
+                event_type: kind.into(),
+                job_id: (!job.is_empty()).then(|| job.into()),
+                current: current as u64,
+                total: total as u64,
+                message: msg.into(),
+                timestamp: now(),
+                data: data.clone(),
+            });
+        }
         event(&self.app, kind, job, current, total, msg, data)
     }
 }

@@ -137,7 +137,11 @@ impl Engine {
         db.0.execute_batch("PRAGMA synchronous=FULL;")?;
         Ok(Self {
             #[cfg(test)]
-            events: Mutex::default(),
+            events: Arc::default(),
+            #[cfg(test)]
+            full_events: Arc::default(),
+            #[cfg(test)]
+            test_save_risk_suites: guard.test_save_risk_suites.clone(),
             game_running: guard.game_running,
             root: guard.root.clone(),
             db,

@@ -15,6 +15,8 @@ mod v131;
 mod v14;
 #[path = "v15_tests.rs"]
 mod v15;
+#[path = "v15_launch_tests.rs"]
+mod v15_launch;
 use std::io::Write;
 type Result = AppResult<()>;
 pub(super) fn sandbox() -> AppResult<(tempfile::TempDir, Engine)> {

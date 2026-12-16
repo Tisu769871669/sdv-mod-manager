@@ -74,31 +74,242 @@ fn has_ready_marker(text: &str) -> bool {
     text.contains("Mods loaded and ready") || text.contains("Type 'help' for help")
 }
 
-/// 从文件头按行流式扫描就绪标记，命中即停；单次缓冲上限 64 KiB 并保留末尾重叠字节，避免把数 MB 日志整份读入内存。
-pub(super) fn scan_mods_loaded(path: &Path) -> bool {
+/// 数据库 `meta` 表中保存待处理「存档与玩法方案不一致」提醒的键名
+pub const MISMATCH_META_KEY: &str = "save_profile_mismatch";
+
+/// V1.5 F3：从单行 SMAPI 日志中提取读档文件夹名。
+/// 权威格式（核实自 SMAPI 4.x `SCore` 源码）：
+/// `[HH:MM:SS TRACE SMAPI] Context: loaded save '<SaveFolderName>', starting <season> <day> Y<year>, locale set to ...`
+pub fn extract_loaded_save(line: &str) -> Option<&str> {
+    let cap = re!(r"\] Context: loaded save '([^']+)'").captures(line)?;
+    let name = cap.get(1)?.as_str().trim();
+    if name.is_empty() || name.contains(['/', '\\']) || name.chars().any(char::is_control) {
+        return None;
+    }
+    Some(name)
+}
+
+/// 从文件头按行流式扫描完整 SMAPI 日志，一次遍历同时提取：
+/// 1. 模组是否已完成加载（`mods_loaded`）；
+/// 2. 本次会话读取过的全部存档文件夹名（去重且保持最后一次读档排在末尾，不受 512 KiB 尾部窗口截断限制）。
+pub(super) fn scan_log_session(path: &Path) -> (bool, Vec<String>) {
     use std::io::{BufRead, BufReader, Read};
     let Ok(file) = fs::File::open(long_path(path)) else {
-        return false;
+        return (false, Vec::new());
     };
     let mut reader = BufReader::with_capacity(64 << 10, file);
     let mut buf = Vec::with_capacity(4096);
+    let mut mods_loaded = false;
+    let mut saves: Vec<String> = Vec::new();
     loop {
-        let keep = if buf.ends_with(b"\n") {
-            0
-        } else {
-            buf.len().min(64)
-        };
-        buf.drain(..buf.len() - keep);
-        let Ok(n) = (&mut reader).take(64 << 10).read_until(b'\n', &mut buf) else {
-            return false;
+        buf.clear();
+        // 单行读取上限 256 KiB，防止异常无换行大文件耗尽内存
+        let Ok(n) = (&mut reader).take(256 << 10).read_until(b'\n', &mut buf) else {
+            break;
         };
         if n == 0 {
-            return false;
+            break;
         }
-        if has_ready_marker(&String::from_utf8_lossy(&buf)) {
-            return true;
+        let line = smapi_log::decode_log(&buf);
+        if !mods_loaded && has_ready_marker(&line) {
+            mods_loaded = true;
+        }
+        if let Some(folder) = extract_loaded_save(&line) {
+            saves.retain(|x| x != folder);
+            saves.push(folder.to_owned());
         }
     }
+    (mods_loaded, saves)
+}
+
+/// V1.5 F3：启动游戏前记录各存档内部 `SaveGameInfo` **文件**（绝不用外层存档目录）的修改时间快照，供退出兜底比对
+pub(super) fn snapshot_save_info_mtimes(
+    saves_dir: &Path,
+) -> HashMap<String, std::time::SystemTime> {
+    let mut out = HashMap::new();
+    let Ok(rd) = fs::read_dir(long_path(saves_dir)) else {
+        return out;
+    };
+    for entry in rd.flatten() {
+        if !entry.file_type().is_ok_and(|t| t.is_dir()) {
+            continue;
+        }
+        let folder = txt(entry.file_name());
+        let Ok(save_dir) = checked(saves_dir, &folder) else {
+            continue;
+        };
+        let Ok(info_file) = checked(&save_dir, "SaveGameInfo") else {
+            continue;
+        };
+        if let Ok(mtime) = long_path(&info_file).metadata().and_then(|m| m.modified()) {
+            out.insert(folder, mtime);
+        }
+    }
+    out
+}
+
+/// V1.5 F3：当 SMAPI 日志缺失或未能从日志提取读档记录时，仅检查运行期间 `SaveGameInfo` **文件**修改时间真实变新的存档作兜底
+pub(super) fn detect_saves_by_info_mtime(
+    saves_dir: &Path,
+    launched: std::time::SystemTime,
+    pre_mtimes: Option<&HashMap<String, std::time::SystemTime>>,
+) -> Vec<String> {
+    let Ok(rd) = fs::read_dir(long_path(saves_dir)) else {
+        return Vec::new();
+    };
+    let mut hits: Vec<(std::time::SystemTime, String)> = Vec::new();
+    for entry in rd.flatten() {
+        if !entry.file_type().is_ok_and(|t| t.is_dir()) {
+            continue;
+        }
+        let folder = txt(entry.file_name());
+        let Ok(save_dir) = checked(saves_dir, &folder) else {
+            continue;
+        };
+        let Ok(info_file) = checked(&save_dir, "SaveGameInfo") else {
+            continue;
+        };
+        let Ok(meta) = long_path(&info_file).metadata() else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let Ok(mtime) = meta.modified() else {
+            continue;
+        };
+        let changed = match pre_mtimes {
+            Some(pre) => match pre.get(&folder) {
+                Some(&old_t) => mtime > old_t,
+                None => mtime + std::time::Duration::from_secs(2) >= launched,
+            },
+            None => mtime > launched,
+        };
+        if changed {
+            hits.push((mtime, folder));
+        }
+    }
+    hits.sort_by_key(|(t, _)| *t);
+    hits.into_iter().map(|(_, f)| f).collect()
+}
+
+/// 从指定存档目录的 `SaveGameInfo` XML 提取 `(农场名, 农夫名)`，解析失败时农场名回退为文件夹名
+pub(super) fn read_save_names(saves_dir: Option<&Path>, folder: &str) -> (String, String) {
+    let Some(root) = saves_dir else {
+        return (folder.to_owned(), String::new());
+    };
+    let Some(xml) = checked(root, folder)
+        .ok()
+        .and_then(|d| checked(&d, "SaveGameInfo").ok())
+        .and_then(|f| fs::read_to_string(long_path(&f)).ok())
+    else {
+        return (folder.to_owned(), String::new());
+    };
+    let Ok(doc) = roxmltree::Document::parse(&xml) else {
+        return (folder.to_owned(), String::new());
+    };
+    let find_tag = |tag: &str| {
+        doc.root_element()
+            .children()
+            .find(|n| n.has_tag_name(tag))
+            .or_else(|| doc.descendants().find(|n| n.has_tag_name(tag)))
+            .and_then(|n| n.text())
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+    };
+    let farm = find_tag("farmName").unwrap_or_else(|| folder.to_owned());
+    let farmer = find_tag("name").unwrap_or_default();
+    (farm, farmer)
+}
+
+/// V1.5 F3：游戏退出后根据本次游玩的存档与当时激活的玩法方案核对绑定一致性：
+/// - 闪退排查（bisect）期间不生成提醒；
+/// - 未绑定任何方案的存档绝不提醒；
+/// - 若已用该存档绑定的正确方案游玩，自动清理针对该存档的历史旧提醒；
+/// - 若该存档绑定了方案且当时激活方案不在其中，持久化写入 `meta.save_profile_mismatch` 并返回。
+fn evaluate_and_record_mismatch(
+    root: &Path,
+    saves_dir: Option<&Path>,
+    loaded_saves: &[String],
+    detected_via: &str,
+) -> Option<SaveProfileMismatchNotice> {
+    if loaded_saves.is_empty() {
+        return None;
+    }
+    let db = db::Db::open(root).ok()?;
+    // 闪退二分排查期间临时启停模组不属于正常玩法方案切换，不记录不一致提醒
+    if db
+        .get::<Value>("bisect", "current")
+        .ok()
+        .flatten()
+        .is_some()
+    {
+        return None;
+    }
+    let active_id: Option<String> = db
+        .get::<Option<String>>("meta", "active")
+        .ok()
+        .flatten()
+        .flatten();
+    let profiles: Vec<ModProfile> = db.all("profiles").ok()?;
+    let (played_profile_id, played_profile_name) = match active_id
+        .as_deref()
+        .and_then(|aid| profiles.iter().find(|p| p.id == aid))
+    {
+        Some(p) => (Some(p.id.clone()), p.name.clone()),
+        None => (None, "未选方案".to_owned()),
+    };
+
+    // 从后往前检查（若单次启动先后进过多个档，以最近一次进入的绑定不一致存档为准）
+    for folder in loaded_saves.iter().rev() {
+        let mut bound: Vec<&ModProfile> = profiles
+            .iter()
+            .filter(|p| p.bound_save_folder.as_deref() == Some(folder.as_str()))
+            .collect();
+        if bound.is_empty() {
+            continue;
+        }
+        // 按创建时间升序稳定排列，避免 rowid DESC 导致名称顺序抖动
+        bound.sort_by(|a, b| a.created_at.cmp(&b.created_at).then(a.id.cmp(&b.id)));
+        let matched = played_profile_id
+            .as_deref()
+            .is_some_and(|pid| bound.iter().any(|b| b.id == pid));
+        if matched {
+            // 本次已用正确绑定方案游玩该存档：若旧提醒恰好针对该存档则自动消除
+            if let Ok(Some(prev)) = db.get::<SaveProfileMismatchNotice>("meta", MISMATCH_META_KEY) {
+                if &prev.save_folder == folder {
+                    let _ = db.del("meta", MISMATCH_META_KEY);
+                }
+            }
+            continue;
+        }
+        let (farm_name, farmer_name) = read_save_names(saves_dir, folder);
+        let bound_profile_ids: Vec<String> = bound.iter().map(|b| b.id.clone()).collect();
+        let bound_profile_names: Vec<String> = bound.iter().map(|b| b.name.clone()).collect();
+        let bound_label = bound_profile_names.join(" / ");
+        let message_zh = if played_profile_id.is_some() {
+            format!(
+                "上次你用「{played_profile_name}」玩了绑定「{bound_label}」的存档「{farm_name}」"
+            )
+        } else {
+            format!("上次你在未选玩法方案的情况下，玩了绑定「{bound_label}」的存档「{farm_name}」")
+        };
+        let notice = SaveProfileMismatchNotice {
+            save_folder: folder.clone(),
+            farm_name,
+            farmer_name,
+            played_profile_id,
+            played_profile_name,
+            bound_profile_ids,
+            bound_profile_names,
+            detected_via: detected_via.to_owned(),
+            recorded_at: now(),
+            message_zh,
+        };
+        let _ = db.put("meta", MISMATCH_META_KEY, &notice);
+        return Some(notice);
+    }
+    None
 }
 
 /// 日志里和闪退有关的标记行。
@@ -303,9 +514,23 @@ fn modified_since(path: &Path, since: std::time::SystemTime) -> bool {
 
 /// 游戏退出后收集信号、判断、保存（`data/last_game_exit.json`，日志副本放 `data/exit_logs/`）。
 /// 在启动游戏的后台任务里调用，不持有引擎锁。
+#[cfg(test)]
 pub(super) fn record_exit(
     root: &Path,
     logs: &Path,
+    exit_code: Option<i64>,
+    launched: std::time::SystemTime,
+    run_secs: u64,
+) -> GameExitVerdict {
+    record_exit_with_saves(root, logs, None, None, exit_code, launched, run_secs)
+}
+
+/// V1.5 F3 扩展版退出记录：流式识别本次读取的存档（日志为主、`SaveGameInfo` 文件修改时间兜底）并核对绑定方案一致性
+pub(super) fn record_exit_with_saves(
+    root: &Path,
+    logs: &Path,
+    saves_dir: Option<&Path>,
+    pre_save_mtimes: Option<&HashMap<String, std::time::SystemTime>>,
     exit_code: Option<i64>,
     launched: std::time::SystemTime,
     run_secs: u64,
@@ -318,9 +543,41 @@ pub(super) fn record_exit(
     let tail = latest_fresh
         .then(|| read_tail(&latest, 512 << 10))
         .flatten();
-    // 尾部摘要照旧只取最后 512 KiB，但模组就绪标记从文件头流式扫描，避免大日志把就绪行截掉
-    let mods_loaded_hint =
-        (latest_fresh && scan_mods_loaded(&latest)) || (crash_fresh && scan_mods_loaded(&crash));
+    // 尾部摘要照旧只取最后 512 KiB，但模组就绪标记与读档记录从文件头流式扫描，避免大日志把关键行截掉
+    let (latest_ready, latest_saves) = if latest_fresh {
+        scan_log_session(&latest)
+    } else {
+        (false, Vec::new())
+    };
+    let (crash_ready, crash_saves) = if crash_fresh {
+        scan_log_session(&crash)
+    } else {
+        (false, Vec::new())
+    };
+    let mods_loaded_hint = latest_ready || crash_ready;
+
+    // 合并日志读档列表（优先 SMAPI-latest.txt，补充 SMAPI-crash.txt）
+    let mut loaded_save_folders = latest_saves;
+    for s in crash_saves {
+        if !loaded_save_folders.contains(&s) {
+            loaded_save_folders.push(s);
+        }
+    }
+    let detected_via = if !loaded_save_folders.is_empty() {
+        "smapi_log"
+    } else if !latest_fresh && !crash_fresh {
+        // 仅当日志未更新或缺失时，以运行期间 SaveGameInfo 文件（而非存档目录）修改时间变化作兜底
+        if let Some(sdir) = saves_dir {
+            loaded_save_folders = detect_saves_by_info_mtime(sdir, launched, pre_save_mtimes);
+        }
+        "save_mtime"
+    } else {
+        "smapi_log"
+    };
+
+    let save_profile_mismatch =
+        evaluate_and_record_mismatch(root, saves_dir, &loaded_save_folders, detected_via);
+
     let c = classify(&ExitSignals {
         exit_code,
         run_secs,
@@ -355,7 +612,8 @@ pub(super) fn record_exit(
         mods_loaded: c.mods_loaded,
         excerpt: c.excerpt,
         log_snapshot,
-        ..Default::default()
+        loaded_save_folders,
+        save_profile_mismatch,
     };
     let _ = write_json(&root.join("last_game_exit.json"), &v);
     v

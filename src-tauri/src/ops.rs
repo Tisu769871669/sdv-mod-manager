@@ -2,14 +2,45 @@ use super::*;
 use serde::{Deserialize, Serialize};
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
 
+/// V1.5 F5-1：刚通过进程句柄确认退出的 SMAPI PID 及其退出时刻（抑制 Windows 进程表百毫秒回收窗口内的残留误判）
+static RECENTLY_EXITED_PID: std::sync::LazyLock<Mutex<Option<(u32, Instant)>>> =
+    std::sync::LazyLock::new(|| Mutex::new(None));
+
+/// 登记刚确认退出的游戏启动器 PID
+pub fn mark_pid_exited(pid: u32) {
+    if let Ok(mut g) = RECENTLY_EXITED_PID.lock() {
+        *g = Some((pid, Instant::now()));
+    }
+}
+
+/// 在推送 `game_status_changed(running: false)` 前等待系统进程表排空游戏残留子进程（50ms 步进，上限 `timeout`）
+pub async fn wait_until_stopped(exited_pid: Option<u32>, timeout: std::time::Duration) {
+    if let Some(pid) = exited_pid {
+        mark_pid_exited(pid);
+    }
+    let deadline = Instant::now() + timeout;
+    while running() && Instant::now() < deadline {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+}
+
 pub fn running() -> bool {
+    let suppressed_pid = RECENTLY_EXITED_PID
+        .lock()
+        .ok()
+        .and_then(|g| g.filter(|(_, t)| t.elapsed() < std::time::Duration::from_secs(3)))
+        .map(|(pid, _)| pid);
     let mut sys = System::new();
     sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
     sys.processes().values().any(|p| {
-        matches!(
-            p.name().to_string_lossy().to_ascii_lowercase().as_str(),
-            "stardew valley.exe" | "stardewmoddingapi.exe" | "stardew valley" | "stardewmoddingapi"
-        )
+        suppressed_pid != Some(p.pid().as_u32())
+            && matches!(
+                p.name().to_string_lossy().to_ascii_lowercase().as_str(),
+                "stardew valley.exe"
+                    | "stardewmoddingapi.exe"
+                    | "stardew valley"
+                    | "stardewmoddingapi"
+            )
     })
 }
 impl Engine {
@@ -254,6 +285,12 @@ impl Engine {
             .filter(|c| c.enabled != p.enable)
             .map(|c| toggle_path(c, p.enable))
             .collect::<AppResult<_>>()?;
+        // V1.5 F5-2：单独启用嵌套子组件但外层父模组未一并启用时给出中文提醒
+        let parent_disabled_warning = if p.enable {
+            scanner::parent_disabled_enable_warning(ss, &cs, &pairs)
+        } else {
+            None
+        };
         let job_id = self.perform(&pairs, p.dry_run, "toggle", None)?;
         let cleaned = if !p.dry_run && !pairs.is_empty() {
             self.sync_npc_looks_if_installed().unwrap_or_default()
@@ -267,6 +304,7 @@ impl Engine {
             affected_dependents: affected,
             renamed_paths: pairs,
             npc_look_cleaned_choices: cleaned,
+            parent_disabled_warning,
             ..Default::default()
         })
     }
