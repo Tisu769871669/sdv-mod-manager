@@ -288,6 +288,7 @@ impl Engine {
             active_profile_id: h.active_profile_id,
             active_profile_name: h.active_profile_name,
             stardrop_path_mismatch: config::drift(&cfg.game_dir, &cfg.mods_dir),
+            ..Default::default()
         })
     }
     pub fn list_suites(&mut self, p: SuiteQuery) -> AppResult<SuiteListResponse> {

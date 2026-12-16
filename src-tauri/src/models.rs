@@ -108,6 +108,9 @@ pub struct OverviewResponse {
     pub active_profile_id: Option<String>,
     pub active_profile_name: Option<String>,
     pub stardrop_path_mismatch: StardropDriftInfo,
+    /// V1.5 F3：上次游玩存档与绑定方案不一致时的待处理提醒（无不一致或已处理时为 None）
+    #[serde(default)]
+    pub save_profile_mismatch: Option<SaveProfileMismatchNotice>,
     pub counts: OverviewCounts,
     pub categories: Vec<CategoryNode>,
 }
@@ -163,10 +166,19 @@ pub struct ModComponent {
     pub author: String,
     pub installed_version: String,
     pub minimum_api_version: Option<String>,
+    /// V1.5 F2：manifest 声明的最低星露谷游戏版本（MinimumGameVersion）
+    #[serde(default)]
+    pub minimum_game_version: Option<String>,
     pub rel_path: String,
     pub folder_name: String,
     pub category: String,
     pub enabled: bool,
+    /// V1.5 F5-2：外层父模组或包装目录以 `.` 开头处于停用态（SMAPI 实际不会加载，不改 `enabled` 原口径，仅用于展示与停用计数）
+    #[serde(default)]
+    pub parent_disabled: bool,
+    /// V1.5 F5-2：导致随父级停用的外层父模组名称或目录名
+    #[serde(default)]
+    pub disabled_parent_name: Option<String>,
     pub disk_bytes: u64,
     pub raw_update_keys: Vec<String>,
     pub normalized_update_keys: Vec<String>,
@@ -259,6 +271,18 @@ pub struct ModSuite {
     /// 是否为模组管家内置组件套件（不查更新、不进汉化流程、不进互斥组建议）
     #[serde(default)]
     pub is_builtin: bool,
+    /// V1.5 F1：该套件是否会往存档里新增物品、地点、角色、建筑、作物或农场类型等内容
+    #[serde(default)]
+    pub adds_to_save: bool,
+    /// V1.5 F1：按类别汇总的存档新增内容明细与面向玩家的大白话依据
+    #[serde(default)]
+    pub save_content: Vec<SaveContentEntry>,
+    /// V1.5 F5-2：套件自身无实际可加载组件、但存在因外层父模组或目录停用而未生效的子组件（界面显示「随父模组停用」并计入停用数）
+    #[serde(default)]
+    pub parent_disabled: bool,
+    /// V1.5 F5-2：导致随父级停用的父模组或外层目录显示名
+    #[serde(default)]
+    pub disabled_parent_name: Option<String>,
     pub components: Vec<ModComponent>,
     pub translation_pairings: Vec<TranslationPairing>,
 }
@@ -279,6 +303,9 @@ pub struct SuiteQuery {
     /// V1.3: 兼容状态筛选。具体状态值，或 `problem`（broken/obsolete/abandoned）、`unofficial`（有非官方修复）
     #[serde(default)]
     pub compat_status: Option<String>,
+    /// V1.5 F1：可选仅筛选会往存档里加东西的模组
+    #[serde(default)]
+    pub adds_to_save_only: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -319,6 +346,15 @@ pub struct DisableImpactRequest {
 pub struct DisableImpactResponse {
     pub target_component_count: u64,
     pub affected_dependents: Vec<DependentSummary>,
+    /// V1.5 F1：本次停用涉及（含直接停用与连带失效）的会往存档里加东西的模组清单
+    #[serde(default)]
+    pub save_content_risks: Vec<SaveContentRiskItem>,
+    /// V1.5 F1：当前激活玩法方案绑定的存档文件夹（无绑定时为 None，前端让玩家选要备份的存档）
+    #[serde(default)]
+    pub active_bound_save_folder: Option<String>,
+    /// V1.5 F1：当前激活玩法方案绑定存档的农场名
+    #[serde(default)]
+    pub active_bound_save_farm_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -348,6 +384,12 @@ pub struct ToggleModsResult {
     /// 本次启停同步 looks.json 时清理掉的失效 NPC 外观选择（已回退默认）
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub npc_look_cleaned_choices: Vec<NpcLookCleanedChoice>,
+    /// V1.5 F1：停用（尤其 dry_run 预览）涉及的会往存档里加东西的模组风险清单
+    #[serde(default)]
+    pub save_content_risks: Vec<SaveContentRiskItem>,
+    /// V1.5 F5-2：单独启用处于 `parent_disabled` 状态的子模组但父模组仍停用时的中文提醒
+    #[serde(default)]
+    pub parent_disabled_warning: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -378,6 +420,9 @@ pub struct UninstallRequest {
     pub suite_keys: Vec<String>,
     #[serde(default)]
     pub include_orphan_translations: bool,
+    /// V1.5 F1：为 true 时仅预览卸载涉及的存档内容风险与孤儿汉化包，不移动任何文件
+    #[serde(default)]
+    pub dry_run: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -610,6 +655,15 @@ pub struct ProfileSwitchReport {
     /// 本次切换预设同步 looks.json 时清理掉的失效 NPC 外观选择
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub npc_look_cleaned_choices: Vec<NpcLookCleanedChoice>,
+    /// V1.5 F1：切换到目标方案时将被停用的模组里会往存档里加东西的清单（dry_run 预览时供前端弹确认）
+    #[serde(default)]
+    pub save_content_risks: Vec<SaveContentRiskItem>,
+    /// V1.5 F1：切换前当前激活方案绑定的存档文件夹（供「先备份存档再停用/切换」自动定位）
+    #[serde(default)]
+    pub active_bound_save_folder: Option<String>,
+    /// V1.5 F1：切换前当前激活方案绑定存档的农场名
+    #[serde(default)]
+    pub active_bound_save_farm_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -624,6 +678,9 @@ pub struct SaveGameInfo {
     pub last_played_at: String,
     pub backup_count: u64,
     pub bound_profile_ids: Vec<String>,
+    /// V1.5 F3：与 `bound_profile_ids` 对应的已绑定玩法方案名称列表
+    #[serde(default)]
+    pub bound_profile_names: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -659,6 +716,12 @@ pub struct LaunchGameRequest {
     pub backup_bound_save: bool,
     pub save_folder_override: Option<String>,
     pub extra_args: Option<String>,
+    /// V1.5 F2：玩家在版本变化检查框里确认「仍然启动」或「先备份全部存档再启动」时传 true，后端更新 DLL 指纹基线并继续启动
+    #[serde(default)]
+    pub acknowledge_version_change: bool,
+    /// V1.5 F2：版本变化确认时勾选「先备份全部存档再启动」设为 true，启动前为全部存档各打一份备份
+    #[serde(default)]
+    pub backup_all_saves: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -667,6 +730,12 @@ pub struct LaunchGameResult {
     pub pid: Option<u32>,
     pub backup_created: Option<SaveBackupRecord>,
     pub warning: Option<String>,
+    /// V1.5 F2：`backup_all_saves` 为 true 时本次批量创建的全部存档备份记录
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub backups_created: Vec<SaveBackupRecord>,
+    /// V1.5 F2：检测到游戏或 SMAPI DLL 指纹变化且尚未确认时返回检查结果（此时 `launched = false`，同一版本变化仅拦一次）
+    #[serde(default)]
+    pub version_change: Option<VersionChangeCheck>,
 }
 
 /// V1.4：一次游戏退出的判断（正常退出 / 闪退 / 说不准）
@@ -692,6 +761,12 @@ pub struct GameExitVerdict {
     pub excerpt: Vec<String>,
     /// 数据目录下留的日志副本（相对路径）
     pub log_snapshot: Option<String>,
+    /// V1.5 F3：本次运行期间从 SMAPI 日志（或存档修改时间兜底）识别到的已读取存档文件夹名
+    #[serde(default)]
+    pub loaded_save_folders: Vec<String>,
+    /// V1.5 F3：若本次游玩了绑定其他方案的存档，退出时记录并带回的不一致提醒
+    #[serde(default)]
+    pub save_profile_mismatch: Option<SaveProfileMismatchNotice>,
 }
 
 // ── E. Module 5: Dual-Track Updates, Staging, i18n Workshop & Vault ──────
@@ -1185,6 +1260,12 @@ pub struct JobReport {
     /// 本次卸载/还原/回滚同步 looks.json 时清理掉的失效 NPC 外观选择
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub npc_look_cleaned_choices: Vec<NpcLookCleanedChoice>,
+    /// V1.5 F1：卸载预览（`dry_run = true`）标记
+    #[serde(default)]
+    pub dry_run: bool,
+    /// V1.5 F1：卸载目标及连带失效模组中会往存档里加东西的清单
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub save_content_risks: Vec<SaveContentRiskItem>,
 }
 
 // ── F. Portable Settings ─────────────────────────────────────────────────
@@ -1288,6 +1369,9 @@ pub struct ExclusiveSelectResult {
     /// 本次互斥切换同步 looks.json 时清理掉的失效 NPC 外观选择
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub npc_look_cleaned_choices: Vec<NpcLookCleanedChoice>,
+    /// V1.5 F1：互斥切换（dry_run 预览）将被停用的模组里会往存档里加东西的清单
+    #[serde(default)]
+    pub save_content_risks: Vec<SaveContentRiskItem>,
 }
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SuggestExclusiveRequest {
@@ -2568,4 +2652,212 @@ pub struct ResetNpcLookChoicesResult {
     pub reset_count: u64,
     pub reset_npc_ids: Vec<String>,
     pub message: String,
+}
+
+// ── O. V1.5 存档安全 A/B · 从存档启动 · 汉化总览 · 嵌套父子停用 ───────────
+
+/// V1.5 F1：单个模组套件在某一存档新增内容类别上的统计与面向玩家短句
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SaveContentEntry {
+    /// 类别键：`"items"` | `"locations"` | `"npcs"` | `"buildings"` | `"crops"` | `"farms"` | `"other"`
+    pub category: String,
+    /// 类别中文短名（如「物品」「地点」「角色」「建筑」「作物或果树」「农场类型」「其他」）
+    pub label_zh: String,
+    /// 新增条目计数（无法按条计数的框架内容包可为 0，仅展示 `summary_zh`）
+    pub count: u64,
+    /// 给玩家看的大白话短句（如「新增 23 种物品」「新增地点 2 处」「新增角色：艾莉莎」）
+    pub summary_zh: String,
+    /// 代表性条目或角色中文名样例（最多 5 项，供详情展开展示）
+    #[serde(default)]
+    pub examples: Vec<String>,
+}
+
+/// V1.5 F1：停用、卸载、切换玩法方案或切换互斥组预览时返回的单个存档内容风险条目
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SaveContentRiskItem {
+    pub suite_key: String,
+    pub display_name: String,
+    pub category: String,
+    /// `"direct"` 本次直接要停用/卸载的模组 | `"cascade"` 因前置将被停用而连带失效的已启用下游模组
+    pub reason_kind: String,
+    /// `reason_kind == "cascade"` 时导致其连带失效的前置模组名称
+    #[serde(default)]
+    pub via_suite_name: Option<String>,
+    /// 该模组会往存档里加的内容清单
+    pub save_content: Vec<SaveContentEntry>,
+}
+
+/// V1.5 F2：游戏或 SMAPI 版本变化后可能不满足最低版本或兼容列表标为有问题的单个模组
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct VersionAffectedMod {
+    pub suite_key: String,
+    pub display_name: String,
+    pub installed_version: String,
+    pub enabled_state: String,
+    /// `"unmet_api"` | `"unmet_game"` | `"compat_broken"` | `"compat_unofficial"`
+    pub reason_kind: String,
+    /// 模组要求的最低版本（MinimumApiVersion 或 MinimumGameVersion）
+    pub required_version: Option<String>,
+    /// 给玩家看的大白话原因（如「需要 SMAPI 4.6.0 或更高版本」「兼容列表标为已损坏，有非官方修复版」）
+    pub reason_zh: String,
+    /// 是否已有可用更新或非官方修复版
+    pub has_update: bool,
+}
+
+/// V1.5 F2：启动游戏前检测到的游戏 / SMAPI 版本变化与受影响模组检查报告
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct VersionChangeCheck {
+    pub game_changed: bool,
+    pub smapi_changed: bool,
+    pub old_game_version: Option<String>,
+    pub new_game_version: Option<String>,
+    pub old_smapi_version: Option<String>,
+    pub new_smapi_version: Option<String>,
+    /// 游戏本体已更新但 SMAPI 文件未更新时为 true
+    pub smapi_lagging_behind_game: bool,
+    /// 一句话变化摘要（能读出 DLL 版本时如「星露谷从 1.6.14 更新到了 1.6.15」，读不出时为「检测到游戏文件变了」）
+    pub summary_zh: String,
+    /// 给玩家看的大白话建议列表
+    pub advice_zh: Vec<String>,
+    /// manifest `MinimumApiVersion` 不满足当前 SMAPI 版本的模组
+    pub unmet_api_mods: Vec<VersionAffectedMod>,
+    /// manifest `MinimumGameVersion` 不满足当前游戏版本的模组
+    pub unmet_game_mods: Vec<VersionAffectedMod>,
+    /// 兼容列表在新版本下标为有问题或需换非官方修复版的已启用模组
+    pub compat_problem_mods: Vec<VersionAffectedMod>,
+}
+
+/// V1.5 F3：上次游玩的已绑定存档与当时所选玩法方案不一致的提醒
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SaveProfileMismatchNotice {
+    pub save_folder: String,
+    pub farm_name: String,
+    pub farmer_name: String,
+    /// 上次游玩时处于激活态的方案 ID（当时未选任何方案时为 None）
+    pub played_profile_id: Option<String>,
+    /// 上次游玩时的方案显示名（未选方案时为「未选方案」）
+    pub played_profile_name: String,
+    /// 该存档原本绑定的方案 ID 列表
+    pub bound_profile_ids: Vec<String>,
+    /// 该存档原本绑定的方案名称列表
+    pub bound_profile_names: Vec<String>,
+    /// 读档识别来源：`"smapi_log"` | `"save_mtime"`
+    pub detected_via: String,
+    pub recorded_at: String,
+    /// 给玩家看的大白话完整提醒（如「上次你用「方案 A」玩了绑定「方案 B」的存档「太阳」」）
+    pub message_zh: String,
+}
+
+/// V1.5 F3：`launch_for_save` 按指定存档自动匹配玩法方案并启动游戏请求
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct LaunchForSaveRequest {
+    pub save_folder: String,
+    /// 该存档绑定了多个方案时，由玩家选定后传入所选方案 ID
+    #[serde(default)]
+    pub chosen_profile_id: Option<String>,
+    /// 为 true 时仅做切换与启动前预检，不改动 Mods、不备份、不启动游戏
+    #[serde(default)]
+    pub dry_run: bool,
+    /// 玩家在 F1 存档风险弹窗确认继续切换时设为 true
+    #[serde(default)]
+    pub confirm_save_risk: bool,
+    /// 玩家在 F1 风险弹窗选择「先备份当前方案绑定的存档再切换」时可额外指定的备份存档文件夹
+    #[serde(default)]
+    pub extra_backup_save_folder: Option<String>,
+    /// 透传给 F2 启动检查：玩家确认已知悉游戏或 SMAPI 版本变化
+    #[serde(default)]
+    pub acknowledge_version_change: bool,
+    /// 透传给 F2 启动检查：启动前先备份全部存档
+    #[serde(default)]
+    pub backup_all_saves: bool,
+    /// 存档未绑定任何方案直接启动时是否备份该存档（None 时跟随设置 `auto_backup_save_on_launch`）
+    #[serde(default)]
+    pub backup_save: Option<bool>,
+    /// 附加启动参数（None 时使用设置里的 `launch_args`）
+    #[serde(default)]
+    pub extra_args: Option<String>,
+}
+
+/// V1.5 F3：`launch_for_save` 响应
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct LaunchForSaveResponse {
+    /// `"launched"` | `"launched_unbound"` | `"choose_profile"` | `"needs_save_risk_confirm"` | `"needs_version_confirm"` | `"dry_run"`
+    pub status: String,
+    /// `"single"` | `"multiple"` | `"unbound"`
+    pub binding_state: String,
+    pub save_folder: String,
+    pub farm_name: String,
+    /// 绑定了多个方案时返回的候选方案列表
+    pub candidate_profiles: Vec<ModProfile>,
+    /// 本次确定使用或已切换到的目标方案（未绑定时为 None）
+    pub applied_profile: Option<ModProfile>,
+    /// 当前激活方案（尤其 `launched_unbound` 时供前端询问「要把当前方案绑定给这个存档吗」）
+    pub active_profile: Option<ModProfile>,
+    /// 方案切换最小差分与 F1 存档风险预览/执行报告
+    pub switch_report: Option<ProfileSwitchReport>,
+    /// F1 确认时额外创建的旧方案存档备份记录
+    pub extra_backup_created: Option<SaveBackupRecord>,
+    /// F2 版本变化拦截检查结果（`status == "needs_version_confirm"` 时返回）
+    pub version_change: Option<VersionChangeCheck>,
+    /// 游戏启动结果（`launched` / `launched_unbound` 时返回，含启动前对该存档的备份记录）
+    pub launch_result: Option<LaunchGameResult>,
+    /// 给玩家看的中文状态提示
+    pub message: String,
+}
+
+/// V1.5 F3：`resolve_save_profile_mismatch` 处理或关闭存档与方案不一致提醒
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ResolveSaveProfileMismatchRequest {
+    /// `"dismiss"` 仅关闭本条提醒 | `"rebind_to_played"` 把该存档改成绑定上次实际游玩的方案并关闭提醒
+    pub action: String,
+}
+
+/// V1.5 F4：汉化总览各分类下的单个套件条目
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct LocalizationOverviewSuiteItem {
+    pub suite_key: String,
+    pub display_name: String,
+    pub category: String,
+    pub enabled_state: String,
+    pub installed_version: String,
+    pub nexus_mod_id: Option<String>,
+    pub pairing_count: u64,
+    #[serde(default)]
+    pub pairing_names: Vec<String>,
+    pub missing_zh_keys: u64,
+    /// 是否含有 `i18n/default.json`（或拆分词典目录），第 8 类中为 true 的可直接跳去「补翻缺的中文」
+    #[serde(default)]
+    pub has_i18n_default: bool,
+    /// 给玩家看的简短大白话说明（如「含 157 条英文词条」「内容文件里有英文文本」「纯贴图或框架，没有文字」）
+    pub note_zh: String,
+}
+
+/// V1.5 F4：汉化总览 8 类中的单类统计与套件名单
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct LocalizationOverviewGroup {
+    /// 固定 8 类键之一：`builtin_i18n` | `native_cn` | `overlay_paired` | `overlay_unpaired` | `standalone_translation_mod` | `direct_content_cn` | `no_text` | `untranslated_with_text`
+    pub kind: String,
+    /// 固定展示序号 1..=8
+    pub order: u32,
+    /// 面向玩家的大白话分类名
+    pub title_zh: String,
+    /// 面向玩家的一句话说明
+    pub description_zh: String,
+    pub count: u64,
+    pub items: Vec<LocalizationOverviewSuiteItem>,
+}
+
+/// V1.5 F4：`get_localization_overview` 顶层响应
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct LocalizationOverviewResponse {
+    /// 纳入统计的全部用户模组套件总数（等于 8 类 `count` 之和）
+    pub total_suites: u64,
+    /// 不计入统计的内置模组与 SMAPI 自带组件数量
+    pub excluded_builtin_count: u64,
+    /// 已登记的汉化来源总条数
+    pub total_pairings: u64,
+    /// 顶部一句话说明（「只有第 3、4 类外部覆盖汉化需要登记汉化来源」）
+    pub hint_zh: String,
+    /// 按 1..=8 顺序固定返回的 8 个分类分组
+    pub groups: Vec<LocalizationOverviewGroup>,
 }

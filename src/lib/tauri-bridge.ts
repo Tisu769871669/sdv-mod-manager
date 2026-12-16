@@ -158,6 +158,10 @@ import type {
   ResetNpcLookChoicesResult,
   ApplyNpcLookSetToAllRequest,
   ApplyNpcLookSetToAllResult,
+  LaunchForSaveRequest,
+  LaunchForSaveResponse,
+  ResolveSaveProfileMismatchRequest,
+  LocalizationOverviewResponse,
 } from "./ipc-types";
 
 export function isTauriRuntime(): boolean {
@@ -494,4 +498,11 @@ export const api = {
     invokeCommand<ResetNpcLookChoicesResult>("reset_npc_look_choices", payload),
   applyNpcLookSetToAll: (payload: ApplyNpcLookSetToAllRequest) =>
     invokeCommand<ApplyNpcLookSetToAllResult>("apply_npc_look_set_to_all", payload),
+  // O. V1.5 从存档启动、不一致提醒处理与汉化总览
+  launchForSave: (payload: LaunchForSaveRequest) =>
+    invokeCommand<LaunchForSaveResponse>("launch_for_save", payload),
+  resolveSaveProfileMismatch: (payload: ResolveSaveProfileMismatchRequest) =>
+    invokeCommand<SimpleOk>("resolve_save_profile_mismatch", payload),
+  getLocalizationOverview: () =>
+    invokeCommand<LocalizationOverviewResponse>("get_localization_overview"),
 };

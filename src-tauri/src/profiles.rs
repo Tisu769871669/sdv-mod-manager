@@ -231,6 +231,11 @@ impl Engine {
                     .filter(|x| x.bound_save_folder.as_ref() == Some(&folder))
                     .map(|x| x.id.clone())
                     .collect(),
+                bound_profile_names: ps
+                    .iter()
+                    .filter(|x| x.bound_save_folder.as_ref() == Some(&folder))
+                    .map(|x| x.name.clone())
+                    .collect(),
             })
         }
         result.sort_by(|a, b| b.last_played_at.cmp(&a.last_played_at));

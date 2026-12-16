@@ -13,6 +13,8 @@ mod update_flow_suite;
 mod v131;
 #[path = "v14_tests.rs"]
 mod v14;
+#[path = "v15_tests.rs"]
+mod v15;
 use std::io::Write;
 type Result = AppResult<()>;
 pub(super) fn sandbox() -> AppResult<(tempfile::TempDir, Engine)> {
@@ -761,19 +763,20 @@ fn contract_registration() {
         "CONTENT_LOSS_GUARD",
         "NEXUS_VALIDATION_FAILED",
         "UNSUPPORTED_PLATFORM",
+        "NOT_IMPLEMENTED",
     ] {
         assert!(spec.contains(code), "{code}");
     }
     assert_eq!(
         handlers.split(',').filter(|s| !s.trim().is_empty()).count(),
-        112
+        115
     );
     let registered: HashSet<_> = handlers
         .split(',')
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .collect();
-    assert_eq!(registered.len(), 112);
+    assert_eq!(registered.len(), 115);
     for name in [
         "sync_suite_summaries",
         "translate_suite_summaries",
@@ -806,6 +809,9 @@ fn contract_registration() {
         "bisect_restore_saves",
         "bisect_report",
         "bisect_finish",
+        "launch_for_save",
+        "resolve_save_profile_mismatch",
+        "get_localization_overview",
     ] {
         assert_eq!(
             handlers.split(',').filter(|x| x.trim() == name).count(),

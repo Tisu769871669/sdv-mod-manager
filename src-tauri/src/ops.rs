@@ -172,6 +172,7 @@ impl Engine {
             message: summary,
             orphan_translations: None,
             npc_look_cleaned_choices: Vec::new(),
+            ..Default::default()
         })
     }
     pub fn list_jobs(&self) -> AppResult<Vec<JobRecord>> {
@@ -266,6 +267,7 @@ impl Engine {
             affected_dependents: affected,
             renamed_paths: pairs,
             npc_look_cleaned_choices: cleaned,
+            ..Default::default()
         })
     }
     pub fn list_all_tags(&self) -> AppResult<Vec<TagCount>> {

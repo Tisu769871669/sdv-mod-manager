@@ -355,6 +355,7 @@ pub(super) fn record_exit(
         mods_loaded: c.mods_loaded,
         excerpt: c.excerpt,
         log_snapshot,
+        ..Default::default()
     };
     let _ = write_json(&root.join("last_game_exit.json"), &v);
     v

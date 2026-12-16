@@ -308,6 +308,21 @@ impl Engine {
     fn detect_game_paths(&self) -> AppResult<DetectedPaths> {
         Ok(config::detect())
     }
+    /// V1.5 F3 契约占位：按指定存档自动切换绑定方案、备份该存档并启动游戏
+    fn launch_for_save(&mut self, _p: LaunchForSaveRequest) -> AppResult<LaunchForSaveResponse> {
+        Err(AppError::not_implemented("launch_for_save"))
+    }
+    /// V1.5 F3 契约占位：关闭或改绑「上次游玩存档与绑定方案不一致」提醒
+    fn resolve_save_profile_mismatch(
+        &mut self,
+        _p: ResolveSaveProfileMismatchRequest,
+    ) -> AppResult<SimpleOk> {
+        Err(AppError::not_implemented("resolve_save_profile_mismatch"))
+    }
+    /// V1.5 F4 契约占位：返回全库模组按中文情况划分的 8 类计数与名单
+    fn get_localization_overview(&mut self) -> AppResult<LocalizationOverviewResponse> {
+        Err(AppError::not_implemented("get_localization_overview"))
+    }
     fn emit(
         &self,
         kind: &str,
@@ -498,6 +513,9 @@ get_npc_look_candidates(payload:NpcDetailRequest)->NpcLookCandidatesResponse;
 set_npc_look_choice(payload:SetNpcLookChoiceRequest)->SetNpcLookChoiceResult;
 reset_npc_look_choices(payload:ResetNpcLookChoicesRequest)->ResetNpcLookChoicesResult;
 apply_npc_look_set_to_all(payload:ApplyNpcLookSetToAllRequest)->ApplyNpcLookSetToAllResult;
+launch_for_save(payload:LaunchForSaveRequest)->LaunchForSaveResponse;
+resolve_save_profile_mismatch(payload:ResolveSaveProfileMismatchRequest)->SimpleOk;
+get_localization_overview()->LocalizationOverviewResponse;
 }
 fn receive(app: &tauri::AppHandle, args: Vec<String>) {
     if let Some(w) = app.get_webview_window("main") {
@@ -652,7 +670,10 @@ pub fn run() {
             get_npc_look_candidates,
             set_npc_look_choice,
             reset_npc_look_choices,
-            apply_npc_look_set_to_all
+            apply_npc_look_set_to_all,
+            launch_for_save,
+            resolve_save_profile_mismatch,
+            get_localization_overview
         ])
         .run(tauri::generate_context!())
         .expect("无法启动 SDV Mod Manager")

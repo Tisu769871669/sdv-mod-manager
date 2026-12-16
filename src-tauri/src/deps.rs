@@ -243,6 +243,7 @@ impl Engine {
         Ok(DisableImpactResponse {
             target_component_count: cs.len() as _,
             affected_dependents: impact(ss, &cs, true),
+            ..Default::default()
         })
     }
     pub fn get_dependency_graph(&mut self) -> AppResult<DependencyGraphResponse> {

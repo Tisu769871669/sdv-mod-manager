@@ -153,6 +153,8 @@ export interface OverviewResponse {
   active_profile_id: string | null;
   active_profile_name: string | null;
   stardrop_path_mismatch: StardropDriftInfo;
+  /** V1.5 F3：上次游玩的已绑定存档与当时所选玩法方案不一致的提醒 */
+  save_profile_mismatch?: SaveProfileMismatchNotice | null;
   counts: OverviewCounts;
   categories: CategoryNode[];
 }
@@ -199,10 +201,16 @@ export interface ModComponent {
   author: string;
   installed_version: string;
   minimum_api_version: string | null;
+  /** V1.5 F2：manifest 声明的最低星露谷游戏版本（MinimumGameVersion） */
+  minimum_game_version?: string | null;
   rel_path: string;
   folder_name: string;
   category: string;
   enabled: boolean;
+  /** V1.5 F5-2：外层父模组或包装目录以 `.` 开头停用，SMAPI 实际不会加载（不改 enabled 原口径） */
+  parent_disabled?: boolean;
+  /** V1.5 F5-2：导致随父级停用的父模组名称或外层目录名 */
+  disabled_parent_name?: string | null;
   disk_bytes: number;
   raw_update_keys: string[];
   normalized_update_keys: string[];
@@ -280,6 +288,14 @@ export interface ModSuite {
   changed_en_keys: number;
   /** 是否为模组管家内置组件套件（不查更新、不进汉化、不进互斥组建议） */
   is_builtin?: boolean;
+  /** V1.5 F1：是否会往存档里新增物品、地点、角色、建筑、作物或农场类型等内容 */
+  adds_to_save?: boolean;
+  /** V1.5 F1：按类别汇总的存档新增内容与给玩家看的短句 */
+  save_content?: SaveContentEntry[];
+  /** V1.5 F5-2：套件自身无实际可加载组件、但存在随外层父模组或目录停用的子组件（界面显示「随父模组停用」并计入停用数） */
+  parent_disabled?: boolean;
+  /** V1.5 F5-2：导致随父级停用的父模组或外层目录显示名 */
+  disabled_parent_name?: string | null;
   components: ModComponent[];
   translation_pairings: TranslationPairing[];
   thumbnail_url: string | null;
@@ -302,6 +318,8 @@ export interface SuiteQuery {
   sort?: "name" | "priority" | "status" | "category" | "size" | "load_time" | null;
   /** V1.3: 兼容状态筛选：具体状态，或 problem（已损坏/已停更/已过时）、unofficial（有非官方修复）、attention（全部需要留意的） */
   compat_status?: CompatStatus | "problem" | "unofficial" | "attention" | null;
+  /** V1.5 F1：可选仅筛选会往存档里加东西的模组 */
+  adds_to_save_only?: boolean | null;
 }
 
 export interface SuiteListResponse {
@@ -336,6 +354,12 @@ export interface DisableImpactRequest {
 export interface DisableImpactResponse {
   target_component_count: number;
   affected_dependents: DependentSummary[];
+  /** V1.5 F1：本次停用涉及（含直接停用与连带失效）的会往存档里加东西的模组清单 */
+  save_content_risks?: SaveContentRiskItem[];
+  /** V1.5 F1：当前激活方案绑定的存档文件夹（无绑定时为 null，由前端让玩家选择存档） */
+  active_bound_save_folder?: string | null;
+  /** V1.5 F1：当前激活方案绑定存档的农场名 */
+  active_bound_save_farm_name?: string | null;
 }
 
 export interface ToggleModsRequest {
@@ -353,6 +377,10 @@ export interface ToggleModsResult {
   affected_dependents: DependentSummary[];
   renamed_paths: Array<{ from: string; to: string }>;
   npc_look_cleaned_choices?: NpcLookCleanedChoice[];
+  /** V1.5 F1：停用（尤其 dry_run 预览）涉及的会往存档里加东西的模组风险清单 */
+  save_content_risks?: SaveContentRiskItem[];
+  /** V1.5 F5-2：单独启用随父级停用的子模组但父模组仍停用时的中文提示 */
+  parent_disabled_warning?: string | null;
 }
 
 export interface TagCount {
@@ -377,6 +405,8 @@ export interface MoveCategoryRequest {
 export interface UninstallRequest {
   suite_keys: string[];
   include_orphan_translations: boolean;
+  /** V1.5 F1：为 true 时仅预览卸载涉及的存档内容风险与孤儿汉化包，不移动文件 */
+  dry_run?: boolean;
 }
 
 export interface TrashEntry {
@@ -602,6 +632,12 @@ export interface ProfileSwitchReport {
   unchanged_count: number;
   missing_components: string[];
   npc_look_cleaned_choices?: NpcLookCleanedChoice[];
+  /** V1.5 F1：切换到目标方案将被停用的模组里会往存档里加东西的清单 */
+  save_content_risks?: SaveContentRiskItem[];
+  /** V1.5 F1：切换前当前激活方案绑定的存档文件夹 */
+  active_bound_save_folder?: string | null;
+  /** V1.5 F1：切换前当前激活方案绑定存档的农场名 */
+  active_bound_save_farm_name?: string | null;
 }
 
 export interface SaveGameInfo {
@@ -615,6 +651,8 @@ export interface SaveGameInfo {
   last_played_at: string;
   backup_count: number;
   bound_profile_ids: string[];
+  /** V1.5 F3：与 bound_profile_ids 对应的已绑定玩法方案名称列表 */
+  bound_profile_names?: string[];
 }
 
 export interface BackupSaveRequest {
@@ -644,6 +682,10 @@ export interface LaunchGameRequest {
   backup_bound_save: boolean;
   save_folder_override?: string | null;
   extra_args?: string | null;
+  /** V1.5 F2：玩家在版本变化检查框里点击「仍然启动」或「先备份全部存档再启动」时传 true */
+  acknowledge_version_change?: boolean;
+  /** V1.5 F2：为 true 时在启动前将全部存档各打一份备份 */
+  backup_all_saves?: boolean;
 }
 
 export interface LaunchGameResult {
@@ -651,6 +693,10 @@ export interface LaunchGameResult {
   pid: number | null;
   backup_created: SaveBackupRecord | null;
   warning: string | null;
+  /** V1.5 F2：backup_all_saves 为 true 时批量创建的存档备份记录 */
+  backups_created?: SaveBackupRecord[];
+  /** V1.5 F2：检测到游戏或 SMAPI DLL 指纹变化且尚未确认时返回（此时 launched 为 false） */
+  version_change?: VersionChangeCheck | null;
 }
 
 // ── E. Module 5: Dual-Track Updates, Staging, i18n Workshop & Vault ──────
@@ -1034,6 +1080,10 @@ export interface JobReport {
   message: string;
   orphan_translations?: ModSuite[];
   npc_look_cleaned_choices?: NpcLookCleanedChoice[];
+  /** V1.5 F1：卸载预览标记 */
+  dry_run?: boolean;
+  /** V1.5 F1：卸载目标及连带失效模组中会往存档里加东西的清单 */
+  save_content_risks?: SaveContentRiskItem[];
 }
 
 // ── F. Portable Settings ─────────────────────────────────────────────────
@@ -1125,6 +1175,8 @@ export interface ExclusiveSelectResult {
   enabled_suite_keys: string[];
   disabled_suite_keys: string[];
   npc_look_cleaned_choices?: NpcLookCleanedChoice[];
+  /** V1.5 F1：互斥切换（dry_run 预览）将被停用的模组里会往存档里加东西的清单 */
+  save_content_risks?: SaveContentRiskItem[];
 }
 
 export interface SuggestExclusiveRequest {
@@ -1937,6 +1989,10 @@ export interface GameExitVerdict {
   /** 日志里最后几条报错 */
   excerpt: string[];
   log_snapshot: string | null;
+  /** V1.5 F3：本次运行期间识别到的已读取存档文件夹名列表 */
+  loaded_save_folders?: string[];
+  /** V1.5 F3：若本次游玩了绑定其他方案的存档，退出时记录并带回的不一致提醒 */
+  save_profile_mismatch?: SaveProfileMismatchNotice | null;
 }
 
 export type BisectSymptom = "launch_crash" | "save_crash" | "other";
@@ -2210,4 +2266,180 @@ export interface ResetNpcLookChoicesResult {
   reset_count: number;
   reset_npc_ids: string[];
   message: string;
+}
+
+// ── O. V1.5 存档安全 A/B · 从存档启动 · 汉化总览 · 嵌套父子停用 ───────────
+
+export type SaveContentCategory =
+  | "items"
+  | "locations"
+  | "npcs"
+  | "buildings"
+  | "crops"
+  | "farms"
+  | "other";
+
+export interface SaveContentEntry {
+  category: SaveContentCategory | string;
+  /** 类别中文短名（如「物品」「地点」「角色」「建筑」「作物或果树」「农场类型」「其他」） */
+  label_zh: string;
+  /** 新增条目数量（无法精确计数的内容包可为 0，仅展示 summary_zh） */
+  count: number;
+  /** 给玩家看的大白话短句（如「新增 23 种物品」「新增地点 2 处」「新增角色：艾莉莎」） */
+  summary_zh: string;
+  /** 代表性条目或角色中文名样例（最多 5 项） */
+  examples: string[];
+}
+
+export interface SaveContentRiskItem {
+  suite_key: string;
+  display_name: string;
+  category: string;
+  /** direct 直接要停用/卸载的模组 | cascade 因前置被停用而连带失效的已启用下游模组 */
+  reason_kind: "direct" | "cascade" | string;
+  /** reason_kind === "cascade" 时导致连带失效的前置模组名称 */
+  via_suite_name?: string | null;
+  save_content: SaveContentEntry[];
+}
+
+export type VersionAffectedReasonKind =
+  | "unmet_api"
+  | "unmet_game"
+  | "compat_broken"
+  | "compat_unofficial";
+
+export interface VersionAffectedMod {
+  suite_key: string;
+  display_name: string;
+  installed_version: string;
+  enabled_state: EnabledState | string;
+  reason_kind: VersionAffectedReasonKind | string;
+  required_version: string | null;
+  reason_zh: string;
+  has_update: boolean;
+}
+
+export interface VersionChangeCheck {
+  game_changed: boolean;
+  smapi_changed: boolean;
+  old_game_version: string | null;
+  new_game_version: string | null;
+  old_smapi_version: string | null;
+  new_smapi_version: string | null;
+  /** 游戏更新了但 SMAPI 文件未更新时为 true */
+  smapi_lagging_behind_game: boolean;
+  /** 顶部一句话变化摘要 */
+  summary_zh: string;
+  /** 给玩家看的大白话建议列表 */
+  advice_zh: string[];
+  unmet_api_mods: VersionAffectedMod[];
+  unmet_game_mods: VersionAffectedMod[];
+  compat_problem_mods: VersionAffectedMod[];
+}
+
+export interface SaveProfileMismatchNotice {
+  save_folder: string;
+  farm_name: string;
+  farmer_name: string;
+  /** 上次游玩时处于激活态的方案 ID（当时未选方案时为 null） */
+  played_profile_id: string | null;
+  played_profile_name: string;
+  bound_profile_ids: string[];
+  bound_profile_names: string[];
+  detected_via: "smapi_log" | "save_mtime" | string;
+  recorded_at: string;
+  /** 给玩家看的大白话完整提醒（如「上次你用「方案 A」玩了绑定「方案 B」的存档「太阳」」） */
+  message_zh: string;
+}
+
+export type LaunchForSaveStatus =
+  | "launched"
+  | "launched_unbound"
+  | "choose_profile"
+  | "needs_save_risk_confirm"
+  | "needs_version_confirm"
+  | "dry_run";
+
+export type SaveBindingState = "single" | "multiple" | "unbound";
+
+export interface LaunchForSaveRequest {
+  save_folder: string;
+  /** 绑定了多个方案时，玩家选定后传入所选方案 ID */
+  chosen_profile_id?: string | null;
+  /** 为 true 时仅预检，不切换、不备份、不启动 */
+  dry_run?: boolean;
+  /** 玩家已确认 F1 停用存档内容风险时传 true */
+  confirm_save_risk?: boolean;
+  /** F1 风险确认时额外指定备份的旧方案存档文件夹 */
+  extra_backup_save_folder?: string | null;
+  /** 透传给 F2：确认已知悉游戏或 SMAPI 版本变化 */
+  acknowledge_version_change?: boolean;
+  /** 透传给 F2：启动前备份全部存档 */
+  backup_all_saves?: boolean;
+  /** 未绑定任何方案直接启动时是否备份该存档（省略时跟随设置） */
+  backup_save?: boolean | null;
+  extra_args?: string | null;
+}
+
+export interface LaunchForSaveResponse {
+  status: LaunchForSaveStatus | string;
+  binding_state: SaveBindingState | string;
+  save_folder: string;
+  farm_name: string;
+  candidate_profiles: ModProfile[];
+  applied_profile: ModProfile | null;
+  active_profile: ModProfile | null;
+  switch_report: ProfileSwitchReport | null;
+  extra_backup_created: SaveBackupRecord | null;
+  version_change: VersionChangeCheck | null;
+  launch_result: LaunchGameResult | null;
+  message: string;
+}
+
+export interface ResolveSaveProfileMismatchRequest {
+  /** dismiss 仅关闭提醒 | rebind_to_played 把该存档改成绑定上次实际游玩的方案并关闭提醒 */
+  action: "dismiss" | "rebind_to_played";
+}
+
+export type LocalizationOverviewKind =
+  | "builtin_i18n"
+  | "native_cn"
+  | "overlay_paired"
+  | "overlay_unpaired"
+  | "standalone_translation_mod"
+  | "direct_content_cn"
+  | "no_text"
+  | "untranslated_with_text";
+
+export interface LocalizationOverviewSuiteItem {
+  suite_key: string;
+  display_name: string;
+  category: string;
+  enabled_state: EnabledState | string;
+  installed_version: string;
+  nexus_mod_id: string | null;
+  pairing_count: number;
+  pairing_names: string[];
+  missing_zh_keys: number;
+  /** 是否含 i18n/default.json（为 true 的第 8 类模组可直接跳去「补翻缺的中文」） */
+  has_i18n_default: boolean;
+  note_zh: string;
+}
+
+export interface LocalizationOverviewGroup {
+  kind: LocalizationOverviewKind | string;
+  /** 固定序号 1..8 */
+  order: number;
+  title_zh: string;
+  description_zh: string;
+  count: number;
+  items: LocalizationOverviewSuiteItem[];
+}
+
+export interface LocalizationOverviewResponse {
+  total_suites: number;
+  excluded_builtin_count: number;
+  total_pairings: number;
+  hint_zh: string;
+  groups: LocalizationOverviewGroup[];
 }

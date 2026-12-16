@@ -1,4 +1,4 @@
-# SDV Mod Manager — 前后端共享 Tauri v2 IPC 契约（同步至 V1.4.0，共 112 个命令）
+# SDV Mod Manager — 前后端共享 Tauri v2 IPC 契约（同步至 V1.5.0，共 115 个命令）
 
 本文档是 `src-tauri/`（Rust 后端）与 `src/`（React/TypeScript 前端）之间的**唯一契约真相源**。
 所有 TypeScript 类型定义在 `src/lib/ipc-types.ts`，Rust Serde 结构定义在 `src-tauri/src/models.rs`，两边必须 1:1 严格一致。
@@ -35,6 +35,7 @@
      - `UNSUPPORTED_PLATFORM`：非 Windows 平台无法执行 Windows 专属操作，例如注册或注销 nxm 协议。
      - `ROLLBACK_ORDER`（V1.4）：要撤销的安装之后，同一组件又被另一次还没撤销的安装或词典改动写过；必须先撤销较晚的那次（`details.job_id` 为被拒的事务）。
      - `PATH_TRAVERSAL` 在备份/回滚/覆盖安装搬动本机已有文件时，`details.file` 给出是哪个文件（V1.4，Q5）。
+     - `NOT_IMPLEMENTED`（V1.5 第一阶段契约占位）：命令签名与数据结构已注册，尚未进入完整逻辑实现阶段。
      - `ARCHIVE_ERROR` / `NETWORK_ERROR` / `IO_ERROR` / `DB_ERROR` / `INTERNAL_ERROR`
 4. **时间格式**：所有时间戳均为 ISO-8601 UTC 字符串（如 `"2026-12-14T09:00:00Z"`）；前端统一按**北京时间（Asia/Shanghai, UTC+8）**展示。
 
@@ -58,14 +59,14 @@
 - **`event_type` 枚举**：
   `"scan_progress" | "discover_progress" | "download_progress" | "staging_updated" | "install_progress" | "translate_progress" | "nxm_received" | "profile_switched" | "smapi_launch_update" | "game_status_changed" | "npc_looks_updated"`
 
-- **`game_status_changed` 的 `data`**（V1.4）：启动时 `{ "game_running": true, "running": true, "pid": 1234 }`；退出时 `{ "game_running": false, "running": false, "exit": GameExitVerdict }`，`message` 为判断标题（如「游戏闪退了」）。`smapi_launch_update` 的 `data` 新增 `phase: "loading" | "ready"`。
+- **`game_status_changed` 的 `data`**（V1.4 / V1.5）：启动时 `{ "game_running": true, "running": true, "pid": 1234 }`；退出时（含关闭 SMAPI 黑窗口 `0xC000013A`）后端确认进程已清理完毕后立即推送 `{ "game_running": false, "running": false, "exit": GameExitVerdict }`，`message` 为判断标题（如「游戏闪退了」「你关掉了游戏」），并紧随推送一条 `smapi_launch_update`（`current: 0, total: 0, data: { "phase": "exited" }`）使前端加载卡片与状态条立即复位。`smapi_launch_update` 的 `data.phase` 取值为 `"loading" | "ready" | "exited"`。
 
 - **原生文件拖拽**：
   - 使用 Tauri v2 窗口拖拽事件 `getCurrentWebview().onDragDropEvent(...)`，收到本地压缩包路径数组（`.zip` / `.7z` / `.rar`）后直接调用 `stage_archive_paths({ payload: { paths, default_category } })`。
 
 ---
 
-## 3. 全量 Tauri Commands 清单（共 112 个：M0 59 + M0.1 12 + V1.1 9 + V1.2 5 + V1.3 4 + V1.2.3 更新流修复 4 + V1.3 NPC 图鉴 2 + V1.4 9 + NPC 外观选择 8）
+## 3. 全量 Tauri Commands 清单（共 115 个：M0 59 + M0.1 12 + V1.1 9 + V1.2 5 + V1.3 4 + V1.2.3 更新流修复 4 + V1.3 NPC 图鉴 2 + V1.4 9 + NPC 外观选择 8 + V1.5 3）
 
 ### A. 健康状态、总览与环境探测（4 个）
 | Command | Request (`payload`) | Response | 说明 |
@@ -276,4 +277,351 @@ interface ApplyNpcLookSetToAllResult {
 }
 ```
 
-*(总计 112 个注册命令，均在 `src/lib/ipc-types.ts`、`src/lib/tauri-bridge.ts`、`src-tauri/src/models.rs` 与 `src-tauri/src/lib.rs` 中 1:1 强类型对齐。)*
+### O. V1.5：存档安全提醒、版本变更拦截、从存档启动、汉化总览与嵌套停用（新增 3 个命令）
+
+| Command | Request (`payload`) | Response | 说明 |
+| :--- | :--- | :--- | :--- |
+| `launch_for_save` | `LaunchForSaveRequest` | `LaunchForSaveResponse` | **F3 按存档启动**：根据指定存档文件夹查找已绑定玩法方案。未绑定任何方案时直接启动并返回 `launched_unbound`（附当前方案供前端提示绑定）；绑定多个方案且未传 `chosen_profile_id` 时返回 `choose_profile` 与候选方案；绑定单个（或已选定）方案时先预检 F1 停用存档内容风险（有风险且 `confirm_save_risk=false` 时返回 `needs_save_risk_confirm`）与 F2 游戏/SMAPI 版本变化（未确认时返回 `needs_version_confirm`），通过后原子切换到目标方案、自动备份该存档并启动游戏 |
+| `resolve_save_profile_mismatch` | `ResolveSaveProfileMismatchRequest` | `SimpleOk` | **F3 处理存档-方案不一致提醒**：`action="dismiss"` 仅关闭提醒；`action="rebind_to_played"` 在单事务内将该存档从原绑定方案解绑并改绑到上次实际游玩的方案（`played_profile_id`），同时清除不一致提醒 |
+| `get_localization_overview` | *(无)* | `LocalizationOverviewResponse` | **F4 汉化总览**：排除管家内置模组与 `SMAPI.*` 自带组件后，将全库套件按中文情况归入固定 1..=8 类（作者自带中文 / 国人原创或本来就是中文 / 外部覆盖已登记来源 / 外部覆盖未登记来源 / 独立汉化模组 / 直接改了中文 / 没有文字的模组 / 有文字但没有中文），返回每类计数、套件名单与面向玩家的一句话说明 |
+
+*(第一阶段契约落地期间，上述 3 个新增命令在后端暂返回错误码 `NOT_IMPLEMENTED`，第二阶段填入完整实现。)*
+
+---
+
+#### O.1 F1 存档安全 A：停用/卸载/切换方案前提醒「会往存档里加东西」的模组
+
+不新增独立命令，统一复用现有套件查询与 `dry_run` 预览命令，遵循 **「预览返回风险 → 前端弹窗确认（可先备份存档）→ 执行」** 模式（闪退二分排查开始前已全量备份全部存档并跟踪存档改动，不额外拦截）：
+
+- **套件新增字段（`ModSuite`，随 `list_suites` 与 `get_suite_detail` 自动返回）**：
+  - `adds_to_save: boolean`（默认 `false`）：该套件是否会往存档里新增持久化内容（纯美化、改数值、汉化包均为 `false`）。
+  - `save_content: SaveContentEntry[]`（默认 `[]`）：按类别汇总的依据列表。每项含：
+    - `category`: `"items"`（物品）| `"locations"`（地点）| `"npcs"`（角色，直接复用角色图鉴已算好的非幕后新增角色）| `"buildings"`（建筑）| `"crops"`（作物或果树）| `"farms"`（农场类型）| `"other"`（其他，如自定义农场动物等）
+    - `label_zh`: 面向玩家的类别名（如 `"物品"`、`"地点"`、`"角色"`）
+    - `count`: 新增数量（整数）
+    - `summary_zh`: 面向玩家的大白话短句（如 `"新增 129 种物品"`、`"新增地点 86 处"`、`"新增角色：艾莉莎、科琳 等 58 人"`）
+    - `examples`: 代表性条目中文名或名称样例（最多 5 项，默认 `[]`）
+- **筛选参数扩展（`SuiteQuery`）**：
+  - `adds_to_save_only?: boolean | null`（默认 `null`）：为 `true` 时仅返回 `adds_to_save == true` 的套件。
+- **四个预览/执行入口新增风险字段**：
+  1. **停用预览 `preview_disable_impact`**（`DisableImpactResponse`）与 **`toggle_mods`**（`ToggleModsResult`，`enable=false` 时计算）：
+     - `save_content_risks: SaveContentRiskItem[]`（默认 `[]`）：本次要停用的目标套件（`reason_kind: "direct"`）及连带失效的已启用下游套件（`reason_kind: "cascade"`，`via_suite_name` 给出前置名）中所有 `adds_to_save == true` 的套件。
+     - `DisableImpactResponse` 同时附带 `active_bound_save_folder: string | null` 与 `active_bound_save_farm_name: string | null`（当前激活方案绑定的存档，无绑定时为 `null`，供前端点「先备份存档再停用」时自动定位或弹窗让玩家选存档，调用现有 `backup_save` 后再调 `toggle_mods`）。
+  2. **卸载预览与执行 `uninstall_suites`**：
+     - `UninstallRequest` 新增 `dry_run?: boolean`（默认 `false`）：`dry_run=true` 时不搬移任何目录、不写事务，仅计算 `orphan_translations` 与 `save_content_risks`。
+     - `JobReport` 新增 `dry_run: boolean`（默认 `false`）与 `save_content_risks: SaveContentRiskItem[]`（默认 `[]`）。
+  3. **玩法方案切换预览 `switch_profile`**（`ProfileSwitchReport`，前端在 `ProfileSwitchDialog` 打开时已固定调用 `dry_run: true`）：
+     - 新增 `save_content_risks: SaveContentRiskItem[]`（默认 `[]`）：切换到目标方案时**从启用变为停用**的组件所属套件中 `adds_to_save == true` 的列表。
+     - 新增 `active_bound_save_folder: string | null`、`active_bound_save_farm_name: string | null`（切换前原激活方案绑定的存档）。
+  4. **互斥单选组切换 `select_exclusive_option`**（`ExclusiveSelectResult`）：
+     - 新增 `save_content_risks: SaveContentRiskItem[]`（默认 `[]`），`dry_run: true` 时返回将被换下的模组存档风险。
+- **错误码**：沿用原命令错误码（`GAME_RUNNING`、`NOT_FOUND`、`INVALID_INPUT`、`JOB_RUNNING`、`IO_ERROR`）。
+- **示例 JSON（`DisableImpactResponse` / `ProfileSwitchReport` 中的风险片段）**：
+  ```json
+  {
+    "target_component_count": 5,
+    "affected_dependents": [],
+    "active_bound_save_folder": "太阳_413137557",
+    "active_bound_save_farm_name": "太阳",
+    "save_content_risks": [
+      {
+        "suite_key": "nexus:7286",
+        "display_name": "Ridgeside Village",
+        "category": "[1]里村",
+        "reason_kind": "direct",
+        "via_suite_name": null,
+        "save_content": [
+          {
+            "category": "npcs",
+            "label_zh": "角色",
+            "count": 58,
+            "summary_zh": "新增角色：弗洛尔、科琳、吉奥 等 58 人",
+            "examples": ["弗洛尔", "科琳", "吉奥", "凯希", "崔妮"]
+          },
+          {
+            "category": "items",
+            "label_zh": "物品",
+            "count": 232,
+            "summary_zh": "新增 232 种物品",
+            "examples": []
+          },
+          {
+            "category": "locations",
+            "label_zh": "地点",
+            "count": 86,
+            "summary_zh": "新增地点 86 处",
+            "examples": []
+          }
+        ]
+      }
+    ]
+  }
+  ```
+
+---
+
+#### O.2 F2 存档安全 B：游戏或 SMAPI 更新后，启动前拦截一次
+
+不新增独立命令，直接扩展现有 `launch_game`（以及内部复用它的 `launch_for_save`）：
+
+- **触发时机与状态持久化**：
+  1. 每次从管家启动游戏并成功运行（以及读到 `SMAPI-latest.txt` 日志头）时，在便携数据库中记录基线：`Stardew Valley.dll` 与 `StardewModdingAPI.dll` 的文件指纹（大小 + 修改时间）及版本号（优先直接读取 PE DLL `VS_VERSIONINFO` 版本资源，回退 `deps.json` / 日志头）。
+  2. **首次启动**（数据库尚无历史指纹记录）：**不拦截**，直接正常启动并记录首份基线。
+  3. **后续启动前**：比对两份 DLL 当前指纹与上次确认基线。若任一指纹变化且 `payload.acknowledge_version_change == false`：
+     - **不启动游戏进程**，返回 `launched: false, pid: null, version_change: VersionChangeCheck`；
+     - 前端弹出版本变化检查框（「先备份全部存档再启动」→ 传 `acknowledge_version_change: true, backup_all_saves: true` 重新调用 `launch_game`；「仍然启动」→ 传 `acknowledge_version_change: true` 重新调用；「去检查更新」→ 跳至更新页）；
+     - 玩家确认启动后，后端立即将新指纹写入基线，**同一版本变化此后不再重复拦截**。
+- **扩展字段**：
+  - `ModComponent`：新增 `minimum_game_version: string | null`（默认 `null`，解析自 `manifest.json` 的 `MinimumGameVersion`）。
+  - `LaunchGameRequest`：
+    - `acknowledge_version_change?: boolean`（默认 `false`）
+    - `backup_all_saves?: boolean`（默认 `false`）
+  - `LaunchGameResult`：
+    - `backups_created?: SaveBackupRecord[]`（默认 `[]`，`backup_all_saves=true` 时创建的全量存档备份）
+    - `version_change?: VersionChangeCheck | null`（默认 `null`）
+- **错误码**：`GAME_RUNNING`（游戏已在运行）、`NOT_FOUND`（找不到 `StardewModdingAPI.exe`）、`INVALID_INPUT`、`IO_ERROR`。
+- **示例 JSON（`launch_game` 检测到游戏更新而 SMAPI 未更新、返回拦截结果）**：
+  ```json
+  {
+    "launched": false,
+    "pid": null,
+    "backup_created": null,
+    "backups_created": [],
+    "warning": null,
+    "version_change": {
+      "game_changed": true,
+      "smapi_changed": false,
+      "old_game_version": "1.6.14",
+      "new_game_version": "1.6.15",
+      "old_smapi_version": "4.5.2",
+      "new_smapi_version": "4.5.2",
+      "smapi_lagging_behind_game": true,
+      "summary_zh": "星露谷从 1.6.14 更新到了 1.6.15，但 SMAPI 还是 4.5.2",
+      "advice_zh": [
+        "游戏本体刚更新过，SMAPI 还没跟着更新，直接开玩可能会闪退或进不去。",
+        "建议先去检查 SMAPI 和模组更新，或者先备份全部存档再试着启动。"
+      ],
+      "unmet_api_mods": [],
+      "unmet_game_mods": [],
+      "compat_problem_mods": [
+        {
+          "suite_key": "nexus:20599",
+          "display_name": "多角恋甜蜜的床",
+          "installed_version": "1.4.2",
+          "enabled_state": "enabled",
+          "reason_kind": "compat_unofficial",
+          "required_version": null,
+          "reason_zh": "兼容列表提示当前版本有问题，可前往更新页获取非官方修复版",
+          "has_update": true
+        }
+      ]
+    }
+  }
+  ```
+
+---
+
+#### O.3 F3 从存档启动与存档-方案不一致提醒
+
+1. **现有结构扩展**：
+   - `SaveGameInfo`（`list_saves` 返回项）：新增 `bound_profile_names: string[]`（默认 `[]`，与 `bound_profile_ids` 一一对应的方案名称）。
+   - `OverviewResponse`（`get_overview`）：新增 `save_profile_mismatch: SaveProfileMismatchNotice | null`（默认 `null`）。打开管家首页或游戏退出触发总览刷新时自动携带。
+   - `GameExitVerdict`（`get_last_game_exit` 与 `game_status_changed` 退出事件 `data.exit`）：
+     - `loaded_save_folders: string[]`（默认 `[]`）：游戏退出时流式扫描本次 `SMAPI-latest.txt` 中的 `[HH:MM:SS TRACE SMAPI] Context: loaded save '<SaveFolderName>', starting ...` 行提取本次实际读过的存档（若日志缺失则以运行期间 `SaveGameInfo` 文件修改时间变化兜底）。
+     - `save_profile_mismatch: SaveProfileMismatchNotice | null`（默认 `null`）：若本次读过的存档绑定了方案，且当时的激活方案不在该存档的 `bound_profile_ids` 中，则持久化记录一条不一致提醒（未绑定任何方案的存档绝不提醒）。
+     - 当玩家后续通过 `switch_profile` 切到该存档绑定的方案，或调用 `resolve_save_profile_mismatch` 处理后，提醒自动清除。
+
+2. **新命令 `launch_for_save`**：
+   - **参数 `LaunchForSaveRequest`**：`{ save_folder, chosen_profile_id?, dry_run?, confirm_save_risk?, extra_backup_save_folder?, acknowledge_version_change?, backup_all_saves?, backup_save?, extra_args? }`
+   - **返回值 `LaunchForSaveResponse.status` 分支**：
+     - `"choose_profile"`（`binding_state: "multiple"`）：该存档绑定了多个方案且未传 `chosen_profile_id`，返回 `candidate_profiles` 供前端弹窗让玩家挑一个。
+     - `"needs_save_risk_confirm"`：需要切换到目标方案，且切换会停用 `adds_to_save == true` 的已启用模组，而 `confirm_save_risk == false`。`switch_report` 内含完整差分与 `save_content_risks`，前端复用 F1 风险弹窗确认后带 `confirm_save_risk: true` 重调。
+     - `"needs_version_confirm"`：F2 检测到游戏或 SMAPI 版本变化且 `acknowledge_version_change == false`，返回 `version_change` 供前端复用 F2 检查框。
+     - `"launched"`（`binding_state: "single"` 或 `"multiple"` 已选定）：已完成方案切换（若原本就处于目标方案且目录无漂移则跳过重命名）、自动备份了 `save_folder` 并启动 SMAPI，`launch_result` 非空。
+     - `"launched_unbound"`（`binding_state: "unbound"`）：该存档没有绑定任何方案，已照常启动游戏，并返回当前 `active_profile` 供前端提示「要把当前方案绑定给这个存档吗？」。
+     - `"dry_run"`：`dry_run == true` 且无多方案/风险拦截时的只读预检结果。
+   - **错误码**：`GAME_RUNNING`、`NOT_FOUND`（存档或指定的 `chosen_profile_id` 不存在）、`INVALID_INPUT`（路径越界或 `chosen_profile_id` 不合法）、`JOB_RUNNING`、`IO_ERROR`、`NOT_IMPLEMENTED`（第一阶段占位）。
+   - **示例 JSON（`launch_for_save` 成功切方案并启动 & `SaveProfileMismatchNotice`）**：
+     ```json
+     {
+       "status": "launched",
+       "binding_state": "single",
+       "save_folder": "太阳_413137557",
+       "farm_name": "太阳",
+       "candidate_profiles": [],
+       "applied_profile": {
+         "id": "prof_sve",
+         "name": "SVE 大型扩展档",
+         "description": "",
+         "color": "#507A5A",
+         "bound_save_folder": "太阳_413137557",
+         "enabled_count": 364,
+         "disabled_count": 120,
+         "is_active": true,
+         "created_at": "2026-12-10T08:00:00Z",
+         "updated_at": "2026-12-16T10:00:00Z"
+       },
+       "active_profile": null,
+       "switch_report": {
+         "profile_id": "prof_sve",
+         "profile_name": "SVE 大型扩展档",
+         "job_id": "9f12c3a4b5d647e890123456789abcde",
+         "enabled_count": 12,
+         "disabled_count": 0,
+         "unchanged_count": 472,
+         "missing_components": [],
+         "save_content_risks": [],
+         "active_bound_save_folder": null,
+         "active_bound_save_farm_name": null
+       },
+       "extra_backup_created": null,
+       "version_change": null,
+       "launch_result": {
+         "launched": true,
+         "pid": 24680,
+         "backup_created": {
+           "backup_id": "bkp_001",
+           "save_folder": "太阳_413137557",
+           "farm_name": "太阳",
+           "label": "按存档启动前自动备份",
+           "archive_path": "D:\\SDV-Mod-Manager\\data\\save_backups\\bkp_001.zip",
+           "size_bytes": 18452011,
+           "created_at": "2026-12-16T10:30:00Z"
+         },
+         "warning": null,
+         "version_change": null
+       },
+       "message": "已切换到方案「SVE 大型扩展档」、备份存档「太阳」并启动游戏"
+     }
+     ```
+     `OverviewResponse.save_profile_mismatch` 示例：
+     ```json
+     {
+       "save_folder": "太阳_413137557",
+       "farm_name": "太阳",
+       "farmer_name": "阿太阳",
+       "played_profile_id": "prof_light",
+       "played_profile_name": "轻量美化方案",
+       "bound_profile_ids": ["prof_sve"],
+       "bound_profile_names": ["SVE 大型扩展档"],
+       "detected_via": "smapi_log",
+       "recorded_at": "2026-12-16T10:45:12Z",
+       "message_zh": "上次你用「轻量美化方案」玩了绑定「SVE 大型扩展档」的存档「太阳」"
+     }
+     ```
+
+3. **新命令 `resolve_save_profile_mismatch`**：
+   - **参数 `ResolveSaveProfileMismatchRequest`**：`{ "action": "dismiss" | "rebind_to_played" }`
+   - **触发时机**：玩家在不一致提醒条上点击「知道了」（`dismiss`）或「改成绑定方案 A」（`rebind_to_played`，要求提醒里的 `played_profile_id` 非空且仍存在，将该存档原有的其他方案绑定清空并绑定到 `played_profile_id`）；点击「切到方案 B」则直接走现有 `switch_profile` 流程，切换成功后后端自动清除该提醒。
+   - **错误码**：`INVALID_INPUT`（`action` 非法，或 `played_profile_id` 为空时请求 `rebind_to_played`）、`NOT_FOUND`（目标方案已删除）、`DB_ERROR`、`NOT_IMPLEMENTED`（第一阶段占位）。
+
+---
+
+#### O.4 F4 汉化总览：`get_localization_overview`
+
+- **参数**：无。
+- **排除范围**：管家内置组件（`is_builtin == true`，如 `SdvModManager.NpcLook`）及 SMAPI 自带组件（`UniqueID` 以 `SMAPI.` 开头，如 `Console Commands`、`Save Backup`）不计入 `total_suites` 与 8 类列表，单独统计在 `excluded_builtin_count`。
+- **返回值 `LocalizationOverviewResponse`**：固定按 `order: 1..=8` 返回 8 个分组（数量为 0 的分类也保留空数组）：
+  1. `builtin_i18n` — 作者自带中文
+  2. `native_cn` — 国人原创或本来就是中文
+  3. `overlay_paired` — 外部覆盖汉化，已登记来源
+  4. `overlay_unpaired` — 外部覆盖汉化，还没登记来源（前端提供「自动识别汉化来源」按钮）
+  5. `standalone_translation_mod` — 独立的汉化模组
+  6. `direct_content_cn` — 直接把中文写进了模组内容文件
+  7. `no_text` — 没有文字的模组（前置框架、纯功能、纯贴图美化）
+  8. `untranslated_with_text` — 有文字但还没有中文（前端提供「去补翻」按钮，`has_i18n_default == true` 时跳到「补翻缺的中文」并自动选中该模组）
+- **错误码**：`NOT_FOUND`（`Mods/` 目录未配置或不存在）、`IO_ERROR`、`DB_ERROR`、`NOT_IMPLEMENTED`（第一阶段占位）。
+- **示例 JSON**：
+  ```json
+  {
+    "total_suites": 389,
+    "excluded_builtin_count": 3,
+    "total_pairings": 113,
+    "hint_zh": "只有第 3、4 类外部覆盖安装的汉化需要登记来源，这样模组更新后管家才能提醒你重装汉化。",
+    "groups": [
+      {
+        "kind": "builtin_i18n",
+        "order": 1,
+        "title_zh": "作者自带中文",
+        "description_zh": "模组包里本来就带了中文词典，更新模组时会自动带上中文。",
+        "count": 108,
+        "items": [
+          {
+            "suite_key": "nexus:11115",
+            "display_name": "Better Crafting",
+            "category": "[1]功能性",
+            "enabled_state": "enabled",
+            "installed_version": "2.17.0",
+            "nexus_mod_id": "11115",
+            "pairing_count": 0,
+            "pairing_names": [],
+            "missing_zh_keys": 0,
+            "has_i18n_default": true,
+            "note_zh": "自带完整中文"
+          }
+        ]
+      },
+      {
+        "kind": "untranslated_with_text",
+        "order": 8,
+        "title_zh": "有文字但没有中文",
+        "description_zh": "含有英文词典或面向玩家的英文文本，可以用管家的补翻功能翻成中文。",
+        "count": 24,
+        "items": [
+          {
+            "suite_key": "nexus:18202",
+            "display_name": "Ridgeside Village Seasonal Outfits",
+            "category": "[1]里村",
+            "enabled_state": "enabled",
+            "installed_version": "1.5.0",
+            "nexus_mod_id": "18202",
+            "pairing_count": 0,
+            "pairing_names": [],
+            "missing_zh_keys": 157,
+            "has_i18n_default": true,
+            "note_zh": "含 157 条英文词条，可直接去补翻"
+          }
+        ]
+      }
+    ]
+  }
+  ```
+
+---
+
+#### O.5 F5 小修：退出状态立即复位与嵌套父子组件「随父模组停用」
+
+1. **F5-1 关掉 SMAPI 黑窗口后加载状态立即复位**：
+   - 根因与后端契约保证：原先后台进程轮询间隔 2 秒，且 `child` 退出瞬间立即发 `game_status_changed(running: false)` 时，前端触发 `get_health` / `get_overview` 可能撞上 Windows 进程表尚未回收完子进程的百毫秒窗口，把 `gameRunning` 重新刷回 `true`，叠加 `launch.phase="exited"`（`current=1, total=1`）导致首页卡片残留「正在加载模组 100%」、底栏残留「游戏加载中」。
+   - V1.5 行为：后端改为事件驱动立即捕获 `StardewModdingAPI.exe` 退出，确认进程表不再残留本次退出的进程后再依次发送 `game_status_changed`（`data: { "game_running": false, "running": false, "exit": GameExitVerdict }`）与 `smapi_launch_update`（`current: 0, total: 0, data: { "phase": "exited" }`），期间 `get_health` / `get_overview` 保证返回 `game_running: false`。
+
+2. **F5-2 嵌套子组件「随父模组停用」展示、计数与单独启用提醒**：
+   - **不改 `ModComponent.enabled` 原口径**（仍为 `!folder_name.starts_with('.')`，保证预设快照、二分排查与事务改名语义完全兼容）。
+   - **`ModComponent` 新增展示字段**：
+     - `parent_disabled: boolean`（默认 `false`）：`rel_path` 中除自身目录名外的任意外层祖先目录以 `.` 开头时为 `true`（同时覆盖「父模组停用后其目录内的嵌套子模组」以及「外层 `.` 包装文件夹停用后其内部的模组」）。
+     - `disabled_parent_name: string | null`（默认 `null`）：导致停用的外层父模组显示名（如 `"Better Junimos"`）或外层目录名。
+   - **`ModSuite` 新增展示字段与停用计数口径**：
+     - `parent_disabled: boolean`（默认 `false`）：套件内不存在任何实际可被 SMAPI 加载的组件（`enabled && !parent_disabled`），但存在至少一个 `enabled && parent_disabled` 的组件时为 `true`。界面展示「随父模组停用」。
+     - `disabled_parent_name: string | null`（默认 `null`）。
+     - `OverviewCounts` 与 `CategoryNode` 统计：凡 `s.enabled_state == "disabled" || s.parent_disabled` 的套件，统一计入 `disabled_suites` 与分类 `disabled`（不再误计入 `enabled_suites` 导致首页「这次会加载 N 个模组」虚高）。
+   - **单独启用提醒（`ToggleModsResult.parent_disabled_warning`）**：
+     - 当玩家调用 `toggle_mods`（`enable: true`）单独启用某个 `parent_disabled == true` 的子模组或子套件，而其外层停用的父模组并未在本次操作中一并启用时，`ToggleModsResult.parent_disabled_warning` 返回大白话提示（如 `"父模组「Better Junimos」正在停用中，单独启用它也不会被游戏加载。"`）。
+   - **示例 JSON（`ToggleModsResult` 单独启用子模组提醒）**：
+     ```json
+     {
+       "job_id": "8a91b2c3d4e546f7890123456789abcd",
+       "changed_count": 1,
+       "skipped_count": 0,
+       "affected_dependents": [],
+       "renamed_paths": [
+         {
+           "from": "[1]功能性/.BetterJunimos/.[CP] Better Junimos Config Wizard",
+           "to": "[1]功能性/.BetterJunimos/[CP] Better Junimos Config Wizard"
+         }
+       ],
+       "save_content_risks": [],
+       "parent_disabled_warning": "父模组「Better Junimos」停用中，单独启用它也不会被游戏加载。"
+     }
+     ```
+
+*(总计 115 个注册命令，均在 `src/lib/ipc-types.ts`、`src/lib/tauri-bridge.ts`、`src-tauri/src/models.rs` 与 `src-tauri/src/lib.rs` 中 1:1 强类型对齐。)*

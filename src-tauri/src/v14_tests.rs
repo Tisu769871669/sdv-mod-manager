@@ -606,6 +606,7 @@ fn v14_q5_trash_uninstall_restore_and_purge() -> Result {
     e.uninstall_suites(UninstallRequest {
         suite_keys: vec!["uid:A".into(), "uid:B".into()],
         include_orphan_translations: false,
+        ..Default::default()
     })?;
     assert!(!long_path(&a).exists());
     assert!(!long_path(&b).exists());
@@ -627,6 +628,7 @@ fn v14_q5_trash_uninstall_restore_and_purge() -> Result {
     e.uninstall_suites(UninstallRequest {
         suite_keys: vec!["uid:A".into()],
         include_orphan_translations: false,
+        ..Default::default()
     })?;
     let to_purge = e.list_trash()?;
     assert_eq!(to_purge.len(), 2);
