@@ -26,7 +26,7 @@ import { Popover, useToast } from "../components/overlays";
 import { ModAvatar } from "../components/ModAvatar";
 import { QueueChangelogPanel } from "../components/ChangelogPanel";
 import { Badge, Button, EmptyState, ErrorState, Input, LoadingBlock, Menu, MenuItem, Select, SourcePill, Switch, VersionJump, ViewHeader } from "../components/ui";
-import { ResultBar, withFilesTab, type FlowResult } from "../components/update-flow/ResultBar";
+import { ResultBar, setFlowResult, useFlowResult, withFilesTab, type FlowResult } from "../components/update-flow/ResultBar";
 import { CollectionCard, ReadyRow, ReviewCard } from "../components/update-flow/StagingCards";
 
 const DL_STATUS: Record<QueueDownloadStatus, { label: string; tone: "neutral" | "accent" | "warning" } | null> = {
@@ -63,6 +63,7 @@ function batchResult(r: ApplyUpdatesBatchResponse): FlowResult {
     summary,
     tone: r.game_running_download_only || r.pending_items.length || r.download_failed_count || diffs ? "warning" : "success",
     jobId: r.install_job_id,
+    jobIds: r.install_job_ids?.length ? r.install_job_ids : r.install_job_id ? [r.install_job_id] : [],
     report,
     pending: r.pending_items,
     installLater: r.game_running_download_only && r.downloaded_count > 0,
@@ -74,7 +75,7 @@ function installResult(r: InstallJobReport): FlowResult {
   const summary = r.dry_run
     ? `模拟完成：${r.installed_count} 个可以装${bad ? `，${bad} 个会被拦下` : ""}（还没真的装）。`
     : `已装好 ${r.installed_count} 个${bad ? `，${bad} 个没装上` : ""}。`;
-  return { summary, tone: bad ? "warning" : r.dry_run ? "neutral" : "success", jobId: r.dry_run ? null : r.job_id, report: r, pending: [], installLater: false, dryRun: r.dry_run };
+  return { summary, tone: bad ? "warning" : r.dry_run ? "neutral" : "success", jobId: r.dry_run ? null : r.job_id, jobIds: r.dry_run ? [] : [r.job_id], report: r, pending: [], installLater: false, dryRun: r.dry_run };
 }
 
 export default function UpdatesStagingPage() {
@@ -84,7 +85,9 @@ export default function UpdatesStagingPage() {
   const staging = useAsync(() => api.listStaging(), [version]);
   const suites = useAsync(() => api.listSuites({ sort: "name" }), [version]);
   const [focusKey, setFocusKey] = useState<string | null>(null);
-  const [result, setResult] = useState<FlowResult | null>(null);
+  // 结果条在离开页面后仍保留，直到玩家点关闭（重启管家后不保留）
+  const result = useFlowResult();
+  const setResult = setFlowResult;
   const [busy, setBusy] = useState<string | null>(null);
   const [menu, setMenu] = useState(false);
   const [nxmOpen, setNxmOpen] = useState(false);

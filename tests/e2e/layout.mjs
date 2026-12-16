@@ -468,6 +468,108 @@ const scenes = [
     await tab(p, "回收站");
     await p.locator("main").getByRole("button", { name: "原样还原" }).first().waitFor();
   }],
+  // ── V1.4：一键更新结果条保留 / 闪退提示 / 闪退二分排查 ──
+  ["更新与安装·结果条离开后仍在", async (p) => {
+    await nav(p, "更新与安装");
+    if (!(await p.getByTestId("result-bar").count())) {
+      await p.waitForFunction(() => !document.querySelector("[data-testid=update-all]")?.disabled);
+      await p.getByTestId("update-all").click();
+      await p.getByTestId("result-bar").waitFor({ timeout: 90000 });
+    }
+    await nav(p, "首页");
+    await nav(p, "更新与安装");
+    await p.getByTestId("result-bar").waitFor();
+  }],
+  ["闪退提示弹窗", async (p) => {
+    await nav(p, "我的模组");
+    await p.evaluate(() => localStorage.setItem("sdv.mock.crash", "1"));
+    await p.getByTitle(/^开始游戏/).click();
+    await p.getByTestId("crash-dialog").waitFor({ timeout: 30000 });
+  }],
+  ["问题修复·闪退排查·开始前", async (p) => {
+    await nav(p, "问题修复");
+    await tab(p, "闪退排查");
+    await p.getByTestId("bisect-setup").waitFor();
+    await p.getByTestId("bisect-estimate").waitFor();
+  }],
+  ["问题修复·闪退排查·每轮", async (p) => {
+    await p.evaluate(() => localStorage.setItem("sdv.mock.savesChanged", "1"));
+    await nav(p, "问题修复");
+    await tab(p, "闪退排查");
+    await p.getByTestId("bisect-start").click();
+    await p.getByTestId("bisect-round").waitFor();
+    await p.getByTestId("bisect-launch").click();
+    await p.getByTestId("bisect-exit").waitFor({ timeout: 30000 });
+    await p.getByTestId("bisect-saves-changed").waitFor();
+  }, async (p) => {
+    await p.evaluate(async () => {
+      localStorage.removeItem("sdv.mock.savesChanged");
+      const { mockInvoke } = await import("/src/lib/mock-backend.ts");
+      if (await mockInvoke("bisect_status")) await mockInvoke("bisect_finish", { mode: "restore" });
+    });
+  }],
+  ["问题修复·闪退排查·结果页", async (p) => {
+    await p.evaluate(async () => {
+      const { mockInvoke } = await import("/src/lib/mock-backend.ts");
+      await mockInvoke("bisect_start", { symptom: "save_crash", scope: "all" });
+      await mockInvoke("mock_bisect_autoplay", {});
+    });
+    await nav(p, "首页");
+    await nav(p, "问题修复");
+    await tab(p, "闪退排查");
+    await p.getByTestId("bisect-result").waitFor();
+    await p.getByTestId("bisect-suspect").waitFor();
+  }, async (p) => {
+    await p.evaluate(async () => {
+      const { mockInvoke } = await import("/src/lib/mock-backend.ts");
+      if (await mockInvoke("bisect_status")) await mockInvoke("bisect_finish", { mode: "restore" });
+    });
+  }],
+  ["问题修复·闪退排查·两半都正常", async (p) => {
+    await p.evaluate(async () => {
+      const { mockInvoke } = await import("/src/lib/mock-backend.ts");
+      await mockInvoke("bisect_start", { symptom: "other", scope: "all" });
+      await mockInvoke("bisect_answer", { answer: "good" });
+      await mockInvoke("bisect_answer", { answer: "good" });
+    });
+    await nav(p, "首页");
+    await nav(p, "问题修复");
+    await tab(p, "闪退排查");
+    await p.getByTestId("bisect-result").waitFor();
+  }, async (p) => {
+    await p.evaluate(async () => {
+      const { mockInvoke } = await import("/src/lib/mock-backend.ts");
+      if (await mockInvoke("bisect_status")) await mockInvoke("bisect_finish", { mode: "restore" });
+    });
+  }],
+  ["问题修复·闪退排查·结束", async (p) => {
+    await p.evaluate(async () => {
+      const { mockInvoke } = await import("/src/lib/mock-backend.ts");
+      await mockInvoke("bisect_start", { symptom: "launch_crash", scope: "all" });
+      await mockInvoke("mock_bisect_autoplay", {});
+    });
+    await nav(p, "首页");
+    await nav(p, "问题修复");
+    await tab(p, "闪退排查");
+    await p.getByTestId("bisect-finish-keep").click();
+    await p.getByTestId("bisect-finished").waitFor();
+  }],
+  ["问题修复·缺前置装好后可整批撤销", async (p) => {
+    await p.evaluate(async () => {
+      const { mockInvoke } = await import("/src/lib/mock-backend.ts");
+      await mockInvoke("update_settings", { nexus_api_key: "premium-demo-key" });
+    });
+    await nav(p, "设置");
+    await nav(p, "问题修复");
+    await p.getByTestId("prereq-install-all").click();
+    await dialog(p).getByTestId("prereq-install-confirm").click();
+    await dialog(p).getByTestId("prereq-undo-row").waitFor({ timeout: 30000 });
+  }, async (p) => {
+    await p.evaluate(async () => {
+      const { mockInvoke } = await import("/src/lib/mock-backend.ts");
+      await mockInvoke("update_settings", { nexus_api_key: "" });
+    });
+  }],
   ["设置", async (p) => {
     await nav(p, "设置");
     await p.getByText("账号与密钥").first().waitFor();

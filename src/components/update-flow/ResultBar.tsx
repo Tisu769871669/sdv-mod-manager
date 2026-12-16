@@ -1,5 +1,5 @@
 // 一键更新 / 安装后的内联结果条：一句话结果 +「查看详情」「撤销」，不再强弹全屏报告。
-import { useMemo, useState } from "react";
+import { useMemo, useState, useSyncExternalStore } from "react";
 import { CircleAlert, CircleCheck, ExternalLink, Languages, PackageCheck, RotateCcw, ShieldAlert, X } from "lucide-react";
 import type { I18nWordingDiffItem, InstallJobReport, PendingReviewSummary } from "../../lib/ipc-types";
 import { api, openExternalUrl } from "../../lib/tauri-bridge";
@@ -15,6 +15,10 @@ export interface FlowResult {
   summary: string;
   tone: "success" | "warning" | "neutral";
   jobId: string | null;
+  /** 这一批的全部事务（一键更新退回逐项装时会有多个）；撤销时一起撤 */
+  jobIds?: string[];
+  /** 已经撤销过（离开页面再回来也保持） */
+  undone?: boolean;
   report: InstallJobReport | null;
   pending: PendingReviewSummary[];
   /** 游戏开着，只下载了，退出游戏后点这里装 */
@@ -33,6 +37,29 @@ const PENDING_LABEL: Record<string, string> = {
   install_error: "没装上，留在待安装",
 };
 
+// 结果条保留到玩家手动关掉为止：存在模块级变量里，切到别的页面再回来还在；重启管家后不保留。
+let kept: FlowResult | null = null;
+const subs = new Set<() => void>();
+export function setFlowResult(r: FlowResult | null | ((prev: FlowResult | null) => FlowResult | null)) {
+  kept = typeof r === "function" ? r(kept) : r;
+  subs.forEach((f) => f());
+}
+export function useFlowResult(): FlowResult | null {
+  return useSyncExternalStore(
+    (cb) => {
+      subs.add(cb);
+      return () => subs.delete(cb);
+    },
+    () => kept,
+  );
+}
+
+/** 这一批要撤的事务：优先用全部事务号，旧数据只有第一个 */
+export function batchJobIds(r: FlowResult): string[] {
+  if (r.jobIds?.length) return r.jobIds;
+  return r.jobId ? [r.jobId] : [];
+}
+
 export function ResultBar({
   result,
   onClose,
@@ -48,18 +75,25 @@ export function ResultBar({
   const toast = useToast();
   const [details, setDetails] = useState(false);
   const [undoing, setUndoing] = useState(false);
-  const [undone, setUndone] = useState(false);
+  const undone = !!result.undone;
+  const ids = batchJobIds(result);
   const diffs = useMemo(() => (result.report?.results ?? []).flatMap((r) => r.wording_diffs ?? []), [result.report]);
   // 需手动选文件的逐条列出（绝不静默跳过）；免费账号要在网页上点下载的合并成一句，队列每行都有按钮
   const manual = result.pending.filter((p) => p.reason_code === "manual_file_selection");
   const freeCount = result.pending.filter((p) => p.reason_code === "free_account_manual").length;
   const undo = async () => {
-    if (!result.jobId) return;
+    if (!ids.length) return;
     setUndoing(true);
     try {
-      await api.rollbackJob({ job_id: result.jobId });
-      toast.success("已撤销这次更新", "模组已恢复到更新前的样子");
-      setUndone(true);
+      // 一起撤这一批的全部事务（从最晚的一次往前撤）
+      const r = await api.rollbackJobs({ job_ids: ids });
+      if (r.failed_job_id) {
+        const left = r.remaining.length;
+        toast.warning(r.rolled_back.length ? `撤销了 ${r.rolled_back.length} 次，还有 ${left} 次没撤` : "没能撤销", r.message || "可以在「后悔药」里逐条撤销");
+      } else {
+        toast.success("已撤销这次更新", ids.length > 1 ? `这一批的 ${ids.length} 次安装都撤掉了，模组恢复到更新前的样子` : "模组已恢复到更新前的样子");
+        setFlowResult((prev) => (prev === result ? { ...result, undone: true } : prev));
+      }
       bump();
     } catch (e) {
       toast.error("没能撤销", e);
@@ -90,7 +124,7 @@ export function ResultBar({
               查看详情
             </Button>
           )}
-          {result.jobId && !undone && !result.dryRun && (
+          {ids.length > 0 && !undone && !result.dryRun && (
             <Button size="sm" variant="ghost" icon={<RotateCcw className="size-3.5" />} loading={undoing} disabled={gameRunning} onClick={undo} data-testid="result-undo">
               撤销
             </Button>

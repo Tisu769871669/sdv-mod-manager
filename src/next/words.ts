@@ -14,7 +14,7 @@ export function zhLabel(s: ModSuite): { label: string; tone: Tone; hint: string 
     case "native_cn":
       return { label: "中文模组", tone: "neutral", hint: "作者原版就是中文" };
     case "direct_content_cn":
-      return { label: "汉化易丢失", tone: "warning", hint: "汉化直接改了原文件，更新本体会把中文覆盖掉" };
+      return { label: "可能直改了中文", tone: "neutral", hint: "这个模组可能把中文直接写进了原文件。这只是扫描时的初步判断，更新时管家会逐个文件再核对一次，真会丢中文才会停下来问你" };
     default:
       return null;
   }
