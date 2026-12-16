@@ -1,37 +1,293 @@
-# SDV Mod Manager (Rust + Tauri v2)
+# 星露谷模组管家 · SDV Mod Manager
 
-[![Version](https://img.shields.io/badge/version-1.2.0-2f6b4f)](CHANGELOG.md)
-[![Stack](https://img.shields.io/badge/Rust_+_Tauri_v2-Portable_Single_EXE-c98324)](docs/ARCHITECTURE.md)
+[![Version](https://img.shields.io/badge/version-1.3.1-2f6b4f)](CHANGELOG.md)
+[![Platform](https://img.shields.io/badge/platform-Windows%2010%20%2F%2011-0078d4)](#下载与安装)
+[![License: MIT](https://img.shields.io/badge/license-MIT-c98324)](LICENSE)
 
-高性能、单文件绿色便携的《星露谷物语》全能 Mod 管理器（纯 Rust 核心引擎 + Tauri v2 原生桌面壳 + React 19 / TypeScript 中文界面）。
+**给中文玩家用的《星露谷物语》模组管家：装模组、更新、配汉化、查报错，都在一个绿色免安装的小程序里完成。**
 
-## 核心特性（v1.2.0）
+它直接管理你游戏目录里的 `Mods` 文件夹，不搬家、不改你的中文分类文件夹，几百个模组也能一眼看清哪些要更新、哪些缺前置、哪些会互相打架。
 
-- **性能优先**：纯 Rust（`jwalk` + `rayon` + 容错 JSONC 解析 + SQLite WAL + `tokio` HTTP/2 并发），480+ Mod 亚秒～秒级扫盘、依赖图与日志分析。
-- **真·单文件绿色便携**：Windows 单文件 `SDV-Mod-Manager.exe`（约 21.6 MiB，零 Python/Node 依赖），所有配置、数据库、封面缓存、预设方案、回收站、Vault 快照与存档备份均位于 `.exe` 同级 `./data/` 目录。
-- **尊重中文分类目录**：采用 SMAPI 原生 `.` 前缀原地禁用机制（如 `.Clear Glasses`），100% 保留原有中文分类文件夹树，零拷贝瞬间切换并支持前置禁用级联预警。
-- **全量资产、双模式搜装与双轨汉化**：
-  - 原生拖拽 `.zip/.7z/.rar` 与 `nxm://` 接管安装（自动拆平嵌套目录、选中文分类）；
-  - **搜索与发现**：本地秒搜（支持中英文名、中文简介、N 网尾号、UniqueID、标签、笔记）+ 免 API Key N 网在线检索，支持本体与适配中文汉化联动下载解压（Premium 一键自动落盘，Free 合规经 `nxm://` 引导）；
-  - 本体 + 独立汉化双轨同事务更新、三路 `i18n/zh.json` 合并、高危直改 `content.json` 硬锁保护、汉化工坊与 Vault 时光机单步回滚。
-- **中文百科、快捷键雷达与可视化配置**：
-  - 免 Key 批量拉取全库 Nexus 简介与封面 + 单条/批量可断点续翻汉化简介（支持 OpenAI 兼容 API 如 DeepSeek、本地 Ollama 与免费 MyMemory）；
-  - 详情页自动汇总简介、README、类型上手提示、持久化中文笔记，并支持游戏外直接可视化编辑 `config.json`（自动匹配 GMCM 中文标签）；
-  - 并发扫描全库 `config.json` 提取 SMAPI 快捷键，详情页实体键盘帽展示 + 顶栏全局快捷键速查与抢键冲突雷达。
-- **美化素材预览、互斥单选组与更新日志**：
-  - 本地 PNG 素材图鉴（立绘 `2×3` 自动裁头、透明棋盘格、像素无损放大灯箱）与互斥组「画风并排对比」；
-  - 基于 Content Patcher `Action + Target` 精准识别 7 类互斥 Mod（农场地图 / 温室地图 / 农舍洞穴酒窖 / UI 美化 / 重色调 / 人物立绘 / 建筑外观 CP），配「新建存档方案向导」与存档启动前自动备份；
-  - 三源聚合更新内容（Nexus GraphQL `changelogText` + GitHub Releases + Nexus REST），在分级更新队列与时光机历史记录展示并支持一键译为中文。
-- **依赖图谱与 SMAPI 日志医生**：缺前置 / 重复 ID / 孤儿汉化体检，自动解析 `SMAPI-latest.txt` 红字报错（与 `ALERT` 更新提醒严格分离）、警告、跳过项与加载耗时 Top 20 并一键定位到 Mod 卡片。
+<p align="center">
+  <img src="docs/screenshots/home/home.png" width="49%" alt="首页：能不能开玩、有几件事建议先处理">
+  <img src="docs/screenshots/updates/one-click-update.png" width="49%" alt="更新与安装：一键下载并更新，结果条可撤销">
+</p>
+<p align="center">
+  <img src="docs/screenshots/diagnostics/compat-and-prereqs.png" width="49%" alt="问题修复：SMAPI 兼容状态与缺前置一键装">
+  <img src="docs/screenshots/npc-gallery/1000x720@1.5-1-图鉴网格.png" width="49%" alt="角色图鉴：每个 NPC 一张卡">
+</p>
 
-## 文档与版本记录
+<sub>截图使用的是开发用的演示数据，模组名和数量都是虚构的。</sub>
 
-- **更新日志**：[CHANGELOG.md](CHANGELOG.md)
-- **架构设计**：[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
-- **前后端共享 IPC 契约（85 命令）**：[docs/IPC_CONTRACT.md](docs/IPC_CONTRACT.md)
+---
 
-## 本地开发与绿色便携打包
+## 目录
 
-- **前端检查与构建**：`npm ci && npm run build`
-- **Rust 单测与静态检查**：`cd src-tauri && cargo test && cargo clippy --all-targets -- -D warnings`
-- **Windows 单文件便携打包**：`.\scripts\build-portable.ps1`（产物落盘于 `dist-portable\SDV-Mod-Manager.exe`，升级保留 `dist-portable\data\`）
+- [主要功能](#主要功能)
+- [下载与安装](#下载与安装)
+- [快速上手](#快速上手)
+- [隐私与网络](#隐私与网络)
+- [常见问题](#常见问题)
+- [版本历史](#版本历史)
+- [开发者](#开发者)
+- [许可证](#许可证)
+- [免责声明](#免责声明)
+- [English summary](#english-summary)
+
+---
+
+## 主要功能
+
+### 管好已经装的模组
+- **启用 / 停用不搬家**：停用时只在模组文件夹名前加一个 `.`（这是 SMAPI 自己认的写法，例如 `.Clear Glasses`），启用时去掉。你按中文起的分类文件夹（如 `[1]前置`、`[2]美化`）原样保留。
+- **停用前先提醒**：要停用的模组如果是别人的前置，会先列出会受影响的模组。
+- **一目了然**：「我的模组」有列表和网格两种看法，带封面、中文简介、标签和笔记；可以按分类、启停、汉化状态、是否有更新、是否有问题筛选。按 Ctrl+K 可以随时搜模组、搜功能。
+- **卸载进回收站**：卸载的模组先放进「后悔药」里的回收站，随时可以还原。
+- **可视化改设置**：不进游戏也能改模组的 `config.json`，会尽量显示模组自带的中文设置名；改之前自动备份。
+
+### 玩法方案
+- 把一套模组组合存成「玩法方案」，比如「原版+美化」「全量扩展·主存档」，切换时只动有差别的模组。
+- 「新建存档方案向导」帮你给新存档挑一套组合；方案可以和存档绑定。
+
+### 安装新模组
+- **拖进来就能装**：把 `.zip` / `.7z` / `.rar` 拖到窗口上，自动拆掉多余的套娃文件夹、识别是本体还是汉化，再选放进哪个分类。
+- **接管 N 网下载按钮**：在设置里打开后，在 N 网网页上点「Mod Manager Download」，压缩包会直接送进管家（`nxm://` 链接）。
+- **发现新模组**：不用 API Key 也能在 N 网上搜模组，查看主文件和适配的中文汉化，本体和汉化可以一起下载。
+- **合集汉化包确认卡**：装一个包含很多模组汉化的合集包时，先告诉你它是什么、会装到哪，按「建议更新 / 拿不准 / 已有更好的独立汉化 / 你没装」等分组让你勾选；也可以只把现有汉化标为已最新。
+
+<p align="center">
+  <img src="docs/screenshots/updates/collection-card.png" width="70%" alt="合集汉化包确认卡">
+</p>
+
+### 更新
+- **一键「下载并更新」**：N 网会员（Premium）点一下，能确定的更新会下载并装好；拿不准的会停下来问你。装完顶部有结果条，可以查看详情或整批撤销。游戏开着时只下载不安装。
+- **分级更新队列**：按「前置框架 → 大型扩展 → 普通模组 → 美化」排好顺序，本体和它的汉化成对显示。
+- **暂缓**：暂时不想更新的模组可以暂缓（比如等汉化跟上），一键更新会跳过它们。
+- **更新内容翻译**：从 N 网和 GitHub 拉取每个版本的更新说明，一键翻成中文。
+
+### 汉化（本体 + 汉化双轨）
+- **配对**：识别「本体模组」和「独立汉化包」的对应关系，本体更新后提醒汉化有没有跟上，两者可以一起更新。
+- **合并而不是覆盖**：更新时默认「保留已有中文，只补新内容」。新版措辞不同的条目会列出来，你可以逐条或全部采用新版。
+- **直改中文保护**：有些汉化是直接改在模组原文件里的。更新前会把新版和本地逐个文件比对，只有中文真的会被冲掉时才停下来让你确认，并说明是哪个文件。
+- **汉化中心**：查看每个模组的汉化状态、编辑单条译文，也可以用你配置的翻译服务给缺翻译的词条补翻（会参考星露谷术语表）。
+- **后悔药**：安装、更新、卸载、切换方案都会留下可撤销的记录（安装和更新前还会先备份旧文件），可以在「后悔药」里一步撤销；还能给汉化存「里程碑」快照。
+
+### 兼容状态与问题修复
+- **兼容状态**：检查更新时一并读取 [smapi.io](https://smapi.io/mods) 上 SMAPI 官方兼容列表，标出已损坏、已停更、有非官方修复版的模组，并用一句大白话说明。
+- **缺前置一键装**：列出所有缺的前置（连前置的前置一起算），名字和下载地址来自 smapi.io。会员一键装上；免费账号按顺序打开 N 网文件页，点下载后自动接管。
+- **日志医生**：读取上次游戏的 SMAPI 日志，把红字报错翻成「发生了什么 / 原因 / 怎么修」，并带「启用前置」「去更新」「停用其中一个」等按钮。也能检查重复安装、版本太旧等问题。
+- **分享日志**：要找人帮忙看报错时，一键把日志上传到 smapi.io 并拿到链接（上传前会问你，详见[隐私与网络](#隐私与网络)）。
+
+<p align="center">
+  <img src="docs/screenshots/diagnostics/log-doctor.png" width="70%" alt="日志医生：报错说人话，并给出修复按钮">
+</p>
+
+### 角色图鉴
+- 每个 NPC 一张卡：原版角色和模组新增的角色都在，可以按来源、「被美化过」「有冲突」筛选，用中文名、英文名或拼音首字母搜索。
+- 打开一个角色，能看到现在游戏里用的立绘（推测）和原版并排对比，以及所有改了它的立绘、外观、对话、日程、送礼喜好的模组；美化模组可以直接在这里启用或停用。
+- 两个模组抢着替换同一张图时会标出冲突，并告诉你怎么选。
+- 只在过场里出现的临时演员和幕后角色单独归在「剧情/幕后角色」分组里，默认不显示。
+
+<p align="center">
+  <img src="docs/screenshots/npc-gallery/npc-detail-yahei.png" width="70%" alt="角色详情：美化立绘并排对比，可以直接启停">
+</p>
+
+### 美化与互斥
+- **互斥组**：农场地图、温室地图、UI 美化、人物立绘等同一时间只能用一个的模组，可以放进一个「互斥组」，在组里选一个就会自动停用其他（也可以全部停用回到原版）。管家能根据 Content Patcher 的改动自动建议分组。
+- **美化预览**：直接预览模组里的 PNG 素材（立绘会自动裁出头像），还能把同一组里的几个美化模组并排比一比再决定用哪个。
+
+### 其他好用的小功能
+- **快捷键雷达**：从各模组的 `config.json` 里找出快捷键，汇总成一张速查表，并标出已启用模组之间抢同一个键的冲突。
+- **中文简介和翻译**：不用 API Key 就能批量拉取 N 网上的模组简介和封面，并翻成中文；搜索时可以用中文功能词找到英文模组。
+- **存档备份**：可以设置每次从管家开始游戏前自动备份存档，也能手动备份、还原。
+- **一键开始游戏**：从管家直接用 SMAPI 启动游戏，并显示加载进度。
+
+---
+
+## 下载与安装
+
+1. 系统要求：**Windows 10 或 Windows 11（64 位）**。
+2. 到 [GitHub Releases](https://github.com/Tisu769871669/sdv-mod-manager/releases) 下载最新版的 `SDV-Mod-Manager.exe`。
+3. 给它单独建一个文件夹（例如 `D:\Tools\SDV-Mod-Manager\`），把 exe 放进去，双击运行即可，不需要安装。
+   - 管家的所有数据（设置、数据库、备份、回收站、封面缓存等）都放在 **exe 旁边的 `data\` 文件夹**里。
+   - 请不要放在 `C:\Program Files` 这类需要管理员权限才能写入的位置。
+   - **升级**：用新版 exe 替换旧的即可，`data\` 文件夹保留不动。**换电脑**：把 exe 和 `data\` 一起拷过去。
+
+**关于 WebView2**：管家的界面依赖微软的 WebView2 运行时（Edge 浏览器内核）。Windows 11 自带；Windows 10 一般已经随系统更新或 Edge 装好。单文件版本身不附带安装程序，如果双击后一直没有窗口弹出，请到微软官网安装 [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)（选「常青版 Evergreen」）后再试。
+
+**关于 .rar**：`.zip` 和 `.7z` 管家自己就能解压；`.rar` 需要电脑上装有 [7-Zip](https://www.7-zip.org/)，管家会自动找到它，也可以在设置里手动指定位置。
+
+---
+
+## 快速上手
+
+1. **选游戏目录**：第一次打开时，管家会自动在常见的 Steam 位置找星露谷。找不到的话，手动选到游戏根目录（里面有 `Stardew Valley.exe` 的那个文件夹），`Mods` 和存档目录会一起识别出来。
+2. **（可选）填 N 网 API Key**：在 N 网账号页面的 API Keys 里复制你的个人 Key，粘贴到引导页或「设置 → 账号与密钥」。不填也能用。
+3. 点顶栏右侧的 **检查更新** 按钮（向下箭头图标），管家会扫一遍所有模组，告诉你哪些有新版、哪些有问题。
+
+不同账号能做的事：
+
+| | 不填 API Key | N 网免费账号 | N 网会员（Premium） |
+| :-- | :--: | :--: | :--: |
+| 管理、启停、拖拽安装本地压缩包 | ✓ | ✓ | ✓ |
+| 检查更新、兼容状态、日志医生 | ✓ | ✓ | ✓ |
+| 搜索 N 网、拉取简介和封面、找汉化 | ✓ | ✓ | ✓ |
+| 在 N 网网页点下载，由管家接管安装 | — | ✓ | ✓ |
+| 在管家里直接下载、一键下载并更新 | — | — | ✓ |
+
+- 免费账号：N 网只允许会员通过 API 直接下载，所以免费账号需要在网页上点「Mod Manager Download」（先在设置里打开「在 N 网点「Mod Manager Download」时用本软件下载」），管家会接管并装进你选好的分类。缺前置、更新队列里的下载都会按这个方式引导你一个个打开。
+- 会员账号：保存 Key 时管家会向 N 网确认账号类型，之后就能在管家里直接下载，用「下载并更新」一次装好。
+
+---
+
+## 隐私与网络
+
+管家不收集任何统计数据，也不会自动检查自己的更新。大部分联网都发生在你主动操作时（检查更新、搜索、下载、翻译、分享日志）。下面是代码里会访问的全部网站：
+
+| 网站 | 什么时候 | 做什么 |
+| :-- | :-- | :-- |
+| **smapi.io**（`/api/v3.0/mods`） | 检查更新；打开「问题修复」页且有缺前置时 | 查模组最新版本、官方兼容状态、缺的前置是谁、去哪下载 |
+| **smapi.io**（`/log`） | 只在你点「分享日志」并确认后 | 上传 SMAPI 日志，换回分享链接 |
+| **N 网 API**（`api.nexusmods.com`） | 搜索、查文件、拉简介/封面/更新内容、找汉化、下载 | 公开查询不需要 Key；下载、校验账号、部分更新说明会带上你的 API Key |
+| **N 网的图片和下载服务器** | 拉封面、下载压缩包 | 地址由 N 网 API 返回 |
+| **GitHub**（`api.github.com`、`github.com` 及其下载服务器） | 检查和下载发布在 GitHub 上的模组、拉更新说明 | 可选填 GitHub Token 以提高查询次数上限 |
+| **MyMemory 翻译**（`api.mymemory.translated.net`） | 你点「翻译」且没有配置别的翻译服务时 | 免费机翻兜底，会发送要翻译的英文文本 |
+| **你自己配置的 AI 翻译服务**（OpenAI 兼容接口，如 DeepSeek） | 你点「翻译」时 | 发送要翻译的文本；地址和 Key 由你填写 |
+| **本机 Ollama**（默认 `http://127.0.0.1:11434`） | 你选用本机 AI 翻译时 | 只在你自己的电脑上 |
+
+另外，打开 N 网页面、GitHub 发布页等链接时，是用你的系统浏览器打开的。
+
+**API Key 和 Token 存在哪**
+- N 网 API Key、GitHub Token、AI 翻译 Key 只保存在本机 exe 旁边的 `data\settings.json` 里，界面上不会显示明文，也不会上传到上面列表以外的地方：N 网 Key 只发给 N 网，GitHub Token 只发给 GitHub，AI 翻译 Key 只发给你填的那个地址。
+- 这个文件是明文保存的，**不要把 `data\` 文件夹整个发给别人**。
+
+**分享日志**
+- 只有你点「分享日志」、勾选「我知道上传后，拿到链接的人都能看到这份日志」并点「确认上传」后才会上传，绝不自动上传。
+- 日志会上传到 SMAPI 官方的 smapi.io，生成的是**公开链接**：拿到链接的人都能看到日志全文。按 smapi.io 的说明，日志会保存约 30 天（访问时可能续期，最长约 60 天）。
+- 「上传前隐藏电脑用户名」**默认打开**，会把路径里的 `C:\Users\你的名字` 之类替换成 `<用户名>`。自己起的文件夹名（例如 `D:\小明的文档`）不会自动隐藏。
+
+**除了 `data\`，管家还会碰哪些地方**
+- 你的游戏 `Mods` 文件夹（这是它的本职工作），以及你要求备份或还原时的存档文件夹。
+- 打开「接管 N 网下载按钮」时，会在当前用户的注册表里登记 `nxm://` 协议（`HKCU\Software\Classes\nxm`），关闭时删除。
+- WebView2 运行时会在 `%LOCALAPPDATA%\fun.tisu8.sdv-mod-manager\` 下保存界面缓存（例如深浅色等小偏好）。
+
+---
+
+## 常见问题
+
+**一键更新后还显示有模组要更新？**
+先点一次「检查更新」刷新。剩下的通常是需要你自己处理的几类：标着「需要你确认」的（比如会覆盖直改的中文）、「需手动选文件」的汉化（点「去 N 网文件页」手动下载）、只有「非官方修复版」的模组（需要去修复版页面下载）、以及你暂缓了的模组。如果某个汉化其实已经是最新，可以在合集确认卡里选「保留现有汉化，只标为已最新」。
+
+**更新被拦下，提示「会覆盖现有汉化」？**
+说明这个模组的中文是直接写在原文件里的，新版会把这些中文冲掉，提示里会写出是哪些文件。你可以先不更新、等汉化作者跟进；或者勾选「我知道会丢掉现在的中文，仍然要装」。装之前都会自动备份，后悔了可以在「后悔药」里撤销。
+
+**游戏开着的时候能更新吗？**
+游戏或 SMAPI 运行时，管家不会改动 `Mods` 文件夹，也不会还原存档。一键更新会只下载不安装，退出游戏后在结果条上点一下就能装上。
+
+**免费账号在 N 网点下载没反应？**
+在「设置 → 安装与启动」里打开「在 N 网点「Mod Manager Download」时用本软件下载」。这个功能还需要你在设置里填好 N 网 API Key。
+
+**装坏了 / 删错了怎么办？**
+打开「后悔药」：安装、更新、卸载、切换方案都有记录，可以一步撤销；卸载的模组在回收站里可以还原。
+
+**日志医生里什么都没有？**
+它读的是 SMAPI 写的日志（`%AppData%\StardewValley\ErrorLogs\SMAPI-latest.txt`）。先用 SMAPI 启动一次游戏再来看。
+
+---
+
+## 版本历史
+
+每个版本的完整改动见 [CHANGELOG.md](CHANGELOG.md)。
+
+- **1.3.1**（2026-12-16）：「会覆盖汉化」改为只在中文真的会丢时才拦，误拦大幅减少；角色图鉴新增「剧情/幕后角色」分组，并修复真 NPC 被误分进去的问题。
+- **1.3.0**（2026-12-16）：新增 SMAPI 兼容状态、缺前置一键装、日志医生规则库和分享日志；一键「下载并更新」、合集汉化确认卡、措辞差异对比；新增角色图鉴；多项写盘与数据安全修复。
+- **1.2.x**（2026-12-15）：界面全面重做（新首页、命令面板、深浅色、内置思源黑体）；后端 28 项安全与可靠性修复；窄窗口和高缩放下的显示问题修复。
+- **1.2.0**（2026-12-14）：批量拉取并翻译模组中文简介；更新队列里显示每个版本的更新内容并可一键翻译。
+- **1.1.0**（2026-12-14）：美化素材预览与画风并排对比、模组简介页、快捷键雷达；本地 + N 网双模式搜索，本体和汉化一起下载。
+- **1.0.x**（2026-12-14）：首个版本：模组管理、依赖检查与日志医生、玩法方案与存档备份、本体 + 汉化双轨更新与回滚；互斥组按 Content Patcher 改动精准识别。
+
+---
+
+## 开发者
+
+### 技术栈
+- **后端**：Rust + [Tauri v2](https://tauri.app/)。`jwalk` + `rayon` 并发扫描、容错 JSONC 解析、SQLite（WAL）、`tokio` + `reqwest` 网络请求。
+- **前端**：React 19 + TypeScript + Tailwind CSS v4，Vite 构建。
+- **测试**：Rust 单元测试；Playwright（`playwright-core`）跑端到端流程、功能清单冒烟和多分辨率布局回归。
+
+### 目录结构
+```text
+.
+├── src/                    # 前端（React + TS）
+│   ├── next/               # 外壳、首页、我的模组、命令面板、新手引导
+│   ├── pages/              # 其余页面（更新与安装、问题修复、角色图鉴、汉化中心……）
+│   ├── components/         # 抽屉、弹窗、更新流组件
+│   └── lib/                # IPC 类型、Tauri 桥接、浏览器预览用的 mock 后端
+├── src-tauri/              # 后端（Rust + Tauri v2）
+│   └── src/                # 扫描、安装、更新流、汉化、兼容、前置、日志医生、NPC 图鉴等模块
+├── tests/
+│   ├── e2e/                # Playwright 脚本（flows / smoke / layout）
+│   └── fixtures/           # 脱敏的模组样本、录制的 smapi.io / N 网响应、SMAPI 日志样本
+├── scripts/build-portable.ps1  # Windows 单文件打包脚本
+└── docs/                   # 架构说明、IPC 契约、截图
+```
+
+- 架构设计：[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+- 前后端 IPC 契约（95 个命令）：[docs/IPC_CONTRACT.md](docs/IPC_CONTRACT.md)
+
+### 构建与测试
+```bash
+npm ci
+npm run dev            # 浏览器里预览界面（自动使用 mock 后端和演示数据）
+npm run tauri dev      # 以桌面应用运行（需要 Rust 工具链和 WebView2）
+npm run build          # 类型检查 + 打包前端
+
+cd src-tauri
+cargo test             # Rust 单元测试
+cargo clippy --all-targets -- -D warnings
+cargo fmt --check
+```
+
+```powershell
+# Windows 单文件便携版，产物为 dist-portable\SDV-Mod-Manager.exe（重复打包会保留 dist-portable\data\）
+.\scripts\build-portable.ps1
+```
+
+端到端测试（需要本机有 Chromium，可用 `CHROME_PATH` 指定路径）：
+```bash
+npm run e2e            # 关键流程
+npm run e2e:smoke      # 功能清单冒烟
+npm run e2e:layout     # 多分辨率 / 缩放 / 字体的布局回归
+```
+
+- 开发模式下数据目录是仓库根目录的 `data/`，可以用环境变量 `SDV_MM_DATA_DIR` 改到别处。
+- 有几个默认跳过（`#[ignore]`）的实机只读测试，需要设置 `SDV_REAL_DATA_DIR`（管家的 `data` 目录）和/或 `SDV_REAL_GAME_DIR`（游戏根目录）后用 `cargo test -- --ignored` 显式运行；没设置时会直接跳过。
+
+欢迎提 Issue 和 PR。报告问题时请使用 [Bug 模板](.github/ISSUE_TEMPLATE/bug_report.md)，附上管家版本、操作步骤和 SMAPI 日志（或分享日志链接）。
+
+---
+
+## 许可证
+
+本项目以 [MIT 许可证](LICENSE) 开源。
+
+---
+
+## 免责声明
+
+本项目是玩家自制的非官方工具，与 ConcernedApe、Nexus Mods、SMAPI 均无关联，也未获得它们的认可或赞助。Stardew Valley 是 ConcernedApe 的商标。各模组的版权归其作者所有，请遵守各模组页面上的使用说明。
+
+---
+
+## English summary
+
+**SDV Mod Manager** is a portable, single-file Windows (10/11) mod manager for *Stardew Valley*, built with Rust + Tauri v2 and designed mainly for Chinese-speaking players (the UI is in Simplified Chinese).
+
+- Enables/disables mods with SMAPI's native `.` folder prefix, so your own category folders stay untouched; profiles, save backups, one-click SMAPI launch.
+- Installs from drag-and-drop archives or `nxm://` links; Nexus Premium users get one-click "download and update" with undo.
+- Tracks base mods and their separate Chinese translations as pairs, merges translation files instead of overwriting them, and warns before an update would wipe out Chinese text that was edited directly into a mod's files.
+- Shows SMAPI compatibility status from smapi.io, installs missing prerequisites, explains SMAPI log errors in plain language, and can share logs via smapi.io (only after explicit confirmation, with usernames hidden by default).
+- NPC gallery: one card per NPC with every mod that changes it, side-by-side portrait comparison and conflict hints.
+- All app data lives in a `data/` folder next to the exe. Network access is limited to smapi.io, Nexus Mods, GitHub and the translation service you choose; no telemetry.
+
+Downloads: [GitHub Releases](https://github.com/Tisu769871669/sdv-mod-manager/releases). License: [MIT](LICENSE). Not affiliated with ConcernedApe, Nexus Mods or SMAPI.

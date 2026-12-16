@@ -23,3 +23,5 @@ Thumbs.db
 tests/e2e/last-run.json
 tests/e2e/last-smoke.json
 tests/e2e/last-layout.json
+# e2e 截图默认输出（npc-shots.mjs / SHOTS_DIR）
+shots/

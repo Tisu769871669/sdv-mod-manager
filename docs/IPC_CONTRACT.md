@@ -1,4 +1,4 @@
-# SDV Mod Manager — 前后端共享 Tauri v2 IPC 契约 (M0)
+# SDV Mod Manager — 前后端共享 Tauri v2 IPC 契约（同步至 V1.3.1，共 95 个命令）
 
 本文档是 `src-tauri/`（Rust 后端）与 `src/`（React/TypeScript 前端）之间的**唯一契约真相源**。
 所有 TypeScript 类型定义在 `src/lib/ipc-types.ts`，Rust Serde 结构定义在 `src-tauri/src/models.rs`，两边必须 1:1 严格一致。
