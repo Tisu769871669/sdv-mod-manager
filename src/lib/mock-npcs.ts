@@ -1552,10 +1552,12 @@ export function mockGetNpcLookSummary(look: MockNpcLookState): NpcLookSummaryRes
       portraiture_managed: seed.portraiture_managed,
       portrait_option_count: seed.portrait_options.length,
       sprite_option_count: seed.sprite_options.length,
+      hd_option_count: 0,
       portrait_default_option_id: seed.portrait_default,
       sprite_default_option_id: seed.sprite_default,
       selected_portrait_id: ch.portrait,
       selected_sprite_id: ch.sprite,
+      selected_hd_id: null,
       has_custom_choice: hasCustom,
       has_partial_option:
         seed.portrait_options.some((o) => o.partial) || seed.sprite_options.some((o) => o.partial),
@@ -1567,7 +1569,13 @@ export function mockGetNpcLookSummary(look: MockNpcLookState): NpcLookSummaryRes
     switchable_npc_count: items.length,
     portrait_switchable_count: portraitSwitchable,
     sprite_switchable_count: spriteSwitchable,
+    hd_switchable_count: 0,
     customized_npc_count: customized,
+    portraiture_installed: false,
+    portraiture_enabled: false,
+    portraiture_plus_enabled: false,
+    portraiture_active_folder: null,
+    hd_folders: [],
     items,
   };
 }
@@ -1616,6 +1624,10 @@ export function mockGetNpcLookCandidates(
     portraiture_managed: seed.portraiture_managed,
     mod_installed: look.installed,
     mod_enabled: look.enabled,
+    portraiture_installed: false,
+    portraiture_enabled: false,
+    portraiture_plus_enabled: false,
+    portraiture_active_folder: null,
     portrait: {
       default_option_id: seed.portrait_default,
       selected_option_id: ch.portrait,
@@ -1625,6 +1637,11 @@ export function mockGetNpcLookCandidates(
       default_option_id: seed.sprite_default,
       selected_option_id: ch.sprite,
       options: mapOptions(seed.sprite_options, seed.sprite_default, ch.sprite, false),
+    },
+    hd: {
+      selected_option_id: null,
+      options: [],
+      warnings: [],
     },
     sets: mockSetsForSeed(seed),
   };

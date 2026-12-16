@@ -168,6 +168,8 @@ impl Engine {
     ) -> AppResult<JobReport> {
         let summary = if kind == "save_config" {
             "保存模组配置".into()
+        } else if kind == "save_portraiture_config" {
+            "同步 Portraiture 高清立绘配置".into()
         } else if kind == "bisect" {
             format!("闪退排查：切换 {count} 个组件")
         } else if kind == "bisect_restore" {
@@ -178,7 +180,7 @@ impl Engine {
         let r = JobRecord {
             job_id: job.into(),
             // 配置写入归入契约已有的安装事务，独立使用配置备份恢复。
-            job_type: if kind == "save_config" {
+            job_type: if matches!(kind, "save_config" | "save_portraiture_config") {
                 "install"
             } else {
                 kind

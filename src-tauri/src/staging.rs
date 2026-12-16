@@ -439,7 +439,7 @@ pub fn order(role: &str) -> i64 {
         "base_update" | "mixed_bundle" => 0,
         "standalone_translation" => 1,
         "overlay_translation" => 2,
-        "new_mod" => 3,
+        "new_mod" | "portraiture_pack" => 3,
         _ => 4,
     }
 }
@@ -622,7 +622,29 @@ impl Engine {
                 item.zh_files_found.push(rel)
             }
         }
-        if item.manifests_found.is_empty() && item.zh_files_found.is_empty() {
+        let portraiture_detected =
+            if item.manifests_found.is_empty() && item.zh_files_found.is_empty() {
+                let npc_cards = self
+                    .ensure_npc_cache()
+                    .map(|(cache, _)| cache.cards.clone())
+                    .unwrap_or_default();
+                let known_npcs = portraiture_hd::KnownNpcIndex::build(npc_cards.iter(), &[]);
+                portraiture_hd::analyze_staged_portraiture_pack(
+                    &item.filename,
+                    &dir,
+                    &paths,
+                    &root,
+                    &suites,
+                    &known_npcs,
+                )
+            } else {
+                None
+            };
+
+        if item.manifests_found.is_empty()
+            && item.zh_files_found.is_empty()
+            && portraiture_detected.is_none()
+        {
             item.conflict_note = Some("未发现 manifest 或中文词典".into())
         }
         if item.manifests_found.len() == 1 {
@@ -659,7 +681,16 @@ impl Engine {
             item.conflict_note = Some(format!("含 {outside} 个覆盖汉化文件"));
             "mixed_bundle"
         } else if item.manifests_found.is_empty() {
-            if item.zh_files_found.is_empty() {
+            if let Some(pp) = portraiture_detected {
+                item.target_dirs = pp
+                    .folders
+                    .iter()
+                    .filter(|f| f.selected)
+                    .map(|f| format!("{}/Portraits/{}", pp.portraiture_rel_path, f.target_folder))
+                    .collect();
+                item.portraiture_pack = Some(pp);
+                "portraiture_pack"
+            } else if item.zh_files_found.is_empty() {
                 "unknown"
             } else {
                 "overlay_translation"
@@ -769,7 +800,14 @@ impl Engine {
                 i.target_dirs = s.components.into_iter().map(|c| c.rel_path).collect()
             }
         }
+        let portraiture_unready = i.role == "portraiture_pack"
+            && !i.portraiture_pack.as_ref().is_some_and(|pp| {
+                pp.confirmed
+                    && (pp.portraiture_installed || pp.allow_without_portraiture)
+                    && pp.folders.iter().any(|f| f.selected)
+            });
         i.status = if i.order_index == 4
+            || portraiture_unready
             || matches!(i.role.as_str(), "overlay_translation" | "base_update")
                 && i.matched_suite_key.is_none()
         {
@@ -890,6 +928,63 @@ impl Engine {
         }
         if p.target_category.is_some() {
             i.target_category = p.target_category
+        }
+        if let Some(ref mut pp) = i.portraiture_pack {
+            // 实时刷新本机 Portraiture 安装与启用状态（支持玩家先装好前置再回来直接点确认）
+            let suites_now = self.lib()?.suites.clone();
+            let fw_now = portraiture_hd::detect_framework_state(self.mods(), &suites_now);
+            if fw_now.portraiture_installed {
+                pp.portraiture_installed = true;
+                pp.portraiture_enabled = fw_now.portraiture_enabled;
+                if let Some(rel) = fw_now.portraiture_rel_path {
+                    pp.portraiture_rel_path = rel;
+                }
+            }
+            if let Some(allow) = p.allow_without_portraiture {
+                pp.allow_without_portraiture = allow;
+            }
+            if let Some(ref sels) = p.portraiture_folder_selections {
+                for f in &mut pp.folders {
+                    if let Some(&sel) = sels.get(&f.sub_id) {
+                        f.selected = sel;
+                    }
+                }
+            }
+            if let Some(ref names) = p.portraiture_folder_names {
+                for f in &mut pp.folders {
+                    if let Some(raw_name) = names.get(&f.sub_id) {
+                        let cleaned = leaf(raw_name.trim_end_matches(['.', ' ']))?;
+                        if matches!(
+                            cleaned.to_ascii_lowercase().as_str(),
+                            "vanilla" | "hdp" | "none"
+                        ) {
+                            return Err(AppError::invalid(
+                                "Portraiture 目标文件夹名不能使用保留名 Vanilla / HDP / none",
+                            ));
+                        }
+                        f.target_folder = cleaned.to_owned();
+                    }
+                }
+            }
+            let mut seen_selected = HashSet::new();
+            for f in &mut pp.folders {
+                let target_rel =
+                    format!("{}/Portraits/{}", pp.portraiture_rel_path, f.target_folder);
+                f.already_exists = checked_existing(self.mods(), &target_rel)
+                    .is_ok_and(|path| long_path(&path).exists());
+                if f.selected && !seen_selected.insert(f.target_folder.to_ascii_lowercase()) {
+                    return Err(AppError::invalid("同一立绘包勾选的多个目标文件夹不能重名"));
+                }
+            }
+            if let Some(confirm) = p.confirm_portraiture_pack {
+                pp.confirmed = confirm;
+            }
+            i.target_dirs = pp
+                .folders
+                .iter()
+                .filter(|f| f.selected)
+                .map(|f| format!("{}/Portraits/{}", pp.portraiture_rel_path, f.target_folder))
+                .collect();
         }
         if !i.sub_targets.is_empty()
             && (p.sub_target_overrides.is_some() || p.sub_target_selections.is_some())

@@ -19,10 +19,10 @@ export function lookCleanedNames(list: NpcLookCleanedChoice[]): string[] {
   const m = new Map<string, { name: string; kinds: Set<string> }>();
   for (const c of list) {
     const cur = m.get(c.npc_id) ?? { name: c.display_name || c.npc_id, kinds: new Set<string>() };
-    cur.kinds.add(c.kind === "sprite" ? "行走图" : "立绘");
+    cur.kinds.add(c.kind === "sprite" ? "行走图" : c.kind === "hd" ? "高清立绘" : "立绘");
     m.set(c.npc_id, cur);
   }
-  return [...m.values()].map((v) => `${v.name}（${["立绘", "行走图"].filter((k) => v.kinds.has(k)).join("、")}）`);
+  return [...m.values()].map((v) => `${v.name}（${["立绘", "行走图", "高清立绘"].filter((k) => v.kinds.has(k)).join("、")}）`);
 }
 
 /** 卡片角标：自定义过的显示当前用的那一套；立绘、行走图选了不同的套时写「自己搭配」 */

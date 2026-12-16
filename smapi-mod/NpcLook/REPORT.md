@@ -137,7 +137,7 @@ $>npclook_dump Abigail
 
 ## 4. 已知限制
 
-1. **Portraiture / PortraiturePlus 模组接管**：当某个 NPC 在 Portraiture 中配置了文件夹立绘时，Portraiture 会在绘制对话框时拦截并直接绘制其独立贴图，覆盖 `Data/Characters` 的 `Portrait` 字段。此时切换行走图依然实时生效，切换立绘时 HUD 会明确提示“对话立绘由 Portraiture 接管”。
+1. **Portraiture / PortraiturePlus 模组联动（v1.1.0 已打通）**：Portraiture 并非仅在绘制对话框时拦截，而是给 `NPC.Portrait` 的 getter 挂载了 Harmony 后缀，因此对话框、社交资料页（`ProfileMenu`）等所有读取 `NPC.Portrait` 的界面都会被替换为高清 `ScaledTexture2D`。自 v1.1.0 起，本模组已通过反射桥接 `Portraiture.TextureLoader.setPreset` 实现按角色独立切换高清文件夹与「不用高清（`"Vanilla"`，显示本模组所选普通立绘）」，并挂载 `getPortrait` 前后缀补丁修复了原版 Portraiture 的全局 `activeFolder` 串台问题；仅当 Portraiture 内部结构变更导致反射降级时，回退至管家离线改写 `Portraiture/config.json` 并由 HUD 提示。
 2. **Fashion Sense 或自定义渲染类 C# 模组**：若第三方 C# 模组通过 Harmony 补丁直接接管了 `NPC.draw` 绘制管线而非通过 `Data/Characters` 加载纹理，本模组在 `Data/Characters` 插入的 `Appearance` 条目无法覆盖其自定义绘制。
 3. **局部 PatchImage Overlay 变体**：对于部分 CP 美化包采用 `EditImage` + `PatchMode: Overlay`（仅提供透明局部表情/饰品叠加层而非整张贴图）的变体，需依赖管家侧跳过并标记 `partial: true`（或当该资产无冲突时由管家输出 `texture.asset` 引用），模组侧回退使用该套自己的常服兜底。
 4. **特殊事件强制覆盖与临时演员**：剧情脚本中通过 `addTemporaryActor` 创建的 `AllowDynamicAppearance = false` 临时演员、执行了 `changeSprite` / `changePortrait` 指令的瞬间动作演员，以及地图属性显式指定了 `UniquePortrait` / `UniqueSprite` 的场景，按星露谷原生优先级保持剧情专有造型。

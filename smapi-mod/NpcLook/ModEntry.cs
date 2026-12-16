@@ -27,6 +27,7 @@ public sealed class ModEntry : Mod
 
     private ModConfig _config = new();
     private JsonFileStore _store = null!;
+    private PortraitureBridge _portraitureBridge = null!;
     private readonly VirtualAssetRegistry _registry = new();
 
     /// <summary>当贴图解码异常发生时标记在下一帧触发一次 Data/Characters 缓存重刷以跳过损坏变体。</summary>
@@ -43,11 +44,19 @@ public sealed class ModEntry : Mod
                 logInfo: msg => Monitor.Log(msg, LogLevel.Trace),
                 logWarn: msg => Monitor.Log(msg, LogLevel.Warn));
 
+            var portraitureRuntime = new ReflectionPortraitureRuntime(helper.ModRegistry, Monitor, helper.DirectoryPath);
+            _portraitureBridge = new PortraitureBridge(
+                portraitureRuntime,
+                helper.DirectoryPath,
+                logTrace: msg => Monitor.Log(msg, LogLevel.Trace),
+                logWarn: msg => Monitor.Log(msg, LogLevel.Warn));
+
             // 预注册当前 looks.json 中所有有效外部贴图，确保在任何时机请求虚拟纹理均可命中
             PreRegisterKnownVirtualAssets(_store.CurrentLooks);
 
             helper.Events.GameLoop.GameLaunched += OnGameLaunched;
             helper.Events.GameLoop.SaveLoaded += OnSaveLoaded;
+            helper.Events.GameLoop.DayStarted += OnDayStarted;
             helper.Events.GameLoop.UpdateTicked += OnUpdateTicked;
             helper.Events.Content.AssetRequested += OnAssetRequested;
             helper.Events.Input.ButtonsChanged += OnButtonsChanged;
@@ -83,10 +92,19 @@ public sealed class ModEntry : Mod
     }
 
     /// <summary>
-    /// 游戏启动完成后可选接入 Generic Mod Config Menu (GMCM)。
+    /// 游戏启动完成后挂载 Portraiture 防串台 Harmony 补丁，并可选接入 Generic Mod Config Menu (GMCM)。
     /// </summary>
     private void OnGameLaunched(object? sender, GameLaunchedEventArgs e)
     {
+        try
+        {
+            PortraitureHarmonyPatch.TryApply(Helper.ModRegistry, ModManifest.UniqueID, Monitor);
+        }
+        catch (Exception ex)
+        {
+            Monitor.Log($"初始化 Portraiture 防串台补丁时发生异常：{ex.Message}", LogLevel.Warn);
+        }
+
         try
         {
             var gmcm = Helper.ModRegistry.GetApi<IGenericModConfigMenuApi>("spacechase0.GenericModConfigMenu");
@@ -126,7 +144,7 @@ public sealed class ModEntry : Mod
                 getValue: () => _config.LinkPortraitAndSprite,
                 setValue: value => _config.LinkPortraitAndSprite = value,
                 name: () => "立绘与行走图整套切换",
-                tooltip: () => "开启（默认）时，立绘和行走图一起切到同一套；关闭时，对话中切立绘，平时对准 NPC 切行走图。");
+                tooltip: () => "开启（默认）时，整套轮换普通外观与 Portraiture 高清立绘；关闭时，对话中轮换高清/不用高清（或普通立绘），平时对准 NPC 切行走图。");
         }
         catch (Exception ex)
         {
@@ -147,12 +165,38 @@ public sealed class ModEntry : Mod
                 logWarn: msg => Monitor.Log(msg, LogLevel.Warn)))
             {
                 PreRegisterKnownVirtualAssets(_store.CurrentLooks);
+                _portraitureBridge.SyncChoices(_store.CurrentLooks, _store.GetChoicesSnapshot());
                 InvalidateAndRefreshWorld(affectedNpcs);
             }
         }
         catch (Exception ex)
         {
             Monitor.Log($"存档加载同步外观配置时发生异常：{ex.Message}", LogLevel.Warn);
+        }
+    }
+
+    /// <summary>
+    /// 每日开始（进档在 Portraiture SaveLoaded 初始化完成之后）将 choices.json 的 hd 选择同步为 Portraiture preset。
+    /// 内置 loadPreset 空内存恢复防护，绝不抹除玩家按 O 键手设的其他角色 preset。
+    /// </summary>
+    private void OnDayStarted(object? sender, DayStartedEventArgs e)
+    {
+        try
+        {
+            if (_store.PollAndReloadIfChanged(
+                out HashSet<string> affectedNpcs,
+                logInfo: msg => Monitor.Log(msg, LogLevel.Trace),
+                logWarn: msg => Monitor.Log(msg, LogLevel.Warn)))
+            {
+                PreRegisterKnownVirtualAssets(_store.CurrentLooks);
+                InvalidateAndRefreshWorld(affectedNpcs);
+            }
+
+            _portraitureBridge.SyncOnDayStarted(_store.CurrentLooks, _store.GetChoicesSnapshot());
+        }
+        catch (Exception ex)
+        {
+            Monitor.Log($"进档同步 Portraiture 高清立绘预设时发生异常：{ex.Message}", LogLevel.Warn);
         }
     }
 
@@ -187,6 +231,7 @@ public sealed class ModEntry : Mod
                 logWarn: msg => Monitor.Log(msg, LogLevel.Warn)))
             {
                 PreRegisterKnownVirtualAssets(_store.CurrentLooks);
+                _portraitureBridge.SyncChoices(_store.CurrentLooks, _store.GetChoicesSnapshot());
                 InvalidateAndRefreshWorld(affectedNpcs);
             }
         }
@@ -297,11 +342,14 @@ public sealed class ModEntry : Mod
                 logWarn: msg => Monitor.Log(msg, LogLevel.Warn)))
             {
                 PreRegisterKnownVirtualAssets(_store.CurrentLooks);
+                _portraitureBridge.SyncChoices(_store.CurrentLooks, _store.GetChoicesSnapshot());
                 InvalidateAndRefreshWorld(externalAffected);
             }
 
             LooksDocument looks = _store.CurrentLooks;
             ChoicesDocument choices = _store.GetChoicesSnapshot();
+            bool bridgeAvailable = _portraitureBridge.IsAvailable;
+            IReadOnlyList<string>? runtimeFolders = bridgeAvailable ? _portraitureBridge.GetRuntimeFolders() : null;
 
             if (_config.LinkPortraitAndSprite)
             {
@@ -319,12 +367,16 @@ public sealed class ModEntry : Mod
                 }
 
                 LookCycleResult result = LookCycleHelper.CycleLinkedSet(
-                    npcKey, lookEntry, choices.GetChoiceOrNull(npcKey));
-                ApplyCycleResult(npcKey, result);
+                    npcKey,
+                    lookEntry,
+                    choices.GetChoiceOrNull(npcKey),
+                    runtimeFolders,
+                    bridgeAvailable);
+                ApplyCycleResult(npcKey, lookEntry, result);
             }
             else
             {
-                // 分开切：对话时切说话人立绘，否则切鼠标指着或面前相邻格 NPC 的行走图
+                // 分开切：对话时若有高清候选且 Portraiture 就绪则轮换高清文件夹与「不用高清」，否则切普通立绘；平时切行走图
                 NPC? speaker = TryGetDialogueSpeaker();
                 if (speaker != null && !string.IsNullOrWhiteSpace(speaker.Name))
                 {
@@ -334,9 +386,27 @@ public sealed class ModEntry : Mod
                         return;
                     }
 
-                    LookCycleResult result = LookCycleHelper.CycleSingleSlot(
-                        npcKey, lookEntry, choices.GetChoiceOrNull(npcKey), LookSlotKind.Portrait);
-                    ApplyCycleResult(npcKey, result);
+                    NpcChoice? currentChoice = choices.GetChoiceOrNull(npcKey);
+                    LookCycleResult result;
+                    if (bridgeAvailable && lookEntry.HasHdOptions)
+                    {
+                        string? effectiveFolder = _portraitureBridge.GetEffectiveFolderForNpc(npcKey);
+                        result = LookCycleHelper.CycleDialogueHd(
+                            npcKey,
+                            lookEntry,
+                            currentChoice,
+                            runtimeFolders,
+                            effectiveFolder);
+                    }
+                    else
+                    {
+                        result = LookCycleHelper.CycleSingleSlot(
+                            npcKey,
+                            lookEntry,
+                            currentChoice,
+                            LookSlotKind.Portrait);
+                    }
+                    ApplyCycleResult(npcKey, lookEntry, result);
                 }
                 else
                 {
@@ -353,8 +423,11 @@ public sealed class ModEntry : Mod
                     }
 
                     LookCycleResult result = LookCycleHelper.CycleSingleSlot(
-                        npcKey, lookEntry, choices.GetChoiceOrNull(npcKey), LookSlotKind.Sprite);
-                    ApplyCycleResult(npcKey, result);
+                        npcKey,
+                        lookEntry,
+                        choices.GetChoiceOrNull(npcKey),
+                        LookSlotKind.Sprite);
+                    ApplyCycleResult(npcKey, lookEntry, result);
                 }
             }
         }
@@ -365,9 +438,9 @@ public sealed class ModEntry : Mod
     }
 
     /// <summary>
-    /// 持久化一次切换结果并在世界内热更新，不销毁任何虚拟纹理。
+    /// 持久化一次切换结果并在世界内热更新（含当帧同步 Portraiture preset），不销毁任何虚拟纹理。
     /// </summary>
-    private void ApplyCycleResult(string npcKey, LookCycleResult result)
+    private void ApplyCycleResult(string npcKey, NpcLookEntry lookEntry, LookCycleResult result)
     {
         if (result.Changed)
         {
@@ -375,8 +448,10 @@ public sealed class ModEntry : Mod
                 npcKey,
                 result.PortraitOptionId,
                 result.SpriteOptionId,
+                result.HdOptionId,
                 logError: msg => Monitor.Log(msg, LogLevel.Warn));
 
+            _portraitureBridge.ApplySingleChoice(npcKey, lookEntry, result.HdOptionId);
             InvalidateAndRefreshWorld(new[] { npcKey });
         }
 
@@ -708,7 +783,7 @@ public sealed class ModEntry : Mod
 
         helper.ConsoleCommands.Add(
             "npclook_set",
-            "设置指定 NPC 的立绘或行走图外观方案。\n用法：npclook_set <npc> <portrait|sprite> <optionId|default>",
+            "设置指定 NPC 的普通立绘、行走图或 Portraiture 高清立绘方案。\n用法：npclook_set <npc> <portrait|sprite|hd> <optionId|vanilla|default>",
             OnCommandSet);
 
         helper.ConsoleCommands.Add(
@@ -756,6 +831,7 @@ public sealed class ModEntry : Mod
 
             AppendSlotSummary(sb, "portrait（立绘）", entry.Portrait, choice?.Portrait);
             AppendSlotSummary(sb, "sprite（行走图）", entry.Sprite, choice?.Sprite);
+            AppendHdSlotSummary(sb, entry.Hd, choice?.Hd, _portraitureBridge.GetEffectiveFolderForNpc(npcKey));
 
             List<CandidateSet> sets = LookCycleHelper.BuildCandidateSets(entry);
             sb.AppendLine($"[整套合并候选集 sets（共 {sets.Count} 套）]");
@@ -814,13 +890,39 @@ public sealed class ModEntry : Mod
         }
     }
 
+    private static void AppendHdSlotSummary(StringBuilder sb, HdLookSlotData? hdSlot, string? selectedHd, string? runtimeEffective)
+    {
+        string selectedDisplay = string.IsNullOrWhiteSpace(selectedHd) ? "null（跟随 Portraiture）" : selectedHd;
+        string runtimeDisplay = string.IsNullOrWhiteSpace(runtimeEffective) ? "<未知/未启用>" : runtimeEffective;
+        sb.AppendLine($"[hd（高清立绘）] 当前选择 = {selectedDisplay} | 运行时生效文件夹 = {runtimeDisplay}");
+
+        if (hdSlot == null || hdSlot.Options.Count == 0)
+        {
+            sb.AppendLine("  （无高清候选方案）");
+            return;
+        }
+
+        foreach (HdLookOption opt in hdSlot.Options)
+        {
+            if (opt == null)
+            {
+                continue;
+            }
+
+            bool isSel = !string.IsNullOrWhiteSpace(selectedHd) &&
+                         string.Equals(opt.Id, selectedHd, StringComparison.OrdinalIgnoreCase);
+            string tag = isSel ? " [当前显式选中]" : string.Empty;
+            sb.AppendLine($"  - {opt.Id} (folder={opt.Folder}, kind={opt.SourceKind}): {opt.Name} (变体数={opt.Variants.Count}){tag}");
+        }
+    }
+
     private void OnCommandSet(string command, string[] args)
     {
         try
         {
             if (args.Length < 3)
             {
-                Monitor.Log("用法：npclook_set <npc> <portrait|sprite> <optionId|default>", LogLevel.Warn);
+                Monitor.Log("用法：npclook_set <npc> <portrait|sprite|hd> <optionId|vanilla|default>", LogLevel.Warn);
                 return;
             }
 
@@ -837,50 +939,99 @@ public sealed class ModEntry : Mod
             }
 
             string rawKind = args[1].Trim().ToLowerInvariant();
-            if (rawKind is not ("portrait" or "sprite"))
+            if (rawKind is not ("portrait" or "sprite" or "hd"))
             {
-                Monitor.Log($"无效的外观类型 '{args[1]}'，必须为 portrait 或 sprite。", LogLevel.Warn);
+                Monitor.Log($"无效的外观类型 '{args[1]}'，必须为 portrait、sprite 或 hd。", LogLevel.Warn);
                 return;
             }
 
             string rawOption = args[2].Trim();
             bool isDefault = string.Equals(rawOption, "default", StringComparison.OrdinalIgnoreCase);
 
-            LookSlotData? targetSlot = rawKind == "portrait" ? entry.Portrait : entry.Sprite;
-            string? targetOptionId = null;
-
-            if (!isDefault)
-            {
-                LookOption? found = targetSlot?.FindOption(rawOption);
-                if (found == null)
-                {
-                    string available = targetSlot?.Options.Count > 0
-                        ? string.Join(", ", targetSlot.Options.Select(o => o.Id))
-                        : "无";
-                    Monitor.Log(
-                        $"NPC '{npcKey}' 的 {rawKind} 中不存在方案 '{rawOption}'。可用方案：{available}, default",
-                        LogLevel.Warn);
-                    return;
-                }
-                targetOptionId = found.Id;
-            }
-
             ChoicesDocument choices = _store.GetChoicesSnapshot();
             NpcChoice? current = choices.GetChoiceOrNull(npcKey);
 
-            string? newPortrait = rawKind == "portrait" ? targetOptionId : current?.Portrait;
-            string? newSprite = rawKind == "sprite" ? targetOptionId : current?.Sprite;
+            string? newPortrait = current?.Portrait;
+            string? newSprite = current?.Sprite;
+            string? newHd = current?.Hd;
+            string? appliedValueDisplay;
+
+            if (rawKind == "hd")
+            {
+                if (isDefault)
+                {
+                    newHd = null;
+                    appliedValueDisplay = "default（跟随 Portraiture）";
+                }
+                else if (string.Equals(rawOption, "vanilla", StringComparison.OrdinalIgnoreCase))
+                {
+                    newHd = "vanilla";
+                    appliedValueDisplay = "vanilla";
+                }
+                else
+                {
+                    HdLookOption? foundHd = entry.Hd?.FindOption(rawOption);
+                    if (foundHd == null)
+                    {
+                        string available = entry.Hd?.Options.Count > 0
+                            ? string.Join(", ", entry.Hd.Options.Select(o => o.Id))
+                            : "无";
+                        Monitor.Log(
+                            $"NPC '{npcKey}' 的 hd 中不存在方案 '{rawOption}'。可用方案：{available}, default",
+                            LogLevel.Warn);
+                        return;
+                    }
+                    newHd = foundHd.Id;
+                    appliedValueDisplay = newHd;
+                }
+            }
+            else
+            {
+                LookSlotData? targetSlot = rawKind == "portrait" ? entry.Portrait : entry.Sprite;
+                string? targetOptionId = null;
+
+                if (!isDefault)
+                {
+                    LookOption? found = targetSlot?.FindOption(rawOption);
+                    if (found == null)
+                    {
+                        string available = targetSlot?.Options.Count > 0
+                            ? string.Join(", ", targetSlot.Options.Select(o => o.Id))
+                            : "无";
+                        Monitor.Log(
+                            $"NPC '{npcKey}' 的 {rawKind} 中不存在方案 '{rawOption}'。可用方案：{available}, default",
+                            LogLevel.Warn);
+                        return;
+                    }
+                    targetOptionId = found.Id;
+                }
+
+                if (rawKind == "portrait")
+                {
+                    newPortrait = targetOptionId;
+                }
+                else
+                {
+                    newSprite = targetOptionId;
+                }
+                appliedValueDisplay = targetOptionId ?? "default";
+            }
 
             bool saved = _store.UpdateNpcChoiceAndSave(
                 npcKey,
                 newPortrait,
                 newSprite,
+                newHd,
                 logError: msg => Monitor.Log(msg, LogLevel.Error));
 
+            if (rawKind == "hd")
+            {
+                _portraitureBridge.ApplySingleChoice(npcKey, entry, newHd);
+            }
             InvalidateAndRefreshWorld(new[] { npcKey });
 
             Monitor.Log(
-                $"已更新 '{npcKey}' 的 {rawKind} 为 '{targetOptionId ?? "default"}'（choices.json 写盘={(saved ? "成功" : "失败")}）。",
+                $"已更新 '{npcKey}' 的 {rawKind} 为 '{appliedValueDisplay}'（choices.json 写盘={(saved ? "成功" : "失败")}）。",
                 LogLevel.Info);
         }
         catch (Exception ex)

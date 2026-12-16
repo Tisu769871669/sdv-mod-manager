@@ -3,7 +3,7 @@
   <PropertyGroup>
     <AssemblyName>SdvModManager.NpcLook</AssemblyName>
     <RootNamespace>SdvModManager.NpcLook</RootNamespace>
-    <Version>1.0.0</Version>
+    <Version>1.1.0</Version>
     <TargetFramework>net6.0</TargetFramework>
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>
@@ -12,7 +12,7 @@
     <!-- 严禁部署或打包到玩家真实 Mods 目录 -->
     <EnableModDeploy>false</EnableModDeploy>
     <EnableModZip>false</EnableModZip>
-    <EnableHarmony>false</EnableHarmony>
+    <EnableHarmony>true</EnableHarmony>
 
     <!-- 默认游戏路径回退，亦可通过命令行 -p:GamePath=... 覆盖 -->
     <GamePath Condition="'$(GamePath)' == '' And Exists('D:\Steam\steamapps\common\Stardew Valley')">D:\Steam\steamapps\common\Stardew Valley</GamePath>

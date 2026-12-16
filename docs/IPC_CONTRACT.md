@@ -269,7 +269,7 @@ V1.3 数据字段：`ModSuite.compat: SmapiCompat`（`status` 规范为 `ok` / `
 - 二分排查（M 节）期间同步 `looks.json` 不清理 `choices.json`（被临时停掉的美化模组上的选择先留着，内置模组遇到找不到的方案会回退默认）；`bisect_finish` 恢复启用状态后再同步一次，这时才清理真正失效的选择。内置模组不参与二分排查，不进候选和快照。
 
 ```ts
-interface ApplyNpcLookSetToAllRequest { set_id: string; kind?: "both" | "portrait" | "sprite" | null }
+interface ApplyNpcLookSetToAllRequest { set_id: string; kind?: "both" | "portrait" | "sprite" | "hd" | null }
 interface ApplyNpcLookSetToAllResult {
   set_id: string; set_name: string; kind: string;
   applied_count: number; changed_count: number; skipped_count: number;
@@ -623,5 +623,199 @@ interface ApplyNpcLookSetToAllResult {
        "parent_disabled_warning": "父模组「Better Junimos」停用中，单独启用它也不会被游戏加载。"
      }
      ```
+
+---
+
+### P. 高清立绘：Portraiture 按角色选与无清单立绘包识别（V1.5）
+
+本节定义内置模组 `SdvModManager.NpcLook` 与模组管家协同控制 `Portraiture`（`Platonymous.Portraiture`，并兼容 `Arborsm.PortraiturePlus`）按角色选择高清立绘，以及暂存区识别与确认安装无 `manifest.json` 散图立绘包的数据与 IPC 契约。**本节不新增独立 Tauri 命令，全部通过向后兼容字段扩展现有命令完成。**
+
+#### P.1 `Mods/SdvModManager.NpcLook/looks.json` 高清槽位契约
+
+- 顶层 `version` 保持 `1`（通过增量可选字段 `hd` 向后兼容扩展，管家与内置模组读写均兼容 `version: 1 | 2`；V1.4 旧版模组读取时自动忽略新增的 `hd` 属性，不崩溃）。
+- `npcs.<NpcId>.portraitureManaged`：保留布尔字段，语义规范为「`Portraiture` 本体已启用，且该角色至少存在 1 个实际可用的高清立绘文件夹（不含固定项 `"vanilla"`）」。
+- `npcs.<NpcId>.hd`（`HdLooksSlot`，JSON 为 `camelCase`）：新增高清立绘候选槽位：
+  - `options: HdLookOption[]`：当该 NPC 没有任何可用的 Portraiture 高清文件夹时为空数组 `[]`；当至少有 1 个实际高清文件夹时，**第 1 项固定为 `"vanilla"`（不用高清，回退显示所选普通立绘）**，其后按直放文件夹 → 内容包 → `HDP` 聚合槽 → 侧载 HDP 包的稳定顺序排列各可用项。每项包含：
+    - `id: string`：与写入 `choices.json` `hd` 字段的取值严格 1:1 一致——不用高清固定为 `"vanilla"`，其余项直接取对应的 Portraiture 运行时 `folder` 名；
+    - `folder: string`：传给 Portraiture `TextureLoader.setPreset(npcName, folder)` 的精确运行时文件夹名（不用高清固定为 `"Vanilla"`；直放文件夹为 `Mods/Portraiture/Portraits/<目录名>` 的 `<目录名>`；`ContentPackFor` 为 `Platonymous.Portraiture` 或 `Arborsm.PortraiturePlus` 的内容包为该组件 `manifest.json` 的 `UniqueID`；HD Portraits 聚合槽为 `"HDP"`；开启 `SideLoadHDP*` 侧载的 HDP 格式 CP 包为该组件 `UniqueID`）；
+    - `name: string`：面向玩家展示的友好名称（`"vanilla"` 为 `"不用高清（显示普通立绘）"`；直放文件夹为目录名；内容包与侧载包优先取所属套件显示名或组件 `Name`；`HDP` 为 `"HD Portraits 整合 (HDP)"`）；
+    - `sourceKind: "vanilla" | "direct_folder" | "content_pack" | "hdp_aggregate" | "hdp_sideload"`：来源类别；
+    - `sourceUniqueId: string | null`：当 `sourceKind` 为 `"content_pack"` 或 `"hdp_sideload"` 时记录该内容包组件的 `UniqueID`（兼容区分 `Platonymous.Portraiture` 与 `Arborsm.PortraiturePlus` 内容包），直放文件夹与固定项为 `null`；
+    - `suiteKey: string | null`：关联的模组套件 `suite_key`（直放文件夹指向 Portraiture 本体套件，内容包指向其所属套件），供前端缩略图预览与同套件识别使用；
+    - `relPath: string | null`：相对于 `Mods/` 的目录路径（如 `"Portraiture/Portraits/Sophia"`）；
+    - `variants: HdLookVariant[]`：扫描到的季节、地点或扩展条件变体明细，每项含 `season`（`"Spring" | "Summer" | "Fall" | "Winter" | null`）、`location`（如 `"Beach"` 或地图名，无则 `null`）、`extraTokens`（`PortraiturePlus` 扩展条件后缀数组，如 `["Indoor", "Makeup"]`、`["FlowerDance"]`）、`isAnimated`（是否带 `_anim_` 动态帧后缀）、`requiresPortraiturePlus`（是否依赖 `PortraiturePlus` 才能按条件命中，如大写季节后缀或室内外/节日后缀）、`label`（面向玩家的中文变体标签，如 `"常服"`、`"春"`、`"冬（室内·妆容）"`、`"海滩"`）；
+    - `requiresPortraiturePlus: boolean`：该文件夹下该角色是否包含需启用 `PortraiturePlus` 才能命中的文件（本机未启用 `PortraiturePlus` 时在 `notes` 中附中文提醒）；
+    - `notes: string[]`：面向玩家的中文补充说明；
+    - `thumbnail: HdThumbnailSource | null`：缩略图来源元数据（`"vanilla"` 项为 `null`，前端直接展示该角色当前选中的普通立绘缩略图）。非空时含：
+      - `kind: "mod_asset" | "cache_png"`：`.png` 原图直接标记 `"mod_asset"` 并通过 `suiteKey` + `assetId` 走 `read_preview_images`；`.xnb` 贴图由管家解码至 `Mods/SdvModManager.NpcLook/cache/<sha256>.png` 并标记 `"cache_png"`；
+      - `file: string`：PNG 文件绝对路径；
+      - `suiteKey: string | null` 与 `assetId: string | null`：相对于 `Mods/` 的安全资源路径（正斜杠）；
+      - `width: number`、`height: number`、`tileSize: number`：贴图总宽高及 Portraiture 单格裁剪边长 `max(width / 2, 64)`（前端按左上角 `tileSize × tileSize` 正方形裁出默认第一格表情）。代表图挑选优先级：无后缀常服 `Name` → `Spring` → `Summer` → `Fall` → `Winter` → 按文件名字典序首张有效图。
+  - `warnings: HdScanWarning[]`：扫描时发现的 Portraiture 不可读或会导致异常的文件告警（每项含 `relPath` 与中文 `reason`，如大写扩展名 `.PNG`/`.XNB`、`ContentPackFor: Platonymous.Portraiture` 内容包内含子目录图片或非精确 NPC 名文件会导致 `SaveLoaded` 加载中断、同一文件夹下同名不同大小写文件会导致 `PortraiturePlus` 抛异常等），警告项不混入可用 `options`。
+
+#### P.2 `Mods/SdvModManager.NpcLook/choices.json` 新增 `hd` 字段与 V1.4 兼容规则
+
+- 单个 NPC 条目结构扩展为（顶层 `version` 保持 `1`，读写兼容 `1 | 2`）：
+  ```json
+  {
+    "version": 1,
+    "npcs": {
+      "Abigail": {
+        "portrait": "nexus:21356",
+        "sprite": null,
+        "hd": "vanilla"
+      },
+      "Sophia": {
+        "portrait": null,
+        "sprite": null,
+        "hd": "Sophia"
+      }
+    }
+  }
+  ```
+- **`hd` 字段取值语义**：
+  - `null` 或字段缺省：**未干预（跟随 Portraiture）**。内置模组不改写该 NPC 在 Portraiture 中的行为；若该 NPC 此前曾由内置模组写入过托管 preset，且当前 Portraiture preset 仍等于内置模组上次写入的值，则清理移除该托管 preset（玩家自己按 `O` 键手设的其他 preset 原样保留不删）。
+  - `"vanilla"`：**不用高清（显示所选普通立绘）**。内置模组通过反射调用 `TextureLoader.setPreset(npcName, "Vanilla")`，使 Portraiture 对该 NPC 返回 `null`，对话、资料页与送礼界面当帧回退显示 `NpcLook` 选中的普通立绘（或原版立绘）。
+  - `"<folder>"`（任意非空且非 `"vanilla"` 的文件夹名字符串，如 `"Sophia"`、`"Author.PackUid"`、`"HDP"`）：**指定高清文件夹**。内置模组调用 `TextureLoader.setPreset(npcName, folder)` 将该角色固定到对应文件夹。
+- **对 V1.4 文件的完全兼容**：
+  - **老文件直读**：V1.4 生成的 `choices.json`（`version: 1`，无 `hd` 字段）在 Rust 管家与 C# 内置模组中反序列化时 `hd` 自动缺省为 `null`（不干预 Portraiture），原有 `portrait` 与 `sprite` 选择照常生效。
+  - **防误删与联合清理**：仅当某个 NPC 的 `portrait`、`sprite`、`hd` **三者全部为 `null`** 时才从 `npcs` 字典中移除该键；重置 `kind: "portrait" | "sprite" | "both"` 时必须原样保留已有的 `hd` 字段；内置模组 `ChoicesDocument` 的 `Clone()` / `SetChoice()` 与 `[JsonExtensionData]` 完整保留 `hd` 与未知扩展字段。
+  - **失效自动回退**：在 `sync_npc_looks_if_installed`（非二分排查期间）执行 `clean_choices_file` 时，若某个 NPC 已选的 `hd`（非 `"vanilla"`）不在最新 `looks.json` 的 `hd.options` 中，或 Portraiture 本体已被停用/卸载，则将 `hd` 回退为 `null`，并记入 `NpcLookCleanedChoice`（`kind: "hd"`）通知前端。
+  - **离线退路（方案 A 兜底）**：当游戏未运行且 `Mods/Portraiture/config.json` 已存在时，管家在更新或清理 `choices.json` 的 `hd` 字段后，同步将管家托管的 `hd` 选择离线镜像至 `Portraiture/config.json` 的 `presets.Presets`（仅增改/清理管家托管记录，保留玩家手设的其他角色 preset），确保即使 Portraiture 未来内部改名导致反射降级，重启进档依然生效。
+
+#### P.3 扩展的现有 IPC 命令与类型定义
+
+1. **`get_npc_look_candidates`**（请求不变：`NpcDetailRequest`；响应 `NpcLookCandidatesResponse` 新增字段）：
+   - `portraiture_installed: boolean`：本机是否已安装 `Portraiture` 本体；
+   - `portraiture_enabled: boolean`：`Portraiture` 本体当前是否已启用；
+   - `portraiture_plus_enabled: boolean`：`PortraiturePlus` 当前是否已启用；
+   - `portraiture_active_folder: string | null`：从 `Portraiture/config.json` 读取的当前全局 `active` 文件夹名（供前端展示「跟随 Portraiture（当前全局：XXX）」）；
+   - `hd: NpcLookHdSlotCandidates`：该角色的高清立绘候选列表、当前选中值 `selected_option_id` 与扫描警告 `warnings`。前端明确展示优先级：**对话与资料页中高清立绘优先于普通立绘**；仅当高清选为「不用高清」（`"vanilla"`）或当前生效高清文件夹不含该角色时，普通立绘才会在对话中显示；行走图始终不受影响。
+2. **`set_npc_look_choice`**（扩展 `SetNpcLookChoiceRequest.kind` 与 `SetNpcLookChoiceResult`）：
+   - `kind` 取值扩展为 `"portrait" | "sprite" | "both" | "hd"`：
+     - `kind = "hd"` 时：`option_id` 传 `null`（恢复跟随 Portraiture）、`"vanilla"`（不用高清，显示普通立绘）或 `hd.options` 中的某个 `id`（即 `folder` 名）；若传入不存在的文件夹名返回 `NOT_FOUND`；
+     - `kind = "both"` 时：保持整套切换普通立绘与行走图的既有语义不变（默认不强绑不同作者的高清包；仅当所选 `option_id` 对应的同一套件 `suite_key` 在该角色 `hd.options` 中也恰好提供了唯一的高清文件夹时，一并同步 `hd` 到该文件夹）；
+   - `SetNpcLookChoiceResult` 新增：
+     - `selected_hd_id: string | null`：本次保存后该角色当前的 `hd` 选择；
+     - `applied_hd: boolean`：本次调用是否实际修改或应用了 `hd` 槽位；
+     - `hd_occluding_portrait: boolean`：当玩家修改了普通立绘（`applied_portrait == true`），但该角色 `portraiture_managed == true` 且当前 `selected_hd_id !== "vanilla"` 时为 `true`，供前端顺手提示「当前高清立绘会盖住普通立绘，是否改为不用高清？」（不自动暗改）。
+3. **`apply_npc_look_set_to_all`**（扩展 `ApplyNpcLookSetToAllRequest.kind`）：
+   - `kind` 取值扩展为 `"both"`（默认）| `"portrait"` | `"sprite"` | `"hd"`：
+     - `kind = "hd"` 时：`set_id` 传 `"vanilla"`（将所有拥有高清选项的角色一键设为「不用高清」）或某个高清文件夹名 `<folder>`（将所有 `hd.options` 中含该文件夹的角色一键设为它，不含的角色跳过保持不变；没有任何角色含该项时返回 `NOT_FOUND`）。
+4. **`reset_npc_look_choices`**（扩展 `ResetNpcLookChoicesRequest.kind`）：
+   - `kind` 取值扩展为 `"both"`（默认，重置普通立绘 + 行走图，保留 `hd` 不变以兼容 V1.4）| `"portrait"` | `"sprite"` | `"hd"`（仅重置高清立绘回 `null` 跟随 Portraiture）| `"all"`（同时重置普通立绘、行走图与高清立绘）。
+5. **`get_npc_look_summary` 与 `get_npc_look_status`**：
+   - `customized_npc_count` 与 `NpcLookNpcSummary.has_custom_choice` 将 `selected_hd_id != null` 一并计入「已自定义外观」；`switchable_npc_count` 将 `hd_option_count >= 1`（可在高清文件夹与不用高清之间切换）的角色一并计入可换装角色；
+   - `NpcLookNpcSummary` 新增 `hd_option_count: number`（实际高清文件夹数，不含固定项 `"vanilla"`）与 `selected_hd_id: string | null`；
+   - `NpcLookSummaryResponse` 新增 `hd_switchable_count: number`、`portraiture_installed: boolean`、`portraiture_enabled: boolean`、`portraiture_plus_enabled: boolean`、`portraiture_active_folder: string | null` 及全库可用的高清文件夹汇总 `hd_folders: NpcLookHdFolderSummary[]`（供顶部工具栏「全员高清换成…」直接渲染列表与覆盖人数）。
+
+#### P.4 暂存区「Portraiture 立绘包」（无 manifest 散图包）识别与确认安装契约
+
+1. **特征打分识别规则**：
+   - **前置必要条件**：归档解压后**不含**任何 `manifest.json`、`content.json` 与 `.dll` 文件，且未被识别为已知模组的纯中文词典覆盖包；
+   - **文件名匹配（核心必要条件）**：图片文件（`.png` / `.xnb`，不区分扩展名大小写；排除 `preview`、`icon`、`cover`、`thumbnail`、`avatar`、`screenshot` 及 `.` / `(` 开头备份图）剥离 `_anim_...` 与季节/地点/节日后缀后，精确或忽略大小写匹配已知 NPC 内部名（46 位原版角色 + 当前模组库已扫描到的自定义 NPC 内部名）的覆盖率 ≥ 60%；
+   - **PNG 尺寸与目录形态加减分**：读取 PNG `IHDR` 头，宽 ≥ 128 且为偶数、`height % (width / 2) == 0` 加分，宽 > 128（真高清）额外加分；路径形如根散图、`<包名>/`、`Portraits/<包名>/`、`Mods/Portraiture/Portraits/<包名>/` 加分；若同时含 `Characters/`、`Maps/`、`TileSheets/` 等原版 `Content` 直替目录结构则大幅扣分排除；归档名或附带说明文本提及 `Portraiture` 加分；
+   - **综合得分 `confidence_score >= 60`** 时：将 `StagingItem.role` 设为 `"portraiture_pack"`，填充 `StagingItem.portraiture_pack: StagingPortraiturePack`，预览 `target_dirs` 设为 `["Portraiture/Portraits/<target_folder>"]`，**并将 `StagingItem.status` 固定初始化为 `"needs_review"`（严禁未经玩家确认静默安装）**。
+2. **识别结果结构（`StagingItem.portraiture_pack`）**：
+   - `confidence_score: number`（0~100 综合置信度分）、`reasons: string[]`（命中特征中文说明）、`warnings: string[]`（如未装 Portraiture、128px 普通分辨率需留意是否为老式 Content 直替包等提醒）；
+   - `portraiture_installed: boolean`、`portraiture_enabled: boolean`、`portraiture_rel_path: string`（已装 Portraiture 本体在 `Mods/` 下的实际相对路径，如 `"[0]前置框架/Portraiture"` 或 `"Portraiture"`；未装时默认 `"Portraiture"`）；
+   - `confirmed: boolean`、`allow_without_portraiture: boolean`；
+   - `folders: PortraitureSubFolderPlan[]`：支持单文件夹包（默认文件夹名取唯一子目录名，根目录散图取压缩包名剥离版本号与 Nexus 尾号，并按 Q5 规则清理尾随点与空格）以及包含多个并列候选子目录（如 `Option A` / `Option B`）的多文件夹包。每项含 `sub_id`、`source_subdir`、`target_folder`、`selected`、`already_exists`、`valid_image_count`、`matched_npcs`、`sample_tile_size`、`planned_renames: PortraitureRenamePreview[]`（列出安装时将自动修正为小写 `.png`/`.xnb` 扩展名及标准 NPC 内部名大小写的文件对照表）与 `ignored_file_count`。
+3. **确认与安装流程（复用 `update_staging_item` + `apply_staging`）**：
+   - 玩家在暂存区审阅识别卡片（可修改目标文件夹名、勾选并列子包；若未装 Portraiture 可选择先一键安装前置，或勾选仍然直接放入）后点击确认，调用 `update_staging_item` 传入 `UpdateStagingRequest` 的扩展字段：
+     - `confirm_portraiture_pack?: boolean | null`（传 `true` 确认；传 `false` 撤销确认退回 `needs_review`）；
+     - `portraiture_folder_names?: Record<string, string> | null`（按 `sub_id` 覆盖 `target_folder`，后端校验合法单层目录名并拒绝 `"Vanilla"` / `"HDP"` 保留名）；
+     - `portraiture_folder_selections?: Record<string, boolean> | null`（按 `sub_id` 切换并列子包勾选态）；
+     - `allow_without_portraiture?: boolean | null`（未装 Portraiture 时允许直接写入 `Mods/Portraiture/Portraits/<target_folder>/`）。
+   - 确认通过后 `StagingItem.status` 变为 `"ready"`，前端调用现有 `apply_staging` 执行原子事务安装：仅拷入有效立绘图片并执行 `planned_renames` 大小写规范化（跳过说明文档与预览杂图，避免污染 Portraiture 顶层扫描）；若目标文件夹已存在则先备份至 Vault，支持 `rollback_job` 一键完整撤销，并在安装完成后自动重建 `looks.json` 的高清候选。
+
+```ts
+// P 节核心新增 / 扩展 TypeScript 类型摘要
+export type StagingRole =
+  | "base_update"
+  | "standalone_translation"
+  | "overlay_translation"
+  | "mixed_bundle"
+  | "new_mod"
+  | "portraiture_pack"
+  | "unknown";
+
+export type NpcLookKind = "portrait" | "sprite" | "both" | "hd";
+export type NpcLookResetKind = NpcLookKind | "all";
+export type HdPortraitSourceKind =
+  | "vanilla"
+  | "direct_folder"
+  | "content_pack"
+  | "hdp_aggregate"
+  | "hdp_sideload";
+
+export interface NpcLookHdOptionView {
+  id: string;
+  folder: string;
+  name: string;
+  source_kind: HdPortraitSourceKind;
+  source_unique_id: string | null;
+  suite_key: string | null;
+  is_selected: boolean;
+  requires_portraiture_plus: boolean;
+  notes: string[];
+  variant_count: number;
+  variant_labels: string[];
+  tile_size: number | null;
+  preview: NpcAvatarRef | null;
+}
+
+export interface NpcLookHdWarning {
+  rel_path: string;
+  reason: string;
+}
+
+export interface NpcLookHdSlotCandidates {
+  selected_option_id: string | null;
+  options: NpcLookHdOptionView[];
+  warnings: NpcLookHdWarning[];
+}
+
+export interface NpcLookHdFolderSummary {
+  id: string;
+  folder: string;
+  name: string;
+  source_kind: HdPortraitSourceKind;
+  source_unique_id: string | null;
+  suite_key: string | null;
+  npc_count: number;
+}
+
+export interface PortraitureRenamePreview {
+  from_rel_path: string;
+  to_filename: string;
+  reason: string;
+}
+
+export interface PortraitureSubFolderPlan {
+  sub_id: string;
+  source_subdir: string;
+  target_folder: string;
+  selected: boolean;
+  already_exists: boolean;
+  valid_image_count: number;
+  matched_npcs: string[];
+  sample_tile_size: number | null;
+  planned_renames: PortraitureRenamePreview[];
+  ignored_file_count: number;
+}
+
+export interface StagingPortraiturePack {
+  confidence_score: number;
+  reasons: string[];
+  warnings: string[];
+  portraiture_installed: boolean;
+  portraiture_enabled: boolean;
+  portraiture_rel_path: string;
+  confirmed: boolean;
+  allow_without_portraiture: boolean;
+  folders: PortraitureSubFolderPlan[];
+}
+```
 
 *(总计 115 个注册命令，均在 `src/lib/ipc-types.ts`、`src/lib/tauri-bridge.ts`、`src-tauri/src/models.rs` 与 `src-tauri/src/lib.rs` 中 1:1 强类型对齐。)*

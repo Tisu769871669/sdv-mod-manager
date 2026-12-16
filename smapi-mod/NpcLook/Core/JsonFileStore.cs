@@ -151,8 +151,7 @@ public sealed class JsonFileStore
     }
 
     /// <summary>
-    /// 更新单个 NPC 的选择并原子写回 choices.json。
-    /// 先写入同目录临时文件并刷盘，再通过 File.Move(overwrite: true) 原子替换目标文件。
+    /// 更新单个 NPC 的普通立绘与行走图选择（保留已有高清立绘选择）并原子写回 choices.json。
     /// </summary>
     public bool UpdateNpcChoiceAndSave(
         string npcKey,
@@ -162,13 +161,41 @@ public sealed class JsonFileStore
     {
         lock (_syncRoot)
         {
-            ChoicesDocument updated = _currentChoices.Clone();
-            updated.Version = 1;
-            updated.SetChoice(npcKey, portraitOptionId, spriteOptionId);
-            _currentChoices = updated;
-
-            return SaveChoicesAtomicallyLocked(updated, logError);
+            NpcChoice? existing = _currentChoices.GetChoiceOrNull(npcKey);
+            return UpdateNpcChoiceAndSaveLocked(npcKey, portraitOptionId, spriteOptionId, existing?.Hd, logError);
         }
+    }
+
+    /// <summary>
+    /// 更新单个 NPC 的普通立绘、行走图与高清立绘选择并原子写回 choices.json。
+    /// 先写入同目录临时文件并刷盘，再通过 File.Move(overwrite: true) 原子替换目标文件。
+    /// </summary>
+    public bool UpdateNpcChoiceAndSave(
+        string npcKey,
+        string? portraitOptionId,
+        string? spriteOptionId,
+        string? hdOptionId,
+        Action<string>? logError = null)
+    {
+        lock (_syncRoot)
+        {
+            return UpdateNpcChoiceAndSaveLocked(npcKey, portraitOptionId, spriteOptionId, hdOptionId, logError);
+        }
+    }
+
+    private bool UpdateNpcChoiceAndSaveLocked(
+        string npcKey,
+        string? portraitOptionId,
+        string? spriteOptionId,
+        string? hdOptionId,
+        Action<string>? logError)
+    {
+        ChoicesDocument updated = _currentChoices.Clone();
+        updated.Version = 1;
+        updated.SetChoice(npcKey, portraitOptionId, spriteOptionId, hdOptionId);
+        _currentChoices = updated;
+
+        return SaveChoicesAtomicallyLocked(updated, logError);
     }
 
     /// <summary>
@@ -213,9 +240,9 @@ public sealed class JsonFileStore
                 throw new JsonException("反序列化结果为空或缺少 npcs 字段。");
             }
 
-            if (parsed.Version != 1)
+            if (parsed.Version is not (1 or 2))
             {
-                throw new JsonException($"不支持的 looks.json 版本号: {parsed.Version}（预期为 1）。");
+                throw new JsonException($"不支持的 looks.json 版本号: {parsed.Version}（预期为 1 或 2）。");
             }
 
             _currentLooks = parsed;
@@ -264,18 +291,24 @@ public sealed class JsonFileStore
                 throw new JsonException("反序列化结果为空或缺少 npcs 字段。");
             }
 
-            if (parsed.Version != 1)
+            if (parsed.Version is not (1 or 2))
             {
-                throw new JsonException($"不支持的 choices.json 版本号: {parsed.Version}（预期为 1）。");
+                throw new JsonException($"不支持的 choices.json 版本号: {parsed.Version}（预期为 1 或 2）。");
             }
 
-            // 归一化空字符串为 null
-            var cleaned = new ChoicesDocument { Version = 1 };
+            // 归一化空字符串为 null，同时保留 hd 与未知扩展字段
+            var cleaned = new ChoicesDocument
+            {
+                Version = 1,
+                ExtensionData = ChoicesDocument.CloneExtensionData(parsed.ExtensionData)
+            };
             foreach (KeyValuePair<string, NpcChoice> kvp in parsed.Npcs)
             {
                 if (!string.IsNullOrWhiteSpace(kvp.Key) && kvp.Value != null)
                 {
-                    cleaned.SetChoice(kvp.Key, kvp.Value.Portrait, kvp.Value.Sprite);
+                    string key = kvp.Key.Trim();
+                    cleaned.Npcs[key] = kvp.Value.Clone();
+                    cleaned.SetChoice(key, kvp.Value.Portrait, kvp.Value.Sprite, kvp.Value.Hd);
                 }
             }
 
@@ -406,11 +439,14 @@ public sealed class JsonFileStore
 
     private static bool ChoiceEquals(NpcChoice? a, NpcChoice? b)
     {
-        string? ap = string.IsNullOrWhiteSpace(a?.Portrait) ? null : a.Portrait.Trim();
-        string? bp = string.IsNullOrWhiteSpace(b?.Portrait) ? null : b.Portrait.Trim();
-        string? aspr = string.IsNullOrWhiteSpace(a?.Sprite) ? null : a.Sprite.Trim();
-        string? bspr = string.IsNullOrWhiteSpace(b?.Sprite) ? null : b.Sprite.Trim();
+        string? ap = ChoicesDocument.NormalizeOptionId(a?.Portrait);
+        string? bp = ChoicesDocument.NormalizeOptionId(b?.Portrait);
+        string? aspr = ChoicesDocument.NormalizeOptionId(a?.Sprite);
+        string? bspr = ChoicesDocument.NormalizeOptionId(b?.Sprite);
+        string? ahd = ChoicesDocument.NormalizeHdOptionId(a?.Hd);
+        string? bhd = ChoicesDocument.NormalizeHdOptionId(b?.Hd);
         return string.Equals(ap, bp, StringComparison.Ordinal) &&
-               string.Equals(aspr, bspr, StringComparison.Ordinal);
+               string.Equals(aspr, bspr, StringComparison.Ordinal) &&
+               string.Equals(ahd, bhd, StringComparison.Ordinal);
     }
 }
