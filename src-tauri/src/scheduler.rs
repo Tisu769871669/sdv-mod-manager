@@ -29,7 +29,7 @@ fn every_ipc_command_has_an_explicit_scheduling_policy() -> AppResult<()> {
         .filter_map(|line| line.split_once('(').map(|(name, _)| name.trim()))
         .collect();
     assert_eq!(registered, commands);
-    assert_eq!(commands.len(), 111);
+    assert_eq!(commands.len(), 112);
     for name in commands {
         let read_only = matches!(
             name,
@@ -94,6 +94,7 @@ fn every_ipc_command_has_an_explicit_scheduling_policy() -> AppResult<()> {
                 | "mark_queue_download_waiting"
                 | "set_npc_look_choice"
                 | "reset_npc_look_choices"
+                | "apply_npc_look_set_to_all"
         );
         let tracked = Running::start(&state, name.into())?.is_some();
         assert_ne!(

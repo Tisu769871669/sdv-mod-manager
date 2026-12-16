@@ -1,0 +1,663 @@
+// 角色换装（NPC 外观选择）：图鉴顶部的内置模组状态条、工具栏的批量操作、失效选择提示条、详情抽屉里的「外观」一节。
+// 选择写进内置模组的 choices.json，游戏开着也能换（模组每 2 秒读一次），游戏里按 F6 切的也会同步回来。
+import { useMemo, useState, type ReactNode } from "react";
+import { Check, CircleAlert, Info, RotateCcw, Shirt, TriangleAlert, X } from "lucide-react";
+import type { NpcLookCandidatesResponse, NpcLookNpcSummary, NpcLookOptionView, NpcLookSetSummary, NpcLookStatus, NpcLookSummaryResponse } from "../lib/ipc-types";
+import { api } from "../lib/tauri-bridge";
+import { useApp } from "../lib/app-context";
+import { useAsync, type AsyncState } from "../lib/hooks";
+import { errorCode } from "../lib/errors";
+import { cx, formatNumber } from "../lib/format";
+import { bulkCount, bulkSets, lookCleanedNames, setCoverText, variantChips, type BulkSet, type LookKind } from "../lib/npc-look-words";
+import { Modal, ModalIcon, Popover, useConfirm, useToast } from "./overlays";
+import { NpcFace } from "./NpcFace";
+import { Badge, Button, Segmented } from "./ui";
+
+/* ══════════════════════════ 数据 ══════════════════════════ */
+
+/** 图鉴用的换装汇总：模组启停（version）和换装（lookVersion）后都重新读 */
+export function useLookSummary(): AsyncState<NpcLookSummaryResponse> {
+  const { version, lookVersion } = useApp();
+  return useAsync(() => api.getNpcLookSummary(), [version, lookVersion]);
+}
+
+/** 安装 / 启用 / 更新 / 停用内置模组；装好、更新后给一个能撤销的提示 */
+function useLookModAction() {
+  const { bump, bumpLooks } = useApp();
+  const toast = useToast();
+  const [busy, setBusy] = useState(false);
+  const run = async (what: "install" | "disable") => {
+    setBusy(true);
+    try {
+      const r = what === "install" ? await api.installNpcLookMod() : await api.disableNpcLookMod();
+      const title =
+        r.action === "installed"
+          ? "换装模组装好了"
+          : r.action === "updated" || r.action === "updated_and_enabled"
+            ? "换装模组更新好了"
+            : r.action === "enabled"
+              ? "换装模组已启用"
+              : r.action === "disabled"
+                ? "换装模组已停用"
+                : "换装模组已经是最新的";
+      const jobId = r.job_id;
+      toast.push({
+        tone: "success",
+        title,
+        message: jobId ? "选过的外观都还在。后悔了可以点撤销，也可以在「后悔药」里撤销。" : undefined,
+        action: jobId
+          ? {
+              label: "撤销",
+              onClick: () =>
+                void api
+                  .rollbackJob({ job_id: jobId })
+                  .then(() => {
+                    toast.success("已撤销");
+                    bump();
+                    bumpLooks();
+                  })
+                  .catch((e) => toast.error("没能撤销", e)),
+            }
+          : undefined,
+      });
+      bump();
+      bumpLooks();
+    } catch (e) {
+      toast.error(what === "install" ? "换装模组没装上" : "换装模组没能停用", e);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return { busy, install: () => run("install"), disable: () => run("disable") };
+}
+
+type ModState = "missing" | "disabled" | "update" | "ready";
+const modState = (s: NpcLookStatus): ModState => (!s.installed ? "missing" : !s.enabled ? "disabled" : s.update_available ? "update" : "ready");
+
+/* ══════════════════════════ 状态条 ══════════════════════════ */
+
+export function NpcLookStatusBar({ summary }: { summary: NpcLookSummaryResponse | null }) {
+  const { gameRunning } = useApp();
+  const { busy, install, disable } = useLookModAction();
+  if (!summary) return null;
+  const s = summary.status;
+  const state = modState(s);
+  const n = summary.items.length;
+  const gameNote = gameRunning && state !== "ready" ? "游戏开着，先退出游戏再" + (state === "missing" ? "安装" : state === "disabled" ? "启用" : "更新") : null;
+
+  const text: Record<ModState, { title: string; body: ReactNode; btn?: string }> = {
+    missing: {
+      title: "给每个角色单独选美化",
+      body: (
+        <>
+          装了好几套立绘 / 行走图美化时，可以让每个角色各用各的。需要先装一个管家自带的小模组（只在游戏里换贴图，不改别的模组）。
+          {n > 0 && (
+            <>
+              {" "}
+              现在有 <span className="num font-medium text-ink">{formatNumber(n)}</span> 位角色能换。
+            </>
+          )}
+        </>
+      ),
+      btn: "安装内置模组",
+    },
+    disabled: {
+      title: "换装模组停用了",
+      body: "选好的外观都还在，但进游戏不会生效。启用后就能继续换。",
+      btn: "启用",
+    },
+    update: {
+      title: "换装模组有新版本",
+      body: (
+        <>
+          <span className="num">
+            v{s.installed_version} → v{s.bundled_version}
+          </span>
+          。更新只换模组本身，选好的外观和设置都会保留。
+        </>
+      ),
+      btn: "更新",
+    },
+    ready: {
+      title: "换装模组已就绪",
+      body: (
+        <>
+          <span className="num">{formatNumber(n)}</span> 位角色能换装
+          {summary.customized_npc_count > 0 && (
+            <>
+              ，已经给 <span className="num">{formatNumber(summary.customized_npc_count)}</span> 位选了外观
+            </>
+          )}
+          。点角色卡片就能换；游戏里也可以按 F6 切换。
+        </>
+      ),
+    },
+  };
+  const t = text[state];
+  return (
+    <div
+      className={cx("flex flex-wrap items-center gap-x-4 gap-y-2 rounded-card px-4 py-2.5", state === "ready" ? "bg-fill" : "bg-accent-soft")}
+      data-testid="npc-look-status"
+      data-state={state}
+    >
+      <Shirt className={cx("size-4 shrink-0", state === "ready" ? "text-ink-3" : "text-accent-ink")} />
+      <div className="min-w-[240px] flex-1">
+        <p className={cx("text-footnote font-semibold", state === "ready" ? "text-ink-2" : "text-ink")}>{t.title}</p>
+        <p className="mt-0.5 text-footnote leading-relaxed text-ink-2">{t.body}</p>
+        {gameNote && <p className="mt-0.5 text-caption text-warning">{gameNote}</p>}
+      </div>
+      {t.btn ? (
+        <Button size="sm" variant="primary" loading={busy} disabled={gameRunning} title={gameNote ?? undefined} onClick={() => void install()} data-testid="npc-look-mod-action">
+          {t.btn}
+        </Button>
+      ) : (
+        <Button size="sm" variant="ghost" loading={busy} disabled={gameRunning} title={gameRunning ? "游戏开着，先退出游戏再停用" : "停用后选好的外观都还在，进游戏不生效"} onClick={() => void disable()}>
+          停用
+        </Button>
+      )}
+    </div>
+  );
+}
+
+/* ══════════════════════════ 失效提示 ══════════════════════════ */
+
+export function NpcLookCleanedNote() {
+  const { lookCleaned, dismissLookCleaned } = useApp();
+  if (!lookCleaned.length) return null;
+  const names = lookCleanedNames(lookCleaned);
+  return (
+    <div className="flex items-start gap-3 rounded-card bg-warning-soft px-4 py-2.5" role="note" data-testid="npc-look-cleaned">
+      <TriangleAlert className="mt-0.5 size-4 shrink-0 text-warning" />
+      <p className="min-w-0 flex-1 text-footnote leading-relaxed break-words text-ink">
+        <span className="font-semibold">{formatNumber(names.length)} 位角色的外观回到了默认：</span>
+        {names.join("、")}。它们选的那一套所在的模组被停用或删除了，重新启用模组后可以再选回来。
+      </p>
+      <button type="button" aria-label="知道了" title="知道了" onClick={dismissLookCleaned} className="grid size-6 shrink-0 place-items-center rounded-full text-ink-3 hover:bg-fill-2 hover:text-ink">
+        <X className="size-3.5" />
+      </button>
+    </div>
+  );
+}
+
+/* ══════════════════════════ 批量操作 ══════════════════════════ */
+
+const KIND_TEXT: Record<LookKind, string> = { both: "立绘和行走图", portrait: "只换立绘", sprite: "只换行走图" };
+
+export function NpcLookBulkActions({ summary }: { summary: NpcLookSummaryResponse | null }) {
+  const { bumpLooks } = useApp();
+  const toast = useToast();
+  const confirm = useConfirm();
+  const [open, setOpen] = useState(false);
+  const [picked, setPicked] = useState<BulkSet | null>(null);
+  const [resetting, setResetting] = useState(false);
+  const items = useMemo(() => summary?.items ?? [], [summary]);
+  const sets = useMemo(() => bulkSets(items), [items]);
+  if (!summary || items.length === 0) return null;
+  const installed = summary.status.installed;
+  const why = installed ? undefined : "先在上面安装内置模组";
+  const customized = summary.customized_npc_count;
+
+  const resetAll = async () => {
+    const ok = await confirm({
+      title: "全部恢复默认？",
+      message: (
+        <p>
+          给 <span className="num font-medium text-ink">{formatNumber(customized)}</span> 位角色选的外观都会清掉，立绘和行走图回到默认（也就是不用换装时游戏里本来的样子）。不会启用或停用任何模组。
+        </p>
+      ),
+      confirmText: "全部恢复默认",
+      tone: "danger",
+    });
+    if (!ok) return;
+    setResetting(true);
+    try {
+      const r = await api.resetNpcLookChoices({});
+      toast.success(r.reset_count ? `已把 ${r.reset_count} 位角色恢复默认` : "本来就都是默认");
+      bumpLooks();
+    } catch (e) {
+      toast.error("没能恢复默认", e);
+    } finally {
+      setResetting(false);
+    }
+  };
+
+  return (
+    <>
+      <div className="relative">
+        <Button size="sm" variant="secondary" icon={<Shirt />} disabled={!installed} title={why ?? "把所有有这一套的角色都换成它"} onClick={() => setOpen((v) => !v)} aria-expanded={open} data-testid="npc-look-bulk">
+          全员换成…
+        </Button>
+        <Popover open={open} onClose={() => setOpen(false)} anchorClass="right-0 top-full mt-1.5" className="w-[340px] max-w-[calc(100vw-48px)]">
+          <div className="px-4 pt-3 pb-2">
+            <p className="text-footnote font-semibold text-ink">全员换成哪一套？</p>
+            <p className="mt-0.5 text-caption text-ink-3">没有这一套的角色保持不变。</p>
+          </div>
+          <ul className="scroll-thin max-h-[min(360px,60vh)] overflow-y-auto px-1.5 pb-1.5" role="menu" aria-label="选一套美化" data-testid="npc-look-bulk-list">
+            {sets.map((s) => (
+              <li key={s.id}>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setOpen(false);
+                    setPicked(s);
+                  }}
+                  className="flex w-full min-w-0 items-center gap-3 rounded-ctl px-2.5 py-2 text-left hover:bg-fill-2 focus-visible:bg-fill-2"
+                >
+                  <span className="min-w-0 flex-1 truncate text-footnote font-medium text-ink" title={s.name}>
+                    {s.name}
+                  </span>
+                  <span className="num shrink-0 text-caption whitespace-nowrap text-ink-3">{formatNumber(s.both)} 位</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </Popover>
+      </div>
+      <Button size="sm" variant="ghost" icon={<RotateCcw />} loading={resetting} disabled={!installed || customized === 0} title={why ?? (customized ? "把所有角色的外观选择清掉" : "现在都是默认")} onClick={() => void resetAll()} data-testid="npc-look-reset-all">
+        全部恢复默认
+      </Button>
+      <BulkConfirm set={picked} total={items.length} onClose={() => setPicked(null)} />
+    </>
+  );
+}
+
+function BulkConfirm({ set, total, onClose }: { set: BulkSet | null; total: number; onClose: () => void }) {
+  const { bumpLooks } = useApp();
+  const toast = useToast();
+  const [kind, setKind] = useState<LookKind>("both");
+  const [busy, setBusy] = useState(false);
+  if (!set) return null;
+  const n = bulkCount(set, kind);
+  const skip = total - n;
+  const apply = async () => {
+    setBusy(true);
+    try {
+      const r = await api.applyNpcLookSetToAll({ set_id: set.id, kind });
+      toast.success(`已把 ${r.applied_count} 位角色换成「${r.set_name}」`, r.skipped_count ? `另有 ${r.skipped_count} 位没有这一套，保持不变` : undefined);
+      bumpLooks();
+      setKind("both");
+      onClose();
+    } catch (e) {
+      toast.error("没能全员换装", e);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Modal
+      open
+      onClose={() => {
+        setKind("both");
+        onClose();
+      }}
+      title={`全员换成「${set.name}」？`}
+      icon={
+        <ModalIcon>
+          <Shirt />
+        </ModalIcon>
+      }
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose}>
+            取消
+          </Button>
+          <Button variant="primary" loading={busy} disabled={n === 0} onClick={() => void apply()} data-testid="npc-look-bulk-confirm">
+            换成这一套
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-3 text-callout leading-relaxed text-ink-2" data-testid="npc-look-bulk-dialog">
+        <Segmented
+          size="sm"
+          ariaLabel="换哪些"
+          value={kind}
+          onChange={setKind}
+          items={(Object.keys(KIND_TEXT) as LookKind[]).map((k) => ({ value: k, label: KIND_TEXT[k], count: bulkCount(set, k) }))}
+        />
+        <p data-testid="npc-look-bulk-counts">
+          会把 <span className="num font-semibold text-ink">{formatNumber(n)}</span> 位角色的{kind === "both" ? "外观" : kind === "portrait" ? "立绘" : "行走图"}换成这一套
+          {skip > 0 && (
+            <>
+              ；另有 <span className="num font-semibold text-ink">{formatNumber(skip)}</span> 位没有这一套，保持不变
+            </>
+          )}
+          。
+        </p>
+        {kind === "both" && set.oneSided > 0 && (
+          <p className="text-footnote text-ink-3">其中 {formatNumber(set.oneSided)} 位在这一套里只有立绘或只有行走图，缺的那一类会回到默认。</p>
+        )}
+        <p className="text-footnote text-ink-3">之后还能一个个单独改，也可以「全部恢复默认」。</p>
+      </div>
+    </Modal>
+  );
+}
+
+/* ══════════════════════════ 卡片角标 ══════════════════════════ */
+
+export function LookBadge({ look, custom }: { look: NpcLookNpcSummary; custom: string | null }) {
+  return (
+    <span
+      className={cx(
+        "absolute bottom-2 left-2 inline-flex h-[22px] max-w-[calc(100%-16px)] items-center gap-1 rounded-full px-2 text-caption font-medium whitespace-nowrap shadow-btn",
+        custom ? "bg-accent text-on-accent" : "bg-raised/90 text-ink-2",
+      )}
+      title={custom ? `换装：现在用的是「${custom}」` : `能换装：${look.sets.length} 套可选`}
+      data-testid="npc-look-badge"
+    >
+      <Shirt className="size-3 shrink-0" />
+      <span className="min-w-0 truncate">{custom ?? "可换装"}</span>
+    </span>
+  );
+}
+
+/* ══════════════════════════ 详情抽屉：外观 ══════════════════════════ */
+
+type Mode = "set" | "split";
+
+/** 整套模式下哪一套是当前选中的：null = 默认；undefined = 立绘和行走图分别选了不同的套 */
+function currentSet(c: NpcLookCandidatesResponse): string | null | undefined {
+  const p = c.portrait.selected_option_id;
+  const s = c.sprite.selected_option_id;
+  if (!p && !s) return null;
+  const id = (p ?? s)!;
+  const set = c.sets.find((x) => x.id === id);
+  if (!set) return undefined;
+  const okP = set.has_portrait ? p === id : p === null;
+  const okS = set.has_sprite ? s === id : s === null;
+  return okP && okS ? id : undefined;
+}
+
+/** 详情抽屉用：这个角色的换装候选；没有可换的外观时为 null */
+export function useLookCandidates(npcId: string): NpcLookCandidatesResponse | null {
+  const { version, lookVersion } = useApp();
+  const data = useAsync(async () => {
+    try {
+      const c = await api.getNpcLookCandidates({ npc_id: npcId });
+      return c.portrait.options.length < 2 && c.sprite.options.length < 2 ? null : c;
+    } catch (e) {
+      if (errorCode(e) === "NOT_FOUND") return null;
+      throw e;
+    }
+  }, [npcId, version, lookVersion]);
+  return data.data ?? null;
+}
+
+/** 玩家自己选了立绘时，详情顶部「现在游戏里用的」直接显示选的那一套 */
+export function chosenPortrait(c: NpcLookCandidatesResponse | null): NpcLookOptionView | null {
+  if (!c || !c.mod_installed || !c.mod_enabled || !c.portrait.selected_option_id) return null;
+  return c.portrait.options.find((o) => o.id === c.portrait.selected_option_id) ?? null;
+}
+
+export function NpcLookSection({ c }: { c: NpcLookCandidatesResponse | null }) {
+  if (!c) return null;
+  return <LookBody key={c.npc_id} c={c} />;
+}
+
+function LookBody({ c }: { c: NpcLookCandidatesResponse }) {
+  const { bumpLooks, gameRunning } = useApp();
+  const toast = useToast();
+  const { busy: modBusy, install } = useLookModAction();
+  const cur = currentSet(c);
+  const [mode, setMode] = useState<Mode>(cur === undefined ? "split" : "set");
+  const [pending, setPending] = useState<string | null>(null);
+  const [saved, setSaved] = useState<string | null>(null);
+  const canPick = c.mod_installed;
+
+  const pick = async (kind: LookKind, optionId: string | null, label: string, key: string) => {
+    if (!canPick || pending) return;
+    setPending(key);
+    try {
+      await api.setNpcLookChoice({ npc_id: c.npc_id, kind, option_id: optionId });
+      setSaved(`已换成「${label}」${gameRunning ? "，游戏里大约 2 秒后生效" : ""}`);
+      bumpLooks();
+    } catch (e) {
+      toast.error("没换成", e);
+    } finally {
+      setPending(null);
+    }
+  };
+
+  const optName = (list: NpcLookOptionView[], id: string | null) => (id ? (list.find((o) => o.id === id)?.name ?? null) : null);
+  const defP = optName(c.portrait.options, c.portrait.default_option_id);
+  const defS = optName(c.sprite.options, c.sprite.default_option_id);
+  const defaultNow = defP && defS && defP !== defS ? `立绘「${defP}」，行走图「${defS}」` : `「${defP ?? defS ?? "游戏原版"}」`;
+
+  return (
+    <section aria-labelledby="npc-look-title" data-testid="npc-look-section">
+      <div className="mb-3 flex flex-wrap items-end justify-between gap-x-4 gap-y-2">
+        <div className="min-w-0">
+          <h3 id="npc-look-title" className="flex items-center gap-1.5 text-title3 font-semibold text-ink [&_svg]:size-4 [&_svg]:text-ink-3">
+            <Shirt />
+            外观
+          </h3>
+          <p className="mt-0.5 text-footnote text-ink-3">选这个角色在游戏里用哪一套美化。只换贴图，不会启用或停用任何模组。</p>
+        </div>
+        <Segmented
+          size="sm"
+          ariaLabel="怎么选"
+          value={mode}
+          onChange={setMode}
+          items={[
+            { value: "set", label: "整套换" },
+            { value: "split", label: "分开选" },
+          ]}
+        />
+      </div>
+
+      <div className="space-y-2.5">
+        {!c.mod_installed ? (
+          <Note tone="accent" icon={<Info />} testId="npc-look-need-mod">
+            <span className="min-w-0 flex-1">要先装管家自带的换装模组，才能给角色换外观。</span>
+            <Button size="xs" variant="primary" loading={modBusy} disabled={gameRunning} title={gameRunning ? "游戏开着，先退出游戏再安装" : undefined} onClick={() => void install()}>
+              安装内置模组
+            </Button>
+          </Note>
+        ) : !c.mod_enabled ? (
+          <Note tone="warning" icon={<TriangleAlert />}>
+            换装模组停用了：这里还能选，但进游戏不会生效。可以在角色图鉴顶部启用它。
+          </Note>
+        ) : null}
+        {c.portraiture_managed && (
+          <Note tone="neutral" icon={<Info />} testId="npc-look-portraiture">
+            这个角色的立绘由 Portraiture 接管：对话时显示的是 Portraiture 的高清立绘，这里换的立绘在对话里看不到；行走图照常换。
+          </Note>
+        )}
+        {mode === "set" && cur === undefined && (
+          <Note tone="neutral" icon={<Info />}>
+            现在立绘和行走图分别用了不同的套，切到「分开选」能看清楚；点下面任意一套会整套换掉。
+          </Note>
+        )}
+      </div>
+
+      <div className="mt-3" aria-live="polite">
+        {mode === "set" ? (
+          <div className="grid grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-3" role="radiogroup" aria-label="整套换" data-testid="npc-look-sets">
+            <OptionCard
+              title="默认"
+              subtitle={`现在生效的是${defaultNow}`}
+              face={(c.portrait.options.find((o) => o.id === c.portrait.default_option_id) ?? c.sprite.options.find((o) => o.id === c.sprite.default_option_id))?.preview ?? null}
+              selected={cur === null}
+              busy={pending === "set:default"}
+              disabled={!canPick}
+              onPick={() => void pick("both", null, "默认", "set:default")}
+            />
+            {c.sets.map((s) => (
+              <SetCard key={s.id} c={c} s={s} selected={cur === s.id} busy={pending === `set:${s.id}`} disabled={!canPick} onPick={() => void pick("both", s.id, s.name, `set:${s.id}`)} />
+            ))}
+          </div>
+        ) : (
+          <div className="space-y-4" data-testid="npc-look-split">
+            {(["portrait", "sprite"] as const).map((k) => {
+              const slot = c[k];
+              const label = k === "portrait" ? "立绘" : "行走图";
+              if (slot.options.length === 0)
+                return (
+                  <p key={k} className="text-footnote text-ink-3">
+                    {label}：没有可换的，一直用游戏里本来的。
+                  </p>
+                );
+              const def = optName(slot.options, slot.default_option_id);
+              return (
+                <div key={k} data-testid={`npc-look-row-${k}`}>
+                  <p className="mb-2 text-footnote font-semibold text-ink-2">{label}</p>
+                  <div className="grid grid-cols-[repeat(auto-fill,minmax(136px,1fr))] gap-3" role="radiogroup" aria-label={label}>
+                    <OptionCard
+                      title="默认"
+                      subtitle={`现在生效的是「${def ?? "游戏原版"}」`}
+                      face={slot.options.find((o) => o.id === slot.default_option_id)?.preview ?? null}
+                      selected={slot.selected_option_id === null}
+                      busy={pending === `${k}:default`}
+                      disabled={!canPick}
+                      sprite={k === "sprite"}
+                      onPick={() => void pick(k, null, `默认${label}`, `${k}:default`)}
+                    />
+                    {slot.options.map((o) => (
+                      <OptionCard
+                        key={o.id}
+                        title={o.name}
+                        face={o.preview}
+                        chips={variantChips(o.variant_labels)}
+                        notes={o.partial ? o.notes : []}
+                        selected={slot.selected_option_id === o.id}
+                        busy={pending === `${k}:${o.id}`}
+                        disabled={!canPick}
+                        sprite={k === "sprite"}
+                        onPick={() => void pick(k, o.id, o.name, `${k}:${o.id}`)}
+                      />
+                    ))}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      <p className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-footnote text-ink-3" data-testid="npc-look-footer">
+        {saved && (
+          <span className="inline-flex items-center gap-1 font-medium text-success" data-testid="npc-look-saved">
+            <Check className="size-3.5" />
+            {saved}
+          </span>
+        )}
+        <span>游戏里也可以按 F6 切换，选择会同步到这里。</span>
+      </p>
+    </section>
+  );
+}
+
+function SetCard({ c, s, selected, busy, disabled, onPick }: { c: NpcLookCandidatesResponse; s: NpcLookSetSummary; selected: boolean; busy: boolean; disabled: boolean; onPick: () => void }) {
+  const p = c.portrait.options.find((o) => o.id === s.id);
+  const sp = c.sprite.options.find((o) => o.id === s.id);
+  const chips = variantChips([...(p?.variant_labels ?? []), ...(sp?.variant_labels ?? [])]);
+  const notes = [...new Set([...(p?.partial ? p.notes : []), ...(sp?.partial ? sp.notes : [])])];
+  return (
+    <OptionCard
+      title={s.name}
+      subtitle={setCoverText(s)}
+      face={(p ?? sp)?.preview ?? null}
+      sprite={!p}
+      chips={chips}
+      notes={notes}
+      selected={selected}
+      busy={busy}
+      disabled={disabled}
+      onPick={onPick}
+    />
+  );
+}
+
+function OptionCard({
+  title,
+  subtitle,
+  face,
+  chips = [],
+  notes = [],
+  selected,
+  busy,
+  disabled,
+  sprite,
+  onPick,
+}: {
+  title: string;
+  subtitle?: string;
+  face: NpcLookOptionView["preview"];
+  chips?: string[];
+  notes?: string[];
+  selected: boolean;
+  busy: boolean;
+  disabled: boolean;
+  /** 行走图：整张图等比显示，不裁头像 */
+  sprite?: boolean;
+  onPick: () => void;
+}) {
+  const shown = chips.slice(0, 5);
+  return (
+    <button
+      type="button"
+      role="radio"
+      aria-checked={selected}
+      aria-label={`${title}${subtitle ? `，${subtitle}` : ""}${selected ? "，正在用" : ""}`}
+      disabled={disabled || busy}
+      onClick={onPick}
+      className={cx(
+        "flex min-w-0 flex-col overflow-hidden rounded-card bg-surface text-left shadow-card transition-shadow disabled:cursor-default",
+        selected ? "ring-2 ring-accent" : !disabled && "hover:ring-1 hover:ring-sep",
+        disabled && !selected && "opacity-70",
+      )}
+      data-testid="npc-look-option"
+      data-selected={selected ? "1" : undefined}
+    >
+      <span className="relative block bg-fill">
+        <NpcFace image={face} name={title} full={sprite} />
+        {selected && (
+          <span className="absolute inset-x-2 bottom-2 inline-flex items-center justify-center gap-1 truncate rounded-full bg-accent px-2 py-0.5 text-caption font-medium text-on-accent shadow-btn">
+            <Check className="size-3 shrink-0" />
+            正在用
+          </span>
+        )}
+        {busy && <span className="absolute inset-0 animate-pulse bg-surface/40" />}
+      </span>
+      <span className="flex min-w-0 flex-1 flex-col gap-1 px-2.5 pt-2 pb-2.5">
+        <span className="line-clamp-2 text-footnote leading-snug font-medium break-words text-ink" title={title}>
+          {title}
+        </span>
+        {subtitle && <span className="text-caption leading-snug break-words text-ink-3">{subtitle}</span>}
+        {shown.length > 0 && (
+          <span className="flex flex-wrap gap-1" title={chips.join("、")}>
+            {shown.map((l) => (
+              <Badge key={l} size="xs">
+                {l}
+              </Badge>
+            ))}
+            {chips.length > shown.length && <span className="num text-caption leading-5 text-ink-4">等 {chips.length} 种</span>}
+          </span>
+        )}
+        {notes.map((n) => (
+          <span key={n} className="flex items-start gap-1 text-caption leading-snug break-words text-warning" data-testid="npc-look-partial">
+            <CircleAlert className="mt-px size-3 shrink-0" />
+            <span className="min-w-0">{n}</span>
+          </span>
+        ))}
+      </span>
+    </button>
+  );
+}
+
+function Note({ tone, icon, children, testId }: { tone: "accent" | "warning" | "neutral"; icon: ReactNode; children: ReactNode; testId?: string }) {
+  return (
+    <div
+      className={cx(
+        "flex flex-wrap items-center gap-x-3 gap-y-2 rounded-ctl px-3.5 py-2.5 text-footnote leading-relaxed text-ink [&>svg]:size-4 [&>svg]:shrink-0",
+        tone === "accent" ? "bg-accent-soft [&>svg]:text-accent-ink" : tone === "warning" ? "bg-warning-soft [&>svg]:text-warning" : "bg-fill [&>svg]:text-ink-3",
+      )}
+      role="note"
+      data-testid={testId}
+    >
+      {icon}
+      {typeof children === "string" ? <span className="min-w-0 flex-1">{children}</span> : children}
+    </div>
+  );
+}

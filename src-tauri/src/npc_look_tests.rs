@@ -1376,6 +1376,249 @@ fn atomic_write_skip_unchanged_choices_cleanup_and_ipc_both_sets() -> AppResult<
     Ok(())
 }
 
+/// 两个原版角色（Abigail、Haley）+ 两个美化包：OhoDavi 两人都只有立绘，Fisharia 只有 Abigail 的立绘和行走图
+fn two_npc_two_pack_fixture(e: &Engine, game: &Path) -> AppResult<()> {
+    for (npc, tint) in [("Abigail", 10u8), ("Haley", 40u8)] {
+        write_test_file(
+            game.join(format!("Content/Portraits/{npc}.xnb")),
+            sample_xnb_texture2d(128, 192, tint, false),
+        )?;
+        write_test_file(
+            game.join(format!("Content/Characters/{npc}.xnb")),
+            sample_xnb_texture2d(64, 128, tint + 1, false),
+        )?;
+    }
+    let oho = e.mods().join("OhoDavi");
+    write_test_file(
+        oho.join("manifest.json"),
+        json!({
+            "Name": "OhoDavi", "UniqueID": "Test.OhoDavi", "Version": "1.0.0",
+            "UpdateKeys": ["Nexus:1839"],
+            "ContentPackFor": { "UniqueID": "Pathoschild.ContentPatcher" }
+        })
+        .to_string(),
+    )?;
+    write_test_file(oho.join("assets/Abigail.png"), sample_png(128, 192, 20)?)?;
+    write_test_file(oho.join("assets/Haley.png"), sample_png(128, 192, 21)?)?;
+    write_test_file(
+        oho.join("content.json"),
+        json!({
+            "Format": "2.0.0",
+            "Changes": [
+                { "Action": "Load", "Target": "Portraits/Abigail", "FromFile": "assets/Abigail.png" },
+                { "Action": "Load", "Target": "Portraits/Haley", "FromFile": "assets/Haley.png" }
+            ]
+        })
+        .to_string(),
+    )?;
+    let fish = e.mods().join("Fisharia");
+    write_test_file(
+        fish.join("manifest.json"),
+        json!({
+            "Name": "Fisharia", "UniqueID": "Test.Fisharia", "Version": "1.0.0",
+            "UpdateKeys": ["Nexus:21356"],
+            "ContentPackFor": { "UniqueID": "Pathoschild.ContentPatcher" }
+        })
+        .to_string(),
+    )?;
+    write_test_file(fish.join("assets/Abigail_p.png"), sample_png(128, 192, 30)?)?;
+    write_test_file(fish.join("assets/Abigail_sp.png"), sample_png(64, 128, 31)?)?;
+    write_test_file(
+        fish.join("content.json"),
+        json!({
+            "Format": "2.0.0",
+            "Changes": [
+                { "Action": "Load", "Target": "Portraits/Abigail", "FromFile": "assets/Abigail_p.png" },
+                { "Action": "Load", "Target": "Characters/Abigail", "FromFile": "assets/Abigail_sp.png" }
+            ]
+        })
+        .to_string(),
+    )?;
+    Ok(())
+}
+
+fn read_choices(e: &mut Engine) -> AppResult<ChoicesFile> {
+    let rel = e.get_npc_look_status()?.rel_path.expect("内置模组已安装");
+    Ok(serde_json::from_slice(&fs::read(
+        e.mods().join(rel).join("choices.json"),
+    )?)?)
+}
+
+fn choice(c: &ChoicesFile, npc: &str) -> (Option<String>, Option<String>) {
+    c.npcs
+        .get(npc)
+        .map(|x| (x.portrait.clone(), x.sprite.clone()))
+        .unwrap_or((None, None))
+}
+
+#[test]
+fn apply_set_to_all_only_touches_npcs_with_that_set() -> AppResult<()> {
+    let (tmp, mut e) = sandbox()?;
+    two_npc_two_pack_fixture(&e, tmp.path())?;
+    let req = |set: &str, kind: Option<&str>| ApplyNpcLookSetToAllRequest {
+        set_id: set.into(),
+        kind: kind.map(Into::into),
+    };
+
+    // 内置模组没装时不能写
+    assert!(e
+        .apply_npc_look_set_to_all(req("nexus:1839", None))
+        .is_err());
+    e.install_npc_look_mod()?;
+    let total = e.get_npc_look_summary()?.items.len() as u64;
+    assert_eq!(total, 2, "Abigail、Haley 都能换装");
+
+    // 整套换成 Fisharia：只有 Abigail 有这一套，Haley 保持不变
+    let r = e.apply_npc_look_set_to_all(req("nexus:21356", None))?;
+    assert_eq!(r.kind, "both");
+    assert_eq!(r.set_name, "Fisharia");
+    assert_eq!(
+        (r.applied_count, r.changed_count, r.skipped_count),
+        (1, 1, 1)
+    );
+    assert_eq!(r.applied_npc_ids, vec!["Abigail".to_string()]);
+    let c = read_choices(&mut e)?;
+    assert_eq!(
+        choice(&c, "Abigail"),
+        (Some("nexus:21356".into()), Some("nexus:21356".into()))
+    );
+    assert_eq!(choice(&c, "Haley"), (None, None));
+
+    // 整套换成 OhoDavi：两人都有（只有立绘），Abigail 的行走图回到默认，和单个角色的整套切换一致
+    let r = e.apply_npc_look_set_to_all(req("nexus:1839", Some("both")))?;
+    assert_eq!(
+        (r.applied_count, r.changed_count, r.skipped_count),
+        (2, 2, 0)
+    );
+    let c = read_choices(&mut e)?;
+    assert_eq!(choice(&c, "Abigail"), (Some("nexus:1839".into()), None));
+    assert_eq!(choice(&c, "Haley"), (Some("nexus:1839".into()), None));
+
+    // 只换行走图：只看、只改行走图；Abigail 的立绘选择不动，Haley 没有 Fisharia 行走图，跳过
+    let r = e.apply_npc_look_set_to_all(req("nexus:21356", Some("sprite")))?;
+    assert_eq!(
+        (r.applied_count, r.changed_count, r.skipped_count),
+        (1, 1, 1)
+    );
+    let c = read_choices(&mut e)?;
+    assert_eq!(
+        choice(&c, "Abigail"),
+        (Some("nexus:1839".into()), Some("nexus:21356".into()))
+    );
+    assert_eq!(choice(&c, "Haley"), (Some("nexus:1839".into()), None));
+
+    // 再点一次同样的：都已经是它了，不重写 choices.json
+    let rel = e.get_npc_look_status()?.rel_path.expect("rel");
+    let path = e.mods().join(rel).join("choices.json");
+    let before = fs::read(&path)?;
+    let r = e.apply_npc_look_set_to_all(req("nexus:21356", Some("sprite")))?;
+    assert_eq!((r.applied_count, r.changed_count), (1, 0));
+    assert_eq!(fs::read(&path)?, before);
+    assert!(!path.with_extension("json.tmp").exists());
+
+    // 原版：两人都有立绘和行走图
+    let r = e.apply_npc_look_set_to_all(req("vanilla", Some("portrait")))?;
+    assert_eq!((r.applied_count, r.skipped_count), (2, 0));
+    let c = read_choices(&mut e)?;
+    assert_eq!(
+        choice(&c, "Abigail"),
+        (Some("vanilla".into()), Some("nexus:21356".into()))
+    );
+
+    // 没有任何角色有的套、乱写的 kind
+    let err = e
+        .apply_npc_look_set_to_all(req("nexus:999999", None))
+        .unwrap_err();
+    assert_eq!(err.error, "NOT_FOUND");
+    assert!(e
+        .apply_npc_look_set_to_all(req("vanilla", Some("hat")))
+        .is_err());
+
+    // 「全部恢复默认」用现成的 reset_npc_look_choices
+    let reset = e.reset_npc_look_choices(ResetNpcLookChoicesRequest {
+        npc_ids: None,
+        kind: None,
+    })?;
+    assert_eq!(reset.reset_count, 2);
+    assert!(read_choices(&mut e)?.npcs.is_empty());
+    Ok(())
+}
+
+#[test]
+fn bisect_leaves_builtin_mod_alone_and_keeps_look_choices() -> AppResult<()> {
+    let (tmp, mut e) = sandbox()?;
+    two_npc_two_pack_fixture(&e, tmp.path())?;
+    e.install_npc_look_mod()?;
+    let builtin_rel = e.get_npc_look_status()?.rel_path.expect("rel");
+    e.set_npc_look_choice(SetNpcLookChoiceRequest {
+        npc_id: "Abigail".into(),
+        kind: "both".into(),
+        option_id: Some("nexus:21356".into()),
+    })?;
+    e.set_npc_look_choice(SetNpcLookChoiceRequest {
+        npc_id: "Haley".into(),
+        kind: "portrait".into(),
+        option_id: Some("nexus:1839".into()),
+    })?;
+    let want = read_choices(&mut e)?;
+    let builtin_enabled = |e: &mut Engine| -> AppResult<bool> {
+        Ok(e.lib()?
+            .suites
+            .iter()
+            .flat_map(|s| &s.components)
+            .find(|c| c.is_builtin)
+            .expect("内置模组在库里")
+            .enabled)
+    };
+
+    // 内置模组不算进候选
+    let pre = e.bisect_preview(BisectPreviewRequest::default())?;
+    assert_eq!(pre.all_count, 2, "只有 OhoDavi、Fisharia 两个候选");
+    assert!(pre.builtin_names.iter().any(|n| n.contains("NPC 外观选择")));
+
+    let mut st = e.bisect_start(BisectStartRequest {
+        symptom: "launch_crash".into(),
+        scope: "all".into(),
+        recent_days: None,
+    })?;
+    assert_eq!(st.candidate_count, 2);
+    assert!(st
+        .testing
+        .iter()
+        .chain(&st.paused)
+        .all(|u| u.display_name != "模组管家·NPC 外观选择"));
+    // 两轮里两个美化包各被停一次；内置模组一直开着，选择一直不被清理（扫描一次也一样）
+    for answer in ["good", "good"] {
+        assert_eq!(st.paused.len(), 1);
+        assert!(builtin_enabled(&mut e)?);
+        e.scan_mods(ScanRequest::default())?;
+        assert_eq!(read_choices(&mut e)?, want, "排查期间不应清理外观选择");
+        st = e.bisect_answer(BisectAnswerRequest {
+            answer: answer.into(),
+        })?;
+    }
+    assert_eq!(st.status, "conflict");
+
+    // 排查中玩家手动停用内置模组：收尾恢复原样时不会去动它
+    e.disable_npc_look_mod()?;
+    let done = e.bisect_finish(BisectFinishRequest {
+        mode: "restore".into(),
+    })?;
+    assert!(done
+        .skipped_paths
+        .iter()
+        .all(|p| !p.contains("sdvmodmanager.npclook")));
+    assert!(!builtin_enabled(&mut e)?, "收尾不应改动内置模组的启用状态");
+    assert!(e.mods().join(format!(".{builtin_rel}")).is_dir());
+    e.install_npc_look_mod()?;
+    assert_eq!(
+        read_choices(&mut e)?,
+        want,
+        "恢复原样后选择还在，内置模组在排查期间也没被删改"
+    );
+    Ok(())
+}
+
 #[test]
 fn builtin_mod_install_update_preserve_user_files_disable_rollback_and_scanner_exclusion(
 ) -> AppResult<()> {

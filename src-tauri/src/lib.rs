@@ -462,6 +462,7 @@ get_npc_look_summary()->NpcLookSummaryResponse;
 get_npc_look_candidates(payload:NpcDetailRequest)->NpcLookCandidatesResponse;
 set_npc_look_choice(payload:SetNpcLookChoiceRequest)->SetNpcLookChoiceResult;
 reset_npc_look_choices(payload:ResetNpcLookChoicesRequest)->ResetNpcLookChoicesResult;
+apply_npc_look_set_to_all(payload:ApplyNpcLookSetToAllRequest)->ApplyNpcLookSetToAllResult;
 }
 fn receive(app: &tauri::AppHandle, args: Vec<String>) {
     if let Some(w) = app.get_webview_window("main") {
@@ -615,7 +616,8 @@ pub fn run() {
             get_npc_look_summary,
             get_npc_look_candidates,
             set_npc_look_choice,
-            reset_npc_look_choices
+            reset_npc_look_choices,
+            apply_npc_look_set_to_all
         ])
         .run(tauri::generate_context!())
         .expect("无法启动 SDV Mod Manager")

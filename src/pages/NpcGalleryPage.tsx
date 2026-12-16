@@ -2,7 +2,7 @@
 // 卡片网格用 VirtualGrid 虚拟滚动，头像只在卡片渲染出来时才按批读取（src/lib/npc-images.ts）。
 import { memo, useDeferredValue, useMemo, useState } from "react";
 import { RefreshCw, Sparkles, TriangleAlert, X } from "lucide-react";
-import type { NpcSummaryCard } from "../lib/ipc-types";
+import type { NpcLookNpcSummary, NpcSummaryCard } from "../lib/ipc-types";
 import { api } from "../lib/tauri-bridge";
 import { useApp, useIntent } from "../lib/app-context";
 import { useAsync } from "../lib/hooks";
@@ -11,12 +11,14 @@ import { clearNpcImages } from "../lib/npc-images";
 import { BACKSTAGE, countsLine, isBeautified, npcNames, shortSource } from "../lib/npc-words";
 import { NpcFace } from "../components/NpcFace";
 import { NpcDetailDrawer } from "../components/NpcDetailDrawer";
+import { LookBadge, NpcLookBulkActions, NpcLookCleanedNote, NpcLookStatusBar, useLookSummary } from "../components/NpcLook";
+import { customLookName, lookSwitchable } from "../lib/npc-look-words";
 import { Button, ErrorState, IconButton, SearchBox, Segmented, Skeleton, Switch } from "../components/ui";
 import { VirtualGrid } from "../next/Virtual";
 import { initials } from "../next/search";
 
-type Kind = "all" | "vanilla" | "mod" | "beautified" | "conflict";
-const KIND_LABEL: Record<Kind, string> = { all: "全部", vanilla: "原版", mod: "模组新增", beautified: "被美化过", conflict: "有冲突" };
+type Kind = "all" | "vanilla" | "mod" | "beautified" | "lookable" | "conflict";
+const KIND_LABEL: Record<Kind, string> = { all: "全部", vanilla: "原版", mod: "模组新增", beautified: "被美化过", lookable: "能换装", conflict: "有冲突" };
 const SHOW_OFF_KEY = "sdv.npcs.showDisabled";
 const SHOW_BACKSTAGE_KEY = "sdv.npcs.showBackstage";
 
@@ -26,6 +28,10 @@ interface Entry {
   ini: string;
   beautified: boolean;
   source: string | null;
+  /** 能换装时的换装汇总 */
+  look: NpcLookNpcSummary | null;
+  /** 自定义过外观时，现在用的那一套 */
+  custom: string | null;
 }
 
 function matches(e: Entry, q: string) {
@@ -35,6 +41,12 @@ function matches(e: Entry, q: string) {
 export default function NpcGalleryPage() {
   const { version } = useApp();
   const list = useAsync(() => api.listNpcs(), [version]);
+  const looks = useLookSummary();
+  const lookMap = useMemo(() => {
+    const m = new Map<string, NpcLookNpcSummary>();
+    for (const it of looks.data?.items ?? []) if (lookSwitchable(it)) m.set(it.npc_id.toLowerCase(), it);
+    return m;
+  }, [looks.data]);
   const [kind, setKind] = useState<Kind>("all");
   const [source, setSource] = useState<string | null>(null);
   const [query, setQuery] = useState("");
@@ -58,14 +70,19 @@ export default function NpcGalleryPage() {
 
   const entries = useMemo<Entry[]>(
     () =>
-      (list.data?.items ?? []).map((c) => ({
-        c,
-        hay: [c.display_name, c.name_en, c.name_zh ?? "", c.id].join("\u0001").toLowerCase(),
-        ini: initials(`${c.name_zh ?? ""} ${c.name_en}`),
-        beautified: isBeautified(c),
-        source: c.source === "vanilla" ? null : c.source_suite_key,
-      })),
-    [list.data],
+      (list.data?.items ?? []).map((c) => {
+        const look = lookMap.get(c.id.toLowerCase()) ?? null;
+        return {
+          c,
+          hay: [c.display_name, c.name_en, c.name_zh ?? "", c.id].join("\u0001").toLowerCase(),
+          ini: initials(`${c.name_zh ?? ""} ${c.name_en}`),
+          beautified: isBeautified(c),
+          source: c.source === "vanilla" ? null : c.source_suite_key,
+          look,
+          custom: look ? customLookName(look) : null,
+        };
+      }),
+    [list.data, lookMap],
   );
   // 「显示已停用模组」关掉时，只由已停用模组新增的角色不出现
   const visible = useMemo(() => (showOff ? entries : entries.filter((e) => e.c.source_enabled)), [entries, showOff]);
@@ -80,6 +97,7 @@ export default function NpcGalleryPage() {
       vanilla,
       mod: regular.length - vanilla,
       beautified: regular.filter((e) => e.beautified).length,
+      lookable: regular.filter((e) => e.look).length,
       conflict: regular.filter((e) => e.c.has_conflict).length,
       offSources: entries.filter((e) => !e.c.source_enabled && !e.c.backstage_kind).length,
     };
@@ -99,6 +117,7 @@ export default function NpcGalleryPage() {
     if (kind === "vanilla") r = r.filter((e) => e.c.source === "vanilla");
     else if (kind === "mod") r = r.filter((e) => e.c.source !== "vanilla");
     else if (kind === "beautified") r = r.filter((e) => e.beautified);
+    else if (kind === "lookable") r = r.filter((e) => e.look);
     else if (kind === "conflict") r = r.filter((e) => e.c.has_conflict);
     if (source) r = r.filter((e) => e.source === source);
     if (q) r = r.filter((e) => matches(e, q));
@@ -110,6 +129,7 @@ export default function NpcGalleryPage() {
   const reload = () => {
     clearNpcImages();
     list.reload();
+    looks.reload();
   };
 
   const header = (
@@ -129,16 +149,21 @@ export default function NpcGalleryPage() {
           </p>
         </div>
         <SearchBox size="lg" className="w-full max-w-[320px] min-w-[200px] flex-1" value={query} onChange={setQuery} placeholder="搜中文名、英文名或拼音首字母" ariaLabel="搜索角色" />
-        <IconButton label="重新识别角色" onClick={reload} disabled={list.loading}>
-          <RefreshCw className={cx("size-4", list.loading && list.data && "animate-spin")} />
-        </IconButton>
+        <div className="flex shrink-0 items-center gap-1.5">
+          <NpcLookBulkActions summary={looks.data ?? null} />
+          <IconButton label="重新识别角色" onClick={reload} disabled={list.loading}>
+            <RefreshCw className={cx("size-4", list.loading && list.data && "animate-spin")} />
+          </IconButton>
+        </div>
       </div>
+      <NpcLookStatusBar summary={looks.data ?? null} />
+      <NpcLookCleanedNote />
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2.5">
         <Segmented
           ariaLabel="按角色类型筛选"
           value={kind}
           onChange={setKind}
-          items={(Object.keys(KIND_LABEL) as Kind[]).map((k) => ({
+          items={(Object.keys(KIND_LABEL) as Kind[]).filter((k) => k !== "lookable" || lookMap.size > 0 || kind === "lookable").map((k) => ({
             value: k,
             label: KIND_LABEL[k],
             count: list.data ? stats[k] : undefined,
@@ -204,7 +229,13 @@ export default function NpcGalleryPage() {
       <div className="p-14 text-center">
         <p className="text-title3 text-ink">{pool.length === 0 ? "还没识别到角色" : "没有符合条件的角色"}</p>
         <p className="mt-1.5 text-footnote text-ink-3">
-          {pool.length === 0 ? "确认一下设置里的游戏文件夹，或者装几个人物模组再来看看。" : kind === "conflict" ? "太好了，没有模组在抢同一个角色。" : "换个关键词或筛选条件试试。"}
+          {pool.length === 0
+            ? "确认一下设置里的游戏文件夹，或者装几个人物模组再来看看。"
+            : kind === "conflict"
+              ? "太好了，没有模组在抢同一个角色。"
+              : kind === "lookable"
+                ? "同一个角色装了两套以上的立绘或行走图美化，才能换装。"
+                : "换个关键词或筛选条件试试。"}
         </p>
         {filtered && (
           <Button className="mt-5" variant="secondary" onClick={() => (setKind("all"), setSource(null), setQuery(""))}>
@@ -270,7 +301,7 @@ const NpcCard = memo(function NpcCard({ e, onOpen }: { e: Entry; onOpen: (id: st
       type="button"
       data-row-focus=""
       onClick={() => onOpen(c.id)}
-      aria-label={`${names.main}${names.sub ? `（${names.sub}）` : ""}，${src}${backstage ? `，${backstage.label}` : ""}${c.has_conflict ? "，有冲突" : ""}，查看详情`}
+      aria-label={`${names.main}${names.sub ? `（${names.sub}）` : ""}，${src}${backstage ? `，${backstage.label}` : ""}${c.has_conflict ? "，有冲突" : ""}${e.custom ? `，换装：${e.custom}` : e.look ? "，可换装" : ""}，查看详情`}
       className="lift group flex size-full flex-col overflow-hidden rounded-card bg-surface text-left shadow-card"
     >
       <span className="relative block w-full shrink-0 bg-fill">
@@ -281,6 +312,7 @@ const NpcCard = memo(function NpcCard({ e, onOpen }: { e: Entry; onOpen: (id: st
             冲突
           </span>
         )}
+        {e.look && <LookBadge look={e.look} custom={e.custom} />}
         {beautified && (
           <span className="absolute top-2 right-2 grid size-[22px] place-items-center rounded-full bg-raised/90 text-accent-ink shadow-btn" title="被美化过：有模组换了立绘或外观">
             <Sparkles className="size-3" />

@@ -52,6 +52,14 @@ const tab = (page, name, scope = page.locator("main")) => scope.getByRole("tab",
 const dialog = (page) => page.getByRole("dialog").last();
 const settle = (page, ms = 350) => page.waitForTimeout(ms);
 const STRESS_MOD = "[CP]SuperLongModNameWithoutAnySpaces";
+const mockCall = (page, cmd, payload) =>
+  page.evaluate(
+    async ([c, p]) => {
+      const { mockInvoke } = await import("/src/lib/mock-backend.ts");
+      return mockInvoke(c, p);
+    },
+    [cmd, payload ?? {}],
+  );
 
 const scenes = [
   ["首页", async (p) => nav(p, "首页")],
@@ -254,6 +262,86 @@ const scenes = [
     await p.getByTestId("lightbox-stage").waitFor();
   }, async (p) => {
     await p.getByLabel("搜索角色").fill("");
+  }],
+  ...[
+    ["missing", "没安装"],
+    ["disabled", "已停用"],
+    ["update", "有新版"],
+  ].map(([state, label]) => [`角色图鉴·换装状态条·${label}`, async (p) => {
+    await mockCall(p, "mock_npc_look_state", { state });
+    await nav(p, "首页");
+    await nav(p, "角色图鉴");
+    await p.locator(`[data-testid=npc-look-status][data-state=${state}]`).waitFor();
+  }, async (p) => {
+    await mockCall(p, "mock_npc_look_state", { state: "ready" });
+  }]),
+  ["角色图鉴·能换装筛选+角标", async (p) => {
+    await nav(p, "首页");
+    await nav(p, "角色图鉴");
+    await p.locator("[data-testid=npc-look-status][data-state=ready]").waitFor();
+    await p.locator("main").getByRole("tab", { name: /^能换装/ }).click();
+    await p.getByTestId("npc-look-badge").first().waitFor();
+  }, async (p) => {
+    await p.locator("main").getByRole("button", { name: /^清除筛选/ }).click();
+  }],
+  ["角色图鉴·详情外观·整套", async (p) => {
+    await nav(p, "角色图鉴");
+    await p.getByLabel("搜索角色").fill("Abigail");
+    await p.getByTestId("npc-gallery").locator("[data-row-focus]").first().click();
+    const d = p.getByRole("dialog", { name: "角色详情" });
+    await d.getByTestId("npc-look-sets").waitFor();
+    await d.getByTestId("npc-look-section").scrollIntoViewIfNeeded();
+  }, async (p) => {
+    await p.getByLabel("搜索角色").fill("");
+  }],
+  ["角色图鉴·详情外观·分开选", async (p) => {
+    await nav(p, "角色图鉴");
+    await p.getByLabel("搜索角色").fill("Sophia");
+    await p.getByTestId("npc-gallery").locator("[data-row-focus]").first().click();
+    const d = p.getByRole("dialog", { name: "角色详情" });
+    await d.getByTestId("npc-look-section").getByRole("tab", { name: "分开选" }).click();
+    await d.getByTestId("npc-look-split").waitFor();
+    await d.getByTestId("npc-look-section").scrollIntoViewIfNeeded();
+  }, async (p) => {
+    await p.getByLabel("搜索角色").fill("");
+  }],
+  ["角色图鉴·全员换成·选套", async (p) => {
+    await nav(p, "角色图鉴");
+    await p.getByTestId("npc-look-bulk").click();
+    await p.getByTestId("npc-look-bulk-list").waitFor();
+  }],
+  ["角色图鉴·全员换成·确认框", async (p) => {
+    await nav(p, "角色图鉴");
+    await p.getByTestId("npc-look-bulk").click();
+    await p.getByTestId("npc-look-bulk-list").getByRole("menuitem").filter({ hasText: "Seasonal Cute" }).first().click();
+    await dialog(p).getByTestId("npc-look-bulk-counts").waitFor();
+  }],
+  ["角色图鉴·全部恢复默认确认框", async (p) => {
+    await nav(p, "角色图鉴");
+    await p.getByTestId("npc-look-reset-all").click();
+    await p.getByRole("dialog", { name: "全部恢复默认？" }).waitFor();
+  }],
+  ["角色图鉴·失效选择提示", async (p) => {
+    await nav(p, "角色图鉴");
+    await mockCall(p, "set_npc_look_choice", { npc_id: "Wizard", kind: "both", option_id: "nexus:3753" });
+    await mockCall(p, "set_npc_look_choice", { npc_id: "Alissa", kind: "both", option_id: "nexus:7286" });
+    const keys = await p.evaluate(async () => {
+      const { mockInvoke } = await import("/src/lib/mock-backend.ts");
+      const out = [];
+      for (const id of ["7286", "3753"]) {
+        const r = await mockInvoke("list_suites", { search: id });
+        const hit = r.items.find((s) => s.nexus_mod_id === id);
+        if (hit) out.push(hit.suite_key);
+      }
+      return out;
+    });
+    if (keys.length < 2) throw new Error("mock 里没找到里村 / SVE");
+    await mockCall(p, "toggle_mods", { target_type: "suite", targets: keys, enable: false, dry_run: false, cascade_dependents: false });
+    await p.getByTestId("npc-look-cleaned").waitFor();
+    p.__lookKeys = keys;
+  }, async (p) => {
+    await mockCall(p, "toggle_mods", { target_type: "suite", targets: p.__lookKeys ?? [], enable: true, dry_run: false, cascade_dependents: false }).catch(() => undefined);
+    if (await p.getByTestId("npc-look-cleaned").count()) await p.getByTestId("npc-look-cleaned").getByRole("button", { name: "知道了" }).click();
   }],
   ["发现新模组·N网结果", async (p) => {
     await nav(p, "发现新模组");

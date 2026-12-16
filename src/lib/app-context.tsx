@@ -1,8 +1,9 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import type { AppEvent, GameExitVerdict, HealthStatus, ModProfile, OverviewResponse, SettingsPublic } from "./ipc-types";
+import type { AppEvent, GameExitVerdict, HealthStatus, ModProfile, NpcLookCleanedChoice, OverviewResponse, SettingsPublic } from "./ipc-types";
 import { api, isTauriRuntime, subscribeAppEvents } from "./tauri-bridge";
 import { useToast } from "../components/overlays";
 import { EVENT_LABEL } from "./labels";
+import { lookCleanedNames } from "./npc-look-words";
 
 export type ViewId = "overview" | "library" | "search" | "diagnostics" | "updates" | "workshop" | "profiles" | "history" | "settings" | "npcs";
 
@@ -80,6 +81,12 @@ interface AppCtx {
   /** 闪退提示弹窗要展示的那次退出（关掉后为空） */
   crashNotice: GameExitVerdict | null;
   dismissCrashNotice: () => void;
+  /** NPC 外观：选择或 looks.json 变了就 +1（npc_looks_updated 事件、在图鉴里换装后） */
+  lookVersion: number;
+  bumpLooks: () => void;
+  /** 最近一次因为模组被停用 / 删除而失效、回退到默认的外观选择（关掉后为空） */
+  lookCleaned: NpcLookCleanedChoice[];
+  dismissLookCleaned: () => void;
 }
 
 const Ctx = createContext<AppCtx | null>(null);
@@ -111,6 +118,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [lastScanMs, setLastScanMs] = useState<number | null>(null);
   const [lastExit, setLastExit] = useState<GameExitVerdict | null>(null);
   const [crashNotice, setCrashNotice] = useState<GameExitVerdict | null>(null);
+  const [lookVersion, setLookVersion] = useState(0);
+  const [lookCleaned, setLookCleaned] = useState<NpcLookCleanedChoice[]>([]);
+  const bumpLooks = useCallback(() => setLookVersion((v) => v + 1), []);
   // 窄窗口（< 1200px）默认收起导航栏，给高密度列表让出空间
   const [railCollapsed, setRailCollapsed] = useState(() => typeof window !== "undefined" && window.innerWidth < 1200);
 
@@ -255,6 +265,25 @@ export function AppProvider({ children }: { children: ReactNode }) {
         case "profile_switched":
           if (done) bumpRef.current();
           break;
+        case "npc_looks_updated": {
+          setLookVersion((v) => v + 1);
+          const d = (ev.data && typeof ev.data === "object" ? ev.data : {}) as { cleaned_choices?: NpcLookCleanedChoice[] };
+          const cleaned = Array.isArray(d.cleaned_choices) ? d.cleaned_choices : [];
+          if (cleaned.length) {
+            setLookCleaned(cleaned);
+            // 在角色图鉴里会有一条提示条，不再额外弹
+            if (viewRef.current !== "npcs") {
+              const names = lookCleanedNames(cleaned);
+              toastRef.current.push({
+                tone: "warning",
+                title: `${names.length} 位角色的外观回到了默认`,
+                message: `选的那一套所在的模组被停用或删除了：${names.slice(0, 4).join("、")}${names.length > 4 ? ` 等` : ""}`,
+                action: { label: "去角色图鉴看看", onClick: () => navRef.current("npcs") },
+              });
+            }
+          }
+          break;
+        }
         default:
           break;
       }
@@ -274,6 +303,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const setLaunch = useCallback((l: Partial<LaunchState>) => setLaunchState((prev) => ({ ...prev, ...l })), []);
   const dismissCrashNotice = useCallback(() => setCrashNotice(null), []);
+  const dismissLookCleaned = useCallback(() => setLookCleaned([]), []);
 
   // 管家重启后：有没结束的闪退排查就提醒一下（排查状态存在数据库里，可以接着做或一键恢复）
   useEffect(() => {
@@ -328,8 +358,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
       lastExit,
       crashNotice,
       dismissCrashNotice,
+      lookVersion,
+      bumpLooks,
+      lookCleaned,
+      dismissLookCleaned,
     }),
-    [view, intent, navigate, health, overview, profiles, settings, coreError, refreshCore, version, bump, logVersion, refreshLogStats, drawerSuite, openSuite, drawerTabIntent, tasks, lastEvent, gameRunning, launch, setLaunch, lastScanMs, railCollapsed, lastExit, crashNotice, dismissCrashNotice],
+    [view, intent, navigate, health, overview, profiles, settings, coreError, refreshCore, version, bump, logVersion, refreshLogStats, drawerSuite, openSuite, drawerTabIntent, tasks, lastEvent, gameRunning, launch, setLaunch, lastScanMs, railCollapsed, lastExit, crashNotice, dismissCrashNotice, lookVersion, bumpLooks, lookCleaned, dismissLookCleaned],
   );
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;

@@ -86,6 +86,7 @@
 - 每个 NPC 一张卡：原版角色和模组新增的角色都在，可以按来源、「被美化过」「有冲突」筛选，用中文名、英文名或拼音首字母搜索。
 - 打开一个角色，能看到现在游戏里用的立绘（推测）和原版并排对比，以及所有改了它的立绘、外观、对话、日程、送礼喜好的模组；美化模组可以直接在这里启用或停用。
 - 两个模组抢着替换同一张图时会标出冲突，并告诉你怎么选。
+- 装了好几套立绘 / 行走图美化时，可以给每个角色单独选一套（整套换，或者立绘、行走图分开选），也能「全员换成」某一套或「全部恢复默认」。这要用到管家自带的一个小 SMAPI 模组（`smapi-mod/NpcLook/`），在图鉴顶部一键安装；游戏里也可以按 F6 切换，选择会同步回管家。
 - 只在过场里出现的临时演员和幕后角色单独归在「剧情/幕后角色」分组里，默认不显示。
 
 <p align="center">
@@ -231,12 +232,13 @@
 ├── tests/
 │   ├── e2e/                # Playwright 脚本（flows / smoke / layout）
 │   └── fixtures/           # 脱敏的模组样本、录制的 smapi.io / N 网响应、SMAPI 日志样本
+├── smapi-mod/              # 管家自带的 SMAPI 模组「NPC 外观选择」（C#，编译好的 dll 打包在 src-tauri/resources/npc-look/）
 ├── scripts/build-portable.ps1  # Windows 单文件打包脚本
 └── docs/                   # 架构说明、IPC 契约、截图
 ```
 
 - 架构设计：[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
-- 前后端 IPC 契约（95 个命令）：[docs/IPC_CONTRACT.md](docs/IPC_CONTRACT.md)
+- 前后端 IPC 契约（112 个命令）：[docs/IPC_CONTRACT.md](docs/IPC_CONTRACT.md)
 
 ### 构建与测试
 ```bash

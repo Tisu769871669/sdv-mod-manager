@@ -65,7 +65,7 @@
 
 ---
 
-## 3. 全量 Tauri Commands 清单（共 111 个：M0 59 + M0.1 12 + V1.1 9 + V1.2 5 + V1.3 4 + V1.2.3 更新流修复 4 + V1.3 NPC 图鉴 2 + V1.4 9 + NPC 外观选择 7）
+## 3. 全量 Tauri Commands 清单（共 112 个：M0 59 + M0.1 12 + V1.1 9 + V1.2 5 + V1.3 4 + V1.2.3 更新流修复 4 + V1.3 NPC 图鉴 2 + V1.4 9 + NPC 外观选择 8）
 
 ### A. 健康状态、总览与环境探测（4 个）
 | Command | Request (`payload`) | Response | 说明 |
@@ -249,7 +249,7 @@ V1.3 数据字段：`ModSuite.compat: SmapiCompat`（`status` 规范为 `ok` / `
 
 *(启停模组直接复用现有 `toggle_mods` 命令，切换后扫描指纹自动失效重算；`scan_mods`、`toggle_mods` 等本地改 Mods 命令，以及 `install_nexus_bundle` / `install_missing_deps` / `apply_updates_batch` / `ingest_nxm_url` 等后台安装命令完成后都会随模组库快照一起清空 NPC 缓存。)*
 
-### N. NPC 外观选择与内置 SMAPI 模组联动（7 个）
+### N. NPC 外观选择与内置 SMAPI 模组联动（8 个）
 | Command | Request (`payload`) | Response | 说明 |
 | :--- | :--- | :--- | :--- |
 | `get_npc_look_status` | *(无)* | `NpcLookStatus` | 查询内置 SMAPI 模组 `SdvModManager.NpcLook` 是否已安装、是否启用、已装版本与管家内置版本、`looks.json` 最近生成时间、可切换 NPC 数量、已自定义数量及最近清理的失效选择 |
@@ -259,9 +259,21 @@ V1.3 数据字段：`ModSuite.compat: SmapiCompat`（`status` 规范为 `ok` / `
 | `get_npc_look_candidates` | `NpcDetailRequest` | `NpcLookCandidatesResponse` | 获取指定 NPC 的立绘与行走图候选列表：每个 Option 含 `preview`（复用现有 `NpcAvatarRef` 与 `read_preview_images` 预览链路）、`partial` 与中文 `notes`、变体标签列表、默认与当前选中态，以及按套合并列表 `sets` |
 | `set_npc_look_choice` | `SetNpcLookChoiceRequest` | `SetNpcLookChoiceResult` | 设置指定 NPC 的外观选择，支持 `kind: "portrait" | "sprite" | "both"`（`both` 把同一 `option_id` 写入立绘与行走图，对某类型不存在该套时写 `null`/默认；`option_id: null` 恢复默认）。原子写 `choices.json`，**游戏运行中也可调用**，内置模组每 2 秒轮询热切换 |
 | `reset_npc_look_choices` | `ResetNpcLookChoicesRequest` | `ResetNpcLookChoicesResult` | 批量将全部或指定 `npc_ids` 的外观选择（可选 `kind: "both" | "portrait" | "sprite"`）重置为默认，原子写回 `choices.json`，游戏运行中也可调用 |
+| `apply_npc_look_set_to_all` | `ApplyNpcLookSetToAllRequest` | `ApplyNpcLookSetToAllResult` | 「全员换成…」：把候选里有 `set_id` 这一套的 NPC 都设成它，没有这一套的 NPC 保持不变。`kind`（默认 `both`）：`both` 与单个 NPC 的整套切换一致（这一套缺某一类时那一类回到默认），`portrait` / `sprite` 只看并只改这一类。一次原子写 `choices.json`，游戏运行中也可调用。返回 `applied_count`（设成它的，含原本就是它的）、`changed_count`（选择真的变了的）、`skipped_count`（没有这一套、保持不变的）、`applied_npc_ids`；没有任何 NPC 有这一套时报 `NOT_FOUND`，内置模组未安装时报 `INVALID_ARGUMENT` |
 
 **新增字段与自动同步说明（向后兼容）**：
 - `ModComponent.is_builtin` / `ModSuite.is_builtin`：扫描器把 `UniqueID == "SdvModManager.NpcLook"` 标为内置组件，自动跳过远端更新检查、更新队列、汉化配对与词典工坊、互斥组建议及 NPC 改动统计。
 - 自动重建 `looks.json`：在 `scan_mods`、`toggle_mods`、`select_exclusive_option`、`switch_profile`、`apply_staging`、`uninstall_suites`、`restore_trash`、`rollback_job`、`save_mod_config`、`restore_mod_config_backup` 完成后，若内置模组已安装则自动重算 `looks.json`（原子写，内容忽略 `generatedAt` 未变时不写盘），同时清理 `choices.json` 中已失效的选项回退默认，并通过对应响应的 `npc_look_cleaned_choices` 字段及 `app_event` 事件 `"npc_looks_updated"` 通知前端。
 
-*(总计 111 个注册命令，均在 `src/lib/ipc-types.ts`、`src/lib/tauri-bridge.ts`、`src-tauri/src/models.rs` 与 `src-tauri/src/lib.rs` 中 1:1 强类型对齐。)*
+- 二分排查（M 节）期间同步 `looks.json` 不清理 `choices.json`（被临时停掉的美化模组上的选择先留着，内置模组遇到找不到的方案会回退默认）；`bisect_finish` 恢复启用状态后再同步一次，这时才清理真正失效的选择。内置模组不参与二分排查，不进候选和快照。
+
+```ts
+interface ApplyNpcLookSetToAllRequest { set_id: string; kind?: "both" | "portrait" | "sprite" | null }
+interface ApplyNpcLookSetToAllResult {
+  set_id: string; set_name: string; kind: string;
+  applied_count: number; changed_count: number; skipped_count: number;
+  applied_npc_ids: string[]; message: string;
+}
+```
+
+*(总计 112 个注册命令，均在 `src/lib/ipc-types.ts`、`src/lib/tauri-bridge.ts`、`src-tauri/src/models.rs` 与 `src-tauri/src/lib.rs` 中 1:1 强类型对齐。)*

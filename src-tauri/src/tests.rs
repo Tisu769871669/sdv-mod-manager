@@ -765,14 +765,14 @@ fn contract_registration() {
     }
     assert_eq!(
         handlers.split(',').filter(|s| !s.trim().is_empty()).count(),
-        111
+        112
     );
     let registered: HashSet<_> = handlers
         .split(',')
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .collect();
-    assert_eq!(registered.len(), 111);
+    assert_eq!(registered.len(), 112);
     for name in [
         "sync_suite_summaries",
         "translate_suite_summaries",
@@ -795,6 +795,16 @@ fn contract_registration() {
         "get_npc_look_candidates",
         "set_npc_look_choice",
         "reset_npc_look_choices",
+        "apply_npc_look_set_to_all",
+        "rollback_jobs",
+        "get_last_game_exit",
+        "bisect_preview",
+        "bisect_start",
+        "bisect_status",
+        "bisect_answer",
+        "bisect_restore_saves",
+        "bisect_report",
+        "bisect_finish",
     ] {
         assert_eq!(
             handlers.split(',').filter(|x| x.trim() == name).count(),

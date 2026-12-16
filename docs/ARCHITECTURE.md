@@ -48,13 +48,15 @@ sdv-mod-manager/
 ├── README.md / CHANGELOG.md / LICENSE
 ├── docs/
 │   ├── ARCHITECTURE.md            # 架构设计（本文）
-│   ├── IPC_CONTRACT.md            # 前后端 IPC 契约唯一真相源（95 个命令）
+│   ├── IPC_CONTRACT.md            # 前后端 IPC 契约唯一真相源（112 个命令）
 │   └── screenshots/               # README 用截图（演示数据）
 ├── tests/
 │   ├── e2e/                       # Playwright：flows（关键流程）/ smoke（功能清单）/ layout（多分辨率布局回归）
 │   └── fixtures/                  # 脱敏模组边界样本、录制的 smapi.io / Nexus 响应、SMAPI 4.x 日志样本
 ├── scripts/
-│   └── build-portable.ps1         # Windows 便携单 exe 构建脚本
+│   ├── build-portable.ps1         # Windows 便携单 exe 构建脚本
+│   └── build-npclook.ps1          # 编译内置 SMAPI 模组并把 dll / manifest 复制到 src-tauri/resources/npc-look/
+├── smapi-mod/                     # 内置 SMAPI 模组「NPC 外观选择」（C#，net6.0）：读 looks.json / choices.json，往 Data/Characters 插 Appearance，F6 热切换
 ├── package.json / tsconfig.json / vite.config.ts / index.html
 ├── src/                           # React 19 + TS + Tailwind v4 桌面 UI
 │   ├── next/                      # 外壳（侧栏 / 顶栏 / 状态栏）、首页、我的模组、Ctrl+K 命令面板、新手引导
@@ -101,6 +103,7 @@ sdv-mod-manager/
         ├── changelog.rs           # 三源更新内容聚合与翻译
         ├── preview.rs / visual.rs # 美化素材预览、画风对比、模组简介页、封面头像、config.json 编辑
         ├── npc.rs                 # 角色图鉴：NPC 识别、7 类改动归类、冲突与生效推测、XNB 原版立绘解码
+        ├── npc_look.rs            # 角色换装：生成内置模组读的 looks.json、维护 choices.json、内置模组事务安装/更新/停用
         ├── crash.rs               # 闪退识别：退出码 + ErrorLogs/SMAPI-crash.txt + SMAPI-latest.txt 结尾 + 运行时长 → 正常/闪退/说不准（纯函数）
         └── bisect.rs              # 闪退二分排查：状态机（第一半/第二半/确认）+ 依赖闭包 + SQLite 快照可续 + 存档备份与改动检测
 ```

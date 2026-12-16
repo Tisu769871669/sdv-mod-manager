@@ -1100,6 +1100,62 @@ const MOCK_NPC_LOOK_SEEDS: MockNpcLookSeed[] = [
     ],
   },
   {
+    npc_id: "Haley",
+    display_name: "海莉",
+    portraiture_managed: false,
+    portrait_default: "nexus:1839",
+    portrait_options: [
+      {
+        id: "nexus:1839",
+        name: "OhoDavi 二次元立绘",
+        partial: false,
+        notes: [],
+        variant_labels: ["海滩装", "冬装", "默认"],
+        seedTag: "ohodavi_haley",
+        pixel: false,
+      },
+      {
+        id: "nexus:21356",
+        name: "Manch's Fisharia 二次元立绘（XNB）",
+        partial: false,
+        notes: [],
+        variant_labels: ["海滩装", "冬装", "默认"],
+        seedTag: "fisharia_haley",
+        pixel: false,
+      },
+      {
+        id: "vanilla",
+        name: "游戏原版",
+        partial: false,
+        notes: [],
+        variant_labels: ["海滩装", "冬装", "默认"],
+        seedTag: "vanilla_haley",
+        pixel: true,
+      },
+    ],
+    sprite_default: "nexus:30139",
+    sprite_options: [
+      {
+        id: "nexus:30139",
+        name: "Peach yogurt 行走图美化",
+        partial: false,
+        notes: [],
+        variant_labels: ["海滩装", "冬装", "默认"],
+        seedTag: "peach_haley_sprite",
+        pixel: true,
+      },
+      {
+        id: "vanilla",
+        name: "游戏原版",
+        partial: false,
+        notes: [],
+        variant_labels: ["海滩装", "冬装", "默认"],
+        seedTag: "vanilla_haley_sprite",
+        pixel: true,
+      },
+    ],
+  },
+  {
     npc_id: "Jas",
     display_name: "贾斯",
     portraiture_managed: false,
@@ -1157,7 +1213,7 @@ const MOCK_NPC_LOOK_SEEDS: MockNpcLookSeed[] = [
         id: "uid:Rizum.JasRedraw",
         name: "Rizum 贾斯重绘",
         partial: true,
-        notes: ["该模组仅包含特定季节贴图，其余季节已回退使用本套贴图"],
+        notes: ["这一套只画了部分季节的衣服，其他时候也穿这一套的常服"],
         variant_labels: ["冬装", "默认"],
         seedTag: "rizum_jas_sprite",
         pixel: true,
@@ -1174,7 +1230,7 @@ const MOCK_NPC_LOOK_SEEDS: MockNpcLookSeed[] = [
         id: "nexus:21401",
         name: "RSV Seasonal Outfits（里村四季服饰）",
         partial: true,
-        notes: ["部分节日装变体暂不支持，已回退本套常服"],
+        notes: ["节日装没法单独切换，节日那天会穿这一套的常服"],
         variant_labels: ["花舞节", "雨天装", "春装", "夏装", "秋装", "冬装", "默认"],
         seedTag: "rsv_seasonal_alissa",
         pixel: true,
@@ -1195,7 +1251,7 @@ const MOCK_NPC_LOOK_SEEDS: MockNpcLookSeed[] = [
         id: "nexus:21401",
         name: "RSV Seasonal Outfits（里村四季服饰）",
         partial: true,
-        notes: ["部分节日装变体暂不支持，已回退本套常服"],
+        notes: ["节日装没法单独切换，节日那天会穿这一套的常服"],
         variant_labels: ["花舞节", "雨天装", "春装", "夏装", "秋装", "冬装", "默认"],
         seedTag: "rsv_seasonal_alissa_sprite",
         pixel: true,
@@ -1278,7 +1334,7 @@ const MOCK_NPC_LOOK_SEEDS: MockNpcLookSeed[] = [
         id: "nexus:16893",
         name: "Romanceable Rasmodia - 女法师",
         partial: true,
-        notes: ["部分局部叠加贴图作用于共享资源，暂不支持叠加，已忽略叠加层"],
+        notes: ["有些只改局部的小细节（比如饰品、发型）是叠加在别的美化上的，用这一套时不显示"],
         variant_labels: ["花舞节", "海滩装", "默认"],
         seedTag: "rasmodia_wizard_sprite",
         pixel: true,
@@ -1331,7 +1387,7 @@ const MOCK_NPC_LOOK_SEEDS: MockNpcLookSeed[] = [
         id: "nexus:3753",
         name: "Stardew Valley Expanded（本体）",
         partial: true,
-        notes: ["部分局部叠加贴图作用于共享资源，暂不支持叠加，已忽略叠加层"],
+        notes: ["有些只改局部的小细节（比如饰品、发型）是叠加在别的美化上的，用这一套时不显示"],
         variant_labels: ["海滩装", "冬装", "默认"],
         seedTag: "sve_sophia",
         pixel: true,
@@ -1361,6 +1417,81 @@ const MOCK_NPC_LOOK_SEEDS: MockNpcLookSeed[] = [
   },
 ];
 
+/** 所在模组已停用 / 删除的方案 id（由 mock-backend 在每次调用前按当前模组状态更新） */
+let unavailableLookIds = new Set<string>();
+export function setMockLookUnavailable(ids: Set<string>) {
+  unavailableLookIds = ids;
+}
+/** 去掉已停用模组的方案后的种子（与后端重新生成 looks.json 一致）；一套都不剩的角色不出现 */
+function liveSeed(seed: MockNpcLookSeed): MockNpcLookSeed | null {
+  const keep = (o: MockLookOptionSeed) => !unavailableLookIds.has(o.id);
+  const portrait_options = seed.portrait_options.filter(keep);
+  const sprite_options = seed.sprite_options.filter(keep);
+  if (portrait_options.length < 2 && sprite_options.length < 2) return null;
+  return {
+    ...seed,
+    portrait_options,
+    sprite_options,
+    portrait_default: portrait_options.some((o) => o.id === seed.portrait_default) ? seed.portrait_default : (portrait_options[0]?.id ?? ""),
+    sprite_default: sprite_options.some((o) => o.id === seed.sprite_default) ? seed.sprite_default : (sprite_options[0]?.id ?? ""),
+  };
+}
+function liveSeeds(): MockNpcLookSeed[] {
+  return MOCK_NPC_LOOK_SEEDS.map(liveSeed).filter((x): x is MockNpcLookSeed => !!x);
+}
+
+/** 清理失效选择（与后端 clean_choices_file 一致），返回清掉的条目 */
+export function mockCleanLookChoices(look: MockNpcLookState): NpcLookCleanedChoice[] {
+  const out: NpcLookCleanedChoice[] = [];
+  for (const [npcId, ch] of [...look.choices.entries()]) {
+    const raw = MOCK_NPC_LOOK_SEEDS.find((x) => x.npc_id === npcId);
+    const seed = raw ? liveSeed(raw) : null;
+    const name = raw?.display_name ?? npcId;
+    if (ch.portrait && !seed?.portrait_options.some((o) => o.id === ch.portrait)) {
+      out.push({ npc_id: npcId, display_name: name, kind: "portrait", removed_option_id: ch.portrait, reason: "所选立绘模组已停用、卸载或配置关闭，已回退默认" });
+      ch.portrait = null;
+    }
+    if (ch.sprite && !seed?.sprite_options.some((o) => o.id === ch.sprite)) {
+      out.push({ npc_id: npcId, display_name: name, kind: "sprite", removed_option_id: ch.sprite, reason: "所选行走图模组已停用、卸载或配置关闭，已回退默认" });
+      ch.sprite = null;
+    }
+    if (!ch.portrait && !ch.sprite) look.choices.delete(npcId);
+  }
+  return out;
+}
+
+/** 「全员换成…」：与后端 apply_npc_look_set_to_all 一致 */
+export function mockApplyLookSetToAll(look: MockNpcLookState, setId: string, kind: "both" | "portrait" | "sprite") {
+  let setName: string | null = null;
+  const applied: string[] = [];
+  let changed = 0;
+  let skipped = 0;
+  for (const seed of liveSeeds()) {
+    const p = seed.portrait_options.find((o) => o.id === setId);
+    const sp = seed.sprite_options.find((o) => o.id === setId);
+    const wantP = kind !== "sprite" && !!p;
+    const wantS = kind !== "portrait" && !!sp;
+    if (!wantP && !wantS) {
+      skipped++;
+      continue;
+    }
+    setName ??= (p ?? sp)!.name;
+    const before = look.choices.get(seed.npc_id) ?? { portrait: null, sprite: null };
+    const after = { ...before };
+    if (kind === "portrait") after.portrait = setId;
+    else if (kind === "sprite") after.sprite = setId;
+    else {
+      after.portrait = wantP ? setId : null;
+      after.sprite = wantS ? setId : null;
+    }
+    if (after.portrait !== before.portrait || after.sprite !== before.sprite) changed++;
+    if (!after.portrait && !after.sprite) look.choices.delete(seed.npc_id);
+    else look.choices.set(seed.npc_id, after);
+    applied.push(seed.npc_id);
+  }
+  return { setName, applied, changed, skipped };
+}
+
 function mockSetsForSeed(seed: MockNpcLookSeed): NpcLookSetSummary[] {
   const map = new Map<string, NpcLookSetSummary>();
   for (const o of seed.portrait_options) {
@@ -1384,7 +1515,7 @@ function mockSetsForSeed(seed: MockNpcLookSeed): NpcLookSetSummary[] {
 
 export function findMockNpcLookSeed(npcId: string): MockNpcLookSeed | undefined {
   const q = npcId.trim().toLowerCase();
-  return MOCK_NPC_LOOK_SEEDS.find((s) => s.npc_id.toLowerCase() === q);
+  return liveSeeds().find((s) => s.npc_id.toLowerCase() === q);
 }
 
 export function mockGetNpcLookStatus(look: MockNpcLookState): NpcLookStatus {
@@ -1398,7 +1529,7 @@ export function mockGetNpcLookStatus(look: MockNpcLookState): NpcLookStatus {
     rel_path: look.installed ? (look.enabled ? "SdvModManager.NpcLook" : ".SdvModManager.NpcLook") : null,
     looks_generated_at: look.installed ? look.looksGeneratedAt : null,
     looks_exists: look.installed && look.looksGeneratedAt !== null,
-    switchable_npc_count: MOCK_NPC_LOOK_SEEDS.length,
+    switchable_npc_count: liveSeeds().length,
     customized_npc_count: look.installed ? customized : 0,
     cleaned_choices: [...look.cleanedChoices],
   };
@@ -1409,7 +1540,7 @@ export function mockGetNpcLookSummary(look: MockNpcLookState): NpcLookSummaryRes
   let portraitSwitchable = 0;
   let spriteSwitchable = 0;
   let customized = 0;
-  const items: NpcLookNpcSummary[] = MOCK_NPC_LOOK_SEEDS.map((seed) => {
+  const items: NpcLookNpcSummary[] = liveSeeds().map((seed) => {
     const ch = look.choices.get(seed.npc_id) ?? { portrait: null, sprite: null };
     if (seed.portrait_options.length >= 2) portraitSwitchable += 1;
     if (seed.sprite_options.length >= 2) spriteSwitchable += 1;

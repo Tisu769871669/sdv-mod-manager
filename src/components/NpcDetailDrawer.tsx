@@ -11,6 +11,7 @@ import { Drawer } from "./overlays";
 import { useModActions } from "./DisableImpactModal";
 import { ImageLightbox, type LightboxImage } from "./AssetPreviewTab";
 import { NpcFace, useNpcImage, type NpcFaceRef } from "./NpcFace";
+import { NpcLookSection, chosenPortrait, useLookCandidates } from "./NpcLook";
 import { Badge, Button, ErrorState, IconButton, LoadingBlock, Switch } from "./ui";
 
 export function NpcDetailDrawer({ npcId, onClose, showDisabled }: { npcId: string | null; onClose: () => void; showDisabled: boolean }) {
@@ -106,7 +107,10 @@ function Content({
     const it = items.find((i) => i.enabled && i.is_effective_winner && i.preview_assets.length) ?? items.find((i) => i.enabled && i.preview_assets.length);
     return it ? { item: it, asset: it.preview_assets[0] } : null;
   }, [portraitGroup]);
-  const current: NpcFaceRef | null = winner ? faceOf(winner.item.suite_key, winner.asset) : npc.avatar;
+  // 在「外观」里给它选过立绘：游戏里用的就是选的那一套（不用再推测）
+  const look = useLookCandidates(npc.id);
+  const chosen = chosenPortrait(look);
+  const current: NpcFaceRef | null = chosen?.preview ?? (winner ? faceOf(winner.item.suite_key, winner.asset) : npc.avatar);
   const vanillaFace: NpcFaceRef | null = d.vanilla_portrait_data_url
     ? { suite_key: null, asset_id: null, data_url: d.vanilla_portrait_data_url, is_portrait_sheet: d.vanilla_is_portrait_sheet, is_pixel_art: true }
     : null;
@@ -167,19 +171,19 @@ function Content({
         {/* 大立绘对比 */}
         <section aria-label="立绘对比" className="grid grid-cols-[repeat(auto-fit,minmax(200px,1fr))] gap-4">
           <BigPortrait
-            title={usingVanilla ? "现在游戏里用的是原版立绘" : "现在游戏里用的（推测）"}
-            caption={winner ? winner.item.display_name : usingVanilla ? "没有立绘模组" : current ? "角色自带立绘" : "没找到立绘"}
-            hint={WINNER_HINT}
+            title={chosen ? "现在游戏里用的（你选的）" : usingVanilla ? "现在游戏里用的是原版立绘" : "现在游戏里用的（推测）"}
+            caption={chosen ? chosen.name : winner ? winner.item.display_name : usingVanilla ? "没有立绘模组" : current ? "角色自带立绘" : "没找到立绘"}
+            hint={chosen ? "在下面「外观」里给它选的立绘" : WINNER_HINT}
             face={current}
             name={names.main}
             onZoom={(s) =>
               current &&
               openLightbox({
                 src: s,
-                title: `${names.main} · ${winner ? winner.item.display_name : "当前立绘"}`,
-                subtitle: winner?.asset.label,
-                width: winner?.asset.width ?? npc.avatar?.width ?? 128,
-                height: winner?.asset.height ?? npc.avatar?.height ?? 192,
+                title: `${names.main} · ${chosen ? chosen.name : winner ? winner.item.display_name : "当前立绘"}`,
+                subtitle: chosen ? undefined : winner?.asset.label,
+                width: (chosen ? chosen.preview?.width : winner?.asset.width) ?? npc.avatar?.width ?? 128,
+                height: (chosen ? chosen.preview?.height : winner?.asset.height) ?? npc.avatar?.height ?? 192,
                 isPixelArt: current.is_pixel_art,
                 isPortraitSheet: current.is_portrait_sheet,
               })
@@ -212,6 +216,9 @@ function Content({
             </div>
           )}
         </section>
+
+        {/* 外观：给这个角色单独选一套美化（内置换装模组） */}
+        <NpcLookSection c={look} />
 
         {/* 美化 */}
         <section aria-labelledby="npc-looks">

@@ -162,11 +162,14 @@ import type {
   NpcDetailResponse,
   NpcListResponse,
   NpcLookCandidatesResponse,
+  NpcLookCleanedChoice,
   NpcLookModActionResult,
   NpcLookStatus,
   NpcLookSummaryResponse,
   ResetNpcLookChoicesRequest,
   ResetNpcLookChoicesResult,
+  ApplyNpcLookSetToAllRequest,
+  ApplyNpcLookSetToAllResult,
   SetNpcLookChoiceRequest,
   SetNpcLookChoiceResult,
 } from "./ipc-types";
@@ -207,6 +210,9 @@ import {
   mockGetNpcLookStatus,
   mockGetNpcLookSummary,
   mockListNpcs,
+  mockApplyLookSetToAll,
+  mockCleanLookChoices,
+  setMockLookUnavailable,
   type MockNpcLookState,
 } from "./mock-npcs";
 import { mockBisect, mockBisectActive, mockCulpritEnabled, type BisectHost } from "./mock-bisect";
@@ -256,6 +262,30 @@ const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
 
 type Listener = (e: AppEvent) => void;
 const listeners = new Set<Listener>();
+
+/** NPC 外观：所在模组已停用的方案 id（与后端按启用的模组重新生成 looks.json 一致） */
+function refreshLookAvailability(state: State) {
+  const off = new Set<string>();
+  for (const s of state.suites) {
+    if (s.enabled_state !== "disabled") continue;
+    if (s.nexus_mod_id) off.add(`nexus:${s.nexus_mod_id}`);
+    for (const c of s.components) off.add(`uid:${c.unique_id}`);
+  }
+  setMockLookUnavailable(off);
+}
+/** 启停模组后：重新生成外观列表，清理失效的选择并通知前端（与后端 sync_npc_looks_if_installed 一致） */
+function syncLooks(state: State): NpcLookCleanedChoice[] {
+  refreshLookAvailability(state);
+  if (!state.npcLook.installed) return [];
+  const cleaned = mockCleanLookChoices(state.npcLook);
+  state.npcLook.cleanedChoices = cleaned;
+  state.npcLook.looksGeneratedAt = iso();
+  emit("npc_looks_updated", 5, 5, cleaned.length ? "已更新角色换装列表，有些失效的选择回到了默认" : "已更新角色换装列表", null, {
+    generated_at: state.npcLook.looksGeneratedAt,
+    cleaned_choices: cleaned,
+  });
+  return cleaned;
+}
 
 function emit(event_type: AppEventType, current: number, total: number, message: string, job_id: string | null = null, data: unknown = null) {
   const ev: AppEvent = { event_type, job_id, current, total, message, data, timestamp: new Date().toISOString() };
@@ -684,8 +714,8 @@ function createState(): State {
     npcLook: {
       installed: true,
       enabled: true,
-      installedVersion: "0.1.0",
-      bundledVersion: "0.1.0",
+      installedVersion: "1.0.0",
+      bundledVersion: "1.0.0",
       looksGeneratedAt: now(5),
       choices: new Map([
         ["Abigail", { portrait: "nexus:21356", sprite: null }],
@@ -1954,11 +1984,15 @@ const handlers: Record<string, Handler> = {
           duration_ms: 18 + changedComps.length * 3,
           details_json: JSON.stringify({ renamed_paths: renamed.slice(0, 50) }),
         },
-        () => changedComps.forEach((c) => setCompEnabled(c, !p.enable)),
+        () => {
+          changedComps.forEach((c) => setCompEnabled(c, !p.enable));
+          syncLooks(state);
+        },
       );
       refreshAll(state);
     }
-    return { job_id, changed_count: p.dry_run ? renamed.length : changedComps.length, skipped_count: skipped, affected_dependents: affected, renamed_paths: renamed };
+    const cleaned = !p.dry_run && changedComps.length > 0 ? syncLooks(state) : [];
+    return { job_id, changed_count: p.dry_run ? renamed.length : changedComps.length, skipped_count: skipped, affected_dependents: affected, renamed_paths: renamed, npc_look_cleaned_choices: cleaned };
   },
   list_all_tags: (): TagCount[] => {
     const m = new Map<string, number>();
@@ -3718,7 +3752,10 @@ const handlers: Record<string, Handler> = {
     return detail;
   },
   // Q. NPC 外观选择（内置 SMAPI 模组联动）
-  get_npc_look_status: (): NpcLookStatus => mockGetNpcLookStatus(st().npcLook),
+  get_npc_look_status: (): NpcLookStatus => {
+    refreshLookAvailability(st());
+    return mockGetNpcLookStatus(st().npcLook);
+  },
   install_npc_look_mod: (): NpcLookModActionResult => {
     guardGame();
     const state = st();
@@ -3741,11 +3778,21 @@ const handlers: Record<string, Handler> = {
           look.installedVersion = prev.ver;
         },
       );
+    } else if (look.enabled && prev.ver !== look.bundledVersion) {
+      look.installedVersion = look.bundledVersion;
+      action = "updated";
+      message = `已将内置模组从 v${prev.ver} 更新到 v${look.bundledVersion}（已保留配置、外观选择与缓存）`;
+      job_id = recordJob(
+        { job_type: "install", summary: message, affected_count: 1, can_rollback: true, duration_ms: 40 },
+        () => {
+          look.installedVersion = prev.ver;
+        },
+      );
     } else if (!look.enabled) {
       look.enabled = true;
       look.installedVersion = look.bundledVersion;
       action = prev.ver !== look.bundledVersion ? "updated_and_enabled" : "enabled";
-      message = "已启用内置模组「模组管家·NPC 外观选择」";
+      message = action === "enabled" ? "已启用内置模组「模组管家·NPC 外观选择」" : `已启用并更新内置模组至 v${look.bundledVersion}（已保留配置、外观选择与缓存）`;
       job_id = recordJob(
         { job_type: "toggle", summary: message, affected_count: 1, can_rollback: true, duration_ms: 18 },
         () => {
@@ -3755,7 +3802,7 @@ const handlers: Record<string, Handler> = {
       );
     }
     look.looksGeneratedAt = iso();
-    emit("npc_looks_updated", 5, 5, "已同步 NPC 外观配置 looks.json", job_id, { generated_at: look.looksGeneratedAt });
+    emit("npc_looks_updated", 5, 5, "已更新角色换装列表", job_id, { generated_at: look.looksGeneratedAt });
     return { job_id, action, message, status: mockGetNpcLookStatus(look), cleaned_choices: [] };
   },
   disable_npc_look_mod: (): NpcLookModActionResult => {
@@ -3790,14 +3837,19 @@ const handlers: Record<string, Handler> = {
     );
     return { job_id, action: "disabled", message, status: mockGetNpcLookStatus(look), cleaned_choices: [] };
   },
-  get_npc_look_summary: (): NpcLookSummaryResponse => mockGetNpcLookSummary(st().npcLook),
+  get_npc_look_summary: (): NpcLookSummaryResponse => {
+    refreshLookAvailability(st());
+    return mockGetNpcLookSummary(st().npcLook);
+  },
   get_npc_look_candidates: (p: NpcDetailRequest): NpcLookCandidatesResponse => {
+    refreshLookAvailability(st());
     const res = mockGetNpcLookCandidates(st().npcLook, p.npc_id);
     if (!res) fail("NOT_FOUND", `未找到可切换外观的 NPC：${p.npc_id}`);
     return res;
   },
   set_npc_look_choice: (p: SetNpcLookChoiceRequest): SetNpcLookChoiceResult => {
     const state = st();
+    refreshLookAvailability(state);
     const look = state.npcLook;
     if (!look.installed) fail("INVALID_INPUT", "尚未安装内置模组「模组管家·NPC 外观选择」");
     const seed = findMockNpcLookSeed(p.npc_id);
@@ -3865,6 +3917,35 @@ const handlers: Record<string, Handler> = {
       portraiture_managed: seed.portraiture_managed,
       message,
     };
+  },
+  apply_npc_look_set_to_all: (p: ApplyNpcLookSetToAllRequest): ApplyNpcLookSetToAllResult => {
+    const state = st();
+    refreshLookAvailability(state);
+    const look = state.npcLook;
+    if (!look.installed) fail("INVALID_INPUT", "尚未安装内置模组「模组管家·NPC 外观选择」，请先安装后再切换外观");
+    const kind = p.kind ?? "both";
+    if (!["both", "portrait", "sprite"].includes(kind) || !p.set_id?.trim()) fail("INVALID_INPUT", "参数不对");
+    const r = mockApplyLookSetToAll(look, p.set_id.trim(), kind);
+    if (!r.setName) fail("NOT_FOUND", p.set_id);
+    const what = kind === "portrait" ? "立绘" : kind === "sprite" ? "行走图" : "外观";
+    return {
+      set_id: p.set_id.trim(),
+      set_name: r.setName,
+      kind,
+      applied_count: r.applied.length,
+      changed_count: r.changed,
+      skipped_count: r.skipped,
+      applied_npc_ids: r.applied,
+      message: `已把 ${r.applied.length} 位角色的${what}换成「${r.setName}」${r.skipped ? `，另有 ${r.skipped} 位没有这一套，保持不变` : ""}`,
+    };
+  },
+  /** 仅开发 Mock：把内置模组设成「没装 / 已停用 / 有新版 / 就绪」，供 e2e 与布局回归 */
+  mock_npc_look_state: (p: { state: "missing" | "disabled" | "update" | "ready" }) => {
+    const look = st().npcLook;
+    look.installed = p.state !== "missing";
+    look.enabled = p.state !== "missing" && p.state !== "disabled";
+    look.installedVersion = p.state === "missing" ? null : p.state === "update" ? "0.9.0" : look.bundledVersion;
+    return mockGetNpcLookStatus(look);
   },
   reset_npc_look_choices: (p: ResetNpcLookChoicesRequest): ResetNpcLookChoicesResult => {
     const look = st().npcLook;

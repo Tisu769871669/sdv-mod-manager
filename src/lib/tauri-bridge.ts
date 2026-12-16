@@ -156,6 +156,8 @@ import type {
   SetNpcLookChoiceResult,
   ResetNpcLookChoicesRequest,
   ResetNpcLookChoicesResult,
+  ApplyNpcLookSetToAllRequest,
+  ApplyNpcLookSetToAllResult,
 } from "./ipc-types";
 
 export function isTauriRuntime(): boolean {
@@ -490,4 +492,6 @@ export const api = {
     invokeCommand<SetNpcLookChoiceResult>("set_npc_look_choice", payload),
   resetNpcLookChoices: (payload: ResetNpcLookChoicesRequest) =>
     invokeCommand<ResetNpcLookChoicesResult>("reset_npc_look_choices", payload),
+  applyNpcLookSetToAll: (payload: ApplyNpcLookSetToAllRequest) =>
+    invokeCommand<ApplyNpcLookSetToAllResult>("apply_npc_look_set_to_all", payload),
 };

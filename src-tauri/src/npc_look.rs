@@ -163,10 +163,10 @@ pub(crate) fn sha256_hex(data: &[u8]) -> String {
     }
     msg.extend_from_slice(&bit_len.to_be_bytes());
 
-    for block in msg.chunks_exact(64) {
+    for block in msg.as_chunks::<64>().0 {
         let mut w = [0u32; 64];
-        for (i, chunk) in block.chunks_exact(4).enumerate() {
-            w[i] = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        for (i, chunk) in block.as_chunks::<4>().0.iter().enumerate() {
+            w[i] = u32::from_be_bytes(*chunk);
         }
         for i in 16..64 {
             let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
@@ -969,20 +969,30 @@ impl PartialReason {
         }
     }
 
+    /// 给普通玩家看的说明（界面直接显示，不出现 Token、资源名这类内部说法）
     fn player_note(&self) -> String {
         match self {
-            PartialReason::FestivalFallback => "部分节日装变体暂不支持，已回退本套常服".into(),
+            PartialReason::FestivalFallback => {
+                "节日装没法单独切换，节日那天会穿这一套的常服".into()
+            }
             PartialReason::SharedOverlayDropped => {
-                "部分局部叠加贴图作用于共享资源，暂不支持叠加，已忽略叠加层".into()
+                "有些只改局部的小细节（比如饰品、发型）是叠加在别的美化上的，用这一套时不显示"
+                    .into()
             }
             PartialReason::DynamicCondition(k) => {
-                format!("部分含动态条件（{k}）的变体暂不支持，已回退本套常服")
+                let what = match k.as_str() {
+                    "DayOfWeek" => "按星期几",
+                    "PlayerGender" => "按玩家性别",
+                    "Weather" => "按天气",
+                    _ => "在特殊剧情里",
+                };
+                format!("{what}换的造型没法单独切换，会用这一套的常服")
             }
             PartialReason::UnresolvedToken => {
-                "部分变体含未展开动态 Token，暂不支持，已回退本套常服".into()
+                "有些随机出现或特殊条件下的造型没法单独切换，会用这一套的常服".into()
             }
             PartialReason::SeasonalOnlyFallback => {
-                "该模组仅包含特定季节贴图，其余季节已回退使用本套贴图".into()
+                "这一套只画了部分季节的衣服，其他时候也穿这一套的常服".into()
             }
         }
     }
@@ -4356,9 +4366,9 @@ impl Engine {
                 built.switchable_total_count,
                 built.switchable_total_count,
                 if cleaned.is_empty() {
-                    "已同步 NPC 外观配置 looks.json"
+                    "已更新角色换装列表"
                 } else {
-                    "已同步 looks.json 并清理失效的外观选择"
+                    "已更新角色换装列表，有些失效的选择回到了默认"
                 },
                 Some(json!({
                     "generated_at": effective_looks.generated_at,
@@ -4919,6 +4929,108 @@ impl Engine {
             applied_portrait,
             applied_sprite,
             portraiture_managed: entry.portraiture_managed,
+            message,
+        })
+    }
+
+    /// 8. `apply_npc_look_set_to_all`：把所有候选里有这一套的 NPC 都换成它，没有这一套的保持不变。
+    ///
+    /// `kind = both` 时与单个 NPC 的整套切换一致：这一套缺立绘或行走图的，那一类回到默认；
+    /// `portrait` / `sprite` 只看并只改这一类。一次原子写 `choices.json`，游戏开着也能写（内置模组轮询热切换）。
+    pub fn apply_npc_look_set_to_all(
+        &mut self,
+        p: ApplyNpcLookSetToAllRequest,
+    ) -> AppResult<ApplyNpcLookSetToAllResult> {
+        let set_id = p.set_id.trim().to_owned();
+        let kind = p
+            .kind
+            .as_deref()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "both".into());
+        if set_id.is_empty() || !matches!(kind.as_str(), "both" | "portrait" | "sprite") {
+            return Err(invalid());
+        }
+        let Some(bi) = self.find_builtin_mod()? else {
+            return Err(AppError::invalid(
+                "尚未安装内置模组「模组管家·NPC 外观选择」，请先安装后再切换外观",
+            ));
+        };
+        let (_, built, mut choices) = self.compute_looks_and_choices()?;
+
+        let mut set_name: Option<String> = None;
+        let mut applied = Vec::new();
+        let mut changed = 0u64;
+        let mut skipped = 0u64;
+        for (npc_id, entry) in &built.looks.npcs {
+            let p_opt = entry.portrait.options.iter().find(|o| o.id == set_id);
+            let s_opt = entry.sprite.options.iter().find(|o| o.id == set_id);
+            let (want_p, want_s) = match kind.as_str() {
+                "portrait" => (p_opt.is_some(), false),
+                "sprite" => (false, s_opt.is_some()),
+                _ => (p_opt.is_some(), s_opt.is_some()),
+            };
+            if !want_p && !want_s {
+                skipped += 1;
+                continue;
+            }
+            if set_name.is_none() {
+                set_name = p_opt.or(s_opt).map(|o| o.name.clone());
+            }
+            let before = choices.npcs.get(npc_id).cloned().unwrap_or_default();
+            let mut after = before.clone();
+            match kind.as_str() {
+                "portrait" => after.portrait = Some(set_id.clone()),
+                "sprite" => after.sprite = Some(set_id.clone()),
+                _ => {
+                    after.portrait = want_p.then(|| set_id.clone());
+                    after.sprite = want_s.then(|| set_id.clone());
+                }
+            }
+            if after != before {
+                changed += 1;
+            }
+            if after.portrait.is_none() && after.sprite.is_none() {
+                choices.npcs.remove(npc_id);
+            } else {
+                choices.npcs.insert(npc_id.clone(), after);
+            }
+            applied.push(npc_id.clone());
+        }
+        let Some(set_name) = set_name else {
+            return Err(AppError::not_found(set_id));
+        };
+
+        if changed > 0 {
+            let looks_path = bi.dir.join("looks.json");
+            let _ = write_looks_if_changed(&looks_path, &built.looks)?;
+            choices.version = 1;
+            let bytes = serde_json::to_vec_pretty(&choices)?;
+            visual::atomic(&bi.dir.join("choices.json"), &bytes)?;
+            self.last_good_choices = Some(choices);
+        }
+
+        let what = match kind.as_str() {
+            "portrait" => "立绘",
+            "sprite" => "行走图",
+            _ => "外观",
+        };
+        let message = if skipped > 0 {
+            format!(
+                "已把 {} 位角色的{what}换成「{set_name}」，另有 {skipped} 位没有这一套，保持不变",
+                applied.len()
+            )
+        } else {
+            format!("已把 {} 位角色的{what}换成「{set_name}」", applied.len())
+        };
+        Ok(ApplyNpcLookSetToAllResult {
+            set_id,
+            set_name,
+            kind,
+            applied_count: applied.len() as u64,
+            changed_count: changed,
+            skipped_count: skipped,
+            applied_npc_ids: applied,
             message,
         })
     }

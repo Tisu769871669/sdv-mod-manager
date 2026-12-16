@@ -2536,6 +2536,32 @@ pub struct ResetNpcLookChoicesRequest {
     pub kind: Option<String>,
 }
 
+/// apply_npc_look_set_to_all 请求参数：把所有有这一套的 NPC 都换成它
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ApplyNpcLookSetToAllRequest {
+    /// 套 id（`NpcLookSetSummary.id`：套件 suite_key，原版为 `"vanilla"`）
+    pub set_id: String,
+    /// `"both"`（默认）| `"portrait"` | `"sprite"`
+    #[serde(default)]
+    pub kind: Option<String>,
+}
+
+/// apply_npc_look_set_to_all 响应
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ApplyNpcLookSetToAllResult {
+    pub set_id: String,
+    pub set_name: String,
+    pub kind: String,
+    /// 有这一套、被设成它的 NPC 数（含原本就是它的）
+    pub applied_count: u64,
+    /// 其中选择真的变了的 NPC 数
+    pub changed_count: u64,
+    /// 没有这一套、保持不变的 NPC 数
+    pub skipped_count: u64,
+    pub applied_npc_ids: Vec<String>,
+    pub message: String,
+}
+
 /// reset_npc_look_choices 响应
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ResetNpcLookChoicesResult {

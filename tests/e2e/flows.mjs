@@ -292,6 +292,168 @@ await flow("角色图鉴：剧情/幕后角色默认不显示、不计数 → �
   await sw.click();
 });
 
+// ── 角色换装（NPC 外观选择） ──
+const mockCall = (cmd, payload) =>
+  page.evaluate(
+    async ([c, p]) => {
+      const { mockInvoke } = await import("/src/lib/mock-backend.ts");
+      return mockInvoke(c, p);
+    },
+    [cmd, payload ?? {}],
+  );
+const lookSummary = () => mockCall("get_npc_look_summary");
+const openGallery = async () => {
+  await nav("首页");
+  await nav("角色图鉴");
+  await page.getByTestId("npc-look-status").waitFor();
+};
+const openNpc = async (q) => {
+  await page.getByLabel("搜索角色").fill(q);
+  await page.getByTestId("npc-gallery").locator("[data-row-focus]").first().click();
+  const d = page.getByRole("dialog", { name: "角色详情" });
+  await d.getByTestId("npc-look-section").waitFor();
+  return d;
+};
+const closeNpc = async () => {
+  await page.keyboard.press("Escape");
+  await page.getByRole("dialog", { name: "角色详情" }).waitFor({ state: "detached" });
+  await page.getByLabel("搜索角色").fill("");
+};
+const optionCard = (scope, name) => scope.getByTestId("npc-look-option").filter({ has: page.getByText(name, { exact: true }) }).first();
+
+await flow("角色换装：没装内置模组时的说明 → 安装 → 撤销 → 再装上", async () => {
+  await mockCall("mock_npc_look_state", { state: "missing" });
+  await openGallery();
+  const bar = page.getByTestId("npc-look-status");
+  await page.waitForFunction(() => document.querySelector("[data-testid=npc-look-status]")?.getAttribute("data-state") === "missing");
+  if (!(await page.getByTestId("npc-look-bulk").isDisabled())) throw new Error("没装模组时「全员换成…」应该置灰");
+  await bar.getByTestId("npc-look-mod-action").filter({ hasText: "安装内置模组" }).click();
+  await toast(/换装模组装好了/);
+  await page.waitForFunction(() => document.querySelector("[data-testid=npc-look-status]")?.getAttribute("data-state") === "ready");
+  // 能撤销：toast 上的「撤销」走 rollback_job，和「后悔药」是同一条记录
+  await page.locator("[data-toast-action]").filter({ hasText: "撤销" }).first().click();
+  await toast(/已撤销/);
+  await page.waitForFunction(() => document.querySelector("[data-testid=npc-look-status]")?.getAttribute("data-state") === "missing");
+  await bar.getByTestId("npc-look-mod-action").click();
+  await page.waitForFunction(() => document.querySelector("[data-testid=npc-look-status]")?.getAttribute("data-state") === "ready");
+  // 有新版 → 更新
+  await mockCall("mock_npc_look_state", { state: "update" });
+  await openGallery();
+  await bar.getByTestId("npc-look-mod-action").filter({ hasText: "更新" }).click();
+  await toast(/换装模组更新好了/);
+  await page.waitForFunction(() => document.querySelector("[data-testid=npc-look-status]")?.getAttribute("data-state") === "ready");
+});
+
+await flow("角色换装：详情里整套切换（立绘 + 行走图一起）", async () => {
+  await openGallery();
+  const d = await openNpc("Abigail");
+  const sec = d.getByTestId("npc-look-section");
+  await sec.getByText("游戏里也可以按 F6 切换，选择会同步到这里").waitFor();
+  const sets = sec.getByTestId("npc-look-sets");
+  await sets.waitFor();
+  // 默认卡写明现在生效的是哪一套；每套写「立绘和行走图 / 只有立绘 / 只有行走图」
+  await optionCard(sets, "默认").getByText(/现在生效的是/).waitFor();
+  await optionCard(sets, "游戏原版").getByText("立绘和行走图").waitFor();
+  await optionCard(sets, "OhoDavi 二次元立绘").getByText("只有立绘").waitFor();
+  if (/option_id|suite_key|nexus:/.test(await sec.innerText())) throw new Error("外观一节露出了内部字段");
+  await optionCard(sets, "游戏原版").click();
+  await sec.getByTestId("npc-look-saved").getByText("已换成「游戏原版」").waitFor();
+  await page.waitForFunction(() => document.querySelector("[data-testid=npc-look-sets] [data-selected]")?.textContent?.includes("游戏原版"));
+  const ab = (await lookSummary()).items.find((x) => x.npc_id === "Abigail");
+  if (ab.selected_portrait_id !== "vanilla" || ab.selected_sprite_id !== "vanilla") throw new Error(`整套切换没写进去：${ab.selected_portrait_id} / ${ab.selected_sprite_id}`);
+  // 顶部「现在游戏里用的」直接显示选的那一套
+  await d.getByText("现在游戏里用的（你选的）").waitFor();
+  await closeNpc();
+  const card = page.getByTestId("npc-gallery").locator("[data-row-focus]").filter({ hasText: "阿比盖尔" }).first();
+  if (!(await card.getAttribute("aria-label")).includes("换装：游戏原版")) throw new Error("卡片角标没显示当前用的那一套");
+});
+
+await flow("角色换装：分开选（立绘一行、行走图一行）", async () => {
+  const d = await openNpc("Abigail");
+  const sec = d.getByTestId("npc-look-section");
+  await sec.getByRole("tab", { name: "分开选" }).click();
+  const portrait = sec.getByTestId("npc-look-row-portrait");
+  const sprite = sec.getByTestId("npc-look-row-sprite");
+  await optionCard(portrait, "OhoDavi 二次元立绘").click();
+  await sec.getByTestId("npc-look-saved").getByText("已换成「OhoDavi 二次元立绘」").waitFor();
+  await optionCard(sprite, "Peach yogurt 行走图美化").click();
+  await sec.getByTestId("npc-look-saved").getByText("已换成「Peach yogurt 行走图美化」").waitFor();
+  const ab = (await lookSummary()).items.find((x) => x.npc_id === "Abigail");
+  if (ab.selected_portrait_id !== "nexus:1839" || ab.selected_sprite_id !== "nexus:30139") throw new Error(`分开选结果不对：${ab.selected_portrait_id} / ${ab.selected_sprite_id}`);
+  if ((await optionCard(portrait, "OhoDavi 二次元立绘").getAttribute("aria-checked")) !== "true") throw new Error("立绘一行没标出正在用的");
+  // 整套模式下：两边用了不同的套，提示切到分开选
+  await sec.getByRole("tab", { name: "整套换" }).click();
+  await sec.getByText(/分别用了不同的套/).waitFor();
+  await closeNpc();
+  const card = page.getByTestId("npc-gallery").locator("[data-row-focus]").filter({ hasText: "阿比盖尔" }).first();
+  if (!(await card.getAttribute("aria-label")).includes("换装：自己搭配")) throw new Error("立绘行走图分开选后卡片应显示「自己搭配」");
+  // 不完整的套写中文说明；Portraiture 接管的角色有提示
+  const j = await openNpc("Jas");
+  await j.getByTestId("npc-look-section").getByRole("tab", { name: "分开选" }).click();
+  await j.getByTestId("npc-look-partial").getByText(/只画了部分季节的衣服/).first().waitFor();
+  await closeNpc();
+  const so = await openNpc("Sophia");
+  await so.getByTestId("npc-look-portraiture").getByText(/对话时显示的是 Portraiture 的高清立绘/).waitFor();
+  await closeNpc();
+});
+
+await flow("角色换装：全员换成某一套（确认框写明改几个、几个不变）", async () => {
+  const before = await lookSummary();
+  const covered = before.items.filter((x) => x.sets.some((s) => s.id === "nexus:1839")).length;
+  const total = before.items.length;
+  const alissa = before.items.find((x) => x.npc_id === "Alissa");
+  await page.getByTestId("npc-look-bulk").click();
+  const row = page.getByTestId("npc-look-bulk-list").getByRole("menuitem").filter({ hasText: "OhoDavi 二次元立绘" });
+  const rowText = await row.innerText();
+  if (!rowText.includes(`${covered} 位`)) throw new Error(`列表里的覆盖人数不对：${rowText}（应为 ${covered}）`);
+  await row.click();
+  const dlg = page.getByRole("dialog", { name: "全员换成「OhoDavi 二次元立绘」？" });
+  const counts = await dlg.getByTestId("npc-look-bulk-counts").innerText();
+  if (!counts.includes(`会把 ${covered} 位角色`) || !counts.includes(`另有 ${total - covered} 位没有这一套，保持不变`)) throw new Error(`确认框人数不对：${counts}`);
+  await dlg.getByTestId("npc-look-bulk-confirm").click();
+  await toast(new RegExp(`已把 ${covered} 位角色换成「OhoDavi 二次元立绘」`));
+  const after = await lookSummary();
+  for (const it of after.items) {
+    const has = it.sets.find((s) => s.id === "nexus:1839");
+    if (has && it.selected_portrait_id !== "nexus:1839") throw new Error(`${it.npc_id} 没换过去`);
+    if (has && !has.has_sprite && it.selected_sprite_id !== null) throw new Error(`${it.npc_id} 的行走图应回到默认`);
+  }
+  const al = after.items.find((x) => x.npc_id === "Alissa");
+  if (al.selected_portrait_id !== alissa.selected_portrait_id || al.selected_sprite_id !== alissa.selected_sprite_id) throw new Error("没有这一套的角色被改了");
+});
+
+await flow("角色换装：全部恢复默认（二次确认）", async () => {
+  const n = (await lookSummary()).customized_npc_count;
+  if (!(n > 0)) throw new Error("前面应该已经有自定义的角色");
+  await page.getByTestId("npc-look-reset-all").click();
+  const dlg = page.getByRole("dialog", { name: "全部恢复默认？" });
+  await dlg.getByText(new RegExp(`${n}\\s*位角色`)).waitFor();
+  await dlg.getByRole("button", { name: "取消" }).click();
+  if ((await lookSummary()).customized_npc_count !== n) throw new Error("取消后不应该改动");
+  await page.getByTestId("npc-look-reset-all").click();
+  await page.getByRole("dialog", { name: "全部恢复默认？" }).getByRole("button", { name: "全部恢复默认" }).click();
+  await toast(new RegExp(`已把 ${n} 位角色恢复默认`));
+  if ((await lookSummary()).customized_npc_count !== 0) throw new Error("恢复默认后还有自定义");
+  await page.waitForFunction(() => document.querySelector("[data-testid=npc-look-reset-all]")?.disabled);
+});
+
+await flow("角色换装：选的那一套所在模组被停用 → 提示哪些角色回到了默认", async () => {
+  await mockCall("set_npc_look_choice", { npc_id: "Alissa", kind: "both", option_id: "nexus:7286" });
+  const rsv = (await mockCall("list_suites", { search: "Ridgeside Village" })).items.find((s) => s.nexus_mod_id === "7286").suite_key;
+  // 不在图鉴页时：弹一条提示，能直接去图鉴
+  await nav("我的模组");
+  await mockCall("toggle_mods", { target_type: "suite", targets: [rsv], enable: false, dry_run: false, cascade_dependents: false });
+  await toast(/1 位角色的外观回到了默认/);
+  await page.getByRole("status").filter({ hasText: "艾莉莎" }).first().waitFor();
+  await page.locator("[data-toast-action]").filter({ hasText: "去角色图鉴看看" }).first().click();
+  const note = page.getByTestId("npc-look-cleaned");
+  await note.getByText(/艾莉莎（立绘、行走图）/).waitFor();
+  if ((await lookSummary()).items.some((x) => x.npc_id === "Alissa" && x.has_custom_choice)) throw new Error("失效的选择应该被清掉");
+  await note.getByRole("button", { name: "知道了" }).click();
+  await note.waitFor({ state: "detached" });
+  await mockCall("toggle_mods", { target_type: "suite", targets: [rsv], enable: true, dry_run: false, cascade_dependents: false });
+});
+
 await flow("闪退提示：看日志医生 / 开始二分排查两个入口", async () => {
   await nav("我的模组");
   await page.evaluate(() => localStorage.setItem("sdv.mock.crash", "1"));

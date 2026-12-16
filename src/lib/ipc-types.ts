@@ -2185,6 +2185,27 @@ export interface ResetNpcLookChoicesRequest {
   kind?: NpcLookKind | null;
 }
 
+export interface ApplyNpcLookSetToAllRequest {
+  /** 套 id（NpcLookSetSummary.id） */
+  set_id: string;
+  /** 默认 both */
+  kind?: NpcLookKind | null;
+}
+
+export interface ApplyNpcLookSetToAllResult {
+  set_id: string;
+  set_name: string;
+  kind: NpcLookKind | string;
+  /** 有这一套、被设成它的（含原本就是它的） */
+  applied_count: number;
+  /** 其中选择真的变了的 */
+  changed_count: number;
+  /** 没有这一套、保持不变的 */
+  skipped_count: number;
+  applied_npc_ids: string[];
+  message: string;
+}
+
 export interface ResetNpcLookChoicesResult {
   reset_count: number;
   reset_npc_ids: string[];
