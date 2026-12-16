@@ -1963,3 +1963,125 @@ fn real_mods_npc_look_dry_run_read_only() -> AppResult<()> {
     drop(work_tmp);
     Ok(())
 }
+
+/// V1.5 P 节契约校验：V1.4 旧版无 `hd` 字段的 `choices.json` 兼容读取、`hd` 选择保留与重置隔离、
+/// 以及暂存区 `portraiture_pack` 未确认拦截与确认状态流转。
+#[test]
+fn v15_hd_contract_compat_and_staging_confirm() -> AppResult<()> {
+    // 1. V1.4 老 choices.json（不含 hd 字段）反序列化兼容
+    let legacy_json = r#"{
+      "version": 1,
+      "npcs": {
+        "Abigail": { "portrait": "nexus:21356", "sprite": null }
+      }
+    }"#;
+    let parsed: ChoicesFile = serde_json::from_str(legacy_json)?;
+    let ab = parsed.npcs.get("Abigail").expect("Abigail");
+    assert_eq!(ab.portrait.as_deref(), Some("nexus:21356"));
+    assert_eq!(ab.sprite, None);
+    assert_eq!(ab.hd, None);
+    assert!(!ab.is_all_default());
+
+    // 2. 带有 hd 选择时，clean_choices_file 在角色仍受 Portraiture 接管时保留 hd，角色无高清后自动清理
+    let tmp = tempfile::TempDir::new()?;
+    let choices_path = tmp.path().join("choices.json");
+    let mut cf = ChoicesFile {
+        version: 1,
+        npcs: BTreeMap::new(),
+    };
+    cf.npcs.insert(
+        "Sophia".into(),
+        ChoiceNpcEntry {
+            portrait: None,
+            sprite: None,
+            hd: Some("Sophia".into()),
+        },
+    );
+    fs::write(&choices_path, serde_json::to_vec_pretty(&cf)?)?;
+
+    let mut looks = LooksFile {
+        version: 1,
+        generated_at: "2026-12-16T00:00:00Z".into(),
+        npcs: BTreeMap::new(),
+    };
+    looks.npcs.insert(
+        "Sophia".into(),
+        LooksNpcEntry {
+            display_name: "索菲亚".into(),
+            portraiture_managed: false,
+            portrait: LooksSlot::default(),
+            sprite: LooksSlot::default(),
+            hd: HdLooksSlot::default(),
+        },
+    );
+    let cleaned = clean_choices_file(&choices_path, &looks)?;
+    assert_eq!(cleaned.len(), 1);
+    assert_eq!(cleaned[0].kind, "hd");
+    assert_eq!(cleaned[0].removed_option_id, "Sophia");
+    let after: ChoicesFile = serde_json::from_slice(&fs::read(&choices_path)?)?;
+    assert!(after.npcs.is_empty());
+
+    // 3. 暂存区 portraiture_pack 未确认时保持 needs_review，确认后转为 ready，且拒绝保留文件夹名 Vanilla
+    let (_work_tmp, mut e) = sandbox()?;
+    let stage_id = "stage_hd_pack_1";
+    let stage_files = e.root.join("staging").join(stage_id).join("files");
+    fs::create_dir_all(&stage_files)?;
+    let item = StagingItem {
+        stage_id: stage_id.into(),
+        filename: "Sophia_HD_Portraits.zip".into(),
+        role: "portraiture_pack".into(),
+        status: "needs_review".into(),
+        portraiture_pack: Some(StagingPortraiturePack {
+            confidence_score: 90,
+            reasons: vec!["匹配角色文件名".into()],
+            warnings: Vec::new(),
+            portraiture_installed: true,
+            portraiture_enabled: true,
+            portraiture_rel_path: "Portraiture".into(),
+            confirmed: false,
+            allow_without_portraiture: false,
+            folders: vec![PortraitureSubFolderPlan {
+                sub_id: "default".into(),
+                source_subdir: String::new(),
+                target_folder: "Sophia_HD".into(),
+                selected: true,
+                already_exists: false,
+                valid_image_count: 4,
+                matched_npcs: vec!["Sophia".into()],
+                sample_tile_size: Some(256),
+                planned_renames: Vec::new(),
+                ignored_file_count: 0,
+            }],
+        }),
+        ..Default::default()
+    };
+    e.db.put("staging_items", stage_id, &item)?;
+
+    // 尝试改名为保留名 Vanilla 应报 INVALID_INPUT
+    let mut bad_names = HashMap::new();
+    bad_names.insert("default".to_owned(), "Vanilla".to_owned());
+    let bad_err = e
+        .update_staging_item(UpdateStagingRequest {
+            stage_id: stage_id.into(),
+            portraiture_folder_names: Some(bad_names),
+            ..Default::default()
+        })
+        .unwrap_err();
+    assert_eq!(bad_err.error, "INVALID_INPUT");
+
+    // 合法改名并确认后变为 ready
+    let mut ok_names = HashMap::new();
+    ok_names.insert("default".to_owned(), "SophiaCustom".to_owned());
+    let confirmed_item = e.update_staging_item(UpdateStagingRequest {
+        stage_id: stage_id.into(),
+        confirm_portraiture_pack: Some(true),
+        portraiture_folder_names: Some(ok_names),
+        ..Default::default()
+    })?;
+    assert_eq!(confirmed_item.status, "ready");
+    assert_eq!(
+        confirmed_item.target_dirs,
+        vec!["Portraiture/Portraits/SophiaCustom".to_owned()]
+    );
+    Ok(())
+}

@@ -104,7 +104,8 @@ export const STAGE_ROLE: Record<StagingRole, { label: string; step: string; tone
   overlay_translation: { label: "汉化文件", step: "③", tone: "neutral", order: 3 },
   mixed_bundle: { label: "整合包", step: "④", tone: "neutral", order: 4 },
   new_mod: { label: "新模组", step: "⑤", tone: "neutral", order: 5 },
-  unknown: { label: "认不出来", step: "?", tone: "danger", order: 6 },
+  portraiture_pack: { label: "Portraiture 立绘包", step: "⑥", tone: "accent", order: 6 },
+  unknown: { label: "认不出来", step: "?", tone: "danger", order: 7 },
 };
 
 export const STAGE_STATUS: Record<StagingItem["status"], { label: string; tone: Tone }> = {

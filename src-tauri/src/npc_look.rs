@@ -46,6 +46,94 @@ pub struct LooksNpcEntry {
     pub portraiture_managed: bool,
     pub portrait: LooksSlot,
     pub sprite: LooksSlot,
+    /// V1.5：Portraiture 高清立绘候选槽位（为空时跳过序列化以保持 V1.4 输出精简兼容）
+    #[serde(default, skip_serializing_if = "HdLooksSlot::is_empty")]
+    pub hd: HdLooksSlot,
+}
+
+/// `looks.json` 中单个 NPC 的 Portraiture 高清立绘槽位
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HdLooksSlot {
+    #[serde(default)]
+    pub options: Vec<HdLookOption>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<HdScanWarning>,
+}
+
+impl HdLooksSlot {
+    pub fn is_empty(&self) -> bool {
+        self.options.is_empty() && self.warnings.is_empty()
+    }
+}
+
+/// `looks.json` 中的单个 Portraiture 高清候选方案
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HdLookOption {
+    /// 与 `choices.json` `hd` 字段一致：`"vanilla"` 或 Portraiture 运行时文件夹名
+    pub id: String,
+    /// 传给 Portraiture `TextureLoader.setPreset` 的文件夹名（不用高清固定为 `"Vanilla"`）
+    pub folder: String,
+    /// 面向玩家展示的名称
+    pub name: String,
+    /// `"vanilla"` | `"direct_folder"` | `"content_pack"` | `"hdp_aggregate"` | `"hdp_sideload"`
+    pub source_kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_unique_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suite_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rel_path: Option<String>,
+    #[serde(default)]
+    pub requires_portraiture_plus: bool,
+    #[serde(default)]
+    pub notes: Vec<String>,
+    #[serde(default)]
+    pub variants: Vec<HdLookVariant>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thumbnail: Option<HdThumbnailSource>,
+}
+
+/// `looks.json` 中单个高清方案下的季节/地点/节日条件变体
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HdLookVariant {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub season: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_tokens: Vec<String>,
+    #[serde(default)]
+    pub is_animated: bool,
+    #[serde(default)]
+    pub requires_portraiture_plus: bool,
+    pub label: String,
+}
+
+/// `looks.json` 中高清候选方案的缩略图来源定义
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HdThumbnailSource {
+    /// `"mod_asset"` | `"cache_png"`
+    pub kind: String,
+    pub file: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suite_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_id: Option<String>,
+    pub width: u32,
+    pub height: u32,
+    pub tile_size: u32,
+}
+
+/// `looks.json` 中 Portraiture 不可读或异常文件的扫描告警
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HdScanWarning {
+    pub rel_path: String,
+    pub reason: String,
 }
 
 /// 单个外观槽位（立绘或行走图）
@@ -97,7 +185,7 @@ pub struct ChoicesFile {
     pub npcs: BTreeMap<String, ChoiceNpcEntry>,
 }
 
-/// `choices.json` 中单个 NPC 的选择记录（`None` 或缺省表示默认）
+/// `choices.json` 中单个 NPC 的选择记录（`None` 或缺省表示默认；`hd` 为 `None` 表示不干预 Portraiture）
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChoiceNpcEntry {
@@ -105,6 +193,54 @@ pub struct ChoiceNpcEntry {
     pub portrait: Option<String>,
     #[serde(default)]
     pub sprite: Option<String>,
+    /// V1.5：`None` = 跟随 Portraiture，`Some("vanilla")` = 不用高清，`Some(folder)` = 指定高清文件夹
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hd: Option<String>,
+}
+
+impl ChoiceNpcEntry {
+    pub fn is_all_default(&self) -> bool {
+        self.portrait.is_none() && self.sprite.is_none() && self.hd.is_none()
+    }
+}
+
+/// 探测本机模组库中 Portraiture 与 PortraiturePlus 的安装启用状态及当前全局 active 文件夹
+fn detect_portraiture_framework_state(
+    mods_root: &Path,
+    suites: &[ModSuite],
+) -> (bool, bool, bool, Option<String>) {
+    let mut p_installed = false;
+    let mut p_enabled = false;
+    let mut p_plus_enabled = false;
+    let mut p_rel: Option<String> = None;
+
+    for s in suites {
+        for c in &s.components {
+            if c.unique_id.eq_ignore_ascii_case("Platonymous.Portraiture") {
+                p_installed = true;
+                if c.enabled {
+                    p_enabled = true;
+                    p_rel = Some(c.rel_path.clone());
+                } else if p_rel.is_none() {
+                    p_rel = Some(c.rel_path.clone());
+                }
+            } else if c.unique_id.eq_ignore_ascii_case("Arborsm.PortraiturePlus") && c.enabled {
+                p_plus_enabled = true;
+            }
+        }
+    }
+
+    let active_folder = p_rel.and_then(|rel| {
+        let dir = checked_existing(mods_root, &rel).ok()?;
+        let cfg_val = read_json_bounded(&dir.join("config.json"))?;
+        scanner::field(&cfg_val, "active")
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+    });
+
+    (p_installed, p_enabled, p_plus_enabled, active_folder)
 }
 
 /// 干跑与诊断用统计信息（记录实际覆盖数、partial 原因分布及预览元数据）
@@ -3941,6 +4077,7 @@ pub fn build_looks_report(
                     portraiture_managed,
                     portrait,
                     sprite,
+                    hd: HdLooksSlot::default(),
                 },
             );
         }
@@ -4175,6 +4312,16 @@ pub fn clean_choices_file(
                 });
                 changed = true;
             }
+            if let Some(opt_id) = entry.hd.take() {
+                cleaned.push(NpcLookCleanedChoice {
+                    npc_id: npc_id.clone(),
+                    display_name: npc_id.clone(),
+                    kind: "hd".into(),
+                    removed_option_id: opt_id,
+                    reason: "该角色当前已无可用的高清立绘方案，已回退跟随 Portraiture".into(),
+                });
+                changed = true;
+            }
             to_remove.push(npc_id.clone());
             continue;
         };
@@ -4205,7 +4352,25 @@ pub fn clean_choices_file(
                 changed = true;
             }
         }
-        if entry.portrait.is_none() && entry.sprite.is_none() {
+        if let Some(opt_id) = entry.hd.as_ref() {
+            let hd_invalid = if !npc_looks.hd.options.is_empty() {
+                !npc_looks.hd.options.iter().any(|o| &o.id == opt_id)
+            } else {
+                !npc_looks.portraiture_managed
+            };
+            if hd_invalid {
+                cleaned.push(NpcLookCleanedChoice {
+                    npc_id: npc_id.clone(),
+                    display_name: npc_looks.display_name.clone(),
+                    kind: "hd".into(),
+                    removed_option_id: opt_id.clone(),
+                    reason: "所选高清立绘文件夹或 Portraiture 已移除或停用，已回退跟随 Portraiture".into(),
+                });
+                entry.hd = None;
+                changed = true;
+            }
+        }
+        if entry.is_all_default() {
             to_remove.push(npc_id.clone());
             changed = true;
         }
@@ -4508,7 +4673,7 @@ impl Engine {
         let customized_npc_count = choices
             .npcs
             .values()
-            .filter(|c| c.portrait.is_some() || c.sprite.is_some())
+            .filter(|c| !c.is_all_default())
             .count() as u64;
 
         let Some(bi) = info else {
@@ -4671,17 +4836,50 @@ impl Engine {
     /// 4. `get_npc_look_summary`：返回所有可切换外观 NPC 的汇总与按套合并 `sets`（供图鉴卡片角标用）
     pub fn get_npc_look_summary(&mut self) -> AppResult<NpcLookSummaryResponse> {
         let status = self.get_npc_look_status()?;
+        let suites = self.lib()?.suites.clone();
+        let mods_root = self.mods().to_owned();
+        let (p_installed, p_enabled, p_plus_enabled, p_active) =
+            detect_portraiture_framework_state(&mods_root, &suites);
         let (_, built, choices) = self.compute_looks_and_choices()?;
         let mut items = Vec::with_capacity(built.looks.npcs.len());
         let mut customized_npc_count = 0u64;
+        let mut hd_switchable_count = 0u64;
+        let mut hd_folder_map: BTreeMap<String, NpcLookHdFolderSummary> = BTreeMap::new();
 
         for (npc_id, entry) in &built.looks.npcs {
             let ch = choices.npcs.get(npc_id);
             let sel_p = ch.and_then(|c| c.portrait.clone());
             let sel_s = ch.and_then(|c| c.sprite.clone());
-            let has_custom = sel_p.is_some() || sel_s.is_some();
+            let sel_hd = ch.and_then(|c| c.hd.clone());
+            let has_custom = sel_p.is_some() || sel_s.is_some() || sel_hd.is_some();
             if has_custom {
                 customized_npc_count += 1;
+            }
+            let hd_real_count = entry
+                .hd
+                .options
+                .iter()
+                .filter(|o| o.source_kind != "vanilla")
+                .count() as u64;
+            if hd_real_count > 0 {
+                hd_switchable_count += 1;
+                for o in &entry.hd.options {
+                    if o.source_kind == "vanilla" {
+                        continue;
+                    }
+                    let sum = hd_folder_map.entry(o.id.clone()).or_insert_with(|| {
+                        NpcLookHdFolderSummary {
+                            id: o.id.clone(),
+                            folder: o.folder.clone(),
+                            name: o.name.clone(),
+                            source_kind: o.source_kind.clone(),
+                            source_unique_id: o.source_unique_id.clone(),
+                            suite_key: o.suite_key.clone(),
+                            npc_count: 0,
+                        }
+                    });
+                    sum.npc_count += 1;
+                }
             }
             let has_partial = entry.portrait.options.iter().any(|o| o.partial)
                 || entry.sprite.options.iter().any(|o| o.partial);
@@ -4693,29 +4891,40 @@ impl Engine {
                 portraiture_managed: entry.portraiture_managed,
                 portrait_option_count: entry.portrait.options.len() as u64,
                 sprite_option_count: entry.sprite.options.len() as u64,
+                hd_option_count: hd_real_count,
                 portrait_default_option_id: (!entry.portrait.default_option_id.is_empty())
                     .then(|| entry.portrait.default_option_id.clone()),
                 sprite_default_option_id: (!entry.sprite.default_option_id.is_empty())
                     .then(|| entry.sprite.default_option_id.clone()),
                 selected_portrait_id: sel_p,
                 selected_sprite_id: sel_s,
+                selected_hd_id: sel_hd,
                 has_custom_choice: has_custom,
                 has_partial_option: has_partial,
                 sets,
             });
         }
 
+        let mut hd_folders: Vec<NpcLookHdFolderSummary> = hd_folder_map.into_values().collect();
+        hd_folders.sort_by(|a, b| b.npc_count.cmp(&a.npc_count).then_with(|| a.name.cmp(&b.name)));
+
         Ok(NpcLookSummaryResponse {
             status,
             switchable_npc_count: built.switchable_total_count as u64,
             portrait_switchable_count: built.portrait_switchable_count as u64,
             sprite_switchable_count: built.sprite_switchable_count as u64,
+            hd_switchable_count,
             customized_npc_count,
+            portraiture_installed: p_installed,
+            portraiture_enabled: p_enabled,
+            portraiture_plus_enabled: p_plus_enabled,
+            portraiture_active_folder: p_active,
+            hd_folders,
             items,
         })
     }
 
-    /// 5. `get_npc_look_candidates`：取单个 NPC 的立绘与行走图外观候选（含缩略图、partial 说明、当前选择与 `sets`）
+    /// 5. `get_npc_look_candidates`：取单个 NPC 的立绘、行走图与 Portraiture 高清立绘候选
     pub fn get_npc_look_candidates(
         &mut self,
         p: NpcDetailRequest,
@@ -4724,6 +4933,10 @@ impl Engine {
         if q.is_empty() {
             return Err(invalid());
         }
+        let suites = self.lib()?.suites.clone();
+        let mods_root = self.mods().to_owned();
+        let (p_installed, p_enabled, p_plus_enabled, p_active) =
+            detect_portraiture_framework_state(&mods_root, &suites);
         let (info, built, choices) = self.compute_looks_and_choices()?;
         let canonical_lower = match_vanilla_npc(q)
             .map(str::to_ascii_lowercase)
@@ -4740,6 +4953,7 @@ impl Engine {
         let ch = choices.npcs.get(&npc_id);
         let sel_portrait = ch.and_then(|c| c.portrait.clone());
         let sel_sprite = ch.and_then(|c| c.sprite.clone());
+        let sel_hd = ch.and_then(|c| c.hd.clone());
 
         let build_slot = |slot: &LooksSlot, kind: &str, selected: Option<String>| {
             let default_opt =
@@ -4781,9 +4995,69 @@ impl Engine {
             }
         };
 
+        let hd_options = entry
+            .hd
+            .options
+            .iter()
+            .map(|o| {
+                let mut variant_labels = Vec::new();
+                for v in &o.variants {
+                    if !variant_labels.contains(&v.label) {
+                        variant_labels.push(v.label.clone());
+                    }
+                }
+                let preview = built
+                    .previews
+                    .get(&(npc_id.clone(), "hd".to_owned(), o.id.clone()))
+                    .cloned()
+                    .or_else(|| {
+                        o.thumbnail.as_ref().map(|t| NpcAvatarRef {
+                            source: "mod".into(),
+                            suite_key: t.suite_key.clone(),
+                            suite_name: Some(o.name.clone()),
+                            asset_id: t.asset_id.clone(),
+                            data_url: None,
+                            width: t.width,
+                            height: t.height,
+                            is_portrait_sheet: t.width >= 128 && t.height >= 64,
+                            is_pixel_art: t.width > 0 && t.width <= 512 && t.height <= 1024,
+                        })
+                    });
+                NpcLookHdOptionView {
+                    id: o.id.clone(),
+                    folder: o.folder.clone(),
+                    name: o.name.clone(),
+                    source_kind: o.source_kind.clone(),
+                    source_unique_id: o.source_unique_id.clone(),
+                    suite_key: o.suite_key.clone(),
+                    is_selected: sel_hd.as_deref() == Some(o.id.as_str()),
+                    requires_portraiture_plus: o.requires_portraiture_plus,
+                    notes: o.notes.clone(),
+                    variant_count: o.variants.len() as u64,
+                    variant_labels,
+                    tile_size: o.thumbnail.as_ref().map(|t| t.tile_size),
+                    preview,
+                }
+            })
+            .collect();
+        let hd_warnings = entry
+            .hd
+            .warnings
+            .iter()
+            .map(|w| NpcLookHdWarning {
+                rel_path: w.rel_path.clone(),
+                reason: w.reason.clone(),
+            })
+            .collect();
+
         let sets = build_npc_sets(&entry);
         let portrait = build_slot(&entry.portrait, "portrait", sel_portrait);
         let sprite = build_slot(&entry.sprite, "sprite", sel_sprite);
+        let hd = NpcLookHdSlotCandidates {
+            selected_option_id: sel_hd,
+            options: hd_options,
+            warnings: hd_warnings,
+        };
 
         Ok(NpcLookCandidatesResponse {
             npc_id,
@@ -4791,13 +5065,18 @@ impl Engine {
             portraiture_managed: entry.portraiture_managed,
             mod_installed: info.is_some(),
             mod_enabled: info.as_ref().is_some_and(|i| i.enabled),
+            portraiture_installed: p_installed,
+            portraiture_enabled: p_enabled,
+            portraiture_plus_enabled: p_plus_enabled,
+            portraiture_active_folder: p_active,
             portrait,
             sprite,
+            hd,
             sets,
         })
     }
 
-    /// 6. `set_npc_look_choice`：设置某个 NPC 的立绘 / 行走图 / 整套（`both`）外观选择。
+    /// 6. `set_npc_look_choice`：设置某个 NPC 的立绘 / 行走图 / 整套（`both`）/ 高清立绘（`hd`）外观选择。
     ///
     /// 允许游戏运行中写入 `choices.json`，内置 SMAPI 模组每 2 秒轮询自动热切换。
     pub fn set_npc_look_choice(
@@ -4806,7 +5085,7 @@ impl Engine {
     ) -> AppResult<SetNpcLookChoiceResult> {
         let q = p.npc_id.trim();
         let kind = p.kind.trim().to_ascii_lowercase();
-        if q.is_empty() || !matches!(kind.as_str(), "portrait" | "sprite" | "both") {
+        if q.is_empty() || !matches!(kind.as_str(), "portrait" | "sprite" | "both" | "hd") {
             return Err(invalid());
         }
         let Some(bi) = self.find_builtin_mod()? else {
@@ -4832,10 +5111,17 @@ impl Engine {
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .map(str::to_owned);
+            .map(|s| {
+                if kind == "hd" && s.eq_ignore_ascii_case("vanilla") {
+                    "vanilla".to_owned()
+                } else {
+                    s.to_owned()
+                }
+            });
 
         let mut applied_portrait = false;
         let mut applied_sprite = false;
+        let mut applied_hd = false;
 
         let npc_choice = choices.npcs.entry(npc_id.clone()).or_default();
         match kind.as_str() {
@@ -4857,6 +5143,21 @@ impl Engine {
                 npc_choice.sprite = req_opt.clone();
                 applied_sprite = true;
             }
+            "hd" => {
+                if let Some(ref opt_id) = req_opt {
+                    // 第二阶段补齐 hd.options 扫描后严格校验；第一阶段占位期允许 "vanilla" 或已列出的候选
+                    let valid = if !entry.hd.options.is_empty() {
+                        entry.hd.options.iter().any(|o| &o.id == opt_id)
+                    } else {
+                        opt_id == "vanilla" && entry.portraiture_managed
+                    };
+                    if !valid {
+                        return Err(AppError::not_found(opt_id));
+                    }
+                }
+                npc_choice.hd = req_opt.clone();
+                applied_hd = true;
+            }
             "both" => {
                 if let Some(ref opt_id) = req_opt {
                     let has_p = entry.portrait.options.iter().any(|o| &o.id == opt_id);
@@ -4868,6 +5169,17 @@ impl Engine {
                     npc_choice.sprite = has_s.then(|| opt_id.clone());
                     applied_portrait = has_p;
                     applied_sprite = has_s;
+                    // 同套件同时提供唯一 Portraiture 高清文件夹时一并联动
+                    let matching_hd: Vec<&HdLookOption> = entry
+                        .hd
+                        .options
+                        .iter()
+                        .filter(|o| o.suite_key.as_deref() == Some(opt_id.as_str()))
+                        .collect();
+                    if matching_hd.len() == 1 {
+                        npc_choice.hd = Some(matching_hd[0].id.clone());
+                        applied_hd = true;
+                    }
                 } else {
                     npc_choice.portrait = None;
                     npc_choice.sprite = None;
@@ -4880,7 +5192,8 @@ impl Engine {
 
         let sel_portrait = npc_choice.portrait.clone();
         let sel_sprite = npc_choice.sprite.clone();
-        if sel_portrait.is_none() && sel_sprite.is_none() {
+        let sel_hd = npc_choice.hd.clone();
+        if npc_choice.is_all_default() {
             choices.npcs.remove(&npc_id);
         }
 
@@ -4892,6 +5205,11 @@ impl Engine {
         let bytes = serde_json::to_vec_pretty(&choices)?;
         visual::atomic(&choices_path, &bytes)?;
         self.last_good_choices = Some(choices);
+
+        let hd_occluding_portrait = applied_portrait
+            && sel_portrait.is_some()
+            && entry.portraiture_managed
+            && sel_hd.as_deref() != Some("vanilla");
 
         let message = match (kind.as_str(), &req_opt) {
             ("both", None) => format!("已将「{}」的立绘与行走图恢复默认", entry.display_name),
@@ -4924,6 +5242,21 @@ impl Engine {
             }
             ("portrait", None) => format!("已将「{}」的立绘恢复默认", entry.display_name),
             ("sprite", None) => format!("已将「{}」的行走图恢复默认", entry.display_name),
+            ("hd", None) => format!("已将「{}」的高清立绘恢复为跟随 Portraiture", entry.display_name),
+            ("hd", Some(opt_id)) if opt_id == "vanilla" => format!(
+                "已将「{}」设为不用高清立绘（显示所选普通立绘）",
+                entry.display_name
+            ),
+            ("hd", Some(opt_id)) => {
+                let opt_name = entry
+                    .hd
+                    .options
+                    .iter()
+                    .find(|o| &o.id == opt_id)
+                    .map(|o| o.name.as_str())
+                    .unwrap_or(opt_id.as_str());
+                format!("已将「{}」的高清立绘切换为「{opt_name}」", entry.display_name)
+            }
             ("portrait", Some(opt_id)) => {
                 let opt_name = entry
                     .portrait
@@ -4953,9 +5286,12 @@ impl Engine {
             kind,
             selected_portrait_id: sel_portrait,
             selected_sprite_id: sel_sprite,
+            selected_hd_id: sel_hd,
             applied_portrait,
             applied_sprite,
+            applied_hd,
             portraiture_managed: entry.portraiture_managed,
+            hd_occluding_portrait,
             message,
         })
     }
@@ -4963,21 +5299,28 @@ impl Engine {
     /// 8. `apply_npc_look_set_to_all`：把所有候选里有这一套的 NPC 都换成它，没有这一套的保持不变。
     ///
     /// `kind = both` 时与单个 NPC 的整套切换一致：这一套缺立绘或行走图的，那一类回到默认；
-    /// `portrait` / `sprite` 只看并只改这一类。一次原子写 `choices.json`，游戏开着也能写（内置模组轮询热切换）。
+    /// `portrait` / `sprite` / `hd` 只看并只改这一类。一次原子写 `choices.json`，游戏开着也能写（内置模组轮询热切换）。
     pub fn apply_npc_look_set_to_all(
         &mut self,
         p: ApplyNpcLookSetToAllRequest,
     ) -> AppResult<ApplyNpcLookSetToAllResult> {
-        let set_id = p.set_id.trim().to_owned();
+        let raw_set_id = p.set_id.trim();
         let kind = p
             .kind
             .as_deref()
             .map(|s| s.trim().to_ascii_lowercase())
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "both".into());
-        if set_id.is_empty() || !matches!(kind.as_str(), "both" | "portrait" | "sprite") {
+        if raw_set_id.is_empty()
+            || !matches!(kind.as_str(), "both" | "portrait" | "sprite" | "hd")
+        {
             return Err(invalid());
         }
+        let set_id = if kind == "hd" && raw_set_id.eq_ignore_ascii_case("vanilla") {
+            "vanilla".to_owned()
+        } else {
+            raw_set_id.to_owned()
+        };
         let Some(bi) = self.find_builtin_mod()? else {
             return Err(AppError::invalid(
                 "尚未安装内置模组「模组管家·NPC 外观选择」，请先安装后再切换外观",
@@ -4990,6 +5333,36 @@ impl Engine {
         let mut changed = 0u64;
         let mut skipped = 0u64;
         for (npc_id, entry) in &built.looks.npcs {
+            if kind == "hd" {
+                let hd_opt = entry.hd.options.iter().find(|o| o.id == set_id);
+                let has_hd = hd_opt.is_some()
+                    || (entry.hd.options.is_empty()
+                        && set_id == "vanilla"
+                        && entry.portraiture_managed);
+                if !has_hd {
+                    skipped += 1;
+                    continue;
+                }
+                if set_name.is_none() {
+                    set_name = hd_opt.map(|o| o.name.clone()).or_else(|| {
+                        (set_id == "vanilla").then(|| "不用高清（显示普通立绘）".into())
+                    });
+                }
+                let before = choices.npcs.get(npc_id).cloned().unwrap_or_default();
+                let mut after = before.clone();
+                after.hd = Some(set_id.clone());
+                if after != before {
+                    changed += 1;
+                }
+                if after.is_all_default() {
+                    choices.npcs.remove(npc_id);
+                } else {
+                    choices.npcs.insert(npc_id.clone(), after);
+                }
+                applied.push(npc_id.clone());
+                continue;
+            }
+
             let p_opt = entry.portrait.options.iter().find(|o| o.id == set_id);
             let s_opt = entry.sprite.options.iter().find(|o| o.id == set_id);
             let (want_p, want_s) = match kind.as_str() {
@@ -5017,7 +5390,7 @@ impl Engine {
             if after != before {
                 changed += 1;
             }
-            if after.portrait.is_none() && after.sprite.is_none() {
+            if after.is_all_default() {
                 choices.npcs.remove(npc_id);
             } else {
                 choices.npcs.insert(npc_id.clone(), after);
@@ -5040,6 +5413,7 @@ impl Engine {
         let what = match kind.as_str() {
             "portrait" => "立绘",
             "sprite" => "行走图",
+            "hd" => "高清立绘",
             _ => "外观",
         };
         let message = if skipped > 0 {
@@ -5073,7 +5447,7 @@ impl Engine {
             .map(|s| s.trim().to_ascii_lowercase())
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "both".into());
-        if !matches!(kind.as_str(), "both" | "portrait" | "sprite") {
+        if !matches!(kind.as_str(), "both" | "portrait" | "sprite" | "hd" | "all") {
             return Err(invalid());
         }
         let Some(bi) = self.find_builtin_mod()? else {
@@ -5105,18 +5479,22 @@ impl Engine {
                 }
             }
             let mut touched = false;
-            if matches!(kind.as_str(), "both" | "portrait") && entry.portrait.is_some() {
+            if matches!(kind.as_str(), "both" | "portrait" | "all") && entry.portrait.is_some() {
                 entry.portrait = None;
                 touched = true;
             }
-            if matches!(kind.as_str(), "both" | "sprite") && entry.sprite.is_some() {
+            if matches!(kind.as_str(), "both" | "sprite" | "all") && entry.sprite.is_some() {
                 entry.sprite = None;
+                touched = true;
+            }
+            if matches!(kind.as_str(), "hd" | "all") && entry.hd.is_some() {
+                entry.hd = None;
                 touched = true;
             }
             if touched {
                 reset_ids.push(npc_id.clone());
             }
-            if entry.portrait.is_none() && entry.sprite.is_none() {
+            if entry.is_all_default() {
                 to_remove.push(npc_id.clone());
             }
         }

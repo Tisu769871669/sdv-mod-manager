@@ -984,7 +984,15 @@ function mkStage(p: Omit<StagingItem, "stage_id" | "order_index">): StagingItem 
 }
 
 function reorderStaging(st: State) {
-  const order: Record<StagingRole, number> = { base_update: 1, standalone_translation: 2, overlay_translation: 3, mixed_bundle: 4, new_mod: 5, unknown: 6 };
+  const order: Record<StagingRole, number> = {
+    base_update: 1,
+    standalone_translation: 2,
+    overlay_translation: 3,
+    mixed_bundle: 4,
+    new_mod: 5,
+    portraiture_pack: 6,
+    unknown: 7,
+  };
   st.staging.sort((a, b) => order[a.role] - order[b.role] || a.filename.localeCompare(b.filename));
   st.staging.forEach((s, i) => (s.order_index = i + 1));
 }
@@ -3912,9 +3920,12 @@ const handlers: Record<string, Handler> = {
       kind: p.kind,
       selected_portrait_id: cur.portrait,
       selected_sprite_id: cur.sprite,
+      selected_hd_id: null,
       applied_portrait: appliedPortrait,
       applied_sprite: appliedSprite,
+      applied_hd: false,
       portraiture_managed: seed.portraiture_managed,
+      hd_occluding_portrait: false,
       message,
     };
   },
@@ -3924,7 +3935,7 @@ const handlers: Record<string, Handler> = {
     const look = state.npcLook;
     if (!look.installed) fail("INVALID_INPUT", "尚未安装内置模组「模组管家·NPC 外观选择」，请先安装后再切换外观");
     const kind = p.kind ?? "both";
-    if (!["both", "portrait", "sprite"].includes(kind) || !p.set_id?.trim()) fail("INVALID_INPUT", "参数不对");
+    if ((kind !== "both" && kind !== "portrait" && kind !== "sprite") || !p.set_id?.trim()) fail("INVALID_INPUT", "参数不对");
     const r = mockApplyLookSetToAll(look, p.set_id.trim(), kind);
     if (!r.setName) fail("NOT_FOUND", p.set_id);
     const what = kind === "portrait" ? "立绘" : kind === "sprite" ? "行走图" : "外观";

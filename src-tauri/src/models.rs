@@ -953,6 +953,75 @@ pub struct StagingItem {
     /// 多目标汉化合集包的逐目录匹配与勾选清单
     #[serde(default)]
     pub sub_targets: Vec<StagingSubTarget>,
+    /// V1.5：无 manifest 纯图片包识别为 Portraiture 立绘包时的结构化详情与确认态
+    #[serde(default)]
+    pub portraiture_pack: Option<StagingPortraiturePack>,
+}
+
+/// Portraiture 散图包安装前的文件名大小写/扩展名自动修正预览条目
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PortraitureRenamePreview {
+    /// 压缩包内原始相对路径
+    pub from_rel_path: String,
+    /// 自动规范化后的目标文件名（小写扩展名 + 标准 NPC 内部名大小写）
+    pub to_filename: String,
+    /// 修正原因中文说明
+    pub reason: String,
+}
+
+/// Portraiture 散图包中单个目标立绘文件夹的安装计划（兼容单文件夹与 Option A/B 并列多文件夹）
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PortraitureSubFolderPlan {
+    /// 子包标识（单文件夹包固定为 `"default"`）
+    pub sub_id: String,
+    /// 压缩包内来源子目录（根目录散图为空串）
+    pub source_subdir: String,
+    /// 目标文件夹名（落点为 `Mods/<Portraiture>/Portraits/<target_folder>/`）
+    pub target_folder: String,
+    /// 是否勾选安装
+    pub selected: bool,
+    /// 本地目标文件夹是否已存在
+    pub already_exists: bool,
+    /// 匹配到的有效立绘图片数量
+    pub valid_image_count: u64,
+    /// 匹配到的已知 NPC 内部名列表（去重排序）
+    pub matched_npcs: Vec<String>,
+    /// 代表性单格像素边长（如 256 表示 512 宽高清立绘，64 表示 128 宽普通分辨率）
+    #[serde(default)]
+    pub sample_tile_size: Option<u32>,
+    /// 安装时将自动执行的文件名大小写/扩展名修正列表
+    #[serde(default)]
+    pub planned_renames: Vec<PortraitureRenamePreview>,
+    /// 将被跳过的说明/预览杂项文件数
+    #[serde(default)]
+    pub ignored_file_count: u64,
+}
+
+/// 暂存区无 manifest 的 Portraiture 散图立绘包识别结果与确认状态
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StagingPortraiturePack {
+    /// 特征综合打分（0~100，>= 60 识别为 Portraiture 立绘包候选）
+    pub confidence_score: u32,
+    /// 命中特征的中文理由列表
+    #[serde(default)]
+    pub reasons: Vec<String>,
+    /// 依赖缺失或潜在误判风险提示列表
+    #[serde(default)]
+    pub warnings: Vec<String>,
+    /// 本机当前是否已安装 Portraiture 本体
+    pub portraiture_installed: bool,
+    /// 本机 Portraiture 本体当前是否处于启用态
+    pub portraiture_enabled: bool,
+    /// Portraiture 本体在 `Mods/` 下的相对路径（未安装时默认为 `"Portraiture"`）
+    pub portraiture_rel_path: String,
+    /// 玩家是否已在暂存区点击确认（未确认前 `StagingItem.status` 保持 `"needs_review"`）
+    pub confirmed: bool,
+    /// 未安装 Portraiture 时，玩家是否确认仍然直接放入 `Mods/Portraiture/Portraits/`
+    #[serde(default)]
+    pub allow_without_portraiture: bool,
+    /// 计划安装的文件夹列表
+    #[serde(default)]
+    pub folders: Vec<PortraitureSubFolderPlan>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -991,6 +1060,18 @@ pub struct UpdateStagingRequest {
     /// 按 sub_id 手动指定无法唯一匹配子目标对应的本地组件 rel_path
     #[serde(default)]
     pub sub_target_overrides: Option<std::collections::HashMap<String, String>>,
+    /// V1.5：确认（`true`）或撤销确认（`false`）按 Portraiture 散图立绘包安装
+    #[serde(default)]
+    pub confirm_portraiture_pack: Option<bool>,
+    /// V1.5：按 `sub_id` 自定义修改 Portraiture 目标文件夹名
+    #[serde(default)]
+    pub portraiture_folder_names: Option<std::collections::HashMap<String, String>>,
+    /// V1.5：按 `sub_id` 勾选或取消并列可选立绘子文件夹
+    #[serde(default)]
+    pub portraiture_folder_selections: Option<std::collections::HashMap<String, bool>>,
+    /// V1.5：本机未安装 Portraiture 时，玩家确认仍然放入 `Mods/Portraiture/Portraits/`
+    #[serde(default)]
+    pub allow_without_portraiture: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -2389,7 +2470,7 @@ pub struct BisectFinishResult {
 pub struct NpcLookCleanedChoice {
     pub npc_id: String,
     pub display_name: String,
-    /// `"portrait"` | `"sprite"`
+    /// `"portrait"` | `"sprite"` | `"hd"`
     pub kind: String,
     pub removed_option_id: String,
     pub reason: String,
@@ -2442,15 +2523,40 @@ pub struct NpcLookNpcSummary {
     pub portraiture_managed: bool,
     pub portrait_option_count: u64,
     pub sprite_option_count: u64,
+    /// V1.5：实际可用的 Portraiture 高清文件夹数（不含固定项 `"vanilla"`）
+    #[serde(default)]
+    pub hd_option_count: u64,
     pub portrait_default_option_id: Option<String>,
     pub sprite_default_option_id: Option<String>,
     /// `None` 表示默认
     pub selected_portrait_id: Option<String>,
     /// `None` 表示默认
     pub selected_sprite_id: Option<String>,
+    /// V1.5：`None` 表示跟随 Portraiture，`Some("vanilla")` 表示不用高清，`Some(folder)` 表示指定文件夹
+    #[serde(default)]
+    pub selected_hd_id: Option<String>,
     pub has_custom_choice: bool,
     pub has_partial_option: bool,
     pub sets: Vec<NpcLookSetSummary>,
+}
+
+/// 全库可用的单个 Portraiture 高清文件夹汇总（供工具栏「全员高清换成…」使用）
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NpcLookHdFolderSummary {
+    /// 与 `choices.json` `hd` 取值一致（文件夹名）
+    pub id: String,
+    /// 传给 Portraiture `setPreset` 的文件夹名
+    pub folder: String,
+    /// 面向玩家展示的名称
+    pub name: String,
+    /// `"direct_folder"` | `"content_pack"` | `"hdp_aggregate"` | `"hdp_sideload"`
+    pub source_kind: String,
+    #[serde(default)]
+    pub source_unique_id: Option<String>,
+    #[serde(default)]
+    pub suite_key: Option<String>,
+    /// 该文件夹覆盖的角色数量
+    pub npc_count: u64,
 }
 
 /// get_npc_look_summary 顶层响应
@@ -2460,7 +2566,25 @@ pub struct NpcLookSummaryResponse {
     pub switchable_npc_count: u64,
     pub portrait_switchable_count: u64,
     pub sprite_switchable_count: u64,
+    /// V1.5：拥有至少 1 个实际 Portraiture 高清文件夹的角色数
+    #[serde(default)]
+    pub hd_switchable_count: u64,
     pub customized_npc_count: u64,
+    /// V1.5：本机是否已安装 Portraiture 本体
+    #[serde(default)]
+    pub portraiture_installed: bool,
+    /// V1.5：Portraiture 本体是否已启用
+    #[serde(default)]
+    pub portraiture_enabled: bool,
+    /// V1.5：PortraiturePlus 是否已启用
+    #[serde(default)]
+    pub portraiture_plus_enabled: bool,
+    /// V1.5：Portraiture 当前全局 `active` 文件夹名
+    #[serde(default)]
+    pub portraiture_active_folder: Option<String>,
+    /// V1.5：全库可用的高清文件夹汇总列表
+    #[serde(default)]
+    pub hd_folders: Vec<NpcLookHdFolderSummary>,
     pub items: Vec<NpcLookNpcSummary>,
 }
 
@@ -2488,6 +2612,65 @@ pub struct NpcLookSlotCandidates {
     pub options: Vec<NpcLookOptionView>,
 }
 
+/// V1.5：单个 Portraiture 高清立绘候选项的前端展示模型
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct NpcLookHdOptionView {
+    /// 写入 `choices.json` `hd` 字段的值：`"vanilla"` 或 Portraiture 文件夹名
+    pub id: String,
+    /// 传给 Portraiture `setPreset` 的运行时文件夹名（不用高清固定为 `"Vanilla"`）
+    pub folder: String,
+    /// 面向玩家展示的名称
+    pub name: String,
+    /// `"vanilla"` | `"direct_folder"` | `"content_pack"` | `"hdp_aggregate"` | `"hdp_sideload"`
+    pub source_kind: String,
+    /// 内容包或侧载包的组件 UniqueID（直放文件夹与固定项为 `None`）
+    #[serde(default)]
+    pub source_unique_id: Option<String>,
+    /// 关联的模组套件 key（供预览链路与同套件识别使用）
+    #[serde(default)]
+    pub suite_key: Option<String>,
+    /// 当前是否处于显式选中态
+    pub is_selected: bool,
+    /// 是否包含需要启用 PortraiturePlus 才按条件生效的变体文件
+    #[serde(default)]
+    pub requires_portraiture_plus: bool,
+    /// 面向玩家的中文补充说明
+    #[serde(default)]
+    pub notes: Vec<String>,
+    /// 变体数量
+    pub variant_count: u64,
+    /// 季节/地点/节日等变体中文标签列表
+    #[serde(default)]
+    pub variant_labels: Vec<String>,
+    /// 单格边长像素（`max(width / 2, 64)`，如 512 宽高清立绘为 256）
+    #[serde(default)]
+    pub tile_size: Option<u32>,
+    /// 缩略图引用（复用 `NpcAvatarRef` 与 `read_preview_images` 预览链路）
+    #[serde(default)]
+    pub preview: Option<NpcAvatarRef>,
+}
+
+/// V1.5：扫描发现但 Portraiture 无法读取或会导致异常的高清立绘文件警告
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NpcLookHdWarning {
+    pub rel_path: String,
+    pub reason: String,
+}
+
+/// V1.5：单个 NPC 的 Portraiture 高清立绘槽位候选与当前选择
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct NpcLookHdSlotCandidates {
+    /// `None` 表示跟随 Portraiture，`Some("vanilla")` 表示不用高清，`Some(folder)` 表示指定文件夹
+    #[serde(default)]
+    pub selected_option_id: Option<String>,
+    /// 高清候选项列表（有可用文件夹时第 1 项固定为 `"vanilla"`）
+    #[serde(default)]
+    pub options: Vec<NpcLookHdOptionView>,
+    /// 不可读或异常文件警告列表
+    #[serde(default)]
+    pub warnings: Vec<NpcLookHdWarning>,
+}
+
 /// get_npc_look_candidates 响应
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct NpcLookCandidatesResponse {
@@ -2496,8 +2679,23 @@ pub struct NpcLookCandidatesResponse {
     pub portraiture_managed: bool,
     pub mod_installed: bool,
     pub mod_enabled: bool,
+    /// V1.5：本机是否已安装 Portraiture 本体
+    #[serde(default)]
+    pub portraiture_installed: bool,
+    /// V1.5：Portraiture 本体当前是否已启用
+    #[serde(default)]
+    pub portraiture_enabled: bool,
+    /// V1.5：PortraiturePlus 当前是否已启用
+    #[serde(default)]
+    pub portraiture_plus_enabled: bool,
+    /// V1.5：Portraiture 当前全局 `active` 文件夹名
+    #[serde(default)]
+    pub portraiture_active_folder: Option<String>,
     pub portrait: NpcLookSlotCandidates,
     pub sprite: NpcLookSlotCandidates,
+    /// V1.5：Portraiture 高清立绘候选槽位
+    #[serde(default)]
+    pub hd: NpcLookHdSlotCandidates,
     pub sets: Vec<NpcLookSetSummary>,
 }
 
@@ -2505,9 +2703,9 @@ pub struct NpcLookCandidatesResponse {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SetNpcLookChoiceRequest {
     pub npc_id: String,
-    /// `"portrait"` | `"sprite"` | `"both"`
+    /// `"portrait"` | `"sprite"` | `"both"` | `"hd"`
     pub kind: String,
-    /// `None` 表示恢复默认；`kind == "both"` 时对不存在该套的类型写默认
+    /// `None` 表示恢复默认（`hd` 槽位为跟随 Portraiture）；`kind == "hd"` 时可传 `"vanilla"` 或文件夹名；`kind == "both"` 时对不存在该套的类型写默认
     pub option_id: Option<String>,
 }
 
@@ -2519,9 +2717,18 @@ pub struct SetNpcLookChoiceResult {
     pub kind: String,
     pub selected_portrait_id: Option<String>,
     pub selected_sprite_id: Option<String>,
+    /// V1.5：当前高清立绘选择（`None` = 跟随 Portraiture，`Some("vanilla")` = 不用高清，`Some(folder)` = 指定文件夹）
+    #[serde(default)]
+    pub selected_hd_id: Option<String>,
     pub applied_portrait: bool,
     pub applied_sprite: bool,
+    /// V1.5：本次调用是否修改或应用了 `hd` 槽位
+    #[serde(default)]
+    pub applied_hd: bool,
     pub portraiture_managed: bool,
+    /// V1.5：修改了普通立绘但当前角色存在优先显示的 Portraiture 高清立绘（且未选 `"vanilla"`）时为 `true`，供前端顺手提示
+    #[serde(default)]
+    pub hd_occluding_portrait: bool,
     pub message: String,
 }
 
@@ -2531,7 +2738,7 @@ pub struct ResetNpcLookChoicesRequest {
     /// 为空或 None 时重置全部 NPC
     #[serde(default)]
     pub npc_ids: Option<Vec<String>>,
-    /// `"both"`（默认）| `"portrait"` | `"sprite"`
+    /// `"both"`（默认，重置立绘+行走图）| `"portrait"` | `"sprite"` | `"hd"` | `"all"`（立绘+行走图+高清全重置）
     #[serde(default)]
     pub kind: Option<String>,
 }
@@ -2539,9 +2746,9 @@ pub struct ResetNpcLookChoicesRequest {
 /// apply_npc_look_set_to_all 请求参数：把所有有这一套的 NPC 都换成它
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ApplyNpcLookSetToAllRequest {
-    /// 套 id（`NpcLookSetSummary.id`：套件 suite_key，原版为 `"vanilla"`）
+    /// 套 id（`kind` 为 `"both"/"portrait"/"sprite"` 时取 `NpcLookSetSummary.id`；`kind == "hd"` 时取 `"vanilla"` 或高清文件夹名）
     pub set_id: String,
-    /// `"both"`（默认）| `"portrait"` | `"sprite"`
+    /// `"both"`（默认）| `"portrait"` | `"sprite"` | `"hd"`
     #[serde(default)]
     pub kind: Option<String>,
 }

@@ -439,7 +439,7 @@ pub fn order(role: &str) -> i64 {
         "base_update" | "mixed_bundle" => 0,
         "standalone_translation" => 1,
         "overlay_translation" => 2,
-        "new_mod" => 3,
+        "new_mod" | "portraiture_pack" => 3,
         _ => 4,
     }
 }
@@ -769,7 +769,14 @@ impl Engine {
                 i.target_dirs = s.components.into_iter().map(|c| c.rel_path).collect()
             }
         }
+        let portraiture_unready = i.role == "portraiture_pack"
+            && !i.portraiture_pack.as_ref().is_some_and(|pp| {
+                pp.confirmed
+                    && (pp.portraiture_installed || pp.allow_without_portraiture)
+                    && pp.folders.iter().any(|f| f.selected)
+            });
         i.status = if i.order_index == 4
+            || portraiture_unready
             || matches!(i.role.as_str(), "overlay_translation" | "base_update")
                 && i.matched_suite_key.is_none()
         {
@@ -890,6 +897,43 @@ impl Engine {
         }
         if p.target_category.is_some() {
             i.target_category = p.target_category
+        }
+        if let Some(ref mut pp) = i.portraiture_pack {
+            if let Some(allow) = p.allow_without_portraiture {
+                pp.allow_without_portraiture = allow;
+            }
+            if let Some(ref sels) = p.portraiture_folder_selections {
+                for f in &mut pp.folders {
+                    if let Some(&sel) = sels.get(&f.sub_id) {
+                        f.selected = sel;
+                    }
+                }
+            }
+            if let Some(ref names) = p.portraiture_folder_names {
+                for f in &mut pp.folders {
+                    if let Some(raw_name) = names.get(&f.sub_id) {
+                        let cleaned = leaf(raw_name.trim_end_matches(['.', ' ']))?;
+                        if matches!(
+                            cleaned.to_ascii_lowercase().as_str(),
+                            "vanilla" | "hdp" | "none"
+                        ) {
+                            return Err(AppError::invalid(
+                                "Portraiture 目标文件夹名不能使用保留名 Vanilla / HDP / none",
+                            ));
+                        }
+                        f.target_folder = cleaned.to_owned();
+                    }
+                }
+            }
+            if let Some(confirm) = p.confirm_portraiture_pack {
+                pp.confirmed = confirm;
+            }
+            i.target_dirs = pp
+                .folders
+                .iter()
+                .filter(|f| f.selected)
+                .map(|f| format!("{}/Portraits/{}", pp.portraiture_rel_path, f.target_folder))
+                .collect();
         }
         if !i.sub_targets.is_empty()
             && (p.sub_target_overrides.is_some() || p.sub_target_selections.is_some())

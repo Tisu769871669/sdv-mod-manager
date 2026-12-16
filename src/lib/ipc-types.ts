@@ -47,6 +47,7 @@ export type StagingRole =
   | "overlay_translation"
   | "mixed_bundle"
   | "new_mod"
+  | "portraiture_pack"
   | "unknown";
 
 export type I18nStrategy = "merge_missing" | "prefer_vault" | "keep_new";
@@ -859,6 +860,61 @@ export interface StagingItem {
   linked_suite_keys?: string[];
   /** 多目标汉化合集包的逐目录匹配结果 */
   sub_targets?: StagingSubTarget[];
+  /** V1.5：无 manifest 纯图片包识别为 Portraiture 立绘包时的详情与确认态 */
+  portraiture_pack?: StagingPortraiturePack | null;
+}
+
+export interface PortraitureRenamePreview {
+  /** 压缩包内原始相对路径 */
+  from_rel_path: string;
+  /** 自动规范化后的目标文件名（小写扩展名 + 标准 NPC 内部名大小写） */
+  to_filename: string;
+  /** 修正原因中文说明 */
+  reason: string;
+}
+
+export interface PortraitureSubFolderPlan {
+  /** 子包标识（单文件夹包固定为 "default"） */
+  sub_id: string;
+  /** 压缩包内来源子目录（根目录散图为空串） */
+  source_subdir: string;
+  /** 目标文件夹名（落点为 Mods/<Portraiture>/Portraits/<target_folder>/） */
+  target_folder: string;
+  /** 是否勾选安装 */
+  selected: boolean;
+  /** 本地目标文件夹是否已存在 */
+  already_exists: boolean;
+  /** 匹配到的有效立绘图片数量 */
+  valid_image_count: number;
+  /** 匹配到的已知 NPC 内部名列表（去重排序） */
+  matched_npcs: string[];
+  /** 代表性单格像素边长（如 256 表示 512 宽高清立绘，64 表示 128 宽普通分辨率） */
+  sample_tile_size: number | null;
+  /** 安装时将自动执行的文件名大小写/扩展名修正列表 */
+  planned_renames: PortraitureRenamePreview[];
+  /** 将被跳过的说明/预览杂项文件数 */
+  ignored_file_count: number;
+}
+
+export interface StagingPortraiturePack {
+  /** 特征综合打分（0~100，>= 60 识别为 Portraiture 立绘包候选） */
+  confidence_score: number;
+  /** 命中特征的中文理由列表 */
+  reasons: string[];
+  /** 依赖缺失或潜在误判风险提示列表 */
+  warnings: string[];
+  /** 本机当前是否已安装 Portraiture 本体 */
+  portraiture_installed: boolean;
+  /** 本机 Portraiture 本体当前是否处于启用态 */
+  portraiture_enabled: boolean;
+  /** Portraiture 本体在 Mods/ 下的相对路径（未安装时默认为 "Portraiture"） */
+  portraiture_rel_path: string;
+  /** 玩家是否已在暂存区点击确认（未确认前 StagingItem.status 保持 "needs_review"） */
+  confirmed: boolean;
+  /** 未安装 Portraiture 时，玩家是否确认仍然直接放入 Mods/Portraiture/Portraits/ */
+  allow_without_portraiture: boolean;
+  /** 计划安装的文件夹列表 */
+  folders: PortraitureSubFolderPlan[];
 }
 
 export interface StagingListResponse {
@@ -886,6 +942,14 @@ export interface UpdateStagingRequest {
   sub_target_selections?: Record<string, boolean> | null;
   /** 按 sub_id 手动指定无法唯一匹配子目标的本地组件 rel_path */
   sub_target_overrides?: Record<string, string> | null;
+  /** V1.5：确认（true）或撤销确认（false）按 Portraiture 散图立绘包安装 */
+  confirm_portraiture_pack?: boolean | null;
+  /** V1.5：按 sub_id 自定义修改 Portraiture 目标文件夹名 */
+  portraiture_folder_names?: Record<string, string> | null;
+  /** V1.5：按 sub_id 勾选或取消并列可选立绘子文件夹 */
+  portraiture_folder_selections?: Record<string, boolean> | null;
+  /** V1.5：本机未安装 Portraiture 时，玩家确认仍然放入 Mods/Portraiture/Portraits/ */
+  allow_without_portraiture?: boolean | null;
 }
 
 export interface StageIdPayload {
@@ -2056,12 +2120,19 @@ export interface BisectFinishResult {
 
 // ── Q. NPC 外观选择（内置 SMAPI 模组联动） ────────────────────────────────
 
-export type NpcLookKind = "portrait" | "sprite" | "both";
+export type NpcLookKind = "portrait" | "sprite" | "both" | "hd";
+export type NpcLookResetKind = NpcLookKind | "all";
+export type HdPortraitSourceKind =
+  | "vanilla"
+  | "direct_folder"
+  | "content_pack"
+  | "hdp_aggregate"
+  | "hdp_sideload";
 
 export interface NpcLookCleanedChoice {
   npc_id: string;
   display_name: string;
-  kind: "portrait" | "sprite" | string;
+  kind: "portrait" | "sprite" | "hd" | string;
   removed_option_id: string;
   reason: string;
 }
@@ -2112,15 +2183,33 @@ export interface NpcLookNpcSummary {
   portraiture_managed: boolean;
   portrait_option_count: number;
   sprite_option_count: number;
+  /** V1.5：实际可用的 Portraiture 高清文件夹数（不含固定项 "vanilla"） */
+  hd_option_count: number;
   portrait_default_option_id: string | null;
   sprite_default_option_id: string | null;
   /** null 表示默认 */
   selected_portrait_id: string | null;
   /** null 表示默认 */
   selected_sprite_id: string | null;
+  /** V1.5：null 表示跟随 Portraiture，"vanilla" 表示不用高清，其余为指定文件夹名 */
+  selected_hd_id: string | null;
   has_custom_choice: boolean;
   has_partial_option: boolean;
   sets: NpcLookSetSummary[];
+}
+
+export interface NpcLookHdFolderSummary {
+  /** 与 choices.json hd 取值一致（文件夹名） */
+  id: string;
+  /** 传给 Portraiture setPreset 的文件夹名 */
+  folder: string;
+  /** 面向玩家展示的名称 */
+  name: string;
+  source_kind: HdPortraitSourceKind | string;
+  source_unique_id: string | null;
+  suite_key: string | null;
+  /** 该文件夹覆盖的角色数量 */
+  npc_count: number;
 }
 
 export interface NpcLookSummaryResponse {
@@ -2128,7 +2217,19 @@ export interface NpcLookSummaryResponse {
   switchable_npc_count: number;
   portrait_switchable_count: number;
   sprite_switchable_count: number;
+  /** V1.5：拥有至少 1 个实际 Portraiture 高清文件夹的角色数 */
+  hd_switchable_count: number;
   customized_npc_count: number;
+  /** V1.5：本机是否已安装 Portraiture 本体 */
+  portraiture_installed: boolean;
+  /** V1.5：Portraiture 本体是否已启用 */
+  portraiture_enabled: boolean;
+  /** V1.5：PortraiturePlus 是否已启用 */
+  portraiture_plus_enabled: boolean;
+  /** V1.5：Portraiture 当前全局 active 文件夹名 */
+  portraiture_active_folder: string | null;
+  /** V1.5：全库可用的高清文件夹汇总列表 */
+  hd_folders: NpcLookHdFolderSummary[];
   items: NpcLookNpcSummary[];
 }
 
@@ -2150,21 +2251,73 @@ export interface NpcLookSlotCandidates {
   options: NpcLookOptionView[];
 }
 
+export interface NpcLookHdOptionView {
+  /** 写入 choices.json hd 字段的值："vanilla" 或 Portraiture 文件夹名 */
+  id: string;
+  /** 传给 Portraiture setPreset 的运行时文件夹名（不用高清固定为 "Vanilla"） */
+  folder: string;
+  /** 面向玩家展示的名称 */
+  name: string;
+  source_kind: HdPortraitSourceKind | string;
+  /** 内容包或侧载包的组件 UniqueID（直放文件夹与固定项为 null） */
+  source_unique_id: string | null;
+  /** 关联的模组套件 key（供预览链路与同套件识别使用） */
+  suite_key: string | null;
+  /** 当前是否处于显式选中态 */
+  is_selected: boolean;
+  /** 是否包含需要启用 PortraiturePlus 才按条件生效的变体文件 */
+  requires_portraiture_plus: boolean;
+  /** 面向玩家的中文补充说明 */
+  notes: string[];
+  /** 变体数量 */
+  variant_count: number;
+  /** 季节/地点/节日等变体中文标签列表 */
+  variant_labels: string[];
+  /** 单格边长像素（max(width / 2, 64)，如 512 宽高清立绘为 256） */
+  tile_size: number | null;
+  /** 缩略图引用（复用 NpcAvatarRef 与 read_preview_images 预览链路） */
+  preview: NpcAvatarRef | null;
+}
+
+export interface NpcLookHdWarning {
+  rel_path: string;
+  reason: string;
+}
+
+export interface NpcLookHdSlotCandidates {
+  /** null 表示跟随 Portraiture，"vanilla" 表示不用高清，其余为指定文件夹名 */
+  selected_option_id: string | null;
+  /** 高清候选项列表（有可用文件夹时第 1 项固定为 "vanilla"） */
+  options: NpcLookHdOptionView[];
+  /** 不可读或异常文件警告列表 */
+  warnings: NpcLookHdWarning[];
+}
+
 export interface NpcLookCandidatesResponse {
   npc_id: string;
   display_name: string;
   portraiture_managed: boolean;
   mod_installed: boolean;
   mod_enabled: boolean;
+  /** V1.5：本机是否已安装 Portraiture 本体 */
+  portraiture_installed: boolean;
+  /** V1.5：Portraiture 本体当前是否已启用 */
+  portraiture_enabled: boolean;
+  /** V1.5：PortraiturePlus 当前是否已启用 */
+  portraiture_plus_enabled: boolean;
+  /** V1.5：Portraiture 当前全局 active 文件夹名 */
+  portraiture_active_folder: string | null;
   portrait: NpcLookSlotCandidates;
   sprite: NpcLookSlotCandidates;
+  /** V1.5：Portraiture 高清立绘候选槽位 */
+  hd: NpcLookHdSlotCandidates;
   sets: NpcLookSetSummary[];
 }
 
 export interface SetNpcLookChoiceRequest {
   npc_id: string;
   kind: NpcLookKind;
-  /** null 表示恢复默认；kind === "both" 时对不存在该套的类型写默认 */
+  /** null 表示恢复默认（hd 槽位为跟随 Portraiture）；kind === "hd" 时可传 "vanilla" 或文件夹名；kind === "both" 时对不存在该套的类型写默认 */
   option_id: string | null;
 }
 
@@ -2174,19 +2327,26 @@ export interface SetNpcLookChoiceResult {
   kind: NpcLookKind | string;
   selected_portrait_id: string | null;
   selected_sprite_id: string | null;
+  /** V1.5：当前高清立绘选择（null = 跟随 Portraiture，"vanilla" = 不用高清，其余为指定文件夹名） */
+  selected_hd_id: string | null;
   applied_portrait: boolean;
   applied_sprite: boolean;
+  /** V1.5：本次调用是否修改或应用了 hd 槽位 */
+  applied_hd: boolean;
   portraiture_managed: boolean;
+  /** V1.5：修改了普通立绘但当前角色存在优先显示的 Portraiture 高清立绘（且未选 "vanilla"）时为 true */
+  hd_occluding_portrait: boolean;
   message: string;
 }
 
 export interface ResetNpcLookChoicesRequest {
   npc_ids?: string[] | null;
-  kind?: NpcLookKind | null;
+  /** 默认 both（重置立绘+行走图）；传 hd 仅重置高清立绘；传 all 重置全部 */
+  kind?: NpcLookResetKind | null;
 }
 
 export interface ApplyNpcLookSetToAllRequest {
-  /** 套 id（NpcLookSetSummary.id） */
+  /** 套 id（kind 为 both/portrait/sprite 时取 NpcLookSetSummary.id；kind 为 hd 时取 "vanilla" 或高清文件夹名） */
   set_id: string;
   /** 默认 both */
   kind?: NpcLookKind | null;
