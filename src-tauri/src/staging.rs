@@ -146,12 +146,14 @@ pub fn extract_backup(path: &Path, dst: &Path) -> AppResult<()> {
     Ok(())
 }
 fn entry(dst: &Path, name: &str, dir: bool, r: &mut dyn Read, budget: &mut u64) -> AppResult<()> {
-    let path = checked(dst, name.trim_end_matches(['/', '\\']))?;
+    // 下载来的压缩包保持严格的 checked（leaf 校验），但出错时按条目相对路径明确点名
+    let rel = name.trim_end_matches(['/', '\\']);
+    let path = checked(dst, rel).map_err(|e| file_error(rel, e))?;
     if dir {
         fs::create_dir_all(path)?
     } else {
         fs::create_dir_all(path.parent().ok_or_else(invalid)?)?;
-        let mut f = fs::File::create_new(path)?;
+        let mut f = fs::File::create_new(path).map_err(|e| file_error(rel, e.into()))?;
         let n = std::io::copy(&mut r.take(*budget + 1), &mut f)?;
         *budget = budget
             .checked_sub(n)
@@ -174,10 +176,15 @@ pub fn extract(path: &Path, dst: &Path, seven: &str) -> AppResult<()> {
             let mut z = zip::ZipArchive::new(fs::File::open(path)?).map_err(archive)?;
             for i in 0..z.len() {
                 let mut f = z.by_index(i).map_err(archive)?;
-                if f.is_symlink() || f.enclosed_name().is_none() {
+                if f.is_symlink() {
                     return Err(unsafe_path());
                 }
                 let name = f.name().map_err(archive)?.into_owned();
+                let rel = name.trim_end_matches(['/', '\\']);
+                if f.enclosed_name().is_none() {
+                    // zip 9.x 在 Windows 上也会对 aux.txt 等设备名返回 None，需同样包装点名报错
+                    return Err(file_error(rel, unsafe_path()));
+                }
                 entry(dst, &name, f.is_dir(), &mut f, &mut budget)?
             }
         }
@@ -189,7 +196,8 @@ pub fn extract(path: &Path, dst: &Path, seven: &str) -> AppResult<()> {
                 if a & 0x400 != 0 || (a >> 16) & 0xf000 == 0xa000 {
                     return Err(unsafe_path());
                 }
-                checked(dst, f.name().trim_end_matches(['/', '\\']))?;
+                let rel = f.name().trim_end_matches(['/', '\\']);
+                checked(dst, rel).map_err(|e| file_error(rel, e))?;
             }
             let mut error = None;
             z.for_each_entries(|f, r| {
@@ -242,7 +250,8 @@ pub fn extract(path: &Path, dst: &Path, seven: &str) -> AppResult<()> {
                 {
                     return Err(unsafe_path());
                 }
-                checked(dst, name.trim_end_matches(['/', '\\']))?;
+                let rel = name.trim_end_matches(['/', '\\']);
+                checked(dst, rel).map_err(|e| file_error(rel, e))?;
                 if get("Folder = ") == Some("+")
                     || get("Attributes = ").is_some_and(|s| s.starts_with('D'))
                 {

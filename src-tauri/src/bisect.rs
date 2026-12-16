@@ -264,15 +264,16 @@ struct Session {
     skipped_paths: Vec<String>,
 }
 
-/// 组件目录的规范路径：最后一段去掉停用用的 `.` 前缀，统一小写。
+/// 组件目录的规范路径：每一段都去掉停用用的 `.` 前缀，统一小写（父目录被停用后嵌套子组件仍能对上快照键）。
 fn canonical(rel: &str) -> String {
-    let (dir, name) = rel.rsplit_once('/').unwrap_or(("", rel));
-    let name = name.trim_start_matches('.');
-    if dir.is_empty() {
-        name.to_lowercase()
-    } else {
-        format!("{dir}/{name}").to_lowercase()
-    }
+    rel.split(['/', '\\'])
+        .map(|part| part.trim_start_matches('.').to_lowercase())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+/// 组件在磁盘上是否实际会被 SMAPI 加载：Mods 根以下任意一层目录以 `.` 开头时 SMAPI 都不会进入。
+fn effectively_enabled(c: &ModComponent) -> bool {
+    c.enabled && !c.rel_path.split(['/', '\\']).any(|s| s.starts_with('.'))
 }
 /// SMAPI 自带的组件（ConsoleCommands、SaveBackup）和管家内置模组（NPC 外观选择）不参与排查：
 /// 不进候选、不进快照，排查期间和收尾时都不会去开关它们。
@@ -294,7 +295,7 @@ fn build_units(suites: &[ModSuite]) -> Units {
         let cs: Vec<&ModComponent> = s
             .components
             .iter()
-            .filter(|c| c.enabled && !builtin(c))
+            .filter(|c| effectively_enabled(c) && !builtin(c))
             .collect();
         if cs.is_empty() {
             continue;
@@ -320,6 +321,18 @@ fn build_units(suites: &[ModSuite]) -> Units {
                 .flat_map(|c| &c.dependencies)
                 .filter(|d| d.is_required || d.is_content_pack_for)
                 .filter_map(|d| by_uid.get(&d.unique_id.to_lowercase()).copied())
+                // 子组件目录嵌在另一单元的父目录里面时，父目录停用后 SMAPI 不会扫描子目录，视同隐式必需前置
+                .chain(units[i].paths.iter().flat_map(|p| {
+                    units
+                        .iter()
+                        .enumerate()
+                        .filter(move |(_, u)| {
+                            u.paths
+                                .iter()
+                                .any(|anc| p.len() > anc.len() && p.starts_with(&format!("{anc}/")))
+                        })
+                        .map(|(j, _)| j)
+                }))
                 .filter(|&d| d != i)
                 .collect();
             ds.sort();
@@ -565,7 +578,7 @@ impl Engine {
             .any(|c| {
                 targets
                     .get(&canonical(&c.rel_path))
-                    .is_some_and(|&on| on != c.enabled)
+                    .is_some_and(|&on| on != effectively_enabled(c))
             }))
     }
     /// 本轮切换完成之后的那次游戏退出

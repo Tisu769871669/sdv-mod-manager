@@ -185,9 +185,14 @@ impl Engine {
         profile: Option<&str>,
     ) -> AppResult<Option<String>> {
         let start = Instant::now();
+        // 按源路径层级深度降序排列（深层子目录先于外层父目录改名）：
+        // 批量停用、批量启用或混合切换时，每对 from/to 均基于改名前的当前父路径构造，
+        // 先改子目录不会使父目录路径失效，逆序回滚则是先恢复父目录再恢复子目录。
+        let mut ordered: Vec<&RenamedPathPair> = pairs.iter().collect();
+        ordered.sort_by_key(|p| std::cmp::Reverse(p.from.split(['/', '\\']).count()));
         let mut moves = vec![];
         let mut targets = HashSet::new();
-        for p in pairs {
+        for p in ordered {
             let a = checked_existing(self.mods(), &p.from)?;
             let b = checked_existing(self.mods(), &p.to)?;
             if !long_path(&a).is_dir()
@@ -306,10 +311,21 @@ impl Engine {
         self.guard()?;
         let s = self.suite(&p.suite_key)?;
         category(self.mods(), &p.target_category)?;
-        let pairs: Vec<_> = s
+        let roots: Vec<&str> = s
             .components
             .iter()
             .filter(|c| c.category != p.target_category)
+            .map(|c| c.rel_path.as_str())
+            .collect();
+        let pairs: Vec<_> = s
+            .components
+            .iter()
+            .filter(|c| {
+                c.category != p.target_category
+                    && !roots
+                        .iter()
+                        .any(|r| *r != c.rel_path && c.rel_path.starts_with(&format!("{r}/")))
+            })
             .map(|c| {
                 let suffix = c
                     .rel_path
@@ -360,7 +376,15 @@ impl Engine {
         let mut u = Undo::default();
         for s in targets {
             let tid = id();
+            let comp_paths: Vec<&str> = s.components.iter().map(|c| c.rel_path.as_str()).collect();
             for c in &s.components {
+                // 父组件整目录移入同一个回收站条目时，嵌套在其内部的子组件会随父目录一并迁移与还原
+                if comp_paths
+                    .iter()
+                    .any(|r| *r != c.rel_path && c.rel_path.starts_with(&format!("{r}/")))
+                {
+                    continue;
+                }
                 u.moves.push((
                     checked_existing(self.mods(), &c.rel_path)?,
                     checked_existing(&self.root, &format!("trash/{tid}/{}", c.rel_path))?,
@@ -377,6 +401,9 @@ impl Engine {
                 deleted_at: now(),
             })
         }
+        // 不同套件存在父子目录嵌套且同时卸载时，子目录先移入各自回收站目录，再移父目录
+        u.moves
+            .sort_by_key(|(a, _)| std::cmp::Reverse(a.components().count()));
         let mut report = self.execute(&u.moves, || {
             self.db.transaction(|| {
                 for t in &u.trash {

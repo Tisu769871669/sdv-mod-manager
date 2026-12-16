@@ -22,6 +22,8 @@ pub struct ExitSignals<'a> {
     pub crash_log: Option<&'a str>,
     /// 本次运行期间更新过的 `SMAPI-latest.txt`（结尾一段即可）
     pub log_tail: Option<&'a str>,
+    /// 按流式全文件扫描得到的模组加载就绪标记（日志超过尾部窗口时仍能识别）
+    pub mods_loaded_hint: bool,
 }
 
 /// 判断结果（不含时间、编号等外部信息）。
@@ -37,21 +39,27 @@ pub struct Classified {
 }
 
 /// 玩家关掉控制台窗口 / Ctrl+C 时 Windows 给的退出码 STATUS_CONTROL_C_EXIT。
-const CONSOLE_CLOSED: i64 = 0xC000_013A;
+const CONSOLE_CLOSED: u32 = 0xC000_013A;
 /// 启动后这么快就退出，多半是没启动起来。
 const QUICK_EXIT_SECS: u64 = 20;
 
+/// 统一将退出码按 `u32` 口径规范化：Windows `ExitStatus::code()` 返回 `i32`（如 `0xC000013A` 为 `-1073741510`），
+/// 扩展成 `i64` 后带符号，按 `as u32` 比较可同时兼容负数实测值与无符号十六进制常量。
+const fn normalize_exit_code(code: i64) -> u32 {
+    code as u32
+}
+
 /// 退出码显示成玩家能拿去搜的样子：小数字原样，大数字/负数显示十六进制（0xC0000005）。
 pub fn exit_code_text(code: i64) -> String {
-    let unsigned = code as u32 as i64;
-    if (0..=255).contains(&code) {
-        code.to_string()
+    let unsigned = normalize_exit_code(code);
+    if unsigned <= 255 {
+        unsigned.to_string()
     } else {
         format!("0x{unsigned:08X}")
     }
 }
-fn known_code(code: i64) -> Option<&'static str> {
-    match code as u32 {
+fn known_code(code: u32) -> Option<&'static str> {
+    match code {
         0xC000_0005 => Some("内存访问冲突（0xC0000005）"),
         0xC000_00FD => Some("栈溢出（0xC00000FD）"),
         0xC000_0409 => Some("程序检测到内部错误后自行终止（0xC0000409）"),
@@ -59,6 +67,37 @@ fn known_code(code: i64) -> Option<&'static str> {
         0x8013_1506 => Some(".NET 运行时致命错误（0x80131506）"),
         0xC000_0017 | 0x8007_000E => Some("内存不足"),
         _ => None,
+    }
+}
+
+fn has_ready_marker(text: &str) -> bool {
+    text.contains("Mods loaded and ready") || text.contains("Type 'help' for help")
+}
+
+/// 从文件头按行流式扫描就绪标记，命中即停；单次缓冲上限 64 KiB 并保留末尾重叠字节，避免把数 MB 日志整份读入内存。
+pub(super) fn scan_mods_loaded(path: &Path) -> bool {
+    use std::io::{BufRead, BufReader, Read};
+    let Ok(file) = fs::File::open(long_path(path)) else {
+        return false;
+    };
+    let mut reader = BufReader::with_capacity(64 << 10, file);
+    let mut buf = Vec::with_capacity(4096);
+    loop {
+        let keep = if buf.ends_with(b"\n") {
+            0
+        } else {
+            buf.len().min(64)
+        };
+        buf.drain(..buf.len() - keep);
+        let Ok(n) = (&mut reader).take(64 << 10).read_until(b'\n', &mut buf) else {
+            return false;
+        };
+        if n == 0 {
+            return false;
+        }
+        if has_ready_marker(&String::from_utf8_lossy(&buf)) {
+            return true;
+        }
     }
 }
 
@@ -97,8 +136,7 @@ fn error_excerpt(text: &str) -> Vec<String> {
 pub fn classify(s: &ExitSignals) -> Classified {
     let text = s.crash_log.or(s.log_tail).unwrap_or_default();
     let tail = s.log_tail.unwrap_or_default();
-    let mods_loaded = re!(r"Mods loaded and ready|Type 'help' for help").is_match(text)
-        || re!(r"Mods loaded and ready|Type 'help' for help").is_match(tail);
+    let mods_loaded = s.mods_loaded_hint || has_ready_marker(text) || has_ready_marker(tail);
     let fatal = {
         let mut v = fatal_lines(text);
         if s.crash_log.is_some() {
@@ -116,10 +154,10 @@ pub fn classify(s: &ExitSignals) -> Classified {
     };
     let mut reasons = vec![];
     let run = format!("这次运行了 {}", duration_text(s.run_secs));
-    let code = s.exit_code;
-    if let Some(code) = code {
-        reasons.push(format!("退出码 {}", exit_code_text(code)));
+    if let Some(raw) = s.exit_code {
+        reasons.push(format!("退出码 {}", exit_code_text(raw)));
     }
+    let code = s.exit_code.map(normalize_exit_code);
     reasons.push(run);
 
     // 1. SMAPI 自己写了崩溃记录：最可靠
@@ -274,17 +312,21 @@ pub(super) fn record_exit(
 ) -> GameExitVerdict {
     let latest = logs.join("SMAPI-latest.txt");
     let crash = logs.join("SMAPI-crash.txt");
-    let crash_text = modified_since(&crash, launched)
-        .then(|| read_tail(&crash, 512 << 10))
-        .flatten();
-    let tail = modified_since(&latest, launched)
+    let crash_fresh = modified_since(&crash, launched);
+    let latest_fresh = modified_since(&latest, launched);
+    let crash_text = crash_fresh.then(|| read_tail(&crash, 512 << 10)).flatten();
+    let tail = latest_fresh
         .then(|| read_tail(&latest, 512 << 10))
         .flatten();
+    // 尾部摘要照旧只取最后 512 KiB，但模组就绪标记从文件头流式扫描，避免大日志把就绪行截掉
+    let mods_loaded_hint =
+        (latest_fresh && scan_mods_loaded(&latest)) || (crash_fresh && scan_mods_loaded(&crash));
     let c = classify(&ExitSignals {
         exit_code,
         run_secs,
         crash_log: crash_text.as_deref(),
         log_tail: tail.as_deref(),
+        mods_loaded_hint,
     });
     let exit_id = id();
     // 留一份日志副本：二分排查结果页要引用“出问题那一轮”的日志，下次启动 SMAPI 会覆盖原文件。
@@ -365,6 +407,7 @@ mod tests {
             run_secs: secs,
             crash_log: crash,
             log_tail: tail,
+            mods_loaded_hint: false,
         })
     }
 
@@ -429,15 +472,80 @@ mod tests {
         // 很快退出、模组没加载完
         let short = "[20:01:02 INFO  SMAPI] SMAPI 4.1.10 with Stardew Valley 1.6.15\n";
         assert_eq!(run(Some(0), 5, None, Some(short)).kind, "uncertain");
-        // 关掉黑窗口：加载完了算正常，没加载完说不准
+        // 关掉黑窗口（用 Windows 实测负数退出码 -1073741510 与无符号常量两种形式校验）：加载完了算正常，没加载完说不准
         assert_eq!(
-            run(Some(CONSOLE_CLOSED), 600, None, Some(&log)).kind,
+            run(Some(-1_073_741_510), 600, None, Some(&log)).kind,
             "normal"
         );
         assert_eq!(
-            run(Some(CONSOLE_CLOSED), 8, None, Some(short)).kind,
+            run(Some(i64::from(CONSOLE_CLOSED)), 600, None, Some(&log)).kind,
+            "normal"
+        );
+        assert_eq!(
+            run(Some(-1_073_741_510), 8, None, Some(short)).kind,
             "uncertain"
         );
+    }
+
+    #[test]
+    fn negative_ntstatus_exit_codes_match_console_close_and_known_crashes() {
+        let log = fixture("smapi-abrupt.txt");
+        // Windows GetExitCodeProcess 经 i32 符号扩展后的真实负数退出码
+        let close = run(Some(-1_073_741_510), 300, None, Some(&log));
+        assert_eq!(close.kind, "normal");
+        assert_eq!(close.title, "你关掉了游戏");
+        assert_eq!(exit_code_text(-1_073_741_510), "0xC000013A");
+
+        for (neg_code, expected_hex, expected_desc) in [
+            (-1_073_741_819_i64, "0xC0000005", "内存访问冲突"),
+            (-1_073_741_571_i64, "0xC00000FD", "栈溢出"),
+            (-1_073_740_791_i64, "0xC0000409", "内部错误"),
+            (-532_462_766_i64, "0xE0434352", ".NET 未处理的异常"),
+            (-2_146_233_082_i64, "0x80131506", ".NET 运行时致命错误"),
+            (-1_073_741_801_i64, "0xC0000017", "内存不足"),
+            (-2_147_024_882_i64, "0x8007000E", "内存不足"),
+        ] {
+            assert_eq!(exit_code_text(neg_code), expected_hex);
+            let c = run(Some(neg_code), 120, None, Some(&log));
+            assert_eq!(c.kind, "crash", "{expected_hex}");
+            assert!(
+                c.reasons[0].contains(expected_desc),
+                "{expected_hex}: {:?}",
+                c.reasons
+            );
+        }
+    }
+
+    #[test]
+    fn large_log_over_512kb_streams_mods_loaded_from_head() -> AppResult<()> {
+        let t = tempfile::tempdir()?;
+        let logs = t.path().join("ErrorLogs");
+        fs::create_dir_all(&logs)?;
+        // 构造约 820 KiB 的 SMAPI-latest.txt：就绪标记在文件头附近，距文件尾超过 512 KiB 窗口
+        let mut big = String::with_capacity(850 << 10);
+        big.push_str("[20:00:01 INFO  SMAPI] SMAPI 4.1.10 with Stardew Valley 1.6.15\n");
+        big.push_str("[20:00:12 INFO  SMAPI] Mods loaded and ready!\n");
+        big.push_str(
+            "[20:00:12 INFO  SMAPI] Type 'help' for help, or 'help <cmd>' for a command's usage\n",
+        );
+        let filler = "[20:05:00 TRACE Content Patcher] Applied routine asset update for seasonal map tilesheet.\n";
+        while big.len() < (800 << 10) {
+            big.push_str(filler);
+        }
+        big.push_str("[20:15:00 ERROR SomeMod] Non-fatal mod error near tail.\n");
+        let latest = logs.join("SMAPI-latest.txt");
+        fs::write(&latest, &big)?;
+        assert!(latest.metadata()?.len() > (512 << 10));
+
+        let launched = std::time::SystemTime::now() - std::time::Duration::from_secs(30);
+        // 搭配实测负数退出码 -1073741510（关掉 SMAPI 黑窗口）：应识别 mods_loaded=true 并判为 normal
+        let v = record_exit(t.path(), &logs, Some(-1_073_741_510), launched, 600);
+        assert!(v.mods_loaded, "超过 512KB 的日志仍应从头部扫出就绪标记");
+        assert_eq!(v.kind, "normal");
+        assert_eq!(v.title_zh, "你关掉了游戏");
+        assert_eq!(v.exit_code_text.as_deref(), Some("0xC000013A"));
+        assert!(v.excerpt.iter().any(|l| l.contains("Non-fatal mod error")));
+        Ok(())
     }
 
     #[test]

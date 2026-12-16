@@ -1222,3 +1222,257 @@ fn v14_bisect_recent_scope_uses_install_records() -> Result {
     assert_eq!(st.status, "not_in_scope");
     Ok(())
 }
+
+/// 解压外部压缩包遇到 `sub/aux.txt` 等非法文件名时明确点名该文件；同一批暂存的正常压缩包照常暂存并安装
+#[test]
+fn v14_q5_stage_archive_names_aux_and_installs_sibling() -> Result {
+    let (t, mut e) = sandbox()?;
+    fs::create_dir_all(e.mods().join("功能"))?;
+
+    let raw_zip = |name: &str, entries: &[(&str, &str)]| -> AppResult<PathBuf> {
+        let p = t.path().join(name);
+        let mut z = zip::ZipWriter::new(fs::File::create_new(&p)?);
+        let opts = zip::write::SimpleFileOptions::default();
+        for (rel, body) in entries {
+            z.start_file(*rel, opts).map_err(staging::archive)?;
+            z.write_all(body.as_bytes())?;
+        }
+        z.finish().map_err(staging::archive)?;
+        Ok(p)
+    };
+
+    let bad1 = raw_zip(
+        "bad1.zip",
+        &[
+            (
+                "BadMod/manifest.json",
+                r#"{"Name":"BadMod","UniqueID":"BadMod","Version":"1.0"}"#,
+            ),
+            ("BadMod/sub/aux.txt", "device"),
+        ],
+    )?;
+    // 单独暂存坏包：报错应为 PATH_TRAVERSAL 且明确点名 BadMod/sub/aux.txt
+    let err = e
+        .stage_archive_paths(StagePathsRequest {
+            paths: vec![txt(&bad1)],
+            default_category: Some("功能".into()),
+        })
+        .expect_err("含设备名的压缩包应拒绝解压");
+    assert_eq!(err.error, "PATH_TRAVERSAL");
+    assert!(
+        err.message.contains("BadMod/sub/aux.txt"),
+        "{}",
+        err.message
+    );
+    assert_eq!(err.details.as_ref().unwrap()["file"], "BadMod/sub/aux.txt");
+
+    // 同一批暂存坏包与正常包：坏包发送点名事件，正常包照常暂存并装上
+    let bad2 = raw_zip(
+        "bad2.zip",
+        &[
+            (
+                "BadMod2/manifest.json",
+                r#"{"Name":"BadMod2","UniqueID":"BadMod2","Version":"1.0"}"#,
+            ),
+            ("BadMod2/sub/aux.txt", "device"),
+        ],
+    )?;
+    let good = raw_zip(
+        "good.zip",
+        &[(
+            "GoodMod/manifest.json",
+            r#"{"Name":"GoodMod","UniqueID":"GoodMod","Version":"1.0"}"#,
+        )],
+    )?;
+    e.events.lock().unwrap().clear();
+    let staged = e.stage_archive_paths(StagePathsRequest {
+        paths: vec![txt(&bad2), txt(&good)],
+        default_category: Some("功能".into()),
+    })?;
+    assert_eq!(staged.len(), 1);
+    assert_eq!(staged[0].filename, "good.zip");
+    assert!(e.events.lock().unwrap().iter().any(|(k, d)| {
+        k == "staging_updated"
+            && d.as_ref()
+                .is_some_and(|v| v["filename"] == "bad2.zip" && v["error"] == "PATH_TRAVERSAL")
+    }));
+    apply(&mut e, &staged[0])?;
+    assert!(e.mods().join("功能/GoodMod/manifest.json").is_file());
+    assert!(!e.mods().join("功能/BadMod2").exists());
+    Ok(())
+}
+
+/// 父子嵌套 manifest（同套件与跨套件）的批量启停与二分排查：
+/// 覆盖同轮一起停用/一起启用、只停父目录、父目录停着时启用子目录、中止排查后精确恢复原样
+#[test]
+fn v14_nested_manifests_toggle_and_bisect() -> Result {
+    let (_t, mut e) = sandbox()?;
+    // 1) 同套件父子嵌套：[1]东斯卡普/BusLocations 与 [1]东斯卡普/BusLocations/[BL] Desert
+    manifest(
+        &e,
+        "[1]东斯卡普/BusLocations",
+        json!({"Name":"BusLocations","UniqueID":"Esca.BusLocations","Version":"1.0","UpdateKeys":["Nexus:5787"]}),
+    )?;
+    manifest(
+        &e,
+        "[1]东斯卡普/BusLocations/[BL] Desert",
+        json!({"Name":"[BL] Desert","UniqueID":"Esca.BLDesert","Version":"1.0","UpdateKeys":["Nexus:5787"]}),
+    )?;
+    // 2) 跨套件父子嵌套：[1]功能性/BetterJunimos 与其子目录下的独立配置向导包
+    manifest(
+        &e,
+        "[1]功能性/BetterJunimos",
+        json!({"Name":"BetterJunimos","UniqueID":"HawkFalcon.BetterJunimos","Version":"1.0","UpdateKeys":["Nexus:2221"]}),
+    )?;
+    manifest(
+        &e,
+        "[1]功能性/BetterJunimos/[CP] Better Junimos Config Wizard",
+        json!({"Name":"[CP] Better Junimos Config Wizard","UniqueID":"HawkFalcon.BJWizard","Version":"1.0"}),
+    )?;
+    manifest(
+        &e,
+        "[1]功能性/Solo",
+        json!({"Name":"Solo","UniqueID":"Test.Solo","Version":"1.0"}),
+    )?;
+
+    // A. 同一轮父子一起停用、一起启用（含同套件与跨套件）
+    e.toggle_mods(ToggleModsRequest {
+        target_type: "suite".into(),
+        targets: vec![
+            "nexus:5787".into(),
+            "nexus:2221".into(),
+            "uid:HawkFalcon.BJWizard".into(),
+        ],
+        enable: false,
+        cascade_dependents: true,
+        dry_run: false,
+    })?;
+    assert!(e
+        .mods()
+        .join("[1]东斯卡普/.BusLocations/.[BL] Desert/manifest.json")
+        .is_file());
+    assert!(e
+        .mods()
+        .join("[1]功能性/.BetterJunimos/.[CP] Better Junimos Config Wizard/manifest.json")
+        .is_file());
+
+    // B. 父目录停着时启用子目录：.BetterJunimos 保持停用，子目录去掉前缀后成功改名，不报错
+    e.toggle_mods(ToggleModsRequest {
+        target_type: "suite".into(),
+        targets: vec!["uid:HawkFalcon.BJWizard".into()],
+        enable: true,
+        cascade_dependents: false,
+        dry_run: false,
+    })?;
+    assert!(e
+        .mods()
+        .join("[1]功能性/.BetterJunimos/[CP] Better Junimos Config Wizard/manifest.json")
+        .is_file());
+
+    // 再把其余父子一起恢复启用
+    e.toggle_mods(ToggleModsRequest {
+        target_type: "suite".into(),
+        targets: vec!["nexus:5787".into(), "nexus:2221".into()],
+        enable: true,
+        cascade_dependents: false,
+        dry_run: false,
+    })?;
+    assert!(e
+        .mods()
+        .join("[1]东斯卡普/BusLocations/[BL] Desert/manifest.json")
+        .is_file());
+    assert!(e
+        .mods()
+        .join("[1]功能性/BetterJunimos/[CP] Better Junimos Config Wizard/manifest.json")
+        .is_file());
+
+    // C. 二分排查全流程：父子同轮停用、同轮启用，且能定位到嵌套子组件或中止恢复原样
+    let before_all_on = states(&mut e)?;
+    let st0 = start_all(&mut e)?;
+    assert!(st0.skipped_paths.is_empty(), "{:?}", st0.skipped_paths);
+    // 第一轮回答 good 切换到 second_half，强制经历一次一半停用→启用、另一半启用→停用的双向翻转
+    let st = answer(&mut e, "good")?;
+    assert!(st.skipped_paths.is_empty(), "{:?}", st.skipped_paths);
+    let done = e.bisect_finish(BisectFinishRequest {
+        mode: "restore".into(),
+    })?;
+    assert!(done.skipped_paths.is_empty(), "{:?}", done.skipped_paths);
+    assert_eq!(states(&mut e)?, before_all_on);
+
+    // D. 只停父目录后启动二分排查，再中止并恢复原样：子组件不误入候选，且恢复后与开始前完全一致
+    e.toggle_mods(ToggleModsRequest {
+        target_type: "component".into(),
+        targets: vec!["HawkFalcon.BetterJunimos".into()],
+        enable: false,
+        cascade_dependents: false,
+        dry_run: false,
+    })?;
+    assert!(e
+        .mods()
+        .join("[1]功能性/.BetterJunimos/[CP] Better Junimos Config Wizard/manifest.json")
+        .is_file());
+    let before_parent_off = states(&mut e)?;
+    let preview = e.bisect_preview(Default::default())?;
+    // 只有 nexus:5787 与 uid:Test.Solo 实际会被 SMAPI 加载；.BetterJunimos 及其子目录均不入候选
+    assert_eq!(preview.all_count, 2);
+    start_all(&mut e)?;
+    answer(&mut e, "good")?;
+    let done2 = e.bisect_finish(BisectFinishRequest {
+        mode: "restore".into(),
+    })?;
+    assert!(done2.skipped_paths.is_empty(), "{:?}", done2.skipped_paths);
+    assert_eq!(states(&mut e)?, before_parent_off);
+    assert!(e
+        .mods()
+        .join("[1]功能性/.BetterJunimos/[CP] Better Junimos Config Wizard/manifest.json")
+        .is_file());
+
+    // E. 嵌套子组件本身是闪退真凶（两个均启用时）能被二分排查唯一定位，且方案切换与互斥组切换也不报错
+    e.toggle_mods(ToggleModsRequest {
+        target_type: "component".into(),
+        targets: vec!["HawkFalcon.BetterJunimos".into()],
+        enable: true,
+        cascade_dependents: false,
+        dry_run: false,
+    })?;
+    let prof_on = e.create_profile(CreateProfileRequest {
+        name: "全开方案".into(),
+        ..Default::default()
+    })?;
+    let grp = e.save_exclusive_group(SaveExclusiveGroupRequest {
+        name: "测试互斥".into(),
+        allow_none: true,
+        member_suite_keys: vec!["nexus:5787".into(), "uid:Test.Solo".into()],
+        ..Default::default()
+    })?;
+    e.select_exclusive_option(SelectExclusiveOptionRequest {
+        group_id: grp.id,
+        selected_suite_key: Some("uid:Test.Solo".into()),
+        dry_run: false,
+    })?;
+    assert!(e
+        .mods()
+        .join("[1]东斯卡普/.BusLocations/.[BL] Desert/manifest.json")
+        .is_file());
+    e.switch_profile(SwitchProfileRequest {
+        profile_id: prof_on.id,
+        dry_run: false,
+    })?;
+    assert!(e
+        .mods()
+        .join("[1]东斯卡普/BusLocations/[BL] Desert/manifest.json")
+        .is_file());
+
+    let mut st = start_all(&mut e)?;
+    while st.status == "testing" {
+        let now = states(&mut e)?;
+        let crash = now["HawkFalcon.BetterJunimos"] && now["HawkFalcon.BJWizard"];
+        st = answer(&mut e, if crash { "bad" } else { "good" })?;
+    }
+    assert_eq!(st.status, "found");
+    assert_eq!(st.suspects[0].suite_key, "uid:HawkFalcon.BJWizard");
+    e.bisect_finish(BisectFinishRequest {
+        mode: "restore".into(),
+    })?;
+    Ok(())
+}
