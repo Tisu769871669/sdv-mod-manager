@@ -233,7 +233,7 @@ function Wizard() {
               <button type="button" onClick={() => openExternalUrl("https://www.nexusmods.com/users/myaccount?tab=api")} className="text-footnote font-medium text-accent-ink hover:underline">
                 在哪里找 API Key？（打开 N 网账号页面）
               </button>
-              <p className="text-footnote text-ink-3">API Key 只保存在本机，加密存储，不会显示明文。</p>
+              <p className="text-footnote text-ink-3">API Key 只保存在本机的 data 文件夹里，界面上不显示明文。</p>
             </div>
           )}
           {step === 3 && (

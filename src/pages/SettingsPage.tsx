@@ -240,7 +240,7 @@ export default function SettingsPage() {
           </Section>
 
           {/* 凭据 */}
-          <Section icon={<KeyRound className="size-4" />} title="账号与密钥（只存在本机，加密保存，不显示明文）">
+          <Section icon={<KeyRound className="size-4" />} title="账号与密钥（只存在本机 data 文件夹，不显示明文）">
             <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
               <SecretField
                 label="N 网 API Key"
