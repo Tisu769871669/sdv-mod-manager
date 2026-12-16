@@ -175,6 +175,7 @@ fn parse_manifest(v: &Value) -> AppResult<ModComponent> {
         author: string(v, "Author").unwrap_or_default(),
         installed_version: string(v, "Version").unwrap_or_else(|| "0".into()),
         minimum_api_version: string(v, "MinimumApiVersion"),
+        minimum_game_version: string(v, "MinimumGameVersion"),
         cjk_in_content_or_manifest: !is_builtin
             && (cjk(&name) || cjk(&string(v, "Description").unwrap_or_default())),
         is_builtin,
@@ -375,6 +376,16 @@ fn group(mut mods: Vec<Cached>) -> Vec<ModSuite> {
                 "untranslated"
             };
             let n = cs.iter().filter(|x| x.enabled).count();
+            // V1.5 F5-2：套件内不存在实际可被 SMAPI 加载的组件（enabled && !parent_disabled），
+            // 但存在至少一个自身启用却被外层父目录连带停用的子组件时，标记套件级 parent_disabled
+            let has_effective_enabled = cs.iter().any(|x| x.enabled && !x.parent_disabled);
+            let blocked_child = cs.iter().find(|x| x.enabled && x.parent_disabled);
+            let suite_parent_disabled = !has_effective_enabled && blocked_child.is_some();
+            let suite_disabled_parent_name = if suite_parent_disabled {
+                blocked_child.and_then(|x| x.disabled_parent_name.clone())
+            } else {
+                None
+            };
             ModSuite {
                 summary_zh: summaries::chinese(&xs[0].description)
                     .then(|| xs[0].description.trim().into()),
@@ -394,6 +405,8 @@ fn group(mut mods: Vec<Cached>) -> Vec<ModSuite> {
                     "partial"
                 }
                 .into(),
+                parent_disabled: suite_parent_disabled,
+                disabled_parent_name: suite_disabled_parent_name,
                 disk_bytes: cs.iter().map(|c| c.disk_bytes).sum(),
                 priority_tier: if is_builtin {
                     "framework".into()
@@ -550,8 +563,8 @@ impl Engine {
                 .map(|f| format!("{}:{}:{}", txt(&f.path), f.mtime, f.size))
                 .collect::<Vec<_>>()
                 .join("|");
-            // 指纹缓存新增内置组件标记，旧记录需重新解析一次。
-            let fingerprint = format!("v6|{fingerprint}");
+            // V1.5 指纹缓存新增 MinimumGameVersion 等字段，旧记录需重新解析一次。
+            let fingerprint = format!("v7|{fingerprint}");
             let cached: Option<String> = q
                 .query_row(
                     rusqlite::params![txt(dir), fingerprint, bytes as i64],
@@ -604,6 +617,7 @@ impl Engine {
             Ok(())
         })?;
         mods.sort_by(|a, b| a.c.rel_path.cmp(&b.c.rel_path));
+        populate_parent_disabled(&mut mods);
         Ok((mods, issues, categories))
     }
     pub fn refresh(&mut self, p: ScanRequest, job: &str) -> AppResult<()> {
@@ -701,5 +715,130 @@ impl Engine {
             overview: self.get_overview()?,
             npc_look_cleaned_choices: cleaned,
         })
+    }
+}
+
+/// V1.5 F5-2：统一计算每个组件的 `parent_disabled` 与 `disabled_parent_name`。
+/// 判定口径：除自身 `folder_name` 外，任意一层外层祖先路径段以 `.` 开头即视为随父级停用；
+/// 优先关联匹配的父模组 `manifest.json` 显示名，无父组件时回退为外层停用目录名。
+fn populate_parent_disabled(mods: &mut [Cached]) {
+    let by_rel: HashMap<String, String> = mods
+        .iter()
+        .map(|m| (m.c.rel_path.replace('\\', "/"), m.c.name.clone()))
+        .collect();
+    for m in mods.iter_mut() {
+        let rel = m.c.rel_path.replace('\\', "/");
+        let segs: Vec<&str> = rel.split('/').collect();
+        let ancestors = &segs[..segs.len().saturating_sub(1)];
+        let dot_indices: Vec<usize> = ancestors
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.starts_with('.'))
+            .map(|(i, _)| i)
+            .collect();
+        if dot_indices.is_empty() {
+            m.c.parent_disabled = false;
+            m.c.disabled_parent_name = None;
+        } else {
+            m.c.parent_disabled = true;
+            let matched_mod = dot_indices.iter().rev().find_map(|&idx| {
+                let prefix = segs[..=idx].join("/");
+                by_rel.get(&prefix).cloned()
+            });
+            m.c.disabled_parent_name =
+                matched_mod.or_else(|| dot_indices.last().map(|&idx| segs[idx].to_owned()));
+        }
+    }
+}
+
+/// 将本次批量改名对按路径深度从深到浅模拟应用到一条相对路径上，返回改名后的新相对路径
+fn simulate_renamed_rel(rel: &str, ordered_pairs: &[(&str, String, String)]) -> String {
+    let mut cur = rel.replace('\\', "/");
+    for (_, from, to) in ordered_pairs {
+        if &cur == from {
+            cur.clone_from(to);
+        } else if let Some(rest) = cur.strip_prefix(&format!("{from}/")) {
+            cur = format!("{to}/{rest}");
+        }
+    }
+    cur
+}
+
+/// V1.5 F5-2：当玩家单独启用某个嵌套在已停用父模组（或外层 `.` 目录）内的子模组，
+/// 而外层停用的父级并未在本次操作中一并启用时，返回面向玩家的大白话提醒。
+pub fn parent_disabled_enable_warning(
+    suites: &[ModSuite],
+    selected: &[ModComponent],
+    pairs: &[RenamedPathPair],
+) -> Option<String> {
+    let mut ordered_pairs: Vec<(&str, String, String)> = pairs
+        .iter()
+        .map(|p| {
+            (
+                p.from.as_str(),
+                p.from.replace('\\', "/"),
+                p.to.replace('\\', "/"),
+            )
+        })
+        .collect();
+    ordered_pairs.sort_by_key(|(_, from, _)| std::cmp::Reverse(from.split('/').count()));
+
+    let comp_names: HashMap<String, String> = suites
+        .iter()
+        .flat_map(|s| &s.components)
+        .map(|c| {
+            (
+                simulate_renamed_rel(&c.rel_path, &ordered_pairs),
+                c.name.clone(),
+            )
+        })
+        .collect();
+
+    let mut parent_mods = Vec::new();
+    let mut parent_dirs = Vec::new();
+
+    for c in selected {
+        let after = simulate_renamed_rel(&c.rel_path, &ordered_pairs);
+        let segs: Vec<&str> = after.split('/').collect();
+        let ancestors = &segs[..segs.len().saturating_sub(1)];
+        let dot_indices: Vec<usize> = ancestors
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.starts_with('.'))
+            .map(|(i, _)| i)
+            .collect();
+        if dot_indices.is_empty() {
+            continue;
+        }
+        if let Some(mod_name) = dot_indices.iter().rev().find_map(|&idx| {
+            let prefix = segs[..=idx].join("/");
+            comp_names.get(&prefix).cloned()
+        }) {
+            if !parent_mods.contains(&mod_name) {
+                parent_mods.push(mod_name);
+            }
+        } else if let Some(&idx) = dot_indices.last() {
+            let dir_name = segs[idx].to_owned();
+            if !parent_dirs.contains(&dir_name) {
+                parent_dirs.push(dir_name);
+            }
+        }
+    }
+
+    match (!parent_mods.is_empty(), !parent_dirs.is_empty()) {
+        (true, false) => Some(format!(
+            "父模组「{}」停用中，单独启用它也不会被游戏加载。",
+            parent_mods.join("、")
+        )),
+        (false, true) => Some(format!(
+            "外层目录「{}」停用中，单独启用它也不会被游戏加载。",
+            parent_dirs.join("、")
+        )),
+        (true, true) => Some(format!(
+            "父模组「{}」及外层目录「{}」停用中，单独启用它也不会被游戏加载。",
+            parent_mods.join("、"),
+            parent_dirs.join("、")
+        )),
+        (false, false) => None,
     }
 }

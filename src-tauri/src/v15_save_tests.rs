@@ -1099,7 +1099,16 @@ fn real_v15_f1_f4_production_read_only() -> Result {
         f4.groups[7].count
     );
 
-    // 验证与拍板口径完全一致：119（CP/JA/NPC） + 7（纯 C# 静态兜底） = 126
+    let ov = e.get_overview()?;
+    println!(
+        "F5 overview counts: enabled={} disabled={} partial={} total={}",
+        ov.counts.enabled_suites,
+        ov.counts.disabled_suites,
+        ov.counts.partial_suites,
+        ov.counts.total_suites
+    );
+
+    // 验证与拍板口径完全一致：F1 119（CP/JA/NPC） + 7（纯 C# 静态兜底） = 126；F4 8 类；F5 计数 358/32/2
     assert_eq!(f1_suites.total, 126);
     assert_eq!(f4.total_suites, 389);
     assert_eq!(f4.excluded_builtin_count, 3);
@@ -1108,6 +1117,14 @@ fn real_v15_f1_f4_production_read_only() -> Result {
     assert_eq!(f4_counts, vec![105, 4, 101, 11, 4, 14, 126, 24]);
     // 24 个第 8 类套件中：17 个含非空 i18n/default.json，7 个仅在 CP content.json 中直写英文文本
     assert_eq!(g8_with_default, 17);
+    assert_eq!(
+        (
+            ov.counts.enabled_suites,
+            ov.counts.disabled_suites,
+            ov.counts.partial_suites
+        ),
+        (358, 32, 2)
+    );
 
     let after = snapshot()?;
     for ((name, (paths, hash)), (post, post_hash)) in

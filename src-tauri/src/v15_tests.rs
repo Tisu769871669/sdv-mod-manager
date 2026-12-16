@@ -5,21 +5,19 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 fn v15_contract_placeholders_and_serde_defaults() -> Result {
     let (_t, mut e) = sandbox()?;
 
-    // 1. 验证三个第一阶段契约占位命令均已注册并明确返回 NOT_IMPLEMENTED
+    // 1. 验证 V1.5 新增三个命令均已替换为真实实现（空沙盒无该存档返回 NOT_FOUND，dismiss 提醒返回 ok，汉化总览返回 8 个分组）
     let err1 = e
         .launch_for_save(LaunchForSaveRequest {
             save_folder: "太阳_413137557".into(),
             ..Default::default()
         })
         .unwrap_err();
-    assert_eq!(err1.error, "NOT_IMPLEMENTED");
+    assert_eq!(err1.error, "NOT_FOUND");
 
-    let err2 = e
-        .resolve_save_profile_mismatch(ResolveSaveProfileMismatchRequest {
-            action: "dismiss".into(),
-        })
-        .unwrap_err();
-    assert_eq!(err2.error, "NOT_IMPLEMENTED");
+    let ok2 = e.resolve_save_profile_mismatch(ResolveSaveProfileMismatchRequest {
+        action: "dismiss".into(),
+    })?;
+    assert!(ok2.ok);
 
     let loc_ov = e.get_localization_overview()?;
     assert_eq!(loc_ov.groups.len(), 8);
@@ -177,8 +175,11 @@ fn read_pe_version(path: &Path) -> Option<(String, String, Option<String>)> {
 
     // 2. 在 UTF-16LE StringFileInfo 中读取 ProductVersion（保留 beta 标签，裁掉 +commit）
     let u16s: Vec<u16> = ver
-        .chunks_exact(2)
-        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .copied()
+        .map(u16::from_le_bytes)
         .collect();
     let key: Vec<u16> = "ProductVersion\0".encode_utf16().collect();
     let mut prod_ver = None;

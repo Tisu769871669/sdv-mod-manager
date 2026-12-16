@@ -15,6 +15,8 @@ mod v131;
 mod v14;
 #[path = "v15_tests.rs"]
 mod v15;
+#[path = "v15_launch_tests.rs"]
+mod v15_launch;
 #[path = "v15_save_tests.rs"]
 mod v15_save;
 use std::io::Write;
