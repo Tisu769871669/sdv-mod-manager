@@ -7,6 +7,10 @@ dist/
 src-tauri/target/
 **/*.rs.bk
 
+# C# / SMAPI Mod
+smapi-mod/**/bin/
+smapi-mod/**/obj/
+
 # Portable runtime data & build outputs
 data/
 dist-portable/
