@@ -204,12 +204,13 @@ fn keep_runtime_files(old: &Path, dst: &Path) -> AppResult<Vec<String>> {
         if !runtime_data_file(&rel) {
             continue;
         }
-        let target = checked(dst, &rel)?;
+        let target = checked_existing(dst, &rel).map_err(|e| staging::file_error(&rel, e))?;
+        let target = long_path(&target);
         if target.try_exists()? {
             continue;
         }
         fs::create_dir_all(target.parent().ok_or_else(invalid)?)?;
-        fs::copy(&path, &target)?;
+        fs::copy(long_path(&path), &target).map_err(|e| staging::file_error(&rel, e.into()))?;
         kept.push(rel);
     }
     Ok(kept)
@@ -1114,11 +1115,83 @@ impl Engine {
             moves.push((dst.clone(), tmp.path().join(format!("old{i}"))));
             if let Some(zip) = backup {
                 let restored = tmp.path().join(format!("restore{i}"));
-                staging::extract(zip, &restored, "")?;
+                staging::extract_backup(zip, &restored)?;
                 moves.push((restored, dst))
             }
         }
         Ok(tmp)
+    }
+
+    /// M6：撤销一次安装前，确认之后没有别的、还没撤销的事务又改过同一个组件目录。
+    /// 只比 UniqueID 和版本号不够：同版本先后两次覆盖（比如两次装汉化）版本号不变，
+    /// 乱序撤销会把较晚那次写的内容抹掉。这里按事务先后判断，要求先撤销较晚的那次。
+    pub(super) fn later_writer(
+        &self,
+        job: &str,
+        rec: &JobRecord,
+        u: &Undo,
+    ) -> AppResult<Option<String>> {
+        let mine: Vec<String> = u.install.iter().map(|(r, _)| r.to_lowercase()).collect();
+        if mine.is_empty() {
+            return Ok(None);
+        }
+        let overlaps = |rel: &str| {
+            let rel = rel.to_lowercase();
+            mine.iter().any(|m| {
+                rel == *m || rel.starts_with(&format!("{m}/")) || m.starts_with(&format!("{rel}/"))
+            })
+        };
+        let mut stmt = self.db.0.prepare("SELECT id, body FROM undo")?;
+        let rows: Vec<(String, String)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        drop(stmt);
+        let mut latest: Option<JobRecord> = None;
+        for (other, body) in rows {
+            if other == job {
+                continue;
+            }
+            let Ok(v) = serde_json::from_str::<Value>(&body) else {
+                continue;
+            };
+            let touches = v["install"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|p| p[0].as_str())
+                .any(overlaps)
+                || v["i18n_files"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|f| f["rel"].as_str())
+                    .any(overlaps);
+            if !touches {
+                continue;
+            }
+            let Some(r) = self.db.get::<JobRecord>("jobs", &other)? else {
+                continue;
+            };
+            if !r.can_rollback || r.created_at <= rec.created_at {
+                continue;
+            }
+            if latest.as_ref().is_none_or(|b| r.created_at > b.created_at) {
+                latest = Some(r);
+            }
+        }
+        Ok(latest.map(|r| {
+            let when = chrono::DateTime::parse_from_rfc3339(&r.created_at)
+                .map(|t| {
+                    t.with_timezone(&chrono::FixedOffset::east_opt(8 * 3600).expect("UTC+8"))
+                        .format("%m-%d %H:%M")
+                        .to_string()
+                })
+                .unwrap_or_default();
+            format!(
+                "这次装的模组后来又被另一次操作改过（{when} 的「{}」）。直接撤销会把后来那次写进去的内容一起抹掉，请先在「后悔药」里撤销那一次，再撤销这次",
+                r.summary
+            )
+        }))
     }
 }
 

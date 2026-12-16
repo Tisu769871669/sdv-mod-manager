@@ -81,7 +81,7 @@ export function useHomeModel() {
         detail: "Stardrop 用的文件夹和这里不一致，两边同时改容易乱",
         action: "检查路径", go: ["settings"],
       });
-    const upd = c.base_updatable + c.translation_only_update;
+    const upd = updatableCount(c);
     if (upd > 0)
       todos.push({
         id: "updates", kind: "update", count: upd,
@@ -117,6 +117,14 @@ export function useHomeModel() {
   }, [o, profiles, gameRunning, health]);
 }
 
+/**
+ * 统一口径：「可更新」= 有新版本、且没有暂缓的模组数（后端 `active_updatable`）。
+ * 侧栏「更新与安装」、顶栏「检查更新」、首页待办、更新页标题都用这一个数。
+ */
+export function updatableCount(c: { active_updatable?: number; base_updatable: number; translation_only_update: number }) {
+  return c.active_updatable ?? c.base_updatable + c.translation_only_update;
+}
+
 /** 统一口径：「已启用的模组」= 全部启用 + 部分启用（与列表、首页、启动按钮一致） */
 export function enabledSuites(c: { enabled_suites: number; partial_suites: number }) {
   return c.enabled_suites + c.partial_suites;
@@ -138,7 +146,8 @@ export const BUCKET_LABEL: Record<Bucket, string> = {
 };
 
 export function hasIssue(s: ModSuite) {
-  return s.missing_dep_count > 0 || s.smapi_log_error_count > 0 || s.dual_track_status === "direct_cn_warning" || !!s.compat?.is_problem;
+  // V1.4：「可能直改中文」只是扫描阶段的候选，更新时还会逐文件核对，不算问题
+  return s.missing_dep_count > 0 || s.smapi_log_error_count > 0 || !!s.compat?.is_problem;
 }
 export function hasUpdate(s: ModSuite) {
   return s.has_base_update || s.dual_track_status === "translation_only_update";

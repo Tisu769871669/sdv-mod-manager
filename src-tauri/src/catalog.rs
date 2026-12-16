@@ -34,9 +34,10 @@ pub(super) fn has_translation_update(s: &ModSuite, p: &TranslationPairing) -> bo
             .is_none_or(|installed| deps::newer(v, installed))
     })
 }
+/// 「有问题」：缺前置、日志报错警告、兼容列表标坏。V1.4：扫描阶段的直改中文候选（`direct_cn_risk`）
+/// 只是“可能直接写了中文”，更新时还会逐文件核对，不算问题。
 fn issue(s: &ModSuite) -> bool {
     s.missing_dep_count + s.smapi_log_error_count + s.smapi_log_warning_count > 0
-        || s.direct_cn_risk
         || s.compat.is_problem
 }
 fn priority(s: &ModSuite) -> usize {

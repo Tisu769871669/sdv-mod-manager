@@ -24,7 +24,7 @@ export const DUAL_TRACK: Record<DualTrackStatus, { label: string; tone: Tone; hi
   translation_lagging: { label: "汉化还没跟上", tone: "warning", hint: "本体出了新版，但汉化还是旧的，建议等汉化更新后再一起更新" },
   translation_only_update: { label: "只有汉化更新", tone: "neutral", hint: "模组本身已是最新，汉化出了新版" },
   base_only_update: { label: "有新版", tone: "neutral", hint: "可以直接更新" },
-  direct_cn_warning: { label: "汉化易丢失", tone: "warning", hint: "汉化直接改在原文件里，更新会把中文覆盖掉" },
+  direct_cn_warning: { label: "有新版，更新时核对中文", tone: "neutral", hint: "有新版本。这个模组可能把中文直接写进了原文件。这只是扫描时的初步判断，更新时管家会逐个文件再核对一次，真会丢中文才会停下来问你" },
   up_to_date: { label: "已是最新", tone: "neutral", hint: "本体和汉化都是最新" },
   untracked: { label: "不知道去哪查更新", tone: "neutral", hint: "这个模组没写更新地址，也没绑定来源" },
 };
@@ -33,7 +33,7 @@ export const LOCALIZATION: Record<LocalizationMode, { label: string; tone: Tone;
   builtin_i18n: { label: "自带中文", tone: "neutral", hint: "作者自带中文翻译" },
   overlay_translation: { label: "已装汉化", tone: "neutral", hint: "中文来自单独下载的汉化文件" },
   standalone_translation_mod: { label: "汉化包", tone: "neutral", hint: "这是给别的模组用的汉化" },
-  direct_content_cn: { label: "汉化易丢失", tone: "warning", hint: "汉化直接改在原文件里，更新本体会把中文覆盖掉" },
+  direct_content_cn: { label: "可能直改了中文", tone: "neutral", hint: "这个模组可能把中文直接写进了原文件。这只是扫描时的初步判断，更新时管家会逐个文件再核对一次，真会丢中文才会停下来问你" },
   native_cn: { label: "中文模组", tone: "neutral", hint: "作者原版就是中文" },
   untranslated: { label: "英文", tone: "neutral", hint: "还没有中文" },
 };
@@ -141,6 +141,8 @@ export const JOB_TYPE: Record<JobRecord["job_type"], { label: string; tone: Tone
   switch_profile: { label: "切换方案", tone: "neutral" },
   translate: { label: "机器翻译", tone: "neutral" },
   rollback: { label: "撤销", tone: "neutral" },
+  bisect: { label: "闪退排查", tone: "neutral" },
+  bisect_restore: { label: "排查结束恢复", tone: "neutral" },
 };
 
 export const JOB_STATUS: Record<JobRecord["status"], { label: string; tone: Tone }> = {

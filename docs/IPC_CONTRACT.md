@@ -33,6 +33,8 @@
      - `NEXUS_KEY_REQUIRED` / `NEXUS_DENIED` / `PREMIUM_REQUIRED`：Nexus API 权限限制
      - `NEXUS_VALIDATION_FAILED`：保存设置时 Nexus 密钥未通过联网验证，账户模式降为 `free`，其余设置仍保存。此警告通过 `scan_progress` 的 `data.warning` 发送。
      - `UNSUPPORTED_PLATFORM`：非 Windows 平台无法执行 Windows 专属操作，例如注册或注销 nxm 协议。
+     - `ROLLBACK_ORDER`（V1.4）：要撤销的安装之后，同一组件又被另一次还没撤销的安装或词典改动写过；必须先撤销较晚的那次（`details.job_id` 为被拒的事务）。
+     - `PATH_TRAVERSAL` 在备份/回滚/覆盖安装搬动本机已有文件时，`details.file` 给出是哪个文件（V1.4，Q5）。
      - `ARCHIVE_ERROR` / `NETWORK_ERROR` / `IO_ERROR` / `DB_ERROR` / `INTERNAL_ERROR`
 4. **时间格式**：所有时间戳均为 ISO-8601 UTC 字符串（如 `"2026-12-14T09:00:00Z"`）；前端统一按**北京时间（Asia/Shanghai, UTC+8）**展示。
 
@@ -56,12 +58,14 @@
 - **`event_type` 枚举**：
   `"scan_progress" | "discover_progress" | "download_progress" | "staging_updated" | "install_progress" | "translate_progress" | "nxm_received" | "profile_switched" | "smapi_launch_update" | "game_status_changed"`
 
+- **`game_status_changed` 的 `data`**（V1.4）：启动时 `{ "game_running": true, "running": true, "pid": 1234 }`；退出时 `{ "game_running": false, "running": false, "exit": GameExitVerdict }`，`message` 为判断标题（如「游戏闪退了」）。`smapi_launch_update` 的 `data` 新增 `phase: "loading" | "ready"`。
+
 - **原生文件拖拽**：
   - 使用 Tauri v2 窗口拖拽事件 `getCurrentWebview().onDragDropEvent(...)`，收到本地压缩包路径数组（`.zip` / `.7z` / `.rar`）后直接调用 `stage_archive_paths({ payload: { paths, default_category } })`。
 
 ---
 
-## 3. 全量 Tauri Commands 清单（共 95 个：M0 59 + M0.1 12 + V1.1 9 + V1.2 5 + V1.3 4 + V1.2.3 更新流修复 4 + V1.3 NPC 图鉴 2）
+## 3. 全量 Tauri Commands 清单（共 104 个：M0 59 + M0.1 12 + V1.1 9 + V1.2 5 + V1.3 4 + V1.2.3 更新流修复 4 + V1.3 NPC 图鉴 2 + V1.4 9）
 
 ### A. 健康状态、总览与环境探测（4 个）
 | Command | Request (`payload`) | Response | 说明 |
@@ -192,7 +196,7 @@ V1.3 起报告新增 `issues: SmapiLogIssue[]`：日志医生规则库把报错�
 | :--- | :--- | :--- | :--- |
 | `translate_compat_summaries` | `TranslateCompatRequest` | `TranslateCompatResult` | 把 smapi.io 兼容说明原文译成中文并按原文缓存（复用简介翻译引擎；列表默认句式由本地 `explain_zh` 覆盖，不再翻译） |
 | `resolve_missing_deps` | *(无)* | `MissingDepsResponse` | 把全部 `missing_required` / `outdated_dep` 目标 UniqueID 发给 smapi.io `/api/v3.0/mods`（`IncludeExtendedMetadata`），得到准确名字、N 网 ID / GitHub / 其他页面与最新版本；N 网模组再用 GraphQL 查主文件与 `modRequirements`，把前置的前置递归算进来（最多 3 层，按 Nexus ID 与 UniqueID 去重，跳过 SMAPI 本体和已安装的）；查不到的 `found=false` 并给出 `not_found_reason` |
-| `install_missing_deps` | `InstallMissingDepsRequest` | `InstallMissingDepsResponse` | 批量安装前置：N 网条目复用 `install_nexus_bundle`（Premium 直接下载进暂存并事务安装；免费账号登记分类并返回官方文件页，经 `nxm://` 接管），GitHub 条目下载唯一 ZIP 发布包后走 `apply_staging`；逐条返回 `installed` / `open_page` / `failed` |
+| `install_missing_deps` | `InstallMissingDepsRequest` | `InstallMissingDepsResponse` | 批量安装前置。V1.4（M8）起分两步：先把这一批全部下载进暂存区（N 网条目复用 `install_nexus_bundle` 只下载不装；免费账号登记分类并返回官方文件页，经 `nxm://` 接管；GitHub 条目下载唯一 ZIP 发布包），再把已下载的**装成一个事务**（`job_id`）；整批组装失败时退回逐项装（`job_ids` 有多个）。用 `rollback_jobs` 可把这一批一起撤掉。逐条返回 `installed` / `open_page` / `failed` |
 | `upload_smapi_log` | `UploadSmapiLogRequest` | `UploadSmapiLogResponse` | 仅在 `confirmed=true`（前端明确点击并二次确认）时，把日志以表单字段 `input` POST 到 `https://smapi.io/log`，从 302 跳转的 `/log/<id>` 得到分享链接；`redact_username` 默认开启，上传前把 `Users\<名字>`、`/home/<名字>` 等路径里的电脑用户名替换为 `<用户名>`。绝不自动上传 |
 
 V1.3 数据字段：`ModSuite.compat: SmapiCompat`（`status` 规范为 `ok` / `optional` / `workaround` / `unofficial` / `broken` / `abandoned` / `obsolete` / `unknown`，以 SMAPI 源码 `ModCompatibilityStatus` 为准；`summary` 原文、`summary_zh` 缓存译文、`explain_zh` 大白话说明、`broke_in`、`links: CompatLink[]`（`unofficial` 非官方修复版 / `alternative` 替代模组 / `page`），`unofficial_version` / `unofficial_url`、`suggested_is_unofficial`（smapi.io 的 suggestedUpdate 指向非官方修复版，不再当作作者新版）、`has_unofficial_update`、`is_problem`）；`ModSuite.smapi_status` 与 `compat.status` 相同；`OverviewCounts.compat_broken_count`（broken + obsolete + abandoned）与 `compat_unofficial_count`。
@@ -221,4 +225,26 @@ V1.3 数据字段：`ModSuite.compat: SmapiCompat`（`status` 规范为 `ok` / `
 | `list_npcs` | *(无)* | `NpcListResponse` | 返回当前模组库识别到的全部 NPC 卡片（46 位统一原版角色 + Content Patcher `Data/Characters` / `Data/NPCDispositions` / `Load` 新增角色），含中英文名、来源、可送礼标记、立绘头像引用（优先推测生效立绘模组，无立绘模组的原版角色纯 Rust 解码 `Content/Portraits/*.xnb`）、7 类改动计数、Load 冲突标记及扫描指纹缓存信息 |
 | `get_npc_detail` | `NpcDetailRequest` | `NpcDetailResponse` | 返回单个 NPC 按 7 大类别（`portrait` 立绘 / `appearance` 外观行走图 / `dialogue` 对话 / `schedule` 日程 / `character_data` 角色数据 / `gift_tastes` 礼物喜好 / `events` 事件粗略提及）分组的模组改动明细（含已停用模组、`When`/动态 Token 按条件生效标记、同目标重复 `Load` 冲突、`EditImage` Priority+拓扑加载序最终生效推测，以及可直接传给 `read_preview_images` 的美化预览资源引用与原版默认立绘对照） |
 
-*(启停模组直接复用现有 `toggle_mods` 命令，切换后扫描指纹自动失效重算；`scan_mods`、`toggle_mods` 等本地改 Mods 命令，以及 `install_nexus_bundle` / `install_missing_deps` / `apply_updates_batch` / `ingest_nxm_url` 等后台安装命令完成后都会随模组库快照一起清空 NPC 缓存。总计 95 个注册命令，均在 `src/lib/ipc-types.ts`、`src/lib/tauri-bridge.ts`、`src-tauri/src/models.rs` 与 `src-tauri/src/lib.rs` 中 1:1 强类型对齐。)*
+### M. V1.4：批量撤销、闪退识别、闪退二分排查（9 个）
+| Command | Request (`payload`) | Response | 说明 |
+| :--- | :--- | :--- | :--- |
+| `rollback_jobs` | `RollbackJobsRequest` | `RollbackJobsResult` | 一次撤销一批事务（一键更新的 `install_job_ids`、缺前置的 `job_ids`）：按创建时间从晚到早逐个撤，遇到撤不了的就停，返回已撤 / 已撤过跳过 / 失败的那个和原因 / 剩下没撤的 |
+| `get_last_game_exit` | *(无)* | `GameExitVerdict \| null` | 最近一次由管家启动的游戏退出时的判断（存于数据目录 `last_game_exit.json`） |
+| `bisect_preview` | `BisectPreviewRequest` | `BisectPreview` | 开始排查前的预览：全部启用的模组数（按套件计，不含 SMAPI 自带组件）、最近 N 天（默认 7）有管家安装记录的模组数与名字、默认范围（有记录选 `recent`）、两种范围的预计轮数（约 ⌈log2 n⌉+1，最多 2⌈log2 n⌉）、存档数 |
+| `bisect_start` | `BisectStartRequest` | `BisectState` | 游戏须已关闭。快照全部组件的启用状态存进 SQLite（`bisect` 表）→ 用 `backup_save` 给每个存档备份一次 → 切换到第 1 轮。同时只能有一次排查 |
+| `bisect_status` | *(无)* | `BisectState \| null` | 进行中（或已出结果、待收尾）的排查；管家重启后照样能读到。含本轮之后的游戏退出判断 `last_exit`、存档是否被改（`saves_changed`）、模组目录是否和本轮应有的状态一致（`state_mismatch`） |
+| `bisect_answer` | `BisectAnswerRequest` | `BisectState` | 玩家对本轮的回答：`bad` 还出问题 / `good` 正常 / `skip` 这轮不算（模组不变）/ `reapply` 重新应用本轮开关状态。推进状态机并通过事务切换（`.` 前缀改名，`perform`，事务类型 `bisect`）切到下一轮 |
+| `bisect_restore_saves` | *(无)* | `BisectState` | 把排查期间被改过的存档恢复到排查前的备份（复用 `restore_save_backup`，恢复前另备份一次） |
+| `bisect_report` | *(无)* | `BisectReport` | 结果页：嫌疑模组的版本、是否有新版、smapi.io 兼容状态与非官方修复版、出问题那一轮日志里提到它的行、能对上的日志医生规则（`SmapiLogIssue`） |
+| `bisect_finish` | `BisectFinishRequest` | `BisectFinishResult` | 收尾：`restore` 恢复到开始时的启用状态；`keep_suspects_disabled` 恢复但嫌疑模组和依赖它的模组保持停用。随时可调用（即“中止并恢复原样”）。事务类型 `bisect_restore` |
+
+**V1.4 新增 / 变更字段**：
+- `InstallMissingDepsResponse`：新增 `job_ids: string[]`、`job_id: string | null`。
+- `JobRecord.job_type`：新增 `bisect`、`bisect_restore`。
+- `GameExitVerdict`：`kind`（`normal` / `crash` / `uncertain`）、`title_zh`、`reasons`、`exit_code` / `exit_code_text`（大数字显示 0xC0000005）、`run_secs`、`launched_at` / `exited_at`、`crash_log_found`（本次运行期间写了 `ErrorLogs/SMAPI-crash.txt`）、`mods_loaded`、`excerpt`（日志最后几条报错）、`log_snapshot`（数据目录下 `exit_logs/` 里的日志副本）。
+- 二分排查的单位是套件（一个模组的组件一起开关）；SMAPI 自带组件（UniqueID 以 `SMAPI.` 开头）不参与；开着的模组，它必需的前置（`Dependencies` 里 `IsRequired` 的和 `ContentPackFor`）一定开着；前置被停时依赖它的模组一起停。
+- `OverviewCounts.active_updatable` 是「可更新」的唯一口径：侧栏「更新与安装」、顶栏「检查更新」、首页待办、更新页标题都用它（未暂缓、有本体或配对汉化新版）。
+- 资产库「有问题」（`SuiteQuery.has_issues_only`、`CategoryNode.issues`）不再包含扫描阶段的直改中文候选（`direct_cn_risk`）。
+- `smapi_log`：SMAPI 的致命错误级别 `CRITICAL` 计入报错。
+
+*(启停模组直接复用现有 `toggle_mods` 命令，切换后扫描指纹自动失效重算；`scan_mods`、`toggle_mods` 等本地改 Mods 命令，以及 `install_nexus_bundle` / `install_missing_deps` / `apply_updates_batch` / `ingest_nxm_url` 等后台安装命令完成后都会随模组库快照一起清空 NPC 缓存。总计 104 个注册命令，均在 `src/lib/ipc-types.ts`、`src/lib/tauri-bridge.ts`、`src-tauri/src/models.rs` 与 `src-tauri/src/lib.rs` 中 1:1 强类型对齐。)*

@@ -270,7 +270,7 @@ impl Engine {
         let path = self.save_path(&b.save_folder)?;
         let temp = tempfile::tempdir_in(path.parent().ok_or_else(invalid)?)?;
         let new = temp.path().join("new");
-        staging::extract(Path::new(&b.archive_path), &new, "")?;
+        staging::extract_backup(Path::new(&b.archive_path), &new)?;
         let mut moves = vec![];
         if path.exists() {
             self.backup_save(BackupSaveRequest {
@@ -296,7 +296,9 @@ impl Engine {
             .find(|p| p.is_active)
             .and_then(|p| p.bound_save_folder));
         let mut result = LaunchGameResult::default();
-        if p.backup_bound_save || cfg.auto_backup_save_on_launch {
+        // 闪退排查期间每轮都要启动游戏：开始排查时已经给所有存档备份过，不再每轮重复备份。
+        let bisecting = self.db.get::<Value>("bisect", "current")?.is_some();
+        if (p.backup_bound_save || cfg.auto_backup_save_on_launch) && !bisecting {
             if let Some(f) = folder {
                 result.backup_created = Some(self.backup_save(BackupSaveRequest {
                     save_folder: f,
@@ -310,7 +312,10 @@ impl Engine {
             .map_err(|_| invalid())?;
         let app = self.app.clone();
         let log = self.logs.join("SMAPI-latest.txt");
+        let (root, logs) = (self.root.clone(), self.logs.clone());
         let mut last = stamp(&log).ok();
+        let launched = std::time::SystemTime::now();
+        let started = Instant::now();
         let mut child = std::process::Command::new(exe)
             .current_dir(game)
             .args(args)
@@ -324,14 +329,23 @@ impl Engine {
             1,
             1,
             "SMAPI 已启动",
-            Some(json!({"game_running":true,"pid":result.pid})),
+            Some(json!({"game_running":true,"running":true,"pid":result.pid})),
         );
         tauri::async_runtime::spawn(async move {
             let mut following = true;
+            let exit_code;
             loop {
                 tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-                if !matches!(child.try_wait(), Ok(None)) {
-                    break;
+                match child.try_wait() {
+                    Ok(None) => {}
+                    Ok(Some(status)) => {
+                        exit_code = status.code().map(i64::from);
+                        break;
+                    }
+                    Err(_) => {
+                        exit_code = None;
+                        break;
+                    }
                 }
                 if following && stamp(&log).ok() != last {
                     last = stamp(&log).ok();
@@ -345,20 +359,29 @@ impl Engine {
                             1,
                             "SMAPI 加载进度",
                             Some(
-                                json!({"mods":r.loaded_mod_count,"packs":r.content_pack_count,"errors":r.errors.len(),"warnings":r.warnings.len(),"load_ms":r.total_load_ms}),
+                                json!({"mods":r.loaded_mod_count,"packs":r.content_pack_count,"errors":r.errors.len(),"warnings":r.warnings.len(),"load_ms":r.total_load_ms,
+                                "phase":if following {"loading"} else {"ready"}}),
                             ),
                         )
                     }
                 }
             }
+            // V1.4：判断这次是正常退出、闪退还是说不准，结果随事件发给前端，也存一份供二分排查读取。
+            let verdict = crash::record_exit(
+                &root,
+                &logs,
+                exit_code,
+                launched,
+                started.elapsed().as_secs(),
+            );
             event(
                 &app,
                 "game_status_changed",
                 "",
                 0,
                 1,
-                "游戏已退出",
-                Some(json!({"game_running":false})),
+                &verdict.title_zh,
+                Some(json!({"game_running":false,"running":false,"exit":verdict})),
             )
         });
         Ok(result)

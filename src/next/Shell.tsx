@@ -33,7 +33,7 @@ import { Popover, useToast } from "../components/overlays";
 import { ProfileSwitchDialog } from "../components/ProfileSwitchDialog";
 import { Button, Kbd, Menu, MenuItem, MenuSeparator, Num, Switch, Tooltip } from "../components/ui";
 import { setAppearance, useAppearance, type ModePref, type Season } from "./theme";
-import { useLaunch } from "./model";
+import { updatableCount, useLaunch } from "./model";
 import { setUi } from "./ui-store";
 import { StatusStrip } from "./StatusStrip";
 
@@ -74,7 +74,7 @@ export function Shell({ children }: { children: ReactNode }) {
     { id: "library", label: NAV_LABEL.library, icon: <Boxes />, badge: c?.total_suites },
     { id: "npcs", label: NAV_LABEL.npcs, icon: <BookUser />, hint: "按角色看：谁被哪些模组改了立绘、对话、日程，美化图并排对比" },
     { id: "search", label: NAV_LABEL.search, icon: <Compass />, hint: "去 N 网找新模组，连汉化一起装" },
-    { id: "updates", label: NAV_LABEL.updates, icon: <CircleArrowDown />, badge: c ? c.base_updatable + c.translation_only_update + c.staged_archives : undefined, hint: "有新版本的模组 + 下载好待安装的压缩包" },
+    { id: "updates", label: NAV_LABEL.updates, icon: <CircleArrowDown />, badge: c ? updatableCount(c) || undefined : undefined, hint: "有新版本的模组（不含已暂缓的）" },
     { id: "diagnostics", label: NAV_LABEL.diagnostics, icon: <Stethoscope />, badge: fix || undefined, alert: fix > 0, hint: "缺前置、报错、装重复" },
   ];
   const more: Item[] = [
@@ -277,7 +277,7 @@ function TopBar({ under }: { under: boolean }) {
   const [switchTarget, setSwitchTarget] = useState<ModProfile | null>(null);
   const [checking, setChecking] = useState(false);
   const c = overview?.counts;
-  const upd = c ? c.base_updatable + c.translation_only_update : 0;
+  const upd = c ? updatableCount(c) : 0;
   const problems = c ? c.missing_deps_count + c.smapi_error_count : 0;
 
   const checkUpdates = async () => {
@@ -286,7 +286,7 @@ function TopBar({ under }: { under: boolean }) {
       const r = await api.scanMods({ check_remote: true, check_paired_translations: true, check_smapi: true });
       setLastScanMs(r.scan_ms);
       const cc = r.overview.counts;
-      const n = cc.base_updatable + cc.translation_only_update;
+      const n = updatableCount(cc);
       toast.push({
         tone: "success",
         title: n ? `发现 ${n} 个模组有新版本` : "所有模组都是最新的",

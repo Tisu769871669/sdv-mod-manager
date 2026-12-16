@@ -19,7 +19,6 @@ import {
   Sparkles,
   Tag,
   Trash2,
-  TriangleAlert,
   X,
 } from "lucide-react";
 import type { DependencyRef, ModSuiteDetail, PairingCandidate } from "../lib/ipc-types";
@@ -214,8 +213,8 @@ function DrawerBody({ suiteKey }: { suiteKey: string }) {
                 </Badge>
               )}
               {s.direct_cn_risk && (
-                <Badge size="xs" tone="danger" icon={<TriangleAlert className="size-3" />}>
-                  直改汉化风险
+                <Badge size="xs" tone="neutral" title="可能把中文直接写进了原文件。这只是扫描时的初步判断，更新时管家会逐个文件再核对一次，真会丢中文才会停下来问你">
+                  可能直改了中文
                 </Badge>
               )}
               {s.missing_dep_count > 0 && (
@@ -646,9 +645,9 @@ function PairingTab({ detail, onChanged }: { detail: ModSuiteDetail; onChanged: 
       {discovering && <Spinner label="正在通过 Nexus GraphQL v2 检索中文候选…" />}
       <PairingModal draft={draft} onClose={() => setDraft(null)} onSaved={onChanged} />
       {s.direct_cn_risk && (
-        <div className="flex items-start gap-2 rounded-card bg-danger-soft/60 px-3 py-2.5 text-caption text-danger">
-          <CircleAlert className="mt-0.5 size-4 shrink-0" />
-          该模组的中文是直接改写 content.json 的「直改汉化」，更新本体会覆盖中文。建议寻找 i18n 版汉化或暂缓更新。
+        <div className="flex items-start gap-2 rounded-card bg-fill px-3 py-2.5 text-caption text-ink-2">
+          <CircleAlert className="mt-0.5 size-4 shrink-0 text-ink-3" />
+          这个模组可能把中文直接写进了原文件（比如 content.json）。这只是扫描时的初步判断：更新时管家会逐个文件核对，真会丢中文才会停下来问你，不用提前担心。
         </div>
       )}
     </div>

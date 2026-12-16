@@ -130,6 +130,10 @@ impl Engine {
     ) -> AppResult<JobReport> {
         let summary = if kind == "save_config" {
             "保存模组配置".into()
+        } else if kind == "bisect" {
+            format!("闪退排查：切换 {count} 个组件")
+        } else if kind == "bisect_restore" {
+            format!("闪退排查结束：恢复 {count} 个组件")
         } else {
             format!("{kind} · {count} 项")
         };
@@ -426,6 +430,38 @@ impl Engine {
     pub fn rollback_job(&mut self, p: JobIdPayload) -> AppResult<JobReport> {
         self.reverse(&p.job_id, None)
     }
+    /// 一次撤销一批事务（一键更新、一键装前置）：从最晚的一次往前撤，遇到撤不了的就停下，
+    /// 已撤的保持撤销，没撤的原样留在「后悔药」里。
+    pub fn rollback_jobs(&mut self, p: RollbackJobsRequest) -> AppResult<RollbackJobsResult> {
+        if p.job_ids.is_empty() {
+            return Err(invalid());
+        }
+        let mut recs = vec![];
+        let mut seen = HashSet::new();
+        for k in &p.job_ids {
+            if seen.insert(k.clone()) {
+                recs.push(self.db.need::<JobRecord>("jobs", k)?);
+            }
+        }
+        recs.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+        let mut r = RollbackJobsResult::default();
+        for (i, rec) in recs.iter().enumerate() {
+            if !rec.can_rollback {
+                r.already_undone.push(rec.job_id.clone());
+                continue;
+            }
+            match self.reverse(&rec.job_id, None) {
+                Ok(_) => r.rolled_back.push(rec.job_id.clone()),
+                Err(e) => {
+                    r.failed_job_id = Some(rec.job_id.clone());
+                    r.message = e.message;
+                    r.remaining = recs[i..].iter().map(|x| x.job_id.clone()).collect();
+                    break;
+                }
+            }
+        }
+        Ok(r)
+    }
     fn reverse(&mut self, job: &str, tid: Option<&str>) -> AppResult<JobReport> {
         self.guard()?;
         let start = Instant::now();
@@ -434,6 +470,15 @@ impl Engine {
             return Err(invalid());
         }
         let u: Undo = self.db.need("undo", job)?;
+        if rec.job_type == "install" && tid.is_none() {
+            if let Some(msg) = self.later_writer(job, &rec, &u)? {
+                return Err(AppError::with_details(
+                    "ROLLBACK_ORDER",
+                    msg,
+                    json!({"job_id":job}),
+                ));
+            }
+        }
         let mut moves = vec![];
         let temp = if rec.job_type == "install" {
             Some(self.prepare_restore(&u, &mut moves)?)

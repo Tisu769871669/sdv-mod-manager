@@ -243,7 +243,7 @@ function Inner() {
             <Badge>中文模组</Badge>
             <Badge tone="accent">有新版 2.9.1</Badge>
             <Badge tone="danger">缺 2 个前置</Badge>
-            <Badge tone="warning">汉化易丢失</Badge>
+            <Badge tone="neutral">可能直改了中文</Badge>
             <Badge tone="success">已装好</Badge>
             <Badge tone="danger" dot>
               上次报错

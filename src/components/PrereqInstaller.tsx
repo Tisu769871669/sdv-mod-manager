@@ -1,6 +1,6 @@
 // 缺前置一键装：确认分类 → 会员直接下载安装；免费账号按顺序引导打开 N 网文件页（nxm:// 接管）。
 import { useMemo, useState, type ReactNode } from "react";
-import { Check, CircleAlert, CloudDownload, ExternalLink, PackagePlus } from "lucide-react";
+import { Check, CircleAlert, CloudDownload, ExternalLink, PackagePlus, RotateCcw } from "lucide-react";
 import type { InstallMissingDepsResponse, MissingDepItem } from "../lib/ipc-types";
 import { api, openExternalUrl } from "../lib/tauri-bridge";
 import { useApp } from "../lib/app-context";
@@ -31,6 +31,8 @@ export function usePrereqInstaller(nxmRegistered: boolean, premium: boolean) {
   const [result, setResult] = useState<InstallMissingDepsResponse | null>(null);
   const [opened, setOpened] = useState<Set<string>>(new Set());
   const [registered, setRegistered] = useState(nxmRegistered);
+  const [undoing, setUndoing] = useState(false);
+  const [undone, setUndone] = useState(false);
 
   const categories = useMemo(() => {
     const xs = (overview?.categories ?? []).map((c) => c.name);
@@ -45,6 +47,7 @@ export function usePrereqInstaller(nxmRegistered: boolean, premium: boolean) {
     setItems([...ok].sort((a, b) => b.depth - a.depth));
     setCategory((c) => c || categories.def);
     setResult(null);
+    setUndone(false);
     setOpened(new Set());
     setRegistered(nxmRegistered);
   };
@@ -74,6 +77,26 @@ export function usePrereqInstaller(nxmRegistered: boolean, premium: boolean) {
       toast.error("前置没装上", e);
     } finally {
       setBusy(false);
+    }
+  };
+
+  // M8：这一批前置是一个可以整体撤销的操作（整批装失败退回逐项装时会有多个事务，一起撤）
+  const jobIds = result?.job_ids?.length ? result.job_ids : result?.job_id ? [result.job_id] : [];
+  const undoAll = async () => {
+    if (!jobIds.length) return;
+    setUndoing(true);
+    try {
+      const r = await api.rollbackJobs({ job_ids: jobIds });
+      if (r.failed_job_id) toast.warning(r.rolled_back.length ? "只撤掉了一部分" : "没能撤销", r.message || "可以在「后悔药」里逐条撤销");
+      else {
+        toast.success("这批前置都撤掉了", "模组目录恢复到装前置之前的样子");
+        setUndone(true);
+      }
+      bump();
+    } catch (e) {
+      toast.error("没能撤销", e);
+    } finally {
+      setUndoing(false);
     }
   };
 
@@ -147,6 +170,18 @@ export function usePrereqInstaller(nxmRegistered: boolean, premium: boolean) {
             <Button size="xs" variant="secondary" onClick={registerNxm}>
               开启
             </Button>
+          </div>
+        )}
+        {jobIds.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2 rounded-ctl bg-fill px-3 py-2 text-footnote text-ink-2" data-testid="prereq-undo-row">
+            <span className="min-w-0 flex-1">
+              {undone ? "这批前置已经撤掉了。" : `这次装的 ${result.installed_count} 个前置算一次操作，装坏了可以一起撤掉。`}
+            </span>
+            {!undone && (
+              <Button size="xs" variant="secondary" icon={<RotateCcw className="size-3" />} loading={undoing} disabled={gameRunning} title={gameRunning ? "先退出游戏" : undefined} onClick={undoAll} data-testid="prereq-undo">
+                撤销这批前置
+              </Button>
+            )}
           </div>
         )}
         <ul className="space-y-1.5" data-testid="prereq-install-result">

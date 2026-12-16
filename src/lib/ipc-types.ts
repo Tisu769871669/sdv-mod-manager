@@ -1001,7 +1001,9 @@ export interface JobRecord {
     | "restore_trash"
     | "switch_profile"
     | "translate"
-    | "rollback";
+    | "rollback"
+    | "bisect"
+    | "bisect_restore";
   summary: string;
   affected_count: number;
   status: "completed" | "partial" | "rolled_back" | "failed";
@@ -1608,6 +1610,10 @@ export interface InstallMissingDepsResponse {
   failed_count: number;
   results: MissingDepInstallResult[];
   pages_to_open: MissingDepInstallResult[];
+  /** V1.4（M8）：这一批装成的事务，正常只有一个；整批组装失败退回逐项装时有多个。用 `rollback_jobs` 一起撤掉 */
+  job_ids?: string[];
+  /** 整批只有一个事务时就是它 */
+  job_id?: string | null;
 }
 
 // ── N. 更新流修复、多目标汉化合集、词条措辞采用与批量一键更新 ─────────────
@@ -1882,4 +1888,156 @@ export interface NpcDetailResponse {
   vanilla_portrait_height: number;
   vanilla_is_portrait_sheet: boolean;
   groups: NpcEditCategoryGroup[];
+}
+
+// ── V1.4 批量撤销 · 闪退识别 · 闪退二分排查 ─────────────────────────────
+
+export interface RollbackJobsRequest {
+  job_ids: string[];
+}
+
+export interface RollbackJobsResult {
+  /** 这次撤掉的（从晚到早） */
+  rolled_back: string[];
+  /** 之前已经撤销过、这次跳过的 */
+  already_undone: string[];
+  /** 撤到这一个时失败，后面的都没动 */
+  failed_job_id: string | null;
+  /** 失败原因 */
+  message: string;
+  /** 没撤成的（含失败的那个） */
+  remaining: string[];
+}
+
+/** 一次游戏退出的判断 */
+export interface GameExitVerdict {
+  exit_id: string;
+  kind: "normal" | "crash" | "uncertain";
+  title_zh: string;
+  reasons: string[];
+  exit_code: number | null;
+  exit_code_text: string | null;
+  run_secs: number;
+  launched_at: string;
+  exited_at: string;
+  crash_log_found: boolean;
+  mods_loaded: boolean;
+  /** 日志里最后几条报错 */
+  excerpt: string[];
+  log_snapshot: string | null;
+}
+
+export type BisectSymptom = "launch_crash" | "save_crash" | "other";
+export type BisectScope = "all" | "recent";
+
+export interface BisectPreviewRequest {
+  recent_days?: number | null;
+}
+
+export interface BisectPreview {
+  all_count: number;
+  recent_count: number;
+  recent_days: number;
+  recent_names: string[];
+  default_scope: BisectScope;
+  estimated_rounds_all: number;
+  max_rounds_all: number;
+  estimated_rounds_recent: number;
+  max_rounds_recent: number;
+  saves_count: number;
+  builtin_names: string[];
+}
+
+export interface BisectStartRequest {
+  symptom: BisectSymptom;
+  scope: BisectScope;
+  recent_days?: number | null;
+}
+
+export interface BisectAnswerRequest {
+  /** bad 还出问题 / good 正常 / skip 说不准，这轮不算 / reapply 重新应用这一轮的启用状态 */
+  answer: "bad" | "good" | "skip" | "reapply";
+}
+
+export interface BisectFinishRequest {
+  mode: "restore" | "keep_suspects_disabled";
+}
+
+export interface BisectUnitView {
+  suite_key: string;
+  display_name: string;
+  category: string;
+  component_count: number;
+}
+
+export interface BisectRoundView {
+  number: number;
+  kind: "first_half" | "second_half" | "confirm";
+  testing_count: number;
+  answer: "bad" | "good" | "skip";
+  verdict_kind: GameExitVerdict["kind"] | null;
+  verdict_title: string | null;
+}
+
+export interface BisectSaveBackup {
+  save_folder: string;
+  farm_name: string;
+  backup_id: string;
+}
+
+export interface BisectState {
+  session_id: string;
+  started_at: string;
+  symptom: BisectSymptom;
+  scope: BisectScope;
+  recent_days: number | null;
+  status: "testing" | "found" | "conflict" | "not_in_scope";
+  round_number: number;
+  round_kind: "first_half" | "second_half" | "confirm" | null;
+  testing: BisectUnitView[];
+  paused: BisectUnitView[];
+  cascade_off_count: number;
+  candidate_count: number;
+  total_units: number;
+  remaining_rounds_min: number;
+  remaining_rounds_max: number;
+  history: BisectRoundView[];
+  suspects: BisectUnitView[];
+  conflict_a: BisectUnitView[];
+  conflict_b: BisectUnitView[];
+  save_backups: BisectSaveBackup[];
+  saves_changed: string[];
+  last_exit: GameExitVerdict | null;
+  state_mismatch: boolean;
+  skipped_paths: string[];
+}
+
+export interface BisectSuspect {
+  unit: BisectUnitView;
+  installed_version: string;
+  has_update: boolean;
+  latest_version: string | null;
+  base_url: string | null;
+  compat_status: string;
+  compat_explain_zh: string;
+  unofficial_url: string | null;
+  unofficial_version: string | null;
+  log_lines: string[];
+}
+
+export interface BisectReport {
+  status: BisectState["status"];
+  rounds_used: number;
+  suspects: BisectSuspect[];
+  conflict_a: BisectUnitView[];
+  conflict_b: BisectUnitView[];
+  log_excerpt: string[];
+  issues: SmapiLogIssue[];
+}
+
+export interface BisectFinishResult {
+  restored_count: number;
+  kept_disabled: BisectUnitView[];
+  skipped_paths: string[];
+  job_id: string | null;
 }

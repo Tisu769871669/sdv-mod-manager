@@ -29,7 +29,7 @@ fn every_ipc_command_has_an_explicit_scheduling_policy() -> AppResult<()> {
         .filter_map(|line| line.split_once('(').map(|(name, _)| name.trim()))
         .collect();
     assert_eq!(registered, commands);
-    assert_eq!(commands.len(), 95);
+    assert_eq!(commands.len(), 104);
     for name in commands {
         let read_only = matches!(
             name,
@@ -65,6 +65,10 @@ fn every_ipc_command_has_an_explicit_scheduling_policy() -> AppResult<()> {
                 | "get_settings"
                 | "list_npcs"
                 | "get_npc_detail"
+                | "get_last_game_exit"
+                | "bisect_preview"
+                | "bisect_status"
+                | "bisect_report"
         );
         // These local operations only read Mods and serialize other effects under the engine lock.
         let local = matches!(
@@ -203,6 +207,11 @@ fn changes_mods(name: &str) -> bool {
         name,
         "apply_staging"
             | "rollback_job"
+            | "rollback_jobs"
+            | "bisect_start"
+            | "bisect_answer"
+            | "bisect_restore_saves"
+            | "bisect_finish"
             | "install_nexus_bundle"
             | "install_missing_deps"
             | "toggle_mods"

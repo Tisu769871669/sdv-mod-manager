@@ -4,6 +4,17 @@
 
 import type {
   AppErrorPayload,
+  BisectAnswerRequest,
+  BisectFinishRequest,
+  BisectFinishResult,
+  BisectPreview,
+  BisectPreviewRequest,
+  BisectReport,
+  BisectStartRequest,
+  BisectState,
+  GameExitVerdict,
+  RollbackJobsRequest,
+  RollbackJobsResult,
   AvatarResult,
   CreatePlaythroughRequest,
   ExclusiveCandidate,
@@ -450,4 +461,14 @@ export const api = {
   listNpcs: () => invokeCommand<NpcListResponse>("list_npcs"),
   getNpcDetail: (payload: NpcDetailRequest) =>
     invokeCommand<NpcDetailResponse>("get_npc_detail", payload),
+  // V1.4 批量撤销 · 闪退识别 · 闪退二分排查
+  rollbackJobs: (payload: RollbackJobsRequest) => invokeCommand<RollbackJobsResult>("rollback_jobs", payload),
+  getLastGameExit: () => invokeCommand<GameExitVerdict | null>("get_last_game_exit"),
+  bisectPreview: (payload: BisectPreviewRequest) => invokeCommand<BisectPreview>("bisect_preview", payload),
+  bisectStart: (payload: BisectStartRequest) => invokeCommand<BisectState>("bisect_start", payload),
+  bisectStatus: () => invokeCommand<BisectState | null>("bisect_status"),
+  bisectAnswer: (payload: BisectAnswerRequest) => invokeCommand<BisectState>("bisect_answer", payload),
+  bisectRestoreSaves: () => invokeCommand<BisectState>("bisect_restore_saves"),
+  bisectReport: () => invokeCommand<BisectReport>("bisect_report"),
+  bisectFinish: (payload: BisectFinishRequest) => invokeCommand<BisectFinishResult>("bisect_finish", payload),
 };

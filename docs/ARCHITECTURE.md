@@ -100,7 +100,9 @@ sdv-mod-manager/
         ├── summaries.rs           # 模组简介批量同步与翻译
         ├── changelog.rs           # 三源更新内容聚合与翻译
         ├── preview.rs / visual.rs # 美化素材预览、画风对比、模组简介页、封面头像、config.json 编辑
-        └── npc.rs                 # 角色图鉴：NPC 识别、7 类改动归类、冲突与生效推测、XNB 原版立绘解码
+        ├── npc.rs                 # 角色图鉴：NPC 识别、7 类改动归类、冲突与生效推测、XNB 原版立绘解码
+        ├── crash.rs               # 闪退识别：退出码 + ErrorLogs/SMAPI-crash.txt + SMAPI-latest.txt 结尾 + 运行时长 → 正常/闪退/说不准（纯函数）
+        └── bisect.rs              # 闪退二分排查：状态机（第一半/第二半/确认）+ 依赖闭包 + SQLite 快照可续 + 存档备份与改动检测
 ```
 
 ---

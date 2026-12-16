@@ -89,7 +89,7 @@ function JobsTab({ jobs, error, reload }: { jobs: JobRecord[] | undefined; error
           size="sm"
           value={type}
           onChange={setType}
-          items={[{ value: "all" as const, label: "全部", count: jobs.length }, ...types.map((t) => ({ value: t, label: JOB_TYPE[t].label, count: jobs.filter((j) => j.job_type === t).length }))]}
+          items={[{ value: "all" as const, label: "全部", count: jobs.length }, ...types.map((t) => ({ value: t, label: JOB_TYPE[t]?.label ?? t, count: jobs.filter((j) => j.job_type === t).length }))]}
         />
         <span className="flex-1" />
         <span className="text-caption text-ink-4">时间均为北京时间（UTC+8）</span>
@@ -113,8 +113,8 @@ function JobsTab({ jobs, error, reload }: { jobs: JobRecord[] | undefined; error
 }
 
 function JobRow({ j, locked, onRollback }: { j: JobRecord; locked: boolean; onRollback: () => void }) {
-  const t = JOB_TYPE[j.job_type];
-  const st = JOB_STATUS[j.status];
+  const t = JOB_TYPE[j.job_type] ?? { label: j.job_type, tone: "neutral" as const };
+  const st = JOB_STATUS[j.status] ?? { label: j.status, tone: "neutral" as const };
   const logs = useMemo(() => parseJobChangelogs(j), [j]);
   const [open, setOpen] = useState(false);
   return (

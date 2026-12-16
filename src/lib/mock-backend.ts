@@ -193,6 +193,8 @@ import type {
 } from "./ipc-types";
 import { buildingSvg, configFor, farmMapSvg, fashionSvg, iconSvg, NPC_LOOK, portraitSheetSvg, sceneSvg, toFields, uiSpriteSvg } from "./mock-extras";
 import { mockGetNpcDetail, mockListNpcs } from "./mock-npcs";
+import { mockBisect, mockBisectActive, mockCulpritEnabled, type BisectHost } from "./mock-bisect";
+import type { GameExitVerdict, RollbackJobsRequest, RollbackJobsResult } from "./ipc-types";
 
 // ─────────────────────────── helpers ───────────────────────────
 
@@ -1147,7 +1149,8 @@ function allCategories(state: State): string[] {
 }
 
 function hasIssues(s: ModSuite) {
-  return s.missing_dep_count > 0 || s.smapi_log_error_count > 0 || s.smapi_log_warning_count > 0 || s.direct_cn_risk || s.compat.is_problem;
+  // V1.4：扫描阶段的直改中文候选只是“可能”，更新时还会逐文件核对，不算问题
+  return s.missing_dep_count > 0 || s.smapi_log_error_count > 0 || s.smapi_log_warning_count > 0 || s.compat.is_problem;
 }
 
 function categoriesNodes(state: State): CategoryNode[] {
@@ -2201,22 +2204,46 @@ const handlers: Record<string, Handler> = {
     let backup: SaveBackupRecord | null = null;
     const active = state.profiles.find((x) => x.id === state.activeProfileId);
     const saveFolder = p.save_folder_override ?? active?.bound_save_folder ?? null;
-    if (p.backup_bound_save && saveFolder) {
+    // 闪退排查期间开始时已备份全部存档，不再每轮备份
+    if (p.backup_bound_save && saveFolder && !mockBisectActive()) {
       backup = (await handlers.backup_save({ save_folder: saveFolder, label: "启动前自动备份" } as never)) as SaveBackupRecord;
     }
     state.gameRunning = true;
     const pid = 10000 + Math.floor(Math.random() * 50000);
     emit("game_status_changed", 1, 1, "StardewModdingAPI.exe 已启动", null, { running: true, pid });
     const total = state.suites.reduce((n, s) => n + s.enabled_count, 0);
+    const launchedAt = iso();
+    // 二分排查中：Mock 设定的「元凶」开着就闪退，关着就正常退出（缩短等待，方便预览）
+    const culprit = mockCulpritEnabled(bisectHost);
+    const forcedCrash = typeof localStorage !== "undefined" && localStorage.getItem("sdv.mock.crash") === "1";
+    const crash = culprit ?? forcedCrash;
+    const quick = mockBisectActive() || forcedCrash;
     void (async () => {
       const steps = 6;
       for (let i = 1; i <= steps; i++) {
-        await sleep(650);
+        await sleep(quick ? 200 : 650);
         emit("smapi_launch_update", Math.round((total * i) / steps), total, i < steps ? `SMAPI 正在加载 Mod（${Math.round((total * i) / steps)}/${total}）…` : "SMAPI 加载完成：6 个红字报错，8 个黄字警告", null, { phase: i < steps ? "loading" : "ready", errors: 6, warnings: 8 });
       }
-      await sleep(22000);
+      await sleep(quick ? 900 : 22000);
       state.gameRunning = false;
-      emit("game_status_changed", 0, 0, "游戏已退出", null, { running: false });
+      const runSecs = quick ? 94 : 1260;
+      lastExit = crash
+        ? {
+            exit_id: newId("exit"), kind: "crash", title_zh: "游戏闪退了",
+            reasons: ["SMAPI 写了这次的崩溃记录（SMAPI-crash.txt）", "退出码 1", `这次运行了 1 分 34 秒`],
+            exit_code: 1, exit_code_text: "1", run_secs: runSecs, launched_at: launchedAt, exited_at: iso(), crash_log_found: true, mods_loaded: true,
+            excerpt: [
+              "[20:03:40 ERROR SMAPI] An error occurred in the overridden update loop: NullReferenceException: Object reference not set to an instance of an object.",
+              "[20:03:41 CRITICAL SMAPI] The game crashed when updating, and SMAPI was unable to recover the game.",
+            ],
+            log_snapshot: "exit_logs/mock.txt",
+          }
+        : {
+            exit_id: newId("exit"), kind: "normal", title_zh: "游戏正常退出", reasons: ["游戏按正常流程关闭", "退出码 0", quick ? "这次运行了 1 分 34 秒" : "这次运行了 21 分 0 秒"],
+            exit_code: 0, exit_code_text: "0", run_secs: runSecs, launched_at: launchedAt, exited_at: iso(), crash_log_found: false, mods_loaded: true, excerpt: [], log_snapshot: null,
+          };
+      if (forcedCrash) localStorage.removeItem("sdv.mock.crash");
+      emit("game_status_changed", 0, 0, lastExit.title_zh, null, { running: false, game_running: false, exit: lastExit });
       emit("smapi_launch_update", total, total, "游戏已退出，SMAPI-latest.txt 已更新", null, { phase: "exited" });
     })();
     return {
@@ -3442,6 +3469,7 @@ const handlers: Record<string, Handler> = {
     const premium = state.settings.nexus_account_mode === "premium";
     const resolved = resolveMissing(buildGraph(state), state.suites, state.settings.nexus_account_mode, state.nxmRegistered).items;
     const results: MissingDepInstallResult[] = [];
+    const staged: { idx: number; stage: StagingItem; existing: ModSuite | undefined; name: string; nexus: string | null }[] = [];
     if (premium || p.items.some((t) => t.github_repo && !t.file_id)) guardGame();
     for (const t of p.items) {
       const item = resolved.find((x) => x.key === t.key);
@@ -3466,15 +3494,28 @@ const handlers: Record<string, Handler> = {
       });
       state.staging.push(stage);
       reorderStaging(state);
-      const rep = (await handlers.apply_staging({ stage_ids: [stage.stage_id], dry_run: false, allow_direct_cn_overwrite: false, i18n_strategy: state.settings.default_i18n_strategy } as never)) as InstallJobReport;
-      if (!existing && rep.installed_count) {
-        const ns = state.suites[state.suites.length - 1];
-        ns.display_name = t.name;
-        ns.nexus_mod_id = t.nexus_mod_id;
-        ns.components[0].name = t.name;
-        refreshAll(state);
+      staged.push({ idx: results.length, stage, existing, name: t.name, nexus: t.nexus_mod_id });
+      results.push({ ...base, status: "installed", message: "已下载并装好" });
+    }
+    // M8：这一批前置装成一个事务
+    let jobIds: string[] = [];
+    if (staged.length) {
+      const before = state.suites.length;
+      const rep = (await handlers.apply_staging({ stage_ids: staged.map((x) => x.stage.stage_id), dry_run: false, allow_direct_cn_overwrite: false, i18n_strategy: state.settings.default_i18n_strategy } as never)) as InstallJobReport;
+      jobIds = [rep.job_id];
+      let k = before;
+      for (const x of staged) {
+        const r = rep.results.find((y) => y.stage_id === x.stage.stage_id);
+        const ok = r?.status === "installed";
+        if (!ok) results[x.idx] = { ...results[x.idx], status: "failed", message: r?.message ?? "安装没有完成" };
+        if (ok && !x.existing && state.suites[k]) {
+          const ns = state.suites[k++];
+          ns.display_name = x.name;
+          ns.nexus_mod_id = x.nexus;
+          ns.components[0].name = x.name;
+        }
       }
-      results.push({ ...base, status: rep.installed_count ? "installed" : "failed", message: rep.installed_count ? "已下载并装好" : rep.results[0]?.message ?? "安装没有完成" });
+      refreshAll(state);
     }
     emit("download_progress", p.items.length, p.items.length, "前置处理完成", null);
     const pages = results.filter((r) => r.status === "open_page");
@@ -3482,6 +3523,7 @@ const handlers: Record<string, Handler> = {
     return {
       mode: pages.length === 0 ? "premium_auto" : installed === 0 ? "free_nxm_guided" : "mixed",
       installed_count: installed, failed_count: results.filter((r) => r.status === "failed").length, results, pages_to_open: pages,
+      job_ids: jobIds, job_id: jobIds.length === 1 ? jobIds[0] : null,
     };
   },
   upload_smapi_log: async (p: UploadSmapiLogRequest): Promise<UploadSmapiLogResponse> => {
@@ -3666,6 +3708,64 @@ function candidatesFor(s: ModSuite): PairingCandidate[] {
   ];
   return h % 3 === 0 ? list.slice(0, 1) : list;
 }
+
+// ─────────────────────────── V1.4：批量撤销 · 闪退识别 · 二分排查 ───────────────────────────
+
+let lastExit: GameExitVerdict | null = null;
+const bisectHost: BisectHost = {
+  suites: () => st().suites,
+  setEnabled: (c, on) => setCompEnabled(c, on),
+  commit: (n, kind) => {
+    const id = recordJob({
+      job_type: kind,
+      summary: kind === "bisect" ? `闪退排查：切换 ${n} 个组件` : `闪退排查结束：恢复 ${n} 个组件`,
+      affected_count: n,
+      can_rollback: false,
+      duration_ms: 40 + n,
+    });
+    refreshAll(st());
+    return id;
+  },
+  lastExit: () => lastExit,
+  saves: () => st().saves.map((s) => ({ folder_name: s.folder_name, farm_name: s.farm_name })),
+  backup: (folder) => {
+    const state = st();
+    const sv = state.saves.find((s) => s.folder_name === folder)!;
+    const rec: SaveBackupRecord = {
+      backup_id: newId("bk"), save_folder: sv.folder_name, farm_name: sv.farm_name, label: "闪退排查前自动备份",
+      archive_path: `${DATA_DIR}\\save_backups\\${sv.folder_name}\\${Date.now()}.zip`, size_bytes: Math.round(sv.size_bytes * 0.23), created_at: iso(),
+    };
+    state.backups.unshift(rec);
+    return rec.backup_id;
+  },
+  // Mock：没有真实安装时间，取几个普通模组当作“最近装的”
+  recent: () => new Set(st().suites.filter((s) => s.enabled_state === "enabled" && !s.components.some((c) => c.unique_id.toLowerCase().startsWith("smapi."))).slice(3, 12).map((s) => s.suite_key)),
+};
+Object.assign(handlers, mockBisect(bisectHost), {
+  get_last_game_exit: () => lastExit,
+  rollback_jobs: async (p: RollbackJobsRequest): Promise<RollbackJobsResult> => {
+    if (!p.job_ids.length) fail("INVALID_INPUT", "没有要撤销的事务");
+    const jobs = [...new Set(p.job_ids)].map((k) => st().jobs.find((j) => j.job_id === k) ?? fail("NOT_FOUND", "事务不存在"));
+    jobs.sort((a, b) => b.created_at.localeCompare(a.created_at));
+    const r: RollbackJobsResult = { rolled_back: [], already_undone: [], failed_job_id: null, message: "", remaining: [] };
+    for (const [i, j] of jobs.entries()) {
+      if (!j.can_rollback || j.status === "rolled_back") {
+        r.already_undone.push(j.job_id);
+        continue;
+      }
+      try {
+        await handlers.rollback_job({ job_id: j.job_id } as never);
+        r.rolled_back.push(j.job_id);
+      } catch (e) {
+        r.failed_job_id = j.job_id;
+        r.message = (e as { message?: string }).message ?? "撤销失败";
+        r.remaining = jobs.slice(i).map((x) => x.job_id);
+        break;
+      }
+    }
+    return r;
+  },
+});
 
 // ─────────────────────────── entry ───────────────────────────
 

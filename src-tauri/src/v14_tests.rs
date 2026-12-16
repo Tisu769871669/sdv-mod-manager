@@ -1,0 +1,798 @@
+//! V1.4：遗留问题（M2/M6/M7/M8/Q5、批量撤销、计数口径）+ 闪退二分排查。
+use super::*;
+
+fn put(dir: &Path, entries: &[(&str, &str)]) -> Result {
+    for (rel, body) in entries {
+        file(dir.join(rel), body)?;
+    }
+    Ok(())
+}
+fn pkg(t: &tempfile::TempDir, entries: &[(&str, &str)]) -> AppResult<PathBuf> {
+    let name = id();
+    put(&t.path().join(&name), entries)?;
+    let zip = t.path().join(format!("{name}.zip"));
+    staging::zip_tree(&t.path().join(&name), &zip)?;
+    Ok(zip)
+}
+fn apply(e: &mut Engine, i: &StagingItem) -> AppResult<InstallJobReport> {
+    e.apply_staging(ApplyStagingRequest {
+        stage_ids: vec![i.stage_id.clone()],
+        ..Default::default()
+    })
+}
+fn manifest(e: &Engine, rel: &str, m: Value) -> Result {
+    file(e.mods().join(rel).join("manifest.json"), m.to_string())
+}
+
+// ─────────────────────────── M2 ───────────────────────────
+
+/// M2：写回带注释的词典，行内注释和紧贴 key 上方的注释跟着 key 走；key 删掉了的注释放到文件头
+#[test]
+fn v14_m2_comments_stay_with_their_keys() -> Result {
+    let t = tempfile::tempdir()?;
+    let p = t.path().join("zh.json");
+    fs::write(
+        &p,
+        "// 文件说明\n{\n  // 译者注：k1 是标题\n  \"k1\": \"旧\", // 行内：别改\n  /* 块注释给 k2 */\n  \"k2\": \"保留\",\n  // 这条要删掉\n  \"gone\": \"x\",\n  nested: {\n    // 给 inner\n    'inner': 1, // inner 行内\n  },\n  \"list\": [\n    // 第一项\n    \"a\",\n    \"b\" // b 行内\n  ],\n  // 结尾说明\n}\n",
+    )?;
+    let v = json!({"k1":"新","k2":"保留","nested":{"inner":2},"list":["a","b"],"k3":"加的"});
+    jsonc::write(&p, &v)?;
+    let out = fs::read_to_string(&p)?;
+    assert_eq!(jsonc::parse(out.clone().into_bytes())?, v, "{out}");
+    let lines: Vec<&str> = out.lines().collect();
+    let at = |needle: &str| {
+        lines
+            .iter()
+            .position(|l| l.contains(needle))
+            .unwrap_or_else(|| panic!("缺少 {needle}：\n{out}"))
+    };
+    // 紧贴 key 上方
+    assert_eq!(at("// 译者注：k1 是标题") + 1, at("\"k1\""));
+    assert_eq!(at("/* 块注释给 k2 */") + 1, at("\"k2\""));
+    assert_eq!(at("// 给 inner") + 1, at("\"inner\""));
+    assert_eq!(at("// 第一项") + 1, at("\"a\""));
+    // 行内注释在同一行，且在逗号之后
+    assert!(
+        lines[at("\"k1\"")].ends_with("\"新\", // 行内：别改"),
+        "{out}"
+    );
+    assert!(lines[at("\"inner\"")].contains("2 // inner 行内"), "{out}");
+    assert!(lines[at("\"b\"")].contains("// b 行内"), "{out}");
+    // 文件头注释仍在开头；删掉的 key 的注释也放到文件头；容器末尾注释留在右括号前
+    assert!(at("// 文件说明") < at("{"));
+    assert!(at("// 这条要删掉") < at("{"), "{out}");
+    let close = lines.iter().rposition(|l| *l == "}").unwrap();
+    assert_eq!(at("// 结尾说明") + 1, close);
+    // 没有注释的文件仍按原样排版
+    let plain = t.path().join("plain.json");
+    fs::write(&plain, "{\"a\":1}")?;
+    jsonc::write(&plain, &json!({"a":2}))?;
+    assert_eq!(
+        fs::read_to_string(&plain)?,
+        serde_json::to_string_pretty(&json!({"a":2}))?
+    );
+    Ok(())
+}
+
+/// M2：走一键更新的词典合并路径（overlay 汉化覆盖）时注释也不挪位置
+#[test]
+fn v14_m2_overlay_install_keeps_comment_positions() -> Result {
+    let (t, mut e) = sandbox()?;
+    let a = e.mods().join("分类/A");
+    manifest(
+        &e,
+        "分类/A",
+        json!({"Name":"A","UniqueID":"A","Version":"1.0"}),
+    )?;
+    put(
+        &a,
+        &[
+            ("i18n/default.json", r#"{"k1":"Hello","k2":"World"}"#),
+            (
+                "i18n/zh.json",
+                "{\n  // 译者：保留这个说法\n  \"k1\": \"你好\", // 别动\n  \"k2\": \"World\"\n}",
+            ),
+        ],
+    )?;
+    let i = e.stage(
+        &pkg(&t, &[("A/i18n/zh.json", r#"{"k1":"您好","k2":"世界"}"#)])?,
+        None,
+        Some("uid:A".into()),
+    )?;
+    apply(&mut e, &i)?;
+    let out = fs::read_to_string(a.join("i18n/zh.json"))?;
+    let lines: Vec<&str> = out.lines().collect();
+    let k1 = lines.iter().position(|l| l.contains("\"k1\"")).unwrap();
+    assert!(lines[k1 - 1].contains("// 译者：保留这个说法"), "{out}");
+    assert!(lines[k1].contains("// 别动"), "{out}");
+    assert_eq!(jsonc::read(a.join("i18n/zh.json"))?["k2"], "世界");
+    Ok(())
+}
+
+// ─────────────────────────── M6 ───────────────────────────
+
+/// M6：同版本两次覆盖汉化后乱序撤销——先撤较早那次会被拦下，不会抹掉较晚那次写的内容
+#[test]
+fn v14_m6_out_of_order_rollback_is_refused() -> Result {
+    let (t, mut e) = sandbox()?;
+    let a = e.mods().join("分类/A");
+    manifest(
+        &e,
+        "分类/A",
+        json!({"Name":"A","UniqueID":"A","Version":"1.0"}),
+    )?;
+    put(
+        &a,
+        &[("i18n/default.json", r#"{"k1":"Hello","k2":"World"}"#)],
+    )?;
+    let first = e.stage(
+        &pkg(&t, &[("A/i18n/zh.json", r#"{"k1":"你好"}"#)])?,
+        None,
+        Some("uid:A".into()),
+    )?;
+    let job1 = apply(&mut e, &first)?.job_id;
+    let second = e.stage(
+        &pkg(&t, &[("A/i18n/zh.json", r#"{"k2":"世界"}"#)])?,
+        None,
+        Some("uid:A".into()),
+    )?;
+    let job2 = apply(&mut e, &second)?.job_id;
+    let zh = a.join("i18n/zh.json");
+    assert_eq!(jsonc::read(&zh)?, json!({"k1":"你好","k2":"世界"}));
+    // 先撤较早那次：拒绝，内容不动
+    let err = e
+        .rollback_job(JobIdPayload {
+            job_id: job1.clone(),
+        })
+        .expect_err("应拒绝乱序撤销");
+    assert_eq!(err.error, "ROLLBACK_ORDER");
+    assert!(
+        err.message.contains("先在「后悔药」里撤销那一次"),
+        "{}",
+        err.message
+    );
+    assert_eq!(jsonc::read(&zh)?["k2"], "世界");
+    // 按顺序撤：先较晚、再较早
+    e.rollback_job(JobIdPayload { job_id: job2 })?;
+    assert_eq!(jsonc::read(&zh)?, json!({"k1":"你好"}));
+    e.rollback_job(JobIdPayload { job_id: job1 })?;
+    assert!(!zh.exists());
+    Ok(())
+}
+
+// ─────────────────────────── M7 ───────────────────────────
+
+/// M7：uid→nexus 键迁移只迁主组件；非主组件旧键上的暂缓不会让整套被暂缓
+#[test]
+fn v14_m7_only_primary_uid_key_migrates() -> Result {
+    let (_t, mut e) = sandbox()?;
+    for (name, uid) in [("Main", "Main"), ("Extra", "Main.Extra")] {
+        manifest(
+            &e,
+            &format!("分类/Pack/{name}"),
+            json!({"Name":name,"UniqueID":uid,"Version":"1.0","UpdateKeys":["Nexus:123"]}),
+        )?;
+    }
+    let s = e.suite("nexus:123")?;
+    assert_eq!(s.component_count, 2);
+    let primary = s.primary_unique_id.clone();
+    let other = s
+        .components
+        .iter()
+        .find(|c| c.unique_id != primary)
+        .unwrap()
+        .unique_id
+        .clone();
+    // 非主组件以前单独成套时留下的暂缓、标签、备注
+    e.db.put("deferred_suites", &format!("uid:{other}"), &true)?;
+    e.db.put("suite_tags", &format!("uid:{other}"), &vec!["汉化"])?;
+    e.db.put("suite_notes", &format!("uid:{other}"), &"独立汉化的备注")?;
+    // 主组件的旧标签
+    e.db.put("suite_tags", &format!("uid:{primary}"), &vec!["主"])?;
+    e.invalidate_library();
+    let s = e.suite("nexus:123")?;
+    assert!(
+        !s.deferred_until_translation,
+        "不该因为非主组件旧键整套暂缓"
+    );
+    assert_eq!(s.tags, vec!["主".to_string()]);
+    assert!(e
+        .db
+        .get::<bool>("deferred_suites", &format!("uid:{other}"))?
+        .is_some());
+    assert!(e
+        .db
+        .get::<Vec<String>>("suite_tags", &format!("uid:{primary}"))?
+        .is_none());
+    Ok(())
+}
+
+// ─────────────────────────── M8 + 批量撤销 ───────────────────────────
+
+fn dep_item(i: usize, s: &StagingItem) -> (usize, StagingItem, &'static str) {
+    (i, s.clone(), "已下载并装好")
+}
+fn dep_results(n: usize) -> InstallMissingDepsResponse {
+    InstallMissingDepsResponse {
+        results: (0..n)
+            .map(|i| MissingDepInstallResult {
+                key: format!("k{i}"),
+                ..Default::default()
+            })
+            .collect(),
+        ..Default::default()
+    }
+}
+
+/// M8：一批前置装成一个事务，整体撤销能把这一批都撤掉
+#[test]
+fn v14_m8_missing_deps_install_as_one_job() -> Result {
+    let (t, mut e) = sandbox()?;
+    fs::create_dir_all(e.mods().join("前置"))?;
+    let x = e.stage(
+        &pkg(
+            &t,
+            &[(
+                "X/manifest.json",
+                r#"{"Name":"X","UniqueID":"X","Version":"1.0"}"#,
+            )],
+        )?,
+        Some("前置".into()),
+        None,
+    )?;
+    let y = e.stage(
+        &pkg(
+            &t,
+            &[(
+                "Y/manifest.json",
+                r#"{"Name":"Y","UniqueID":"Y","Version":"1.0"}"#,
+            )],
+        )?,
+        Some("前置".into()),
+        None,
+    )?;
+    let mut r = dep_results(2);
+    e.install_staged_deps(&[dep_item(0, &x), dep_item(1, &y)], &mut r)?;
+    assert_eq!(r.installed_count, 2);
+    assert_eq!(r.job_ids.len(), 1, "一批前置应是一个事务");
+    assert_eq!(r.job_id, r.job_ids.first().cloned());
+    assert!(r.results.iter().all(|x| x.status == "installed"));
+    assert!(e.mods().join("前置/X/manifest.json").is_file());
+    assert!(e.mods().join("前置/Y/manifest.json").is_file());
+    let out = e.rollback_jobs(RollbackJobsRequest {
+        job_ids: r.job_ids.clone(),
+    })?;
+    assert_eq!(out.rolled_back.len(), 1);
+    assert!(out.failed_job_id.is_none());
+    assert!(!e.mods().join("前置/X").exists());
+    assert!(!e.mods().join("前置/Y").exists());
+    Ok(())
+}
+
+/// M8：整批组装失败退回逐项装时会有多个事务；`rollback_jobs` 从晚到早一起撤掉（同一组件也不乱序）
+#[test]
+fn v14_m8_fallback_jobs_roll_back_together() -> Result {
+    let (t, mut e) = sandbox()?;
+    fs::create_dir_all(e.mods().join("前置"))?;
+    // 两个包都装到同一组件：整批会因“多个压缩包将覆盖同一组件”失败，退回逐项
+    let a = e.stage(
+        &pkg(
+            &t,
+            &[(
+                "Z/manifest.json",
+                r#"{"Name":"Z","UniqueID":"Z","Version":"1.0"}"#,
+            )],
+        )?,
+        Some("前置".into()),
+        None,
+    )?;
+    let b = e.stage(
+        &pkg(
+            &t,
+            &[(
+                "Z/manifest.json",
+                r#"{"Name":"Z","UniqueID":"Z","Version":"1.1"}"#,
+            )],
+        )?,
+        Some("前置".into()),
+        None,
+    )?;
+    let mut r = dep_results(2);
+    e.install_staged_deps(&[dep_item(0, &a), dep_item(1, &b)], &mut r)?;
+    assert_eq!(r.job_ids.len(), 2, "{:?}", r.results);
+    assert!(r.job_id.is_none());
+    assert!(e.mods().join("前置/Z/manifest.json").is_file());
+    // 按传入顺序（先早后晚）也能撤：内部会从最晚的开始
+    let out = e.rollback_jobs(RollbackJobsRequest {
+        job_ids: r.job_ids.clone(),
+    })?;
+    assert_eq!(out.rolled_back.len(), 2, "{}", out.message);
+    assert!(!e.mods().join("前置/Z").exists());
+    // 再撤一次：都已撤销，跳过
+    let again = e.rollback_jobs(RollbackJobsRequest {
+        job_ids: r.job_ids.clone(),
+    })?;
+    assert_eq!(again.already_undone.len(), 2);
+    Ok(())
+}
+
+/// 游戏开着时这一批一个都不装，都标成失败、留在暂存区
+#[test]
+fn v14_m8_game_running_installs_nothing() -> Result {
+    let (t, mut e) = sandbox()?;
+    fs::create_dir_all(e.mods().join("前置"))?;
+    let x = e.stage(
+        &pkg(
+            &t,
+            &[(
+                "X/manifest.json",
+                r#"{"Name":"X","UniqueID":"X","Version":"1.0"}"#,
+            )],
+        )?,
+        Some("前置".into()),
+        None,
+    )?;
+    e.game_running = || true;
+    let mut r = dep_results(1);
+    e.install_staged_deps(&[dep_item(0, &x)], &mut r)?;
+    assert_eq!(r.failed_count, 1);
+    assert!(r.job_ids.is_empty());
+    assert!(!e.mods().join("前置/X").exists());
+    Ok(())
+}
+
+// ─────────────────────────── Q5 ───────────────────────────
+
+#[test]
+fn v14_q5_verbatim_paths() {
+    assert_eq!(
+        verbatim(r"C:\Games\Mods\A\notes.").as_deref(),
+        Some(r"\\?\C:\Games\Mods\A\notes.")
+    );
+    assert_eq!(
+        verbatim("D:/steam/Mods/x/data /a.json").as_deref(),
+        Some(r"\\?\D:\steam\Mods\x\data \a.json")
+    );
+    assert_eq!(
+        verbatim(r"\\nas\share\Mods\a.").as_deref(),
+        Some(r"\\?\UNC\nas\share\Mods\a.")
+    );
+    assert_eq!(verbatim(r"C:\a\\b\").as_deref(), Some(r"\\?\C:\a\b"));
+    assert!(verbatim(r"\\?\C:\a").is_none());
+    assert!(verbatim(r"relative\a").is_none());
+    assert!(verbatim(r"C:\a\..\b").is_none());
+    assert!(verbatim(r"\\nas").is_none());
+    // 本机已有文件名：结尾的点和空格放行，其余规则不变
+    assert!(leaf_existing("notes.").is_ok());
+    assert!(leaf_existing("data ").is_ok());
+    assert!(leaf("notes.").is_err());
+    for bad in [
+        "", ".", "..", "...", " . ", "a/b", "a:b", "con", "CON.txt", "nul ",
+    ] {
+        assert!(leaf_existing(bad).is_err(), "{bad:?}");
+    }
+}
+
+/// Q5：组件里有以 `.` 或空格结尾的历史文件名时，覆盖安装的备份和撤销都能处理，文件原样找回
+#[test]
+fn v14_q5_trailing_dot_files_survive_backup_and_rollback() -> Result {
+    let (t, mut e) = sandbox()?;
+    let a = e.mods().join("分类/A");
+    manifest(
+        &e,
+        "分类/A",
+        json!({"Name":"A","UniqueID":"A","Version":"1.0"}),
+    )?;
+    put(
+        &a,
+        &[
+            ("assets/old name.", "旧文件"),
+            ("data /save.json", "{\"x\":1}"),
+            ("i18n/default.json", r#"{"k":"Hello"}"#),
+        ],
+    )?;
+    // 覆盖汉化：会复制整个旧目录（copy_tree）再备份（zip_tree）
+    let i = e.stage(
+        &pkg(&t, &[("A/i18n/zh.json", r#"{"k":"你好"}"#)])?,
+        None,
+        Some("uid:A".into()),
+    )?;
+    let job = apply(&mut e, &i)?.job_id;
+    assert_eq!(fs::read_to_string(a.join("assets/old name."))?, "旧文件");
+    // 本体更新：新包没有这些文件，备份里有；撤销时从备份还原（extract_backup）
+    let j = e.stage(
+        &pkg(
+            &t,
+            &[
+                (
+                    "A/manifest.json",
+                    r#"{"Name":"A","UniqueID":"A","Version":"2.0"}"#,
+                ),
+                ("A/assets/new.png", "新图"),
+            ],
+        )?,
+        None,
+        Some("uid:A".into()),
+    )?;
+    let job2 = apply(&mut e, &j)?.job_id;
+    e.rollback_job(JobIdPayload { job_id: job2 })?;
+    assert_eq!(fs::read_to_string(a.join("assets/old name."))?, "旧文件");
+    assert_eq!(fs::read_to_string(a.join("data /save.json"))?, "{\"x\":1}");
+    e.rollback_job(JobIdPayload { job_id: job })?;
+    assert!(!a.join("i18n/zh.json").exists());
+    assert_eq!(fs::read_to_string(a.join("assets/old name."))?, "旧文件");
+    Ok(())
+}
+
+/// Q5：真处理不了的文件名（设备名）明确点名是哪个文件，且不影响别的组件
+#[test]
+fn v14_q5_unhandled_name_is_reported_by_file() -> Result {
+    let t = tempfile::tempdir()?;
+    let src = t.path().join("src");
+    put(&src, &[("ok.txt", "1"), ("sub/aux.txt", "2")])?;
+    let err = staging::copy_tree(&src, &t.path().join("dst")).expect_err("设备名应拒绝");
+    assert!(err.message.contains("sub/aux.txt"), "{}", err.message);
+    assert_eq!(err.details.as_ref().unwrap()["file"], "sub/aux.txt");
+    Ok(())
+}
+
+// ─────────────────────────── 计数口径与直改标记 ───────────────────────────
+
+/// 「只看有问题的」不再包含扫描阶段的直改中文候选
+#[test]
+fn v14_direct_cn_candidates_are_not_issues() -> Result {
+    let (_t, mut e) = sandbox()?;
+    manifest(
+        &e,
+        "分类/LBX",
+        json!({"Name":"LBX","Author":"Dev","UniqueID":"LBX","Version":"1.0"}),
+    )?;
+    put(
+        &e.mods().join("分类/LBX"),
+        &[("i18n/default.json", r#"{"k":"你好呀，这是中文"}"#)],
+    )?;
+    let s = e.suite("uid:LBX")?;
+    assert!(s.direct_cn_risk);
+    let issues = e.list_suites(SuiteQuery {
+        has_issues_only: Some(true),
+        ..Default::default()
+    })?;
+    assert!(issues.items.iter().all(|x| x.suite_key != "uid:LBX"));
+    let o = e.get_overview()?;
+    assert_eq!(
+        o.categories
+            .iter()
+            .find(|c| c.name == "分类")
+            .unwrap()
+            .issues,
+        0
+    );
+    Ok(())
+}
+
+// ─────────────────────────── 二分排查 ───────────────────────────
+
+const CP: &str = "Pathoschild.ContentPatcher";
+/// 框架 CP + 两个内容包 + 依赖 Lib 的 Tool + 独立的 Solo、Bad；SMAPI 自带组件；用户本来就停着的 Off
+fn bisect_mods(e: &Engine) -> Result {
+    manifest(
+        e,
+        "框架/ContentPatcher",
+        json!({"Name":"Content Patcher","UniqueID":CP,"Version":"2.9"}),
+    )?;
+    for name in ["PackA", "PackB"] {
+        manifest(
+            e,
+            &format!("内容/{name}"),
+            json!({"Name":name,"UniqueID":name,"Version":"1.0","ContentPackFor":{"UniqueID":CP}}),
+        )?;
+    }
+    manifest(
+        e,
+        "前置/Lib",
+        json!({"Name":"Lib","UniqueID":"Lib","Version":"1.0"}),
+    )?;
+    manifest(
+        e,
+        "功能/Tool",
+        json!({"Name":"Tool","UniqueID":"Tool","Version":"1.0","Dependencies":[{"UniqueID":"Lib"}]}),
+    )?;
+    for name in ["Solo", "Bad"] {
+        manifest(
+            e,
+            &format!("功能/{name}"),
+            json!({"Name":name,"UniqueID":name,"Version":"1.0"}),
+        )?;
+    }
+    manifest(
+        e,
+        "功能/.Off",
+        json!({"Name":"Off","UniqueID":"Off","Version":"1.0"}),
+    )?;
+    manifest(
+        e,
+        "ConsoleCommands",
+        json!({"Name":"Console Commands","UniqueID":"SMAPI.ConsoleCommands","Version":"4.1"}),
+    )
+}
+fn save(e: &Engine, folder: &str, body: &str) -> Result {
+    let dir = Path::new(&e.cfg.public.saves_dir).join(folder);
+    file(
+        dir.join("SaveGameInfo"),
+        "<Farmer><name>阿明</name><farmName>星露</farmName></Farmer>",
+    )?;
+    file(dir.join(folder), body)
+}
+/// 当前每个组件的启用状态（UniqueID → 是否启用）
+fn states(e: &mut Engine) -> AppResult<BTreeMap<String, bool>> {
+    e.invalidate_library();
+    Ok(e.lib()?
+        .suites
+        .iter()
+        .flat_map(|s| &s.components)
+        .map(|c| (c.unique_id.clone(), c.enabled))
+        .collect())
+}
+fn assert_deps_consistent(st: &BTreeMap<String, bool>) {
+    for (pack, dep) in [("PackA", CP), ("PackB", CP), ("Tool", "Lib")] {
+        assert!(!st[pack] || st[dep], "{pack} 开着但 {dep} 停了：{st:?}");
+    }
+}
+fn answer(e: &mut Engine, a: &str) -> AppResult<BisectState> {
+    e.bisect_answer(BisectAnswerRequest { answer: a.into() })
+}
+fn start_all(e: &mut Engine) -> AppResult<BisectState> {
+    e.bisect_start(BisectStartRequest {
+        symptom: "launch_crash".into(),
+        scope: "all".into(),
+        recent_days: None,
+    })
+}
+
+/// 二分排查：开始前备份存档；每轮依赖一致、SMAPI 自带组件和本来停着的不动；找出嫌疑；保持嫌疑停用收尾
+#[test]
+fn v14_bisect_finds_culprit_with_dependency_closure() -> Result {
+    let (_t, mut e) = sandbox()?;
+    bisect_mods(&e)?;
+    save(&e, "Farm_1", "day 1")?;
+    let before = states(&mut e)?;
+    let p = e.bisect_preview(Default::default())?;
+    assert_eq!(p.all_count, 7, "SMAPI 自带和停用的不算");
+    assert_eq!(p.default_scope, "all");
+    assert_eq!(p.saves_count, 1);
+    assert_eq!(p.builtin_names, vec!["Console Commands".to_string()]);
+    let mut st = start_all(&mut e)?;
+    assert_eq!(st.save_backups.len(), 1);
+    assert_eq!(e.list_save_backups(Default::default())?.len(), 1);
+    assert_eq!(st.round_kind.as_deref(), Some("first_half"));
+    assert!(st.remaining_rounds_max >= st.remaining_rounds_min);
+    let mut rounds = 0;
+    while st.status == "testing" {
+        let now = states(&mut e)?;
+        assert_deps_consistent(&now);
+        assert!(now["SMAPI.ConsoleCommands"]);
+        assert!(!now["Off"]);
+        st = answer(&mut e, if now["Bad"] { "bad" } else { "good" })?;
+        rounds += 1;
+        assert!(rounds <= 6);
+    }
+    assert_eq!(st.status, "found");
+    assert_eq!(st.suspects[0].suite_key, "uid:Bad");
+    assert_eq!(st.history.len(), rounds);
+    let report = e.bisect_report()?;
+    assert_eq!(report.suspects[0].unit.display_name, "Bad");
+    let done = e.bisect_finish(BisectFinishRequest {
+        mode: "keep_suspects_disabled".into(),
+    })?;
+    assert_eq!(done.kept_disabled.len(), 1);
+    let after = states(&mut e)?;
+    for (k, v) in &before {
+        let expect = if k == "Bad" { false } else { *v };
+        assert_eq!(after[k], expect, "{k}");
+    }
+    assert!(e.bisect_status()?.is_none());
+    Ok(())
+}
+
+/// 保持嫌疑停用时，依赖它的模组一起停，不会留下“前置停了、内容包还开着”
+#[test]
+fn v14_bisect_keep_suspect_disables_its_dependents() -> Result {
+    let (_t, mut e) = sandbox()?;
+    bisect_mods(&e)?;
+    let mut st = start_all(&mut e)?;
+    while st.status == "testing" {
+        let now = states(&mut e)?;
+        st = answer(&mut e, if now["Lib"] { "bad" } else { "good" })?;
+    }
+    assert_eq!(st.suspects[0].suite_key, "uid:Lib");
+    let done = e.bisect_finish(BisectFinishRequest {
+        mode: "keep_suspects_disabled".into(),
+    })?;
+    let names: Vec<_> = done
+        .kept_disabled
+        .iter()
+        .map(|x| x.display_name.as_str())
+        .collect();
+    assert_eq!(names, ["Lib", "Tool"]);
+    let after = states(&mut e)?;
+    assert!(!after["Lib"] && !after["Tool"] && after["Solo"]);
+    Ok(())
+}
+
+/// 中止并恢复原样：哪怕在半路，也恢复到开始时的启用状态（本来停着的仍停着）
+#[test]
+fn v14_bisect_abort_restores_exact_state() -> Result {
+    let (_t, mut e) = sandbox()?;
+    bisect_mods(&e)?;
+    let before = states(&mut e)?;
+    start_all(&mut e)?;
+    answer(&mut e, "good")?;
+    assert_ne!(states(&mut e)?, before);
+    let done = e.bisect_finish(BisectFinishRequest {
+        mode: "restore".into(),
+    })?;
+    assert!(done.restored_count > 0);
+    assert!(done.job_id.is_some());
+    assert_eq!(states(&mut e)?, before);
+    assert!(e.bisect_status()?.is_none());
+    // 没结果时不能“保持嫌疑停用”
+    start_all(&mut e)?;
+    assert!(e
+        .bisect_finish(BisectFinishRequest {
+            mode: "keep_suspects_disabled".into()
+        })
+        .is_err());
+    Ok(())
+}
+
+/// 管家重启后能接着排查；启用状态被打乱时提示并能重新应用
+#[test]
+fn v14_bisect_resumes_after_restart() -> Result {
+    let (_t, mut e) = sandbox()?;
+    bisect_mods(&e)?;
+    let before = states(&mut e)?;
+    start_all(&mut e)?;
+    let st = answer(&mut e, "good")?;
+    assert_eq!(st.round_kind.as_deref(), Some("second_half"));
+    let expected = states(&mut e)?;
+    let (root, cfg, logs) = (e.root.clone(), e.cfg.clone(), e.logs.clone());
+    drop(e);
+    let mut e = Engine::open(root, cfg, logs)?;
+    e.game_running = || false;
+    let st = e.bisect_status()?.expect("重启后应能读到进行中的排查");
+    assert_eq!(st.round_number, 2);
+    assert_eq!(st.round_kind.as_deref(), Some("second_half"));
+    assert!(!st.state_mismatch);
+    assert_eq!(states(&mut e)?, expected);
+    // 有人在排查途中手动启用了模组：提示不一致，“重新应用”恢复本轮该有的状态
+    let off = expected
+        .iter()
+        .find(|(k, on)| !**on && k.as_str() != "Off")
+        .unwrap()
+        .0
+        .clone();
+    let c = e.component(&off)?;
+    e.perform(&[ops::toggle_path(&c, true)?], false, "toggle", None)?;
+    assert!(e.bisect_status()?.unwrap().state_mismatch);
+    let st = answer(&mut e, "reapply")?;
+    assert!(!st.state_mismatch);
+    assert_eq!(states(&mut e)?, expected);
+    e.bisect_finish(BisectFinishRequest {
+        mode: "restore".into(),
+    })?;
+    assert_eq!(states(&mut e)?, before);
+    Ok(())
+}
+
+/// 「说不准」这轮不算；本轮之后的游戏退出判断会带进状态和历史
+#[test]
+fn v14_bisect_skip_and_exit_verdict() -> Result {
+    let (_t, mut e) = sandbox()?;
+    bisect_mods(&e)?;
+    let st = start_all(&mut e)?;
+    assert!(st.last_exit.is_none());
+    let mid = states(&mut e)?;
+    let st = answer(&mut e, "skip")?;
+    assert_eq!(st.round_number, 1);
+    assert_eq!(states(&mut e)?, mid);
+    // 模拟这轮启动后闪退
+    let v = GameExitVerdict {
+        exit_id: "x".into(),
+        kind: "crash".into(),
+        title_zh: "游戏闪退了".into(),
+        launched_at: now(),
+        ..Default::default()
+    };
+    write_json(&e.root.join("last_game_exit.json"), &v)?;
+    let st = e.bisect_status()?.unwrap();
+    assert_eq!(st.last_exit.as_ref().unwrap().kind, "crash");
+    let st = answer(&mut e, "bad")?;
+    assert_eq!(st.history.len(), 2);
+    assert_eq!(st.history[0].answer, "skip");
+    assert_eq!(st.history[1].verdict_kind.as_deref(), Some("crash"));
+    // 新的一轮还没启动过：不再带上一轮的判断
+    assert!(st.last_exit.is_none());
+    Ok(())
+}
+
+/// 排查期间存档被改：提示，并能恢复到排查前的备份
+#[test]
+fn v14_bisect_detects_and_restores_changed_saves() -> Result {
+    let (_t, mut e) = sandbox()?;
+    bisect_mods(&e)?;
+    save(&e, "Farm_1", "day 1")?;
+    start_all(&mut e)?;
+    assert!(e.bisect_status()?.unwrap().saves_changed.is_empty());
+    let f = Path::new(&e.cfg.public.saves_dir).join("Farm_1/Farm_1");
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    fs::write(&f, "day 2 —— 排查时在游戏里睡觉了")?;
+    let st = e.bisect_status()?.unwrap();
+    assert_eq!(st.saves_changed, vec!["Farm_1".to_string()]);
+    let st = e.bisect_restore_saves()?;
+    assert!(st.saves_changed.is_empty());
+    assert_eq!(fs::read_to_string(&f)?, "day 1");
+    Ok(())
+}
+
+/// 两半单独都正常：如实报告两组
+#[test]
+fn v14_bisect_reports_conflict_between_halves() -> Result {
+    let (_t, mut e) = sandbox()?;
+    bisect_mods(&e)?;
+    let mut st = start_all(&mut e)?;
+    let first: Vec<String> = st.testing.iter().map(|x| x.display_name.clone()).collect();
+    let second: Vec<String> = st.paused.iter().map(|x| x.display_name.clone()).collect();
+    // 第一半里挑一个、第二半里挑一个，同时开着才出问题
+    let (x, y) = (first[0].clone(), second[0].clone());
+    while st.status == "testing" {
+        let now = states(&mut e)?;
+        let on =
+            |n: &str| now.get(n).copied().unwrap_or(false) || (n == "Content Patcher" && now[CP]);
+        st = answer(&mut e, if on(&x) && on(&y) { "bad" } else { "good" })?;
+    }
+    assert_eq!(st.status, "conflict");
+    assert!(!st.conflict_a.is_empty() && !st.conflict_b.is_empty());
+    Ok(())
+}
+
+/// 「最近 N 天新装或更新的」：有安装记录时默认选它，范围只含这些
+#[test]
+fn v14_bisect_recent_scope_uses_install_records() -> Result {
+    let (t, mut e) = sandbox()?;
+    bisect_mods(&e)?;
+    assert_eq!(e.bisect_preview(Default::default())?.recent_count, 0);
+    assert!(e
+        .bisect_start(BisectStartRequest {
+            symptom: "save_crash".into(),
+            scope: "recent".into(),
+            recent_days: Some(7),
+        })
+        .is_err());
+    let i = e.stage(
+        &pkg(
+            &t,
+            &[(
+                "New/manifest.json",
+                r#"{"Name":"New","UniqueID":"New","Version":"1.0"}"#,
+            )],
+        )?,
+        Some("功能".into()),
+        None,
+    )?;
+    apply(&mut e, &i)?;
+    let p = e.bisect_preview(Default::default())?;
+    assert_eq!(p.recent_count, 1);
+    assert_eq!(p.default_scope, "recent");
+    assert_eq!(p.recent_names, vec!["New".to_string()]);
+    let st = e.bisect_start(BisectStartRequest {
+        symptom: "save_crash".into(),
+        scope: "recent".into(),
+        recent_days: Some(7),
+    })?;
+    assert_eq!(st.candidate_count, 1);
+    assert_eq!(st.round_kind.as_deref(), Some("confirm"));
+    // 只停 New 也还出问题：如实说范围里找不到
+    let st = answer(&mut e, "bad")?;
+    assert_eq!(st.status, "not_in_scope");
+    Ok(())
+}

@@ -7,7 +7,7 @@ pub fn files(root: &Path) -> AppResult<Vec<PathBuf>> {
     let mut paths = vec![];
     for e in walkdir::WalkDir::new(root).follow_links(false) {
         let e = e.map_err(archive)?;
-        if link(&e.path().symlink_metadata()?) {
+        if link(&long_path(e.path()).symlink_metadata()?) {
             return Err(unsafe_path());
         }
         if e.file_type().is_file() {
@@ -17,34 +17,61 @@ pub fn files(root: &Path) -> AppResult<Vec<PathBuf>> {
     paths.sort();
     Ok(paths)
 }
+/// 复制本机已有的目录（覆盖安装前复制旧组件、跨盘搬目录）。文件名按 `leaf_existing` 放宽：
+/// 以 `.` 或空格结尾的历史文件名在 Windows 上走 `\\?\` 长路径原样复制（Q5）。
 pub fn copy_tree(src: &Path, dst: &Path) -> AppResult<()> {
-    copy_tree_as(src, dst, |s| s)
+    copy_tree_with(src, dst, |s| s, true)
 }
+/// 把暂存区（解压出来的压缩包）复制进组件目录，文件名按 `leaf` 严格校验。
 pub(super) fn copy_tree_as(
     src: &Path,
     dst: &Path,
     map: impl Fn(String) -> String,
 ) -> AppResult<()> {
-    fs::create_dir_all(dst)?;
-    for entry in walkdir::WalkDir::new(src).min_depth(1) {
+    copy_tree_with(src, dst, map, false)
+}
+fn copy_tree_with(
+    src: &Path,
+    dst: &Path,
+    map: impl Fn(String) -> String,
+    existing: bool,
+) -> AppResult<()> {
+    fs::create_dir_all(long_path(dst))?;
+    for entry in walkdir::WalkDir::new(long_path(src)).min_depth(1) {
         let e = entry.map_err(archive)?;
         let p = e.path();
         if link(&p.symlink_metadata()?) {
             return Err(unsafe_path());
         }
-        let rel = p.strip_prefix(src).map_err(|_| unsafe_path())?;
-        let target = checked(dst, &map(txt(rel).replace('\\', "/")))?;
+        let rel = p.strip_prefix(long_path(src)).map_err(|_| unsafe_path())?;
+        let rel = map(txt(rel).replace('\\', "/"));
+        let target = if existing {
+            checked_existing(dst, &rel)
+        } else {
+            checked(dst, &rel)
+        }
+        .map_err(|e| file_error(&rel, e))?;
+        let target = long_path(&target);
         fs::create_dir_all(target.parent().ok_or_else(invalid)?)?;
         if e.file_type().is_dir() {
-            fs::create_dir_all(target)?;
+            fs::create_dir_all(&target)?;
         } else {
             if target.try_exists()? {
                 return Err(AppError::invalid("文件名规范化后发生冲突，请核对压缩包"));
             }
-            fs::copy(p, target)?;
+            fs::copy(p, &target).map_err(|e| file_error(&rel, e.into()))?;
         }
     }
     Ok(())
+}
+/// 出错时点名是哪个文件，玩家能自己去找。
+pub(super) fn file_error(rel: &str, e: AppError) -> AppError {
+    let message = if e.error == "PATH_TRAVERSAL" {
+        format!("文件名「{rel}」在 Windows 上没法安全处理（可能是设备名或带非法字符），请手动改名或删掉它后再试")
+    } else {
+        format!("处理文件「{rel}」时出错：{}", e.message)
+    };
+    AppError::with_details(e.error, message, json!({ "file": rel }))
 }
 pub fn zip_tree(src: &Path, dst: &Path) -> AppResult<()> {
     if !src.is_dir() {
@@ -52,22 +79,52 @@ pub fn zip_tree(src: &Path, dst: &Path) -> AppResult<()> {
     }
     fs::create_dir_all(dst.parent().ok_or_else(invalid)?)?;
     let mut z = zip::ZipWriter::new(fs::File::create_new(dst)?);
-    for entry in walkdir::WalkDir::new(src).min_depth(1) {
+    let root = long_path(src);
+    for entry in walkdir::WalkDir::new(&root).min_depth(1) {
         let e = entry.map_err(archive)?;
         let path = e.path();
         if link(&path.symlink_metadata()?) {
             return Err(unsafe_path());
         }
-        let name = txt(path.strip_prefix(src).map_err(|_| invalid())?).replace('\\', "/");
+        let name = txt(path.strip_prefix(&root).map_err(|_| invalid())?).replace('\\', "/");
         let options = zip::write::SimpleFileOptions::default();
         if e.file_type().is_dir() {
             z.add_directory(name, options).map_err(archive)?;
             continue;
         }
-        z.start_file(name, options).map_err(archive)?;
-        std::io::copy(&mut fs::File::open(path)?, &mut z)?;
+        let mut f = fs::File::open(path).map_err(|e| file_error(&name, e.into()))?;
+        z.start_file(name.as_str(), options).map_err(archive)?;
+        std::io::copy(&mut f, &mut z).map_err(|e| file_error(&name, e.into()))?;
     }
     z.finish().map_err(archive)?.sync_all()?;
+    Ok(())
+}
+/// 解开管理器自己做的备份 zip（回滚用）。文件名按 `leaf_existing` 放宽，和 `zip_tree` 对称（Q5）。
+pub fn extract_backup(path: &Path, dst: &Path) -> AppResult<()> {
+    fs::create_dir_all(long_path(dst))?;
+    let mut budget = 16u64 << 30;
+    let mut z = zip::ZipArchive::new(fs::File::open(path)?).map_err(archive)?;
+    for i in 0..z.len() {
+        let mut f = z.by_index(i).map_err(archive)?;
+        if f.is_symlink() {
+            return Err(unsafe_path());
+        }
+        let name = f.name().map_err(archive)?.into_owned();
+        let rel = name.trim_end_matches(['/', '\\']);
+        let target = checked_existing(dst, rel).map_err(|e| file_error(rel, e))?;
+        let target = long_path(&target);
+        if f.is_dir() {
+            fs::create_dir_all(&target)?;
+            continue;
+        }
+        fs::create_dir_all(target.parent().ok_or_else(invalid)?)?;
+        let mut out = fs::File::create_new(&target).map_err(|e| file_error(rel, e.into()))?;
+        let n = std::io::copy(&mut (&mut f).take(budget + 1), &mut out)?;
+        budget = budget
+            .checked_sub(n)
+            .ok_or_else(|| archive("归档解压后超过 16 GiB"))?;
+        out.flush()?;
+    }
     Ok(())
 }
 fn entry(dst: &Path, name: &str, dir: bool, r: &mut dyn Read, budget: &mut u64) -> AppResult<()> {

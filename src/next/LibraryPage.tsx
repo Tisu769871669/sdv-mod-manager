@@ -264,8 +264,8 @@ export default function LibraryPage() {
           </FilterButton>
         )}
         {directCn > 0 && (
-          <FilterButton active={bucket === "direct_cn"} onClick={() => setBucket(bucket === "direct_cn" ? "all" : "direct_cn")} title="这些模组的汉化直接改在原文件里，更新本体会把中文覆盖掉">
-            汉化易丢失 <span className="num text-ink-4">{directCn}</span>
+          <FilterButton active={bucket === "direct_cn"} onClick={() => setBucket(bucket === "direct_cn" ? "all" : "direct_cn")} title="这些模组可能把中文直接写进了原文件。这只是扫描时的初步判断，更新时管家会逐个文件再核对一次，真会丢中文才会停下来问你。不算问题，只是提个醒">
+            可能直改中文 <span className="num text-ink-4">{directCn}</span>
           </FilterButton>
         )}
         <div className="relative">

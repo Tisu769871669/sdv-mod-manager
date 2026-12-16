@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import type { AppEvent, HealthStatus, ModProfile, OverviewResponse, SettingsPublic } from "./ipc-types";
+import type { AppEvent, GameExitVerdict, HealthStatus, ModProfile, OverviewResponse, SettingsPublic } from "./ipc-types";
 import { api, isTauriRuntime, subscribeAppEvents } from "./tauri-bridge";
 import { useToast } from "../components/overlays";
 import { EVENT_LABEL } from "./labels";
@@ -75,6 +75,11 @@ interface AppCtx {
   railCollapsed: boolean;
   setRailCollapsed: (v: boolean) => void;
   isNative: boolean;
+  /** V1.4：最近一次游戏退出的判断（正常 / 闪退 / 说不准） */
+  lastExit: GameExitVerdict | null;
+  /** 闪退提示弹窗要展示的那次退出（关掉后为空） */
+  crashNotice: GameExitVerdict | null;
+  dismissCrashNotice: () => void;
 }
 
 const Ctx = createContext<AppCtx | null>(null);
@@ -104,6 +109,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [gameRunning, setGameRunning] = useState(false);
   const [launch, setLaunchState] = useState<LaunchState>({ phase: "idle", message: "", current: 0, total: 0, errors: 0, warnings: 0 });
   const [lastScanMs, setLastScanMs] = useState<number | null>(null);
+  const [lastExit, setLastExit] = useState<GameExitVerdict | null>(null);
+  const [crashNotice, setCrashNotice] = useState<GameExitVerdict | null>(null);
   // 窄窗口（< 1200px）默认收起导航栏，给高密度列表让出空间
   const [railCollapsed, setRailCollapsed] = useState(() => typeof window !== "undefined" && window.innerWidth < 1200);
 
@@ -202,9 +209,32 @@ export function AppProvider({ children }: { children: ReactNode }) {
           toastRef.current.info("收到 nxm:// 下载请求", ev.message);
           break;
         case "game_status_changed": {
-          const running = !!(ev.data && typeof ev.data === "object" && (ev.data as { running?: boolean }).running);
+          const d = (ev.data && typeof ev.data === "object" ? ev.data : {}) as { running?: boolean; game_running?: boolean; exit?: GameExitVerdict };
+          const running = !!(d.running ?? d.game_running);
           setGameRunning(running);
           if (!running) setLaunchState((l) => ({ ...l, phase: "exited", message: ev.message }));
+          if (!running && d.exit) {
+            const exit = d.exit;
+            setLastExit(exit);
+            // 闪退排查进行中：每轮结束提醒回去选结果；否则闪退时弹出提示
+            api
+              .bisectStatus()
+              .then((b) => {
+                if (b?.status === "testing") {
+                  // 已经在问题修复页时页面会自己刷新，不再弹提示
+                  if (viewRef.current === "diagnostics") return;
+                  toastRef.current.push({
+                    tone: exit.kind === "crash" ? "warning" : "accent",
+                    title: `这一轮结束了：${exit.title_zh}`,
+                    message: "回到闪退排查，确认这一轮的结果",
+                    action: { label: "回到排查", onClick: () => navRef.current("diagnostics", { tab: "crash" }) },
+                  });
+                } else if (exit.kind === "crash") setCrashNotice(exit);
+              })
+              .catch(() => {
+                if (exit.kind === "crash") setCrashNotice(exit);
+              });
+          }
           bumpRef.current();
           break;
         }
@@ -243,6 +273,27 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const setLaunch = useCallback((l: Partial<LaunchState>) => setLaunchState((prev) => ({ ...prev, ...l })), []);
+  const dismissCrashNotice = useCallback(() => setCrashNotice(null), []);
+
+  // 管家重启后：有没结束的闪退排查就提醒一下（排查状态存在数据库里，可以接着做或一键恢复）
+  useEffect(() => {
+    api
+      .bisectStatus()
+      .then((b) => {
+        if (b)
+          toastRef.current.push({
+            tone: "accent",
+            title: b.status === "testing" ? `闪退排查进行到第 ${b.round_number} 轮` : "闪退排查已经有结果了",
+            message: "模组的启用状态还是排查中的样子，可以接着做，也可以一键恢复原样",
+            action: { label: "去看看", onClick: () => navRef.current("diagnostics", { tab: "crash" }) },
+          });
+      })
+      .catch(() => undefined);
+    api
+      .getLastGameExit()
+      .then((v) => v && setLastExit(v))
+      .catch(() => undefined);
+  }, []);
 
   const value = useMemo<AppCtx>(
     () => ({
@@ -274,8 +325,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
       railCollapsed,
       setRailCollapsed,
       isNative: isTauriRuntime(),
+      lastExit,
+      crashNotice,
+      dismissCrashNotice,
     }),
-    [view, intent, navigate, health, overview, profiles, settings, coreError, refreshCore, version, bump, logVersion, refreshLogStats, drawerSuite, openSuite, drawerTabIntent, tasks, lastEvent, gameRunning, launch, setLaunch, lastScanMs, railCollapsed],
+    [view, intent, navigate, health, overview, profiles, settings, coreError, refreshCore, version, bump, logVersion, refreshLogStats, drawerSuite, openSuite, drawerTabIntent, tasks, lastEvent, gameRunning, launch, setLaunch, lastScanMs, railCollapsed, lastExit, crashNotice, dismissCrashNotice],
   );
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;

@@ -514,8 +514,10 @@ fn records(text: &str) -> Vec<Record> {
                 detail: String::new(),
             });
         } else if let Some(r) = out.last_mut() {
-            if matches!(r.level.as_str(), "ERROR" | "FATAL" | "CRASH" | "WARN")
-                && !line.trim().is_empty()
+            if matches!(
+                r.level.as_str(),
+                "ERROR" | "FATAL" | "CRASH" | "CRITICAL" | "WARN"
+            ) && !line.trim().is_empty()
                 && r.detail.len() < 4000
             {
                 if !r.detail.is_empty() {
@@ -627,7 +629,8 @@ pub(super) fn parse_text(text: &str, ss: &[ModSuite]) -> SmapiLogReport {
             })
         }
         let (level, entries) = match level {
-            "ERROR" | "FATAL" | "CRASH" => ("error", &mut r.errors),
+            // SMAPI 的致命错误（`Monitor.LogFatal`）记作 CRITICAL。
+            "ERROR" | "FATAL" | "CRASH" | "CRITICAL" => ("error", &mut r.errors),
             "WARN" => ("warn", &mut r.warnings),
             "ALERT" => ("alert", &mut r.alerts),
             _ => {

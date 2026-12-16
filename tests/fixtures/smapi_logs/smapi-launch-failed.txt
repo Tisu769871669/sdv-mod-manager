@@ -1,0 +1,5 @@
+[20:01:02 INFO  SMAPI] SMAPI 4.1.10 with Stardew Valley 1.6.15 build 24356 on Microsoft Windows 11 Home
+[20:01:02 TRACE SMAPI] Log started at 2026-12-10T12:01:02 UTC
+[20:01:04 ERROR game] The game failed to launch: System.TypeInitializationException: The type initializer for 'StardewValley.Game1' threw an exception.
+ ---> System.IO.FileNotFoundException: Could not load file or assembly 'BrokenFramework'
+[20:01:04 INFO  SMAPI] Game has ended. Press any key to exit.
