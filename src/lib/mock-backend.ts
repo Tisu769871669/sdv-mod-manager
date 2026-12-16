@@ -213,10 +213,18 @@ import {
   mockApplyLookSetToAll,
   mockCleanLookChoices,
   setMockLookUnavailable,
+  setMockPortraitureState,
+  mockAddHdFolder,
+  mockRemoveHdFolder,
+  mockHdOptionIds,
+  mockHdOptionName,
+  mockHdSuiteFolders,
+  mockLookChoiceIsDefault,
+  mockPortraitureManaged,
   type MockNpcLookState,
 } from "./mock-npcs";
 import { mockBisect, mockBisectActive, mockCulpritEnabled, type BisectHost } from "./mock-bisect";
-import type { GameExitVerdict, RollbackJobsRequest, RollbackJobsResult } from "./ipc-types";
+import type { GameExitVerdict, PortraitureSubFolderPlan, RollbackJobsRequest, RollbackJobsResult } from "./ipc-types";
 import type {
   LaunchForSaveRequest,
   LaunchForSaveResponse,
@@ -281,6 +289,9 @@ function refreshLookAvailability(state: State) {
     for (const c of s.components) off.add(`uid:${c.unique_id}`);
   }
   setMockLookUnavailable(off);
+  // V1.5 P 节：Portraiture 本体装没装、启没启用（PortraiturePlus 在 mock 里没装）
+  const portraiture = state.suites.find((s) => s.components.some((c) => c.unique_id === "Platonymous.Portraiture"));
+  setMockPortraitureState({ installed: !!portraiture, enabled: !!portraiture && portraiture.enabled_state !== "disabled" });
 }
 /** 启停模组后：重新生成外观列表，清理失效的选择并通知前端（与后端 sync_npc_looks_if_installed 一致） */
 function syncLooks(state: State): NpcLookCleanedChoice[] {
@@ -730,8 +741,8 @@ function createState(): State {
     npcLook: {
       installed: true,
       enabled: true,
-      installedVersion: "1.0.0",
-      bundledVersion: "1.0.0",
+      installedVersion: "1.1.0",
+      bundledVersion: "1.1.0",
       looksGeneratedAt: now(5),
       choices: new Map([
         ["Abigail", { portrait: "nexus:21356", sprite: null }],
@@ -954,8 +965,44 @@ function seedStaging(st: State) {
     mkStage({ filename: "Cornucopia - More Crops-19508-2-1-3.zip", source_path: `${dl}\\Cornucopia - More Crops-19508-2-1-3.zip`, size_bytes: 24_660_100, role: "new_mod", matched_suite_key: null, matched_suite_name: null, target_category: null, detected_version: "2.1.3", manifests_found: ["Cornucopia.MoreCrops", "Cornucopia.MoreCrops.CP"], zh_files_found: ["[CP] Cornucopia More Crops/i18n/zh.json"], nested_flattened: true, direct_cn_warning: false, target_dirs: [], status: "needs_review", conflict_note: "新 Mod：请选择目标中文分类目录" }),
     mkStage({ filename: "Seasonal Villager Outfits-5450-5-3-0.zip", source_path: `${dl}\\Seasonal Villager Outfits-5450-5-3-0.zip`, size_bytes: 131_008_020, role: "base_update", matched_suite_key: svo.suite_key, matched_suite_name: svo.display_name, target_category: svo.category, detected_version: "5.3.0", manifests_found: ["Poltergeister.SeasonalVillagerOutfits"], zh_files_found: [], nested_flattened: false, direct_cn_warning: true, target_dirs: [svo.components[0].rel_path], status: "needs_review", conflict_note: "当前安装为直改 content.json 汉化，覆盖后中文将丢失" }),
     collectionStage(st),
+    portraitureStage(st),
   ];
   reorderStaging(st);
+}
+
+/** V1.5 P.4：没有 manifest 的散图包，按文件名和尺寸认成 Portraiture 立绘包，等玩家确认 */
+function portraitureStage(st: State): StagingItem {
+  const dl = st.settings.downloads_dir;
+  const stress = Stress.stressEnabled();
+  const portraiture = st.suites.find((s) => s.components.some((c) => c.unique_id === "Platonymous.Portraiture"));
+  const rel = portraiture?.components.find((c) => c.unique_id === "Platonymous.Portraiture")?.rel_path ?? "Portraiture";
+  const folder = stress ? `${Stress.NO_SPACE} 高清立绘` : "Seasonal HD Girls";
+  const filename = stress ? `${Stress.NO_SPACE}-Portraiture-HD-29999-1-0.zip` : "Seasonal HD Girls - Portraiture-27777-1-2.zip";
+  const folders: PortraitureSubFolderPlan[] = [
+    {
+      sub_id: "default", source_subdir: folder, target_folder: folder, selected: true, already_exists: false, valid_image_count: 14,
+      matched_npcs: stress ? ["Abigail", "Haley", "Leah", "Emily", "Penny", "Maru", "Sophia", Stress.NO_SPACE] : ["Abigail", "Haley", "Leah", "Emily"], sample_tile_size: 256,
+      planned_renames: [
+        { from_rel_path: `${folder}/abigail.PNG`, to_filename: "Abigail.png", reason: "扩展名改成小写，角色名按游戏里的写法" },
+        { from_rel_path: `${folder}/Haley_spring.png`, to_filename: "Haley_Spring.png", reason: "季节后缀按 Portraiture 的写法" },
+      ],
+      ignored_file_count: 2,
+    },
+  ];
+  if (stress)
+    folders.push({ sub_id: "option_b", source_subdir: `${folder} Option B`, target_folder: `${folder} Option B`, selected: false, already_exists: true, valid_image_count: 6, matched_npcs: ["Abigail", "Haley"], sample_tile_size: 64, planned_renames: [], ignored_file_count: 0 });
+  return mkStage({
+    filename, source_path: `${dl}\\${filename}`, size_bytes: 18_220_400, role: "portraiture_pack", matched_suite_key: null, matched_suite_name: null, target_category: null,
+    detected_version: null, manifests_found: [], zh_files_found: [], nested_flattened: false, direct_cn_warning: false,
+    target_dirs: folders.filter((f) => f.selected).map((f) => `${rel.replace(/^\./, "")}/Portraits/${f.target_folder}`), status: "needs_review", conflict_note: null,
+    portraiture_pack: {
+      confidence_score: 86,
+      reasons: ["没有 manifest.json，也没有 content.json 和 .dll", "14 张图里有 12 张的文件名是角色名（阿比盖尔、海莉等）", "图片宽 512、高是单格的整数倍，像高清立绘", "压缩包名里写着 Portraiture"],
+      warnings: stress ? [`${Stress.LONG_ZH}：${Stress.NO_SPACE}`] : [],
+      portraiture_installed: !!portraiture, portraiture_enabled: !!portraiture && portraiture.enabled_state !== "disabled", portraiture_rel_path: rel.replace(/^\./, ""),
+      confirmed: false, allow_without_portraiture: false, folders,
+    },
+  });
 }
 
 /** Wildflour / HxW 合集汉化包（N 网 28436）：一个压缩包里 29 个子目录，分别对应不同模组 */
@@ -2126,7 +2173,8 @@ const handlers: Record<string, Handler> = {
     const risks = saveRisks(state.suites, targetComps, computeImpact(state, targetComps));
     if (p.dry_run) {
       await sleep(40);
-      return { job_id: "", status: "completed", affected_count: targets.length, message: "预览：没有移动任何文件", orphan_translations: clone(orphans), dry_run: true, save_content_risks: risks };
+      // 与后端 ops.rs 一致：status = "dry_run"
+      return { job_id: "", status: "dry_run", affected_count: targets.length, message: `预览卸载 ${targets.length} 个模组`, orphan_translations: clone(orphans), dry_run: true, save_content_risks: risks };
     }
     const removeList = p.include_orphan_translations ? [...targets, ...orphans] : targets;
     const job_id = newId("job");
@@ -2745,6 +2793,26 @@ const handlers: Record<string, Handler> = {
       }
     }
     if (p.target_category !== undefined) it.target_category = p.target_category || null;
+    // V1.5 P.4：Portraiture 立绘包的确认、改目标文件夹名、勾选并列子包、没装 Portraiture 时仍然放进去
+    const pp = it.portraiture_pack;
+    if (pp) {
+      if (p.allow_without_portraiture != null) pp.allow_without_portraiture = p.allow_without_portraiture;
+      for (const f of pp.folders) {
+        if (p.portraiture_folder_selections && f.sub_id in p.portraiture_folder_selections) f.selected = !!p.portraiture_folder_selections[f.sub_id];
+        const name = p.portraiture_folder_names?.[f.sub_id];
+        if (name != null) {
+          const cleaned = name.trim().replace(/[. ]+$/, "");
+          if (!cleaned || /[\\/:*?"<>|]/.test(cleaned)) fail("INVALID_INPUT", "文件夹名不能为空，也不能有 \\ / : * ? \" < > |");
+          if (["vanilla", "hdp", "none"].includes(cleaned.toLowerCase())) fail("INVALID_INPUT", "Portraiture 目标文件夹名不能使用保留名 Vanilla / HDP / none");
+          f.target_folder = cleaned;
+        }
+      }
+      const seen = new Set<string>();
+      for (const f of pp.folders) if (f.selected && seen.has(f.target_folder.toLowerCase())) fail("INVALID_INPUT", "同一立绘包勾选的多个目标文件夹不能重名");
+      else if (f.selected) seen.add(f.target_folder.toLowerCase());
+      if (p.confirm_portraiture_pack != null) pp.confirmed = p.confirm_portraiture_pack;
+      it.target_dirs = pp.folders.filter((f) => f.selected).map((f) => `${pp.portraiture_rel_path}/Portraits/${f.target_folder}`);
+    }
     if (p.sub_target_selections && it.sub_targets?.length) {
       for (const stItem of it.sub_targets) {
         if (!(stItem.sub_id in p.sub_target_selections)) continue;
@@ -2767,9 +2835,13 @@ const handlers: Record<string, Handler> = {
       }
       it.target_dirs = it.sub_targets.filter((x) => x.selected && x.target_rel_path).map((x) => x.target_rel_path!);
     }
-    const needs = it.sub_targets?.length
-      ? it.sub_targets.some((x) => x.match_status === "ambiguous")
-      : (it.role === "new_mod" && !it.target_category) || it.role === "unknown" || (it.role !== "new_mod" && !it.matched_suite_key);
+    const ppUnready =
+      it.role === "portraiture_pack" && !(pp && pp.confirmed && (pp.portraiture_installed || pp.allow_without_portraiture) && pp.folders.some((f) => f.selected));
+    const needs = it.role === "portraiture_pack"
+      ? ppUnready
+      : it.sub_targets?.length
+        ? it.sub_targets.some((x) => x.match_status === "ambiguous")
+        : (it.role === "new_mod" && !it.target_category) || it.role === "unknown" || (it.role !== "new_mod" && !it.matched_suite_key);
     if (it.status !== "installed") it.status = needs ? "needs_review" : it.direct_cn_warning ? "needs_review" : "ready";
     if (it.role === "new_mod" && it.target_category) it.target_dirs = [`${it.target_category}/${it.filename.replace(/[-\d.]+\.(zip|7z|rar)$/i, "").trim()}`];
     reorderStaging(state);
@@ -2810,6 +2882,25 @@ const handlers: Record<string, Handler> = {
       }
       if (it.role === "unknown") {
         results.push({ ...base, status: "error", message: "无法识别归档角色，请手动指定" });
+        continue;
+      }
+      if (it.role === "portraiture_pack") {
+        const pp = it.portraiture_pack;
+        if (!pp || it.status !== "ready") {
+          results.push({ ...base, status: "blocked", message: "Portraiture 立绘包还没确认，先在待安装里点确认" });
+          continue;
+        }
+        if (!p.dry_run) {
+          const sel = pp.folders.filter((f) => f.selected);
+          for (const f of sel) mockAddHdFolder(f.target_folder, f.matched_npcs);
+          it.status = "installed";
+          undos.push(() => {
+            for (const f of sel) mockRemoveHdFolder(f.target_folder);
+            it.status = "ready";
+          });
+          syncLooks(state);
+        }
+        results.push({ ...base, status: p.dry_run ? "dry_run" : "installed", message: `${p.dry_run ? "将装到" : "已装到"} ${it.target_dirs.join("、")}，高清立绘列表已更新` });
         continue;
       }
       const s = it.matched_suite_key ? state.suites.find((x) => x.suite_key === it.matched_suite_key) : undefined;
@@ -3970,13 +4061,20 @@ const handlers: Record<string, Handler> = {
     if (!look.installed) fail("INVALID_INPUT", "尚未安装内置模组「模组管家·NPC 外观选择」");
     const seed = findMockNpcLookSeed(p.npc_id);
     if (!seed) fail("NOT_FOUND", `未找到 NPC：${p.npc_id}`);
-    if (!["portrait", "sprite", "both"].includes(p.kind)) fail("INVALID_INPUT", `无效的外观类型：${p.kind}`);
+    if (!["portrait", "sprite", "both", "hd"].includes(p.kind)) fail("INVALID_INPUT", `无效的外观类型：${p.kind}`);
     const optId = p.option_id && p.option_id.trim() ? p.option_id.trim() : null;
-    const cur = look.choices.get(seed.npc_id) ?? { portrait: null, sprite: null };
+    const cur = look.choices.get(seed.npc_id) ?? { portrait: null, sprite: null, hd: null };
     let appliedPortrait = false;
     let appliedSprite = false;
+    let appliedHd = false;
 
-    if (p.kind === "portrait") {
+    if (p.kind === "hd") {
+      // V1.5 P.3：null = 跟随 Portraiture，"vanilla" = 不用高清，其余 = 高清文件夹名
+      const hdId = optId && optId.toLowerCase() === "vanilla" ? "vanilla" : optId;
+      if (hdId && !mockHdOptionIds(seed.npc_id).includes(hdId)) fail("NOT_FOUND", hdId);
+      cur.hd = hdId;
+      appliedHd = true;
+    } else if (p.kind === "portrait") {
       if (optId && !seed.portrait_options.some((o) => o.id === optId)) fail("NOT_FOUND", `立绘候选不存在：${optId}`);
       cur.portrait = optId;
       appliedPortrait = true;
@@ -3993,6 +4091,12 @@ const handlers: Record<string, Handler> = {
         cur.sprite = hasS ? optId : null;
         appliedPortrait = hasP;
         appliedSprite = hasS;
+        // 同一套件刚好提供唯一一个高清文件夹 → 高清一起换；否则高清保持不动（契约 P.3）
+        const paired = mockHdSuiteFolders(seed.npc_id, optId);
+        if (paired.length === 1) {
+          cur.hd = paired[0];
+          appliedHd = true;
+        }
       } else {
         cur.portrait = null;
         cur.sprite = null;
@@ -4001,7 +4105,7 @@ const handlers: Record<string, Handler> = {
       }
     }
 
-    if (cur.portrait === null && cur.sprite === null) look.choices.delete(seed.npc_id);
+    if (mockLookChoiceIsDefault(cur)) look.choices.delete(seed.npc_id);
     else look.choices.set(seed.npc_id, cur);
 
     const optName = optId
@@ -4010,7 +4114,13 @@ const handlers: Record<string, Handler> = {
         optId)
       : "默认";
     const message =
-      p.kind === "both"
+      p.kind === "hd"
+        ? optId === null
+          ? `已将「${seed.display_name}」的高清立绘恢复为跟随 Portraiture`
+          : cur.hd === "vanilla"
+            ? `已将「${seed.display_name}」设为不用高清立绘（显示所选普通立绘）`
+            : `已将「${seed.display_name}」的高清立绘切换为「${mockHdOptionName(seed.npc_id, cur.hd!)}」`
+        : p.kind === "both"
         ? optId === null
           ? `已将「${seed.display_name}」的立绘与行走图恢复默认`
           : appliedPortrait && appliedSprite
@@ -4028,12 +4138,12 @@ const handlers: Record<string, Handler> = {
       kind: p.kind,
       selected_portrait_id: cur.portrait,
       selected_sprite_id: cur.sprite,
-      selected_hd_id: null,
+      selected_hd_id: cur.hd ?? null,
       applied_portrait: appliedPortrait,
       applied_sprite: appliedSprite,
-      applied_hd: false,
-      portraiture_managed: seed.portraiture_managed,
-      hd_occluding_portrait: false,
+      applied_hd: appliedHd,
+      portraiture_managed: mockPortraitureManaged(seed.npc_id),
+      hd_occluding_portrait: appliedPortrait && !!cur.portrait && mockPortraitureManaged(seed.npc_id) && cur.hd !== "vanilla",
       message,
     };
   },
@@ -4043,12 +4153,12 @@ const handlers: Record<string, Handler> = {
     const look = state.npcLook;
     if (!look.installed) fail("INVALID_INPUT", "尚未安装内置模组「模组管家·NPC 外观选择」，请先安装后再切换外观");
     const kind = p.kind ?? "both";
-    if ((kind !== "both" && kind !== "portrait" && kind !== "sprite") || !p.set_id?.trim()) fail("INVALID_INPUT", "参数不对");
-    const r = mockApplyLookSetToAll(look, p.set_id.trim(), kind);
+    if ((kind !== "both" && kind !== "portrait" && kind !== "sprite" && kind !== "hd") || !p.set_id?.trim()) fail("INVALID_INPUT", "参数不对");
+    const r = mockApplyLookSetToAll(look, kind === "hd" && p.set_id.trim().toLowerCase() === "vanilla" ? "vanilla" : p.set_id.trim(), kind);
     if (!r.setName) fail("NOT_FOUND", p.set_id);
-    const what = kind === "portrait" ? "立绘" : kind === "sprite" ? "行走图" : "外观";
+    const what = kind === "portrait" ? "立绘" : kind === "sprite" ? "行走图" : kind === "hd" ? "高清立绘" : "外观";
     return {
-      set_id: p.set_id.trim(),
+      set_id: kind === "hd" && p.set_id.trim().toLowerCase() === "vanilla" ? "vanilla" : p.set_id.trim(),
       set_name: r.setName,
       kind,
       applied_count: r.applied.length,
@@ -4063,7 +4173,7 @@ const handlers: Record<string, Handler> = {
     const look = st().npcLook;
     look.installed = p.state !== "missing";
     look.enabled = p.state !== "missing" && p.state !== "disabled";
-    look.installedVersion = p.state === "missing" ? null : p.state === "update" ? "0.9.0" : look.bundledVersion;
+    look.installedVersion = p.state === "missing" ? null : p.state === "update" ? "1.0.0" : look.bundledVersion;
     return mockGetNpcLookStatus(look);
   },
   reset_npc_look_choices: (p: ResetNpcLookChoicesRequest): ResetNpcLookChoicesResult => {
@@ -4074,16 +4184,21 @@ const handlers: Record<string, Handler> = {
     for (const [npcId, entry] of [...look.choices.entries()]) {
       if (filter && !filter.has(npcId.toLowerCase())) continue;
       let touched = false;
-      if ((kind === "both" || kind === "portrait") && entry.portrait !== null) {
+      // V1.5 P.3：both（默认）保留 hd；hd 只清高清；all 全清
+      if ((kind === "both" || kind === "portrait" || kind === "all") && entry.portrait !== null) {
         entry.portrait = null;
         touched = true;
       }
-      if ((kind === "both" || kind === "sprite") && entry.sprite !== null) {
+      if ((kind === "both" || kind === "sprite" || kind === "all") && entry.sprite !== null) {
         entry.sprite = null;
         touched = true;
       }
+      if ((kind === "hd" || kind === "all") && (entry.hd ?? null) !== null) {
+        entry.hd = null;
+        touched = true;
+      }
       if (touched) resetIds.push(npcId);
-      if (entry.portrait === null && entry.sprite === null) look.choices.delete(npcId);
+      if (mockLookChoiceIsDefault(entry)) look.choices.delete(npcId);
     }
     return {
       reset_count: resetIds.length,
@@ -4166,15 +4281,15 @@ Object.assign(handlers, mockBisect(bisectHost), {
       } as never) as Promise<LaunchGameResult>;
     if (bound.length === 0) {
       if (state.v15.versionChange && !p.acknowledge_version_change)
-        return { ...base, status: "needs_version_confirm", binding_state: "unbound", active_profile: clone(active), version_change: clone(state.v15.versionChange), message: "游戏或 SMAPI 的版本变了，先确认一下" };
-      if (p.dry_run) return { ...base, status: "dry_run", binding_state: "unbound", active_profile: clone(active), message: "这个存档没有绑定玩法方案" };
+        return { ...base, status: "needs_version_confirm", binding_state: "unbound", active_profile: clone(active), version_change: clone(state.v15.versionChange), message: "检测到游戏或 SMAPI 版本变化，请先确认是否继续启动" };
+      if (p.dry_run) return { ...base, status: "dry_run", binding_state: "unbound", active_profile: clone(active), message: `存档「${sv.farm_name}」尚未绑定玩法方案，将按当前模组状态直接启动` };
       state.v15.nextLoadedSave = sv.folder_name;
       const r = await launch(p.backup_save ?? state.settings.auto_backup_save_on_launch);
-      return { ...base, status: "launched_unbound", binding_state: "unbound", active_profile: clone(active), launch_result: r, message: `存档「${sv.farm_name}」没有绑定玩法方案，已按当前的模组启动游戏` };
+      return { ...base, status: "launched_unbound", binding_state: "unbound", active_profile: clone(active), launch_result: r, message: `存档「${sv.farm_name}」未绑定玩法方案，已按当前模组状态启动游戏` };
     }
     const binding = bound.length > 1 ? "multiple" : "single";
     if (bound.length > 1 && !p.chosen_profile_id)
-      return { ...base, status: "choose_profile", binding_state: binding, candidate_profiles: clone(bound), active_profile: clone(active), message: "这个存档绑定了多个玩法方案，请选一个" };
+      return { ...base, status: "choose_profile", binding_state: binding, candidate_profiles: clone(bound), active_profile: clone(active), message: `存档「${sv.farm_name}」绑定了 ${bound.length} 个玩法方案，请选择要用哪一个` };
     let target = bound[0];
     if (p.chosen_profile_id) {
       const chosen = state.profiles.find((x) => x.id === p.chosen_profile_id);
@@ -4185,9 +4300,9 @@ Object.assign(handlers, mockBisect(bisectHost), {
     const preview = (await handlers.switch_profile({ profile_id: target.id, dry_run: true } as never)) as ProfileSwitchReport;
     const needSwitch = target.id !== state.activeProfileId || preview.enabled_count + preview.disabled_count > 0;
     if (needSwitch && (preview.save_content_risks?.length ?? 0) > 0 && !p.confirm_save_risk)
-      return { ...base, status: "needs_save_risk_confirm", binding_state: binding, applied_profile: clone(target), active_profile: clone(active), switch_report: preview, message: "切换方案会停用一些会往存档里加东西的模组，先确认一下" };
+      return { ...base, status: "needs_save_risk_confirm", binding_state: binding, applied_profile: clone(target), active_profile: clone(active), switch_report: preview, message: "切换玩法方案会停用往存档里加过内容的模组，请先确认风险" };
     if (state.v15.versionChange && !p.acknowledge_version_change)
-      return { ...base, status: "needs_version_confirm", binding_state: binding, applied_profile: clone(target), active_profile: clone(active), switch_report: preview, version_change: clone(state.v15.versionChange), message: "游戏或 SMAPI 的版本变了，先确认一下" };
+      return { ...base, status: "needs_version_confirm", binding_state: binding, applied_profile: clone(target), active_profile: clone(active), switch_report: preview, version_change: clone(state.v15.versionChange), message: "检测到游戏或 SMAPI 版本变化，请先确认是否继续启动" };
     if (p.dry_run) return { ...base, status: "dry_run", binding_state: binding, applied_profile: clone(target), active_profile: clone(active), switch_report: preview, message: "预检通过" };
     let extra: SaveBackupRecord | null = null;
     if (p.extra_backup_save_folder) extra = (await handlers.backup_save({ save_folder: p.extra_backup_save_folder, label: "切换方案前备份" } as never)) as SaveBackupRecord;

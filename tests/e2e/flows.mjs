@@ -393,7 +393,7 @@ await flow("角色换装：分开选（立绘一行、行走图一行）", async
   await j.getByTestId("npc-look-partial").getByText(/只画了部分季节的衣服/).first().waitFor();
   await closeNpc();
   const so = await openNpc("Sophia");
-  await so.getByTestId("npc-look-portraiture").getByText(/对话时显示的是 Portraiture 的高清立绘/).waitFor();
+  await so.getByTestId("npc-look-portraiture").getByText(/可以在下面选这个角色用哪套高清立绘，或者不用高清/).waitFor();
   await closeNpc();
 });
 
@@ -613,7 +613,7 @@ await flow("V1.5 F1 多选一换选：换下会往存档里加东西的农场地
   await page.locator("main").getByRole("tab", { name: /多选一/ }).click();
   await page.locator("main").getByRole("radio", { name: /Immersive Farm 2/ }).first().click();
   await v15Dialog("save-risk-dialog").waitFor();
-  await page.getByRole("dialog").last().getByText(/新增农场类型/).first().waitFor();
+  await page.getByRole("dialog").last().getByText(/农场类型/).first().waitFor();
   await page.getByRole("dialog").last().getByRole("button", { name: "取消" }).click();
   await page.waitForTimeout(300);
   const g = (await mockCall("list_exclusive_groups")).find((x) => x.id === "farm_maps");
@@ -817,6 +817,139 @@ await flow("V1.5 F5 随父模组停用：显示并计入停用数；单独启用
 });
 
 await page.evaluate(() => localStorage.removeItem("sdv.mock.quickExit"));
+
+// ── V1.5 P 节：Portraiture 高清立绘 ──
+const HD_FIELDS = /\b(portraiture_pack|source_kind|direct_folder|content_pack|hdp_aggregate|hdp_sideload|tile_size|requires_portraiture_plus|selected_hd_id|hd_occluding_portrait|confidence_score|planned_renames|sub_id|target_folder|vanilla|null|undefined|NaN)\b/;
+async function noHdFields(scope, where) {
+  const m = (await scope.innerText()).match(HD_FIELDS);
+  if (m) throw new Error(`${where} 出现了内部字段名「${m[0]}」`);
+}
+const hdOf = async (id) => (await lookSummary()).items.find((x) => x.npc_id === id)?.selected_hd_id ?? null;
+
+await flow("V1.5 高清立绘：详情里「不用高清 / 某一套 / 跟随 Portraiture」三种状态 + 读不了的文件提示", async () => {
+  await openGallery();
+  const d = await openNpc("Sophia");
+  const sec = d.getByTestId("npc-look-section");
+  await sec.getByTestId("npc-look-portraiture").getByText(/可以在下面选这个角色用哪套高清立绘，或者不用高清/).waitFor();
+  const row = sec.getByTestId("npc-look-row-hd");
+  await row.waitFor();
+  const cards = row.getByTestId("npc-look-option");
+  const want = (await mockCall("get_npc_look_candidates", { npc_id: "Sophia" })).hd.options.length + 1;
+  if ((await cards.count()) !== want) throw new Error(`高清立绘一行应有 ${want} 张卡（不用高清 + 各文件夹 + 跟随 Portraiture）`);
+  if (!/不用高清/.test(await cards.first().innerText())) throw new Error("第一张卡应是「不用高清（显示普通立绘）」");
+  await row.getByText(/「不用高清」= 对话里显示上面选的普通立绘/).waitFor();
+  // 缩略图按单格裁左上角
+  const bg = await optionCard(row, "Sophia").locator("[role=img]").first().evaluate((el) => getComputedStyle(el).backgroundSize);
+  if (!bg.startsWith("200%")) throw new Error(`高清缩略图应按单格裁第一格，实际 background-size：${bg}`);
+  await optionCard(row, "Sophia").click();
+  await sec.getByTestId("npc-look-saved").getByText("已换成「Sophia」").waitFor();
+  if ((await hdOf("Sophia")) !== "Sophia") throw new Error("没选上高清文件夹");
+  await optionCard(row, "不用高清（显示普通立绘）").click();
+  await sec.getByTestId("npc-look-saved").getByText("已换成「不用高清」").waitFor();
+  if ((await hdOf("Sophia")) !== "vanilla") throw new Error("没改成不用高清");
+  await optionCard(row, "跟随 Portraiture").click();
+  await sec.getByTestId("npc-look-saved").getByText("已换成「跟随 Portraiture」").waitFor();
+  if ((await hdOf("Sophia")) !== null) throw new Error("没改回跟随 Portraiture");
+  const warn = sec.getByTestId("npc-look-hd-warnings");
+  await warn.locator("summary").click();
+  await warn.getByText(/Sophia_Summer\.PNG/).waitFor();
+  await noHdFields(sec, "外观一节");
+  await closeNpc();
+});
+
+await flow("V1.5 高清立绘：PortraiturePlus 没装时显示提醒；整套换同套件高清一起换；高清盖住普通立绘时顺手提示", async () => {
+  await openGallery();
+  const h = await openNpc("Haley");
+  await h.getByTestId("npc-look-row-hd").getByTestId("npc-look-partial").getByText(/PortraiturePlus/).waitFor();
+  await closeNpc();
+  const d = await openNpc("Abigail");
+  const sec = d.getByTestId("npc-look-section");
+  await sec.getByRole("tab", { name: "整套换" }).click();
+  await sec.getByTestId("npc-look-row-hd").getByText(/整套换只换普通立绘和行走图/).waitFor();
+  await optionCard(sec.getByTestId("npc-look-sets"), "OhoDavi 二次元立绘").click();
+  await sec.getByTestId("npc-look-saved").getByText("已换成「OhoDavi 二次元立绘」").waitFor();
+  if ((await hdOf("Abigail")) !== "OhoDavi.PortraitureHD") throw new Error("同一模组只带一套高清时，整套换应把高清一起换过去");
+  // 换成另一套普通立绘：高清不动，提示高清会盖住它，可以一键改成不用高清
+  await optionCard(sec.getByTestId("npc-look-sets"), "Manch's Fisharia 二次元立绘（XNB）").click();
+  await toast(/对话里还是会显示高清立绘/);
+  if ((await hdOf("Abigail")) !== "OhoDavi.PortraitureHD") throw new Error("换普通立绘不应自动改高清");
+  await page.getByRole("status").filter({ hasText: "对话里还是会显示高清立绘" }).locator("[data-toast-action]").click();
+  await toast(/已改成不用高清/);
+  if ((await hdOf("Abigail")) !== "vanilla") throw new Error("点「改成不用高清」后应为不用高清");
+  await closeNpc();
+});
+
+await flow("V1.5 高清立绘：全员不用高清 / 全员换成某套高清（确认框写明人数）", async () => {
+  await openGallery();
+  const sum = await lookSummary();
+  await page.getByTestId("npc-look-bulk").click();
+  await page.getByTestId("npc-look-bulk-hd").filter({ hasText: "不用高清" }).click();
+  const dlg = page.getByTestId("npc-look-bulk-hd-dialog");
+  await dlg.getByText(new RegExp(`有高清立绘可选的 ${sum.hd_switchable_count} 位角色`)).waitFor();
+  await noHdFields(page.getByRole("dialog").last(), "全员高清确认框");
+  await page.getByTestId("npc-look-bulk-hd-confirm").click();
+  await toast(new RegExp(`已把 ${sum.hd_switchable_count} 位角色改成不用高清`));
+  const after = await lookSummary();
+  for (const it of after.items) if (it.hd_option_count > 0 && it.selected_hd_id !== "vanilla") throw new Error(`${it.npc_id} 没改成不用高清`);
+  const folder = sum.hd_folders.find((f) => f.npc_count >= 2) ?? sum.hd_folders[0];
+  await page.getByTestId("npc-look-bulk").click();
+  await page.getByTestId("npc-look-bulk-hd").filter({ hasText: folder.name }).click();
+  await page.getByTestId("npc-look-bulk-hd-confirm").click();
+  await toast(new RegExp(`已把 ${folder.npc_count} 位角色的高清立绘换成「`));
+  // 全部恢复默认：高清回到跟随 Portraiture
+  await page.getByTestId("npc-look-reset-all").click();
+  await page.getByRole("dialog", { name: "全部恢复默认？" }).getByText(/高清立绘回到「跟随 Portraiture」/).waitFor();
+  await page.getByRole("dialog", { name: "全部恢复默认？" }).getByRole("button", { name: "全部恢复默认" }).click();
+  await toast(/恢复默认/);
+  if ((await lookSummary()).items.some((x) => x.selected_hd_id !== null)) throw new Error("全部恢复默认后高清应回到跟随 Portraiture");
+});
+
+await flow("V1.5 高清立绘：所在模组被停用 → 失效提示写「高清立绘」；状态条 1.0.0 → 1.1.0 说明新版支持高清", async () => {
+  await openGallery();
+  await mockCall("set_npc_look_choice", { npc_id: "Sophia", kind: "hd", option_id: "LemurKat.SophiaHD" });
+  const key = (await mockCall("list_suites", { search: "10612" })).items.find((x) => x.nexus_mod_id === "10612").suite_key;
+  await mockCall("toggle_mods", { target_type: "suite", targets: [key], enable: false, dry_run: false, cascade_dependents: false });
+  const note = page.getByTestId("npc-look-cleaned");
+  await note.getByText(/高清立绘/).first().waitFor();
+  if ((await hdOf("Sophia")) !== null) throw new Error("失效后应回到跟随 Portraiture");
+  await mockCall("toggle_mods", { target_type: "suite", targets: [key], enable: true, dry_run: false, cascade_dependents: false });
+  await note.getByRole("button", { name: "知道了" }).click();
+  await mockCall("mock_npc_look_state", { state: "update" });
+  await nav("首页");
+  await openGallery();
+  await page.getByTestId("npc-look-status").getByText(/v1\.0\.0 → v1\.1\.0。新版支持按角色选高清立绘/).waitFor();
+  await page.getByTestId("npc-look-mod-action").filter({ hasText: "更新" }).click();
+  await toast(/换装模组更新好了/);
+});
+
+await flow("V1.5 暂存区 Portraiture 立绘包：写清装到哪 / 认出哪些角色 / 判断依据 → 当普通模组处理可改回 → 确认后装上并出现在高清立绘里", async () => {
+  await nav("更新与安装");
+  const card = page.getByTestId("portraiture-pack-card");
+  await card.waitFor();
+  await card.getByText("Portraiture 立绘包").first().waitFor();
+  await card.getByText(/Mods\/.*Portraiture\/Portraits\//).first().waitFor();
+  await card.getByText(/认出 4 位角色：阿比盖尔、海莉/).waitFor();
+  await card.getByTestId("portraiture-pack-reasons").locator("summary").click();
+  await card.getByText(/文件名是角色名/).waitFor();
+  await noHdFields(card, "立绘包卡片");
+  const stage = (await mockCall("list_staging")).items.find((x) => x.role === "portraiture_pack");
+  if (stage.status !== "needs_review") throw new Error("没确认前必须是「需要确认」");
+  // 当普通模组处理 → 变成新模组卡片；再改回立绘包
+  await card.getByTestId("portraiture-pack-as-mod").click();
+  await card.waitFor({ state: "detached" });
+  await mockCall("update_staging_item", { stage_id: stage.stage_id, role: "portraiture_pack" });
+  await nav("首页");
+  await nav("更新与安装");
+  await page.getByTestId("portraiture-pack-card").getByLabel("立绘文件夹名").fill("Seasonal HD");
+  await page.getByTestId("portraiture-pack-confirm").click();
+  await page.getByTestId("result-bar").waitFor({ timeout: 20000 });
+  await page.getByTestId("portraiture-pack-card").waitFor({ state: "detached" });
+  const after = (await mockCall("list_staging")).items.find((x) => x.stage_id === stage.stage_id);
+  if (after.status !== "installed" || !after.portraiture_pack.confirmed || after.portraiture_pack.folders[0].target_folder !== "Seasonal HD") throw new Error("应先确认（带上改过的文件夹名）再装");
+  const ab = await mockCall("get_npc_look_candidates", { npc_id: "Abigail" });
+  if (!ab.hd.options.some((o) => o.id === "Seasonal HD")) throw new Error("装好后阿比盖尔的高清立绘里应出现这套");
+});
+
 
 await flow("开始游戏", async () => {
   await nav("首页");

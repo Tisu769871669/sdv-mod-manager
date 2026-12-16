@@ -50,3 +50,29 @@ export function NpcFace({
 
 /** 拿到当前已加载的图片地址（灯箱要用整张图） */
 export { useNpcImage };
+
+/**
+ * V1.5 高清立绘缩略图：按 Portraiture 的单格边长（max(宽 / 2, 64)）裁左上角第一格（默认表情）。
+ * 宽 512 的高清立绘单格 256；宽 128 的普通分辨率单格 64。
+ */
+export function NpcHdFace({ image, name, tile, className }: { image: (NpcFaceRef & { width?: number }) | null | undefined; name: string; tile: number; className?: string }) {
+  const src = useNpcImage(image);
+  const box = cx("relative block aspect-square w-full overflow-hidden", className);
+  if (src === undefined) return <Skeleton className={cx(box, "rounded-none")} />;
+  if (!src || !image)
+    return (
+      <span className={cx(box, "grid place-items-center bg-fill-2 text-ink-4")} role="img" aria-label={`${name}（没有立绘）`}>
+        {image ? <ImageOff className="size-6" /> : <span className="text-title2 font-semibold">{[...name][0] ?? "?"}</span>}
+      </span>
+    );
+  const w = image.width ?? 0;
+  const scale = w > 0 && tile > 0 ? (w / tile) * 100 : 200;
+  return (
+    <span
+      className={box}
+      role="img"
+      aria-label={name}
+      style={{ backgroundImage: `url("${src}")`, backgroundSize: `${scale}% auto`, backgroundPosition: "0% 0%", backgroundRepeat: "no-repeat", imageRendering: image.is_pixel_art ? "pixelated" : "auto" }}
+    />
+  );
+}

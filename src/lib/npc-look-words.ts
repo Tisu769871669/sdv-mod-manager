@@ -4,9 +4,9 @@ import type { NpcLookCleanedChoice, NpcLookNpcSummary, NpcLookSetSummary } from 
 
 export type LookKind = "both" | "portrait" | "sprite";
 
-/** 能换装：立绘或行走图至少有两套可选 */
-export const lookSwitchable = (it: Pick<NpcLookNpcSummary, "portrait_option_count" | "sprite_option_count">) =>
-  it.portrait_option_count >= 2 || it.sprite_option_count >= 2;
+/** 能换装：立绘或行走图至少有两套可选，或者有可选的 Portraiture 高清立绘 */
+export const lookSwitchable = (it: Pick<NpcLookNpcSummary, "portrait_option_count" | "sprite_option_count"> & { hd_option_count?: number }) =>
+  it.portrait_option_count >= 2 || it.sprite_option_count >= 2 || (it.hd_option_count ?? 0) >= 1;
 
 /** 这一套包含什么 */
 export function setCoverText(s: Pick<NpcLookSetSummary, "has_portrait" | "has_sprite">): string {
@@ -32,6 +32,7 @@ export function customLookName(it: NpcLookNpcSummary): string | null {
   const p = it.selected_portrait_id;
   const s = it.selected_sprite_id;
   if (p && s && p !== s) return "自己搭配";
+  if (!p && !s && it.selected_hd_id) return it.selected_hd_id === "vanilla" ? "不用高清" : "高清立绘";
   return name(p ?? s) ?? "已自定义";
 }
 
@@ -76,3 +77,30 @@ export function bulkSets(items: NpcLookNpcSummary[]): BulkSet[] {
 }
 
 export const bulkCount = (s: BulkSet, kind: LookKind) => (kind === "both" ? s.both : kind === "portrait" ? s.portrait : s.sprite);
+
+/** V1.5 P 节：高清立绘来源的大白话 */
+export function hdSourceText(kind: string): string {
+  switch (kind) {
+    case "direct_folder":
+      return "Portraiture 里的立绘文件夹";
+    case "content_pack":
+      return "Portraiture 立绘包模组";
+    case "hdp_aggregate":
+      return "HD Portraits 整合";
+    case "hdp_sideload":
+      return "HD Portraits 格式的立绘包";
+    default:
+      return "高清立绘";
+  }
+}
+
+/** 版本号比较（只比数字段），a < b 返回负数 */
+export function cmpVersion(a: string | null | undefined, b: string | null | undefined): number {
+  const pa = (a ?? "0").split(/[.+-]/).map((x) => parseInt(x, 10) || 0);
+  const pb = (b ?? "0").split(/[.+-]/).map((x) => parseInt(x, 10) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const d = (pa[i] ?? 0) - (pb[i] ?? 0);
+    if (d) return d;
+  }
+  return 0;
+}

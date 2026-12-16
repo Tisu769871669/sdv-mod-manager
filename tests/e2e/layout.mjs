@@ -305,6 +305,49 @@ const scenes = [
   }, async (p) => {
     await p.getByLabel("搜索角色").fill("");
   }],
+  // ── V1.5 P 节：Portraiture 高清立绘 ──
+  ["V1.5·角色详情·高清立绘（分开选 + 读不了的文件）", async (p) => {
+    await nav(p, "角色图鉴");
+    await p.getByLabel("搜索角色").fill("Sophia");
+    await p.getByTestId("npc-gallery").locator("[data-row-focus]").first().click();
+    const d = p.getByRole("dialog", { name: "角色详情" });
+    await d.getByTestId("npc-look-section").getByRole("tab", { name: "分开选" }).click();
+    await d.getByTestId("npc-look-row-hd").waitFor();
+    await d.getByTestId("npc-look-hd-warnings").locator("summary").click();
+    await d.getByTestId("npc-look-row-hd").scrollIntoViewIfNeeded();
+  }, async (p) => {
+    await p.getByLabel("搜索角色").fill("");
+  }],
+  ["V1.5·角色详情·高清立绘（整套 + PortraiturePlus 提醒）", async (p) => {
+    await nav(p, "角色图鉴");
+    await p.getByLabel("搜索角色").fill("Haley");
+    await p.getByTestId("npc-gallery").locator("[data-row-focus]").first().click();
+    const d = p.getByRole("dialog", { name: "角色详情" });
+    await d.getByTestId("npc-look-section").getByRole("tab", { name: "整套换" }).click();
+    await d.getByTestId("npc-look-row-hd").waitFor();
+    await d.getByTestId("npc-look-row-hd").scrollIntoViewIfNeeded();
+  }, async (p) => {
+    await p.getByLabel("搜索角色").fill("");
+  }],
+  ["V1.5·角色图鉴·全员换成·高清立绘", async (p) => {
+    await nav(p, "角色图鉴");
+    await p.getByTestId("npc-look-bulk").click();
+    await p.getByTestId("npc-look-bulk-hd").first().scrollIntoViewIfNeeded();
+  }],
+  ["V1.5·角色图鉴·全员高清确认框", async (p) => {
+    await nav(p, "角色图鉴");
+    await p.getByTestId("npc-look-bulk").click();
+    await p.getByTestId("npc-look-bulk-hd").last().click();
+    await p.getByTestId("npc-look-bulk-hd-dialog").waitFor();
+  }],
+  ["V1.5·更新与安装·Portraiture 立绘包", async (p) => {
+    await nav(p, "更新与安装");
+    const card = p.getByTestId("portraiture-pack-card");
+    await card.waitFor();
+    await card.getByTestId("portraiture-pack-reasons").locator("summary").click();
+    for (const d of await card.locator("details").all()) if (!(await d.getAttribute("open"))) await d.locator("summary").click();
+    await card.scrollIntoViewIfNeeded();
+  }],
   ["角色图鉴·全员换成·选套", async (p) => {
     await nav(p, "角色图鉴");
     await p.getByTestId("npc-look-bulk").click();

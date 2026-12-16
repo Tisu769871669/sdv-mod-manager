@@ -1,7 +1,7 @@
 // V1.5 新界面截图（浏览器 + 开发环境 IPC mock）
 // 用法：SHOTS_DIR=shots/v15 node tests/e2e/v15-shots.mjs
 //   可选：CHROME_PATH；V15_SHOT_W / V15_SHOT_H / V15_SHOT_DSF（默认 1000×720 @1.25）；V15_SHOT_FONT=system（微软雅黑等系统字体）；V15_STRESS=1（极端长名字数据）
-// 覆盖：F1 停用 / 卸载 / 切换方案 / 多选一前的「会往存档里加东西」确认框、筛选与详情；F2 版本变化检查框；
+// 覆盖：P 节高清立绘（角色详情高清一行、整套联动说明、全员高清、状态条、失效回退、暂存区立绘包）；F1 停用 / 卸载 / 切换方案 / 多选一前的「会往存档里加东西」确认框、筛选与详情；F2 版本变化检查框；
 //      F3 存档列表按钮、首页最近存档下拉、多方案选择框、不一致提醒条；F4 汉化总览；F5 随父模组停用与单独启用提醒。
 import { createServer } from "vite";
 import { chromium } from "playwright-core";
@@ -253,6 +253,79 @@ await run("F1-闪退排查开始页", async () => {
   await page.locator("main").getByRole("tab", { name: /闪退排查/ }).click();
   await page.getByText(/会往存档里加东西的模组/).first().waitFor();
   await shot("F1-闪退排查开始页提醒");
+});
+
+// ── P 节：高清立绘 ──
+const openNpcShot = async (q) => {
+  await nav("角色图鉴");
+  await page.getByLabel("搜索角色").fill(q);
+  await page.getByTestId("npc-gallery").locator("[data-row-focus]").first().click();
+  const d = page.getByRole("dialog", { name: "角色详情" });
+  await d.getByTestId("npc-look-section").waitFor();
+  return d;
+};
+await run("HD-角色详情高清立绘", async () => {
+  const d = await openNpcShot("Sophia");
+  await d.getByTestId("npc-look-section").getByRole("tab", { name: "分开选" }).click();
+  await d.getByTestId("npc-look-hd-warnings").locator("summary").click();
+  await d.getByTestId("npc-look-row-hd").scrollIntoViewIfNeeded();
+  await shot("HD-角色详情高清立绘_分开选与文件提示");
+  await d.getByTestId("npc-look-portraiture").scrollIntoViewIfNeeded();
+  await shot("HD-角色详情_Portraiture提示改写");
+  await page.keyboard.press("Escape");
+  await page.getByLabel("搜索角色").fill("");
+});
+await run("HD-整套换与PortraiturePlus提醒", async () => {
+  const d = await openNpcShot("Haley");
+  await d.getByTestId("npc-look-section").getByRole("tab", { name: "整套换" }).click();
+  await d.getByTestId("npc-look-row-hd").scrollIntoViewIfNeeded();
+  await shot("HD-整套换联动说明与PortraiturePlus提醒");
+  await page.keyboard.press("Escape");
+  await page.getByLabel("搜索角色").fill("");
+});
+await run("HD-高清盖住普通立绘提示", async () => {
+  const d = await openNpcShot("Abigail");
+  await d.getByTestId("npc-look-section").getByRole("tab", { name: "分开选" }).click();
+  await d.getByTestId("npc-look-row-portrait").getByTestId("npc-look-option").nth(2).click();
+  await page.getByRole("status").filter({ hasText: "对话里还是会显示高清立绘" }).first().waitFor();
+  await shot("HD-高清盖住普通立绘时的提示", true);
+  await page.keyboard.press("Escape");
+  await page.getByLabel("搜索角色").fill("");
+});
+await run("HD-全员高清", async () => {
+  await nav("角色图鉴");
+  await page.getByTestId("npc-look-bulk").click();
+  await page.getByTestId("npc-look-bulk-hd").first().scrollIntoViewIfNeeded();
+  await shot("HD-全员换成_高清立绘列表", true);
+  await page.getByTestId("npc-look-bulk-hd").first().click();
+  await page.getByTestId("npc-look-bulk-hd-dialog").waitFor();
+  await shot("HD-全员不用高清确认框");
+});
+await run("HD-状态条有新版", async () => {
+  await mockCall("mock_npc_look_state", { state: "update" });
+  await nav("首页");
+  await nav("角色图鉴");
+  await page.getByTestId("npc-look-status").getByText(/新版支持按角色选高清立绘/).waitFor();
+  await shot("HD-状态条_1.0.0到1.1.0");
+  await mockCall("mock_npc_look_state", { state: "ready" });
+});
+await run("HD-失效回退提示", async () => {
+  await nav("角色图鉴");
+  await mockCall("set_npc_look_choice", { npc_id: "Sophia", kind: "hd", option_id: "LemurKat.SophiaHD" });
+  const key = (await mockCall("list_suites", { search: "10612" })).items.find((x) => x.nexus_mod_id === "10612").suite_key;
+  await mockCall("toggle_mods", { target_type: "suite", targets: [key], enable: false, dry_run: false, cascade_dependents: false });
+  await page.getByTestId("npc-look-cleaned").waitFor();
+  await shot("HD-失效回退提示");
+  await mockCall("toggle_mods", { target_type: "suite", targets: [key], enable: true, dry_run: false, cascade_dependents: false });
+  await page.getByTestId("npc-look-cleaned").getByRole("button", { name: "知道了" }).click();
+});
+await run("HD-暂存区立绘包", async () => {
+  await nav("更新与安装");
+  const card = page.getByTestId("portraiture-pack-card");
+  await card.waitFor();
+  for (const d of await card.locator("details").all()) await d.locator("summary").click();
+  await card.scrollIntoViewIfNeeded();
+  await shot("HD-暂存区Portraiture立绘包");
 });
 
 if (errors.length) console.log("页面错误：", errors);

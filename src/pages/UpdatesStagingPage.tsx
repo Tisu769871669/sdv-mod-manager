@@ -27,7 +27,7 @@ import { ModAvatar } from "../components/ModAvatar";
 import { QueueChangelogPanel } from "../components/ChangelogPanel";
 import { Badge, Button, EmptyState, ErrorState, Input, LoadingBlock, Menu, MenuItem, Select, SourcePill, Switch, VersionJump, ViewHeader } from "../components/ui";
 import { ResultBar, setFlowResult, useFlowResult, withFilesTab, type FlowResult } from "../components/update-flow/ResultBar";
-import { CollectionCard, ReadyRow, ReviewCard } from "../components/update-flow/StagingCards";
+import { CollectionCard, PortraiturePackCard, ReadyRow, ReviewCard } from "../components/update-flow/StagingCards";
 
 const DL_STATUS: Record<QueueDownloadStatus, { label: string; tone: "neutral" | "accent" | "warning" } | null> = {
   idle: null,
@@ -79,7 +79,7 @@ function installResult(r: InstallJobReport): FlowResult {
 }
 
 export default function UpdatesStagingPage() {
-  const { overview, settings, version, bump, openSuite, gameRunning } = useApp();
+  const { overview, settings, version, bump, bumpLooks, openSuite, gameRunning } = useApp();
   const toast = useToast();
   const queue = useAsync(() => api.getUpdateQueue(), [version]);
   const staging = useAsync(() => api.listStaging(), [version]);
@@ -114,7 +114,8 @@ export default function UpdatesStagingPage() {
   const unofficialCount = active.filter((i) => i.update_kind === "unofficial").length;
 
   const stages = (staging.data?.items ?? []).filter((i) => i.status !== "installed");
-  const review = stages.filter((i) => i.status !== "ready" || i.direct_cn_warning || (i.sub_targets?.length ?? 0) > 0);
+  // V1.5 P.4：Portraiture 立绘包一定要玩家在卡片上点确认，所以一直放在「需要你确认」里
+  const review = stages.filter((i) => i.status !== "ready" || i.direct_cn_warning || (i.sub_targets?.length ?? 0) > 0 || (i.role === "portraiture_pack" && !!i.portraiture_pack));
   const ready = stages.filter((i) => !review.includes(i));
   const categories = (overview?.categories ?? []).map((c) => c.name);
 
@@ -391,7 +392,19 @@ export default function UpdatesStagingPage() {
             </h2>
             <ul className="space-y-3">
               {review.map((it) =>
-                (it.sub_targets?.length ?? 0) > 0 ? (
+                it.role === "portraiture_pack" && it.portraiture_pack ? (
+                  <PortraiturePackCard
+                    key={it.stage_id}
+                    it={it}
+                    onChanged={staging.reload}
+                    onConfirmInstall={async () => {
+                      await install([it.stage_id], it.stage_id);
+                      bumpLooks();
+                    }}
+                    onRemove={() => remove(it)}
+                    busy={busy === it.stage_id}
+                  />
+                ) : (it.sub_targets?.length ?? 0) > 0 ? (
                   <CollectionCard
                     key={it.stage_id}
                     it={it}

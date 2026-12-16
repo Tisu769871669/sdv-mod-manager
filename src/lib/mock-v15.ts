@@ -59,12 +59,12 @@ const SAVE_CONTENT: Record<string, SaveContentEntry[]> = {
     e("npcs", 27, "新增角色：克莱尔、马洛、苏菲亚 等 27 人", ["克莱尔", "马洛", "苏菲亚", "维克托", "奥莉维亚"]),
     e("items", 412, "新增 412 种物品"),
     e("locations", 92, "新增地点 92 处", ["格兰德瓦尔市", "仙女泉", "西林地"]),
-    e("crops", 14, "新增作物或果树 14 种"),
+    e("crops", 14, "新增 14 种作物或果树"),
   ],
-  "Grandpa's Farm": [e("farms", 1, "新增农场类型：爷爷的农场", ["爷爷的农场"])],
-  "Frontier Farm": [e("farms", 1, "新增农场类型：边境农场", ["边境农场"])],
-  "Immersive Farm 2 Remastered": [e("farms", 1, "新增农场类型：沉浸式农场 2", ["沉浸式农场 2"])],
-  "Lumisteria Mountain Farm": [e("farms", 1, "新增农场类型：山间农场", ["山间农场"])],
+  "Grandpa's Farm": [e("farms", 1, "新增 1 种农场类型", ["爷爷的农场"])],
+  "Frontier Farm": [e("farms", 1, "新增 1 种农场类型", ["边境农场"])],
+  "Immersive Farm 2 Remastered": [e("farms", 1, "新增 1 种农场类型", ["沉浸式农场 2"])],
+  "Lumisteria Mountain Farm": [e("farms", 1, "新增 1 种农场类型", ["山间农场"])],
   "East Scarp": [
     e("npcs", 9, "新增角色：贝蒂、伊莎贝拉 等 9 人", ["贝蒂", "伊莎贝拉"]),
     e("locations", 14, "新增地点 14 处"),
@@ -72,7 +72,7 @@ const SAVE_CONTENT: Record<string, SaveContentEntry[]> = {
   ],
   "Lurking in the Dark": [e("locations", 3, "新增地点 3 处"), e("items", 12, "新增 12 种物品")],
   "Sophia - East Scarp NPC": [e("npcs", 1, "新增角色：苏菲亚", ["苏菲亚"])],
-  "Juliet and Jessie the Joja Joke": [e("npcs", 2, "新增角色：朱丽叶、杰西", ["朱丽叶", "杰西"]), e("buildings", 1, "新增建筑 1 种")],
+  "Juliet and Jessie the Joja Joke": [e("npcs", 2, "新增角色：朱丽叶、杰西", ["朱丽叶", "杰西"]), e("buildings", 1, "新增 1 种建筑")],
   "Ridgeside Village": [
     e("npcs", 58, "新增角色：弗洛尔、科琳、吉奥 等 58 人", ["弗洛尔", "科琳", "吉奥", "凯希", "崔妮"]),
     e("items", 232, "新增 232 种物品"),
@@ -83,12 +83,12 @@ const SAVE_CONTENT: Record<string, SaveContentEntry[]> = {
     e("npcs", 12, "新增角色：阿里、伊丽莎 等 12 人", ["阿里", "伊丽莎"]),
     e("locations", 21, "新增地点 21 处"),
     e("items", 140, "新增 140 种物品"),
-    e("crops", 6, "新增作物或果树 6 种"),
+    e("crops", 6, "新增 6 种作物或果树"),
   ],
-  "Atelier Cauldron": [e("items", 64, "新增 64 种物品"), e("buildings", 1, "新增建筑：炼金工坊", ["炼金工坊"])],
-  "Wildflour's Atelier Goods": [e("items", 180, "新增 180 种物品"), e("crops", 9, "新增作物或果树 9 种")],
+  "Atelier Cauldron": [e("items", 64, "新增 64 种物品"), e("buildings", 1, "新增 1 种建筑", ["炼金工坊"])],
+  "Wildflour's Atelier Goods": [e("items", 180, "新增 180 种物品"), e("crops", 9, "新增 9 种作物或果树")],
   "Dynamic Game Assets 物品包": [e("items", 26, "新增 26 种物品")],
-  "Animal Husbandry Mod": [e("items", 31, "新增 31 种物品"), e("other", 3, "新增 3 种动物用品")],
+  "Animal Husbandry Mod": [e("items", 31, "新增 31 种物品"), e("other", 3, "新增 3 种农场动物或宠物")],
 };
 
 const STRESS_SAVE_CONTENT: Record<string, SaveContentEntry[]> = {
@@ -97,7 +97,7 @@ const STRESS_SAVE_CONTENT: Record<string, SaveContentEntry[]> = {
     e("locations", 120, `新增地点 120 处，${Stress.LONG_ZH}`),
     e("other", 1, Stress.NO_SPACE),
   ],
-  [Stress.LONG_ZH]: [e("npcs", 88, `新增角色：${Stress.LONG_ZH} 等 88 人`, [Stress.LONG_ZH]), e("farms", 1, `新增农场类型：${Stress.LONG_ZH}`)],
+  [Stress.LONG_ZH]: [e("npcs", 88, `新增角色：${Stress.LONG_ZH} 等 88 人`, [Stress.LONG_ZH]), e("farms", 1, "新增 1 种农场类型", [Stress.LONG_ZH])],
 };
 
 export function saveContentFor(name: string): SaveContentEntry[] {
@@ -255,7 +255,10 @@ export function buildMismatch(save: SaveGameInfo, played: ModProfile | null, pro
     bound_profile_names: boundNames,
     detected_via: via,
     recorded_at: new Date().toISOString(),
-    message_zh: `上次你用「${playedName}」玩了绑定「${boundNames.join("」「")}」的存档「${save.farm_name}」`,
+    // 与后端 crash.rs 一致：多个绑定方案用「 / 」连接；当时没选方案时换一种说法
+    message_zh: played
+      ? `上次你用「${playedName}」玩了绑定「${boundNames.join(" / ")}」的存档「${save.farm_name}」`
+      : `上次你在未选玩法方案的情况下，玩了绑定「${boundNames.join(" / ")}」的存档「${save.farm_name}」`,
   };
 }
 

@@ -1,16 +1,16 @@
 // 角色换装（NPC 外观选择）：图鉴顶部的内置模组状态条、工具栏的批量操作、失效选择提示条、详情抽屉里的「外观」一节。
 // 选择写进内置模组的 choices.json，游戏开着也能换（模组每 2 秒读一次），游戏里按 F6 切的也会同步回来。
 import { useMemo, useRef, useState, type ReactNode } from "react";
-import { Check, CircleAlert, Info, RotateCcw, Shirt, TriangleAlert, X } from "lucide-react";
-import type { NpcLookCandidatesResponse, NpcLookNpcSummary, NpcLookOptionView, NpcLookSetSummary, NpcLookStatus, NpcLookSummaryResponse } from "../lib/ipc-types";
+import { Check, CircleAlert, Info, RotateCcw, Shirt, Sparkles, TriangleAlert, X } from "lucide-react";
+import type { NpcLookCandidatesResponse, NpcLookHdFolderSummary, NpcLookHdOptionView, NpcLookNpcSummary, NpcLookOptionView, NpcLookSetSummary, NpcLookStatus, NpcLookSummaryResponse } from "../lib/ipc-types";
 import { api } from "../lib/tauri-bridge";
 import { useApp } from "../lib/app-context";
 import { useAsync, type AsyncState } from "../lib/hooks";
 import { errorCode } from "../lib/errors";
 import { cx, formatNumber } from "../lib/format";
-import { bulkCount, bulkSets, lookCleanedNames, setCoverText, variantChips, type BulkSet, type LookKind } from "../lib/npc-look-words";
+import { bulkCount, bulkSets, cmpVersion, hdSourceText, lookCleanedNames, setCoverText, variantChips, type BulkSet, type LookKind } from "../lib/npc-look-words";
 import { Modal, ModalIcon, Popover, useConfirm, useToast } from "./overlays";
-import { NpcFace } from "./NpcFace";
+import { NpcFace, NpcHdFace } from "./NpcFace";
 import { Badge, Button, Segmented } from "./ui";
 
 /* ══════════════════════════ 数据 ══════════════════════════ */
@@ -99,12 +99,12 @@ export function NpcLookStatusBar({ summary }: { summary: NpcLookSummaryResponse 
     },
     update: {
       title: "换装模组有新版本",
-      body: `v${s.installed_version ?? "?"} → v${s.bundled_version}。更新只换模组本身，选好的外观和设置都会保留。`,
+      body: `v${s.installed_version ?? "?"} → v${s.bundled_version}。${cmpVersion(s.installed_version, "1.1.0") < 0 && cmpVersion(s.bundled_version, "1.1.0") >= 0 ? "新版支持按角色选高清立绘。" : ""}更新只换模组本身，选好的外观和设置都会保留。`,
       btn: "更新",
     },
     ready: {
       title: "换装模组已就绪",
-      body: `${formatNumber(n)} 位角色能换装${summary.customized_npc_count > 0 ? `，已经给 ${formatNumber(summary.customized_npc_count)} 位选了外观` : ""}。点角色卡片就能换；游戏里也可以按 F6 切换。`,
+      body: `${formatNumber(n)} 位角色能换装${(summary.hd_switchable_count ?? 0) > 0 ? `（其中 ${formatNumber(summary.hd_switchable_count)} 位还能选高清立绘）` : ""}${summary.customized_npc_count > 0 ? `，已经给 ${formatNumber(summary.customized_npc_count)} 位选了外观` : ""}。点角色卡片就能换；游戏里也可以按 F6 切换。`,
     },
   };
   const t = text[state];
@@ -139,12 +139,13 @@ export function NpcLookCleanedNote() {
   const { lookCleaned, dismissLookCleaned } = useApp();
   if (!lookCleaned.length) return null;
   const names = lookCleanedNames(lookCleaned);
+  const hdGone = lookCleaned.some((x) => x.kind === "hd");
   return (
     <div className="flex items-start gap-3 rounded-card bg-warning-soft px-4 py-2.5" role="note" data-testid="npc-look-cleaned">
       <TriangleAlert className="mt-0.5 size-4 shrink-0 text-warning" />
       <p className="min-w-0 flex-1 text-footnote leading-relaxed break-words text-ink">
         <span className="font-semibold">{formatNumber(names.length)} 位角色的外观回到了默认：</span>
-        {names.join("、")}。它们选的那一套所在的模组被停用或删除了，重新启用模组后可以再选回来。
+        {names.join("、")}。它们选的那一套所在的模组被停用或删除了{hdGone ? "（高清立绘也可能是 Portraiture 被停用了，选的高清立绘回到了跟随 Portraiture）" : ""}，重新启用模组后可以再选回来。
       </p>
       <button type="button" aria-label="知道了" title="知道了" onClick={dismissLookCleaned} className="grid size-6 shrink-0 place-items-center rounded-full text-ink-3 hover:bg-fill-2 hover:text-ink">
         <X className="size-3.5" />
@@ -166,6 +167,7 @@ export function NpcLookBulkActions({ summary }: { summary: NpcLookSummaryRespons
   const [alignLeft, setAlignLeft] = useState(false);
   const anchor = useRef<HTMLDivElement>(null);
   const [picked, setPicked] = useState<BulkSet | null>(null);
+  const [pickedHd, setPickedHd] = useState<{ id: string; name: string; count: number } | null>(null);
   const [resetting, setResetting] = useState(false);
   const items = useMemo(() => summary?.items ?? [], [summary]);
   const sets = useMemo(() => bulkSets(items), [items]);
@@ -179,7 +181,8 @@ export function NpcLookBulkActions({ summary }: { summary: NpcLookSummaryRespons
       title: "全部恢复默认？",
       message: (
         <p>
-          给 <span className="num font-medium text-ink">{formatNumber(customized)}</span> 位角色选的外观都会清掉，立绘和行走图回到默认（也就是不用换装时游戏里本来的样子）。不会启用或停用任何模组。
+          给 <span className="num font-medium text-ink">{formatNumber(customized)}</span> 位角色选的外观都会清掉，立绘和行走图回到默认（也就是不用换装时游戏里本来的样子）
+          {(summary.hd_switchable_count ?? 0) > 0 ? "，高清立绘回到「跟随 Portraiture」" : ""}。不会启用或停用任何模组。
         </p>
       ),
       confirmText: "全部恢复默认",
@@ -188,7 +191,7 @@ export function NpcLookBulkActions({ summary }: { summary: NpcLookSummaryRespons
     if (!ok) return;
     setResetting(true);
     try {
-      const r = await api.resetNpcLookChoices({});
+      const r = await api.resetNpcLookChoices({ kind: "all" });
       toast.success(r.reset_count ? `已把 ${r.reset_count} 位角色恢复默认` : "本来就都是默认");
       bumpLooks();
     } catch (e) {
@@ -242,18 +245,111 @@ export function NpcLookBulkActions({ summary }: { summary: NpcLookSummaryRespons
                 </button>
               </li>
             ))}
+            {(summary.hd_folders?.length ?? 0) > 0 && (
+              <>
+                <li role="separator" className="mx-2 my-1.5 h-px bg-sep" />
+                <li className="px-2.5 pt-0.5 pb-1 text-caption font-semibold text-ink-3">高清立绘（Portraiture）</li>
+                {[{ id: "vanilla", name: "不用高清（显示普通立绘）", npc_count: summary.hd_switchable_count } as Pick<NpcLookHdFolderSummary, "id" | "name" | "npc_count">, ...summary.hd_folders].map((f) => (
+                  <li key={`hd:${f.id}`}>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setOpen(false);
+                        setPickedHd({ id: f.id, name: f.name, count: f.npc_count });
+                      }}
+                      className="flex w-full min-w-0 items-center gap-3 rounded-ctl px-2.5 py-2 text-left hover:bg-fill-2 focus-visible:bg-fill-2"
+                      data-testid="npc-look-bulk-hd"
+                    >
+                      <Sparkles className="size-3.5 shrink-0 text-ink-3" />
+                      <span className="min-w-0 flex-1 truncate text-footnote font-medium text-ink" title={f.name}>
+                        {f.name}
+                      </span>
+                      <span className="num shrink-0 text-caption whitespace-nowrap text-ink-3">{formatNumber(f.npc_count)} 位</span>
+                    </button>
+                  </li>
+                ))}
+              </>
+            )}
           </ul>
         </Popover>
       </div>
       <Button size="sm" variant="ghost" icon={<RotateCcw />} loading={resetting} disabled={!installed || customized === 0} title={why ?? (customized ? "把所有角色的外观选择清掉" : "现在都是默认")} onClick={() => void resetAll()} data-testid="npc-look-reset-all">
         全部恢复默认
       </Button>
-      <BulkConfirm key={picked?.id ?? ""} set={picked} total={items.length} onClose={() => setPicked(null)} />
+      <BulkConfirm key={picked?.id ?? ""} set={picked} total={items.length} hdFolders={summary.hd_folders ?? []} onClose={() => setPicked(null)} />
+      <HdBulkConfirm pick={pickedHd} total={summary.hd_switchable_count ?? 0} onClose={() => setPickedHd(null)} />
     </>
   );
 }
 
-function BulkConfirm({ set, total, onClose }: { set: BulkSet | null; total: number; onClose: () => void }) {
+/** 全员高清立绘换成某一套 / 全员不用高清（契约 P.3 apply_npc_look_set_to_all kind = hd） */
+function HdBulkConfirm({ pick, total, onClose }: { pick: { id: string; name: string; count: number } | null; total: number; onClose: () => void }) {
+  const { bumpLooks } = useApp();
+  const toast = useToast();
+  const [busy, setBusy] = useState(false);
+  if (!pick) return null;
+  const vanilla = pick.id === "vanilla";
+  const skip = Math.max(0, total - pick.count);
+  const apply = async () => {
+    setBusy(true);
+    try {
+      const r = await api.applyNpcLookSetToAll({ set_id: pick.id, kind: "hd" });
+      toast.success(vanilla ? `已把 ${r.applied_count} 位角色改成不用高清` : `已把 ${r.applied_count} 位角色的高清立绘换成「${r.set_name}」`, r.skipped_count ? `另有 ${r.skipped_count} 位没有这一套，保持不变` : undefined);
+      bumpLooks();
+      onClose();
+    } catch (e) {
+      toast.error("没能全员换高清立绘", e);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      title={vanilla ? "全员不用高清立绘？" : `全员高清立绘换成「${pick.name}」？`}
+      icon={
+        <ModalIcon>
+          <Sparkles />
+        </ModalIcon>
+      }
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose}>
+            取消
+          </Button>
+          <Button variant="primary" loading={busy} disabled={pick.count === 0} onClick={() => void apply()} data-testid="npc-look-bulk-hd-confirm">
+            {vanilla ? "都不用高清" : "换成这一套"}
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-3 text-callout leading-relaxed text-ink-2" data-testid="npc-look-bulk-hd-dialog">
+        <p>
+          {vanilla ? (
+            <>
+              有高清立绘可选的 <span className="num font-semibold text-ink">{formatNumber(pick.count)}</span> 位角色，对话和资料页里都改成显示普通立绘（就是各自在「外观」里选的那一套）。
+            </>
+          ) : (
+            <>
+              会把 <span className="num font-semibold text-ink">{formatNumber(pick.count)}</span> 位角色的高清立绘固定成这一套
+              {skip > 0 && (
+                <>
+                  ；另有 <span className="num font-semibold text-ink">{formatNumber(skip)}</span> 位没有这一套，保持不变
+                </>
+              )}
+              。
+            </>
+          )}
+        </p>
+        <p className="text-footnote text-ink-3">只改高清立绘这一项，普通立绘和行走图不变。之后还能一个个单独改，也可以「全部恢复默认」。</p>
+      </div>
+    </Modal>
+  );
+}
+
+function BulkConfirm({ set, total, hdFolders, onClose }: { set: BulkSet | null; total: number; hdFolders: NpcLookHdFolderSummary[]; onClose: () => void }) {
   const { bumpLooks } = useApp();
   const toast = useToast();
   const [kind, setKind] = useState<LookKind>("both");
@@ -315,6 +411,9 @@ function BulkConfirm({ set, total, onClose }: { set: BulkSet | null; total: numb
         {kind === "both" && set.oneSided > 0 && (
           <p className="text-footnote text-ink-3">其中 {formatNumber(set.oneSided)} 位在这一套里只有立绘或只有行走图，缺的那一类会回到默认。</p>
         )}
+        {kind === "both" && hdFolders.some((f) => f.suite_key === set.id) && (
+          <p className="text-footnote text-ink-3" data-testid="npc-look-bulk-hd-linked">这一套的模组还自带高清立绘：只自带一套高清的角色，高清立绘也会一起换成它；其他角色的高清立绘保持不变。</p>
+        )}
         <p className="text-footnote text-ink-3">之后还能一个个单独改，也可以「全部恢复默认」。</p>
       </div>
     </Modal>
@@ -362,7 +461,7 @@ export function useLookCandidates(npcId: string): NpcLookCandidatesResponse | nu
   const data = useAsync(async () => {
     try {
       const c = await api.getNpcLookCandidates({ npc_id: npcId });
-      return c.portrait.options.length < 2 && c.sprite.options.length < 2 ? null : c;
+      return c.portrait.options.length < 2 && c.sprite.options.length < 2 && (c.hd?.options.length ?? 0) === 0 ? null : c;
     } catch (e) {
       if (errorCode(e) === "NOT_FOUND") return null;
       throw e;
@@ -387,17 +486,38 @@ function LookBody({ c }: { c: NpcLookCandidatesResponse }) {
   const toast = useToast();
   const { busy: modBusy, install } = useLookModAction();
   const cur = currentSet(c);
+  const hasHd = (c.hd?.options.length ?? 0) > 0;
   const [mode, setMode] = useState<Mode>(cur === undefined ? "split" : "set");
   const [pending, setPending] = useState<string | null>(null);
   const [saved, setSaved] = useState<string | null>(null);
   const canPick = c.mod_installed;
 
-  const pick = async (kind: LookKind, optionId: string | null, label: string, key: string) => {
+  const pick = async (kind: LookKind | "hd", optionId: string | null, label: string, key: string) => {
     if (!canPick || pending) return;
     setPending(key);
     try {
-      await api.setNpcLookChoice({ npc_id: c.npc_id, kind, option_id: optionId });
+      const r = await api.setNpcLookChoice({ npc_id: c.npc_id, kind, option_id: optionId });
       setSaved(`已换成「${label}」${gameRunning ? "，游戏里大约 2 秒后生效" : ""}`);
+      // V1.5 P.3：换了普通立绘，但对话里会被高清立绘盖住 → 顺手问一句（不自动改）
+      // 这次高清也跟着同一套一起换了（applied_hd）就不再问
+      if (r.hd_occluding_portrait && !r.applied_hd)
+        toast.push({
+          tone: "accent",
+          title: "对话里还是会显示高清立绘",
+          message: `「${c.display_name}」现在用着 Portraiture 的高清立绘，它会盖住刚选的普通立绘。要改成不用高清吗？`,
+          duration: 10000,
+          action: {
+            label: "改成不用高清",
+            onClick: () =>
+              void api
+                .setNpcLookChoice({ npc_id: c.npc_id, kind: "hd", option_id: "vanilla" })
+                .then(() => {
+                  toast.success("已改成不用高清", "对话里会显示你选的普通立绘");
+                  bumpLooks();
+                })
+                .catch((e) => toast.error("没改成", e)),
+          },
+        });
       bumpLooks();
     } catch (e) {
       toast.error("没换成", e);
@@ -446,11 +566,15 @@ function LookBody({ c }: { c: NpcLookCandidatesResponse }) {
             换装模组停用了：这里还能选，但进游戏不会生效。可以在角色图鉴顶部启用它。
           </Note>
         ) : null}
-        {c.portraiture_managed && (
+        {hasHd ? (
+          <Note tone="neutral" icon={<Info />} testId="npc-look-portraiture">
+            这个角色装了 Portraiture 高清立绘，对话和资料页里会优先显示高清的。可以在下面选这个角色用哪套高清立绘，或者不用高清（那样对话里就显示这里选的普通立绘）。行走图不受影响。
+          </Note>
+        ) : c.portraiture_managed ? (
           <Note tone="neutral" icon={<Info />} testId="npc-look-portraiture">
             这个角色的立绘由 Portraiture 接管：对话时显示的是 Portraiture 的高清立绘，这里换的立绘在对话里看不到；行走图照常换。
           </Note>
-        )}
+        ) : null}
         {mode === "set" && cur === undefined && (
           <Note tone="neutral" icon={<Info />}>
             现在立绘和行走图分别用了不同的套，切到「分开选」能看清楚；点下面任意一套会整套换掉。
@@ -522,6 +646,8 @@ function LookBody({ c }: { c: NpcLookCandidatesResponse }) {
         )}
       </div>
 
+      {hasHd && <HdRow c={c} mode={mode} pending={pending} canPick={canPick} onPick={(id, label) => void pick("hd", id, label, `hd:${id ?? "follow"}`)} />}
+
       <p className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-footnote text-ink-3" data-testid="npc-look-footer">
         {saved && (
           <span className="inline-flex items-center gap-1 font-medium text-success" data-testid="npc-look-saved">
@@ -532,6 +658,86 @@ function LookBody({ c }: { c: NpcLookCandidatesResponse }) {
         <span>游戏里也可以按 F6 切换，选择会同步到这里。</span>
       </p>
     </section>
+  );
+}
+
+/** V1.5 P 节：「高清立绘」一行——不用高清 / 各高清文件夹 / 跟随 Portraiture 三种状态 */
+function HdRow({ c, mode, pending, canPick, onPick }: { c: NpcLookCandidatesResponse; mode: Mode; pending: string | null; canPick: boolean; onPick: (id: string | null, label: string) => void }) {
+  const hd = c.hd;
+  const sel = hd.selected_option_id;
+  const vanilla = hd.options.find((o) => o.id === "vanilla");
+  const folders = hd.options.filter((o) => o.id !== "vanilla");
+  // 「不用高清」的缩略图 = 这个角色现在选的普通立绘（没选就是默认的那一套）
+  const normal = c.portrait.options.find((o) => o.id === (c.portrait.selected_option_id ?? c.portrait.default_option_id)) ?? c.portrait.options[0] ?? null;
+  const active = c.portraiture_active_folder;
+  const activeOpt = folders.find((o) => o.folder === active || o.id === active) ?? null;
+  const showPlus = !c.portraiture_plus_enabled;
+  return (
+    <div className="mt-4 border-t border-sep pt-3" data-testid="npc-look-row-hd">
+      <p className="text-footnote font-semibold text-ink-2">高清立绘（Portraiture）</p>
+      <p className="mt-0.5 mb-2 text-caption leading-relaxed text-ink-3">
+        「不用高清」= 对话里显示上面选的普通立绘；选某一套 = 这个角色固定用这套高清立绘；「跟随 Portraiture」= 管家不插手，由 Portraiture 自己的设置决定。
+        {mode === "set" && " 整套换只换普通立绘和行走图：那一套的模组如果正好也带这个角色的一套高清立绘，高清会一起换成它，否则高清保持现在的选择。"}
+      </p>
+      {hd.warnings.length > 0 && (
+        <details className="mb-2 rounded-ctl bg-warning-soft px-3.5 py-2 text-footnote text-ink" data-testid="npc-look-hd-warnings">
+          <summary className="cursor-pointer select-none text-warning">
+            <TriangleAlert className="mr-1 inline size-3.5 align-[-2px]" />有 {hd.warnings.length} 个高清立绘文件 Portraiture 读不了，或者会让它加载中断（点开看是哪些）
+          </summary>
+          <ul className="mt-1.5 space-y-1">
+            {hd.warnings.map((w) => (
+              <li key={w.rel_path} className="text-caption leading-snug break-words text-ink-2">
+                <span className="num text-ink">{w.rel_path}</span>：{w.reason}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+      <div className="grid grid-cols-[repeat(auto-fill,minmax(136px,1fr))] gap-3" role="radiogroup" aria-label="高清立绘">
+        {vanilla && (
+          <OptionCard
+            title="不用高清（显示普通立绘）"
+            subtitle={normal ? `对话里显示「${normal.name}」` : "对话里显示游戏原版立绘"}
+            face={normal?.preview ?? null}
+            selected={sel === "vanilla"}
+            busy={pending === "hd:vanilla"}
+            disabled={!canPick}
+            onPick={() => onPick("vanilla", "不用高清")}
+          />
+        )}
+        {folders.map((o) => (
+          <HdCard key={o.id} o={o} selected={sel === o.id} busy={pending === `hd:${o.id}`} disabled={!canPick} showPlus={showPlus} onPick={() => onPick(o.id, o.name)} />
+        ))}
+        <OptionCard
+          title="跟随 Portraiture"
+          subtitle={`管家不插手${active ? `，Portraiture 全局用的是「${activeOpt?.name ?? active}」` : ""}`}
+          face={activeOpt?.preview ?? null}
+          hdTile={activeOpt?.tile_size ?? null}
+          placeholder={activeOpt ? undefined : <Sparkles className="size-7" />}
+          selected={sel === null}
+          busy={pending === "hd:follow"}
+          disabled={!canPick}
+          onPick={() => onPick(null, "跟随 Portraiture")}
+        />
+      </div>
+    </div>
+  );
+}
+
+function HdCard({ o, selected, busy, disabled, showPlus, onPick }: { o: NpcLookHdOptionView; selected: boolean; busy: boolean; disabled: boolean; showPlus: boolean; onPick: () => void }) {
+  return (
+    <OptionCard
+      title={o.name}
+      subtitle={hdSourceText(o.source_kind)}
+      face={o.preview}
+      hdTile={o.tile_size}
+      chips={variantChips(o.variant_labels)}
+      notes={o.requires_portraiture_plus && showPlus ? o.notes : []}
+      selected={selected}
+      busy={busy}
+      disabled={disabled}
+      onPick={onPick}
+    />
   );
 }
 
@@ -566,11 +772,17 @@ function OptionCard({
   busy,
   disabled,
   sprite,
+  hdTile,
+  placeholder,
   onPick,
 }: {
   title: string;
   subtitle?: string;
   face: NpcLookOptionView["preview"];
+  /** 高清立绘：按单格边长裁左上角第一格 */
+  hdTile?: number | null;
+  /** 没有图时放一个图标（比如「跟随 Portraiture」） */
+  placeholder?: ReactNode;
   chips?: string[];
   notes?: string[];
   selected: boolean;
@@ -598,7 +810,15 @@ function OptionCard({
       data-selected={selected ? "1" : undefined}
     >
       <span className="relative block bg-fill">
-        <NpcFace image={face} name={title} full={sprite} />
+        {placeholder ? (
+          <span className="grid aspect-square w-full place-items-center bg-fill-2 text-ink-3" aria-hidden>
+            {placeholder}
+          </span>
+        ) : hdTile ? (
+          <NpcHdFace image={face} name={title} tile={hdTile} />
+        ) : (
+          <NpcFace image={face} name={title} full={sprite} />
+        )}
         {selected && (
           <span className="absolute inset-x-2 bottom-2 inline-flex items-center justify-center gap-1 truncate rounded-full bg-accent px-2 py-0.5 text-caption font-medium text-on-accent shadow-btn">
             <Check className="size-3 shrink-0" />

@@ -12,6 +12,9 @@ import type {
   NpcListResponse,
   NpcLookCandidatesResponse,
   NpcLookCleanedChoice,
+  NpcLookHdFolderSummary,
+  NpcLookHdOptionView,
+  NpcLookHdWarning,
   NpcLookNpcSummary,
   NpcLookOptionView,
   NpcLookSetSummary,
@@ -1018,7 +1021,8 @@ export interface MockNpcLookState {
   installedVersion: string | null;
   bundledVersion: string;
   looksGeneratedAt: string | null;
-  choices: Map<string, { portrait: string | null; sprite: string | null }>;
+  /** hd：null / 缺省 = 跟随 Portraiture，"vanilla" = 不用高清，其余 = 高清文件夹名（契约 P.2） */
+  choices: Map<string, { portrait: string | null; sprite: string | null; hd?: string | null }>;
   cleanedChoices: NpcLookCleanedChoice[];
 }
 
@@ -1440,6 +1444,138 @@ function liveSeeds(): MockNpcLookSeed[] {
   return MOCK_NPC_LOOK_SEEDS.map(liveSeed).filter((x): x is MockNpcLookSeed => !!x);
 }
 
+
+// ─────────────────────────── V1.5 P 节：Portraiture 高清立绘 ───────────────────────────
+
+const PORTRAITURE_KEY = "nexus:999";
+
+interface MockHdSeed {
+  id: string;
+  name: string;
+  source_kind: "direct_folder" | "content_pack" | "hdp_aggregate" | "hdp_sideload";
+  source_unique_id: string | null;
+  /** 关联套件（内容包 = 所属套件；直放文件夹 = Portraiture 本体） */
+  suite_key: string | null;
+  variant_labels: string[];
+  requires_portraiture_plus: boolean;
+  /** 原图宽度（单格 = max(width / 2, 64)） */
+  width: number;
+  seedTag: string;
+}
+
+const hd = (x: Partial<MockHdSeed> & Pick<MockHdSeed, "id" | "name" | "source_kind">): MockHdSeed => ({
+  source_unique_id: null,
+  suite_key: PORTRAITURE_KEY,
+  variant_labels: ["常服"],
+  requires_portraiture_plus: false,
+  width: 512,
+  seedTag: `hd_${x.id}`,
+  ...x,
+});
+
+/** 各角色的高清文件夹（契约 P.1：直放文件夹 → 内容包 → HDP 聚合 → 侧载） */
+const MOCK_HD_SEEDS: Record<string, MockHdSeed[]> = {
+  Abigail: [
+    hd({ id: "OhoDavi.PortraitureHD", name: "OhoDavi 高清立绘", source_kind: "content_pack", source_unique_id: "OhoDavi.PortraitureHD", suite_key: "nexus:1839", variant_labels: ["常服", "海滩", "冬"] }),
+    hd({ id: "HDP", name: "HD Portraits 整合 (HDP)", source_kind: "hdp_aggregate", suite_key: null, width: 256 }),
+  ],
+  Haley: [
+    hd({ id: "SeasonalHD", name: "SeasonalHD", source_kind: "direct_folder", variant_labels: ["常服", "春", "冬（室内·妆容）", "花舞节"], requires_portraiture_plus: true }),
+    hd({ id: "OhoDavi.PortraitureHD", name: "OhoDavi 高清立绘", source_kind: "content_pack", source_unique_id: "OhoDavi.PortraitureHD", suite_key: "nexus:1839", variant_labels: ["常服", "海滩"] }),
+  ],
+  Sophia: [
+    hd({ id: "Sophia", name: "Sophia", source_kind: "direct_folder", variant_labels: ["常服", "春", "冬"] }),
+    hd({ id: "LemurKat.SophiaHD", name: "Sophia 高清立绘包", source_kind: "content_pack", source_unique_id: "LemurKat.SophiaHD", suite_key: "nexus:10612", variant_labels: ["常服"], width: 256 }),
+  ],
+};
+
+const MOCK_HD_WARNINGS: Record<string, NpcLookHdWarning[]> = {
+  Sophia: [
+    { rel_path: "Portraiture/Portraits/Sophia/Sophia_Summer.PNG", reason: "扩展名是大写的 .PNG，Portraiture 读不到这张图" },
+    { rel_path: "[CP] Sophia HD/Portraits/extra/Sophia.png", reason: "内容包里的图片放在子文件夹里，Portraiture 进存档时会在这里中断加载" },
+  ],
+};
+
+let portraitureState = { installed: true, enabled: true, plusEnabled: false, activeFolder: "HDP" as string | null };
+
+function liveHdSeeds(npcId: string): MockHdSeed[] {
+  if (!portraitureState.installed || !portraitureState.enabled) return [];
+  const list = [...(MOCK_HD_SEEDS[npcId] ?? [])];
+  for (const [folder, npcs] of extraHdFolders) if (npcs.includes(npcId)) list.unshift(hd({ id: folder, name: folder, source_kind: "direct_folder" }));
+  if (stressEnabled() && npcId === "Sophia")
+    list.push(hd({ id: `${NO_SPACE}.HD`, name: `${LONG_ZH}·${NO_SPACE}`, source_kind: "hdp_sideload", source_unique_id: `${NO_SPACE}.HD`, suite_key: null, variant_labels: ["常服", "春", "夏", "秋", "冬", "海滩", "花舞节"], requires_portraiture_plus: true }));
+  return list.filter((x) => !(x.suite_key && x.suite_key !== PORTRAITURE_KEY && unavailableLookIds.has(x.suite_key)));
+}
+
+function hdNotes(x: MockHdSeed): string[] {
+  return x.requires_portraiture_plus && !portraitureState.plusEnabled
+    ? ["这一套里有按季节、室内外或节日切换的图，要装并启用 PortraiturePlus 才会自动换；没装时只显示常服。"]
+    : [];
+}
+
+function hdOptionsFor(npcId: string, selected: string | null): NpcLookHdOptionView[] {
+  const live = liveHdSeeds(npcId);
+  if (live.length === 0) return [];
+  const vanilla: NpcLookHdOptionView = {
+    id: "vanilla", folder: "Vanilla", name: "不用高清（显示普通立绘）", source_kind: "vanilla", source_unique_id: null, suite_key: null,
+    is_selected: selected === "vanilla", requires_portraiture_plus: false, notes: [], variant_count: 0, variant_labels: [], tile_size: null, preview: null,
+  };
+  return [
+    vanilla,
+    ...live.map((x) => ({
+      id: x.id, folder: x.id, name: x.name, source_kind: x.source_kind, source_unique_id: x.source_unique_id, suite_key: x.suite_key,
+      is_selected: selected === x.id, requires_portraiture_plus: x.requires_portraiture_plus, notes: hdNotes(x),
+      variant_count: x.variant_labels.length, variant_labels: [...x.variant_labels], tile_size: Math.max(x.width / 2, 64),
+      preview: {
+        source: "mod", suite_key: x.suite_key, suite_name: x.name, asset_id: null, data_url: portraitSheetSvg(x.seedTag, npcId, false),
+        width: x.width, height: x.width * 1.5, is_portrait_sheet: true, is_pixel_art: false,
+      },
+    })),
+  ];
+}
+
+/** 暂存区装好 Portraiture 立绘包后：这些角色多一个直放文件夹（与后端装完重建 looks.json 一致） */
+const extraHdFolders = new Map<string, string[]>();
+export function mockAddHdFolder(folder: string, npcs: string[]) {
+  extraHdFolders.set(folder, npcs);
+}
+export function mockRemoveHdFolder(folder: string) {
+  extraHdFolders.delete(folder);
+}
+
+/** 由 mock-backend 在启停模组后同步：Portraiture / PortraiturePlus 是否装着、启用着 */
+export function setMockPortraitureState(p: Partial<typeof portraitureState>) {
+  portraitureState = { ...portraitureState, ...p };
+}
+export function mockHdOptionIds(npcId: string): string[] {
+  const live = liveHdSeeds(npcId);
+  return live.length ? ["vanilla", ...live.map((x) => x.id)] : [];
+}
+export function mockHdSuiteFolders(npcId: string, suiteKey: string): string[] {
+  return liveHdSeeds(npcId)
+    .filter((x) => x.suite_key === suiteKey)
+    .map((x) => x.id);
+}
+export function mockHdOptionName(npcId: string, id: string): string {
+  return id === "vanilla" ? "不用高清（显示普通立绘）" : (liveHdSeeds(npcId).find((x) => x.id === id)?.name ?? id);
+}
+/** 有高清文件夹且 Portraiture 启用 = 对话立绘由 Portraiture 接管（契约 P.1） */
+export function mockPortraitureManaged(npcId: string): boolean {
+  return liveHdSeeds(npcId).length > 0;
+}
+function mockHdFolders(): NpcLookHdFolderSummary[] {
+  const m = new Map<string, NpcLookHdFolderSummary>();
+  for (const seed of liveSeeds())
+    for (const x of liveHdSeeds(seed.npc_id)) {
+      const cur = m.get(x.id);
+      if (cur) cur.npc_count += 1;
+      else m.set(x.id, { id: x.id, folder: x.id, name: x.name, source_kind: x.source_kind, source_unique_id: x.source_unique_id, suite_key: x.suite_key, npc_count: 1 });
+    }
+  return [...m.values()];
+}
+const isCustom = (c: { portrait: string | null; sprite: string | null; hd?: string | null }) => c.portrait !== null || c.sprite !== null || (c.hd ?? null) !== null;
+export const mockLookChoiceIsDefault = (c: { portrait: string | null; sprite: string | null; hd?: string | null }) => !isCustom(c);
+
 /** 清理失效选择（与后端 clean_choices_file 一致），返回清掉的条目 */
 export function mockCleanLookChoices(look: MockNpcLookState): NpcLookCleanedChoice[] {
   const out: NpcLookCleanedChoice[] = [];
@@ -1455,18 +1591,38 @@ export function mockCleanLookChoices(look: MockNpcLookState): NpcLookCleanedChoi
       out.push({ npc_id: npcId, display_name: name, kind: "sprite", removed_option_id: ch.sprite, reason: "所选行走图模组已停用、卸载或配置关闭，已回退默认" });
       ch.sprite = null;
     }
-    if (!ch.portrait && !ch.sprite) look.choices.delete(npcId);
+    // V1.5 P.2：选的高清文件夹没了，或 Portraiture 停用 / 卸载 → 回到跟随 Portraiture
+    if (ch.hd && ch.hd !== "vanilla" && !mockHdOptionIds(npcId).includes(ch.hd)) {
+      out.push({ npc_id: npcId, display_name: name, kind: "hd", removed_option_id: ch.hd, reason: "所选高清立绘所在的模组或 Portraiture 已停用、卸载，已回到跟随 Portraiture" });
+      ch.hd = null;
+    }
+    if (ch.hd === "vanilla" && mockHdOptionIds(npcId).length === 0) ch.hd = null;
+    if (!isCustom(ch)) look.choices.delete(npcId);
   }
   return out;
 }
 
 /** 「全员换成…」：与后端 apply_npc_look_set_to_all 一致 */
-export function mockApplyLookSetToAll(look: MockNpcLookState, setId: string, kind: "both" | "portrait" | "sprite") {
+export function mockApplyLookSetToAll(look: MockNpcLookState, setId: string, kind: "both" | "portrait" | "sprite" | "hd") {
   let setName: string | null = null;
   const applied: string[] = [];
   let changed = 0;
   let skipped = 0;
   for (const seed of liveSeeds()) {
+    if (kind === "hd") {
+      // V1.5 P.3：「vanilla」= 所有有高清选项的角色都改成不用高清；文件夹名 = 含这个文件夹的角色都换成它
+      const ids = mockHdOptionIds(seed.npc_id);
+      if (!ids.includes(setId)) {
+        skipped++;
+        continue;
+      }
+      setName ??= mockHdOptionName(seed.npc_id, setId);
+      const before = look.choices.get(seed.npc_id) ?? { portrait: null, sprite: null, hd: null };
+      if ((before.hd ?? null) !== setId) changed++;
+      look.choices.set(seed.npc_id, { ...before, hd: setId });
+      applied.push(seed.npc_id);
+      continue;
+    }
     const p = seed.portrait_options.find((o) => o.id === setId);
     const sp = seed.sprite_options.find((o) => o.id === setId);
     const wantP = kind !== "sprite" && !!p;
@@ -1483,9 +1639,12 @@ export function mockApplyLookSetToAll(look: MockNpcLookState, setId: string, kin
     else {
       after.portrait = wantP ? setId : null;
       after.sprite = wantS ? setId : null;
+      // 同一套件刚好提供唯一一个高清文件夹 → 高清一起换（契约 P.3）
+      const paired = mockHdSuiteFolders(seed.npc_id, setId);
+      if (paired.length === 1) after.hd = paired[0];
     }
-    if (after.portrait !== before.portrait || after.sprite !== before.sprite) changed++;
-    if (!after.portrait && !after.sprite) look.choices.delete(seed.npc_id);
+    if (after.portrait !== before.portrait || after.sprite !== before.sprite || (after.hd ?? null) !== (before.hd ?? null)) changed++;
+    if (!isCustom(after)) look.choices.delete(seed.npc_id);
     else look.choices.set(seed.npc_id, after);
     applied.push(seed.npc_id);
   }
@@ -1519,7 +1678,7 @@ export function findMockNpcLookSeed(npcId: string): MockNpcLookSeed | undefined 
 }
 
 export function mockGetNpcLookStatus(look: MockNpcLookState): NpcLookStatus {
-  const customized = [...look.choices.values()].filter((c) => c.portrait !== null || c.sprite !== null).length;
+  const customized = [...look.choices.values()].filter(isCustom).length;
   return {
     installed: look.installed,
     enabled: look.enabled,
@@ -1540,24 +1699,27 @@ export function mockGetNpcLookSummary(look: MockNpcLookState): NpcLookSummaryRes
   let portraitSwitchable = 0;
   let spriteSwitchable = 0;
   let customized = 0;
+  let hdSwitchable = 0;
   const items: NpcLookNpcSummary[] = liveSeeds().map((seed) => {
-    const ch = look.choices.get(seed.npc_id) ?? { portrait: null, sprite: null };
+    const ch = look.choices.get(seed.npc_id) ?? { portrait: null, sprite: null, hd: null };
     if (seed.portrait_options.length >= 2) portraitSwitchable += 1;
     if (seed.sprite_options.length >= 2) spriteSwitchable += 1;
-    const hasCustom = ch.portrait !== null || ch.sprite !== null;
+    const hdCount = liveHdSeeds(seed.npc_id).length;
+    if (hdCount > 0) hdSwitchable += 1;
+    const hasCustom = isCustom(ch);
     if (hasCustom) customized += 1;
     return {
       npc_id: seed.npc_id,
       display_name: seed.display_name,
-      portraiture_managed: seed.portraiture_managed,
+      portraiture_managed: hdCount > 0,
       portrait_option_count: seed.portrait_options.length,
       sprite_option_count: seed.sprite_options.length,
-      hd_option_count: 0,
+      hd_option_count: hdCount,
       portrait_default_option_id: seed.portrait_default,
       sprite_default_option_id: seed.sprite_default,
       selected_portrait_id: ch.portrait,
       selected_sprite_id: ch.sprite,
-      selected_hd_id: null,
+      selected_hd_id: ch.hd ?? null,
       has_custom_choice: hasCustom,
       has_partial_option:
         seed.portrait_options.some((o) => o.partial) || seed.sprite_options.some((o) => o.partial),
@@ -1569,13 +1731,13 @@ export function mockGetNpcLookSummary(look: MockNpcLookState): NpcLookSummaryRes
     switchable_npc_count: items.length,
     portrait_switchable_count: portraitSwitchable,
     sprite_switchable_count: spriteSwitchable,
-    hd_switchable_count: 0,
+    hd_switchable_count: hdSwitchable,
     customized_npc_count: customized,
-    portraiture_installed: false,
-    portraiture_enabled: false,
-    portraiture_plus_enabled: false,
-    portraiture_active_folder: null,
-    hd_folders: [],
+    portraiture_installed: portraitureState.installed,
+    portraiture_enabled: portraitureState.installed && portraitureState.enabled,
+    portraiture_plus_enabled: portraitureState.plusEnabled,
+    portraiture_active_folder: portraitureState.installed ? portraitureState.activeFolder : null,
+    hd_folders: mockHdFolders(),
     items,
   };
 }
@@ -1586,7 +1748,7 @@ export function mockGetNpcLookCandidates(
 ): NpcLookCandidatesResponse | null {
   const seed = findMockNpcLookSeed(npcId);
   if (!seed) return null;
-  const ch = look.choices.get(seed.npc_id) ?? { portrait: null, sprite: null };
+  const ch = look.choices.get(seed.npc_id) ?? { portrait: null, sprite: null, hd: null };
 
   const mapOptions = (
     opts: MockLookOptionSeed[],
@@ -1621,13 +1783,13 @@ export function mockGetNpcLookCandidates(
   return {
     npc_id: seed.npc_id,
     display_name: seed.display_name,
-    portraiture_managed: seed.portraiture_managed,
+    portraiture_managed: mockPortraitureManaged(seed.npc_id),
     mod_installed: look.installed,
     mod_enabled: look.enabled,
-    portraiture_installed: false,
-    portraiture_enabled: false,
-    portraiture_plus_enabled: false,
-    portraiture_active_folder: null,
+    portraiture_installed: portraitureState.installed,
+    portraiture_enabled: portraitureState.installed && portraitureState.enabled,
+    portraiture_plus_enabled: portraitureState.plusEnabled,
+    portraiture_active_folder: portraitureState.installed ? portraitureState.activeFolder : null,
     portrait: {
       default_option_id: seed.portrait_default,
       selected_option_id: ch.portrait,
@@ -1639,9 +1801,9 @@ export function mockGetNpcLookCandidates(
       options: mapOptions(seed.sprite_options, seed.sprite_default, ch.sprite, false),
     },
     hd: {
-      selected_option_id: null,
-      options: [],
-      warnings: [],
+      selected_option_id: ch.hd ?? null,
+      options: hdOptionsFor(seed.npc_id, ch.hd ?? null),
+      warnings: mockHdOptionIds(seed.npc_id).length ? [...(MOCK_HD_WARNINGS[seed.npc_id] ?? [])] : [],
     },
     sets: mockSetsForSeed(seed),
   };

@@ -1,16 +1,16 @@
 // 待安装的压缩包：确定的只留一行；拿不准的才展开选择；合集汉化包走三段式确认卡。
 import { useMemo, useState, type ReactNode } from "react";
-import { Check, ChevronDown, FileArchive, Layers, PackageCheck, Trash2, TriangleAlert } from "lucide-react";
+import { Check, ChevronDown, FileArchive, ImageIcon, Layers, PackageCheck, Trash2, TriangleAlert } from "lucide-react";
 import type { ModSuite, StagingItem, StagingRole, StagingSubTarget } from "../../lib/ipc-types";
 import { api } from "../../lib/tauri-bridge";
 import { useApp } from "../../lib/app-context";
 import { cx, formatBytes } from "../../lib/format";
 import { STAGE_ROLE } from "../../lib/labels";
 import { useToast } from "../overlays";
-import { Badge, Button, Checkbox, IconButton, Select } from "../ui";
+import { Badge, Button, Checkbox, IconButton, Input, Select } from "../ui";
 import { cleanFilename } from "./names";
 
-const ROLES: StagingRole[] = ["base_update", "standalone_translation", "overlay_translation", "mixed_bundle", "new_mod", "unknown"];
+const ROLES: StagingRole[] = ["base_update", "standalone_translation", "overlay_translation", "mixed_bundle", "new_mod", "portraiture_pack", "unknown"];
 
 /** 技术详情：manifest、汉化文件、目标目录、原始文件名都收在这里 */
 function TechDetails({ it }: { it: StagingItem }) {
@@ -438,6 +438,183 @@ function SubRow({
           ))}
         </Select>
       )}
+    </li>
+  );
+}
+
+// ─────────────────────────── V1.5 P.4：Portraiture 立绘包 ───────────────────────────
+
+/** NPC 内部名 → 中文名（只放常见原版角色；认不出的照原样显示） */
+const NPC_ZH: Record<string, string> = {
+  Abigail: "阿比盖尔", Alex: "亚历克斯", Caroline: "卡洛琳", Clint: "克林特", Demetrius: "德米特里厄斯", Elliott: "艾利欧特", Emily: "艾米丽",
+  Evelyn: "艾芙琳", George: "乔治", Gus: "格斯", Haley: "海莉", Harvey: "哈维", Jas: "贾斯", Jodi: "乔迪", Kent: "肯特", Krobus: "科罗布斯",
+  Leah: "莉亚", Lewis: "刘易斯", Linus: "莱纳斯", Marnie: "玛妮", Maru: "玛鲁", Pam: "潘姆", Penny: "潘妮", Pierre: "皮埃尔", Robin: "罗宾",
+  Sam: "山姆", Sandy: "桑迪", Sebastian: "塞巴斯蒂安", Shane: "谢恩", Vincent: "文森特", Willy: "威利", Wizard: "法师",
+};
+const npcName = (id: string) => NPC_ZH[id] ?? id;
+
+/** 无 manifest 的散图立绘包：写清装到哪、认出了哪些角色、凭什么这么认；点确认才装，也可以当普通模组处理或删掉 */
+export function PortraiturePackCard({
+  it,
+  onChanged,
+  onConfirmInstall,
+  onRemove,
+  busy,
+}: {
+  it: StagingItem;
+  onChanged: () => void;
+  onConfirmInstall: () => Promise<void>;
+  onRemove: () => void;
+  busy: boolean;
+}) {
+  const toast = useToast();
+  const pp = it.portraiture_pack!;
+  const [names, setNames] = useState<Record<string, string>>(() => Object.fromEntries(pp.folders.map((f) => [f.sub_id, f.target_folder])));
+  const [sel, setSel] = useState<Record<string, boolean>>(() => Object.fromEntries(pp.folders.map((f) => [f.sub_id, f.selected])));
+  const [allow, setAllow] = useState(pp.allow_without_portraiture);
+  const [working, setWorking] = useState(false);
+  const base = pp.portraiture_rel_path || "Portraiture";
+  const chosen = pp.folders.filter((f) => sel[f.sub_id]);
+  const needAllow = !pp.portraiture_installed && !allow;
+  const multi = pp.folders.length > 1;
+
+  const confirmInstall = async () => {
+    setWorking(true);
+    try {
+      await api.updateStagingItem({
+        stage_id: it.stage_id,
+        portraiture_folder_names: Object.fromEntries(pp.folders.map((f) => [f.sub_id, (names[f.sub_id] ?? f.target_folder).trim()])),
+        portraiture_folder_selections: sel,
+        allow_without_portraiture: pp.portraiture_installed ? null : allow,
+        confirm_portraiture_pack: true,
+      });
+      await onConfirmInstall();
+    } catch (e) {
+      toast.error("没能确认这个立绘包", e);
+      onChanged();
+    } finally {
+      setWorking(false);
+    }
+  };
+  const asNormal = async () => {
+    try {
+      await api.updateStagingItem({ stage_id: it.stage_id, role: "new_mod", confirm_portraiture_pack: false });
+      toast.info("改成当普通模组处理了", "选一下装到哪个分类就能装");
+      onChanged();
+    } catch (e) {
+      toast.error("没改成", e);
+    }
+  };
+
+  return (
+    <li className="card px-5 py-4" data-testid="portraiture-pack-card">
+      <div className="flex min-w-0 items-start gap-3">
+        <ImageIcon className="mt-0.5 size-5 shrink-0 text-ink-3" />
+        <div className="min-w-0 flex-1">
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+            <span className="min-w-0 truncate text-callout font-semibold text-ink" title={cleanFilename(it.filename)}>
+              {cleanFilename(it.filename)}
+            </span>
+            <Badge size="xs" tone="accent">
+              {STAGE_ROLE.portraiture_pack.label}
+            </Badge>
+            <span className="num shrink-0 text-caption text-ink-3" title="综合文件名、图片尺寸和目录结构打的分，60 分以上才认成立绘包">
+              把握 {pp.confidence_score} 分
+            </span>
+          </div>
+          <p className="mt-0.5 text-footnote break-words text-ink-2">
+            这个压缩包里没有模组清单，只有角色立绘图片，看起来是给 Portraiture 用的高清立绘包。确认后会把图片放进 Portraiture 的立绘文件夹，装好后在角色图鉴里就能按角色选这套高清立绘。
+          </p>
+          <ul className="mt-2 space-y-2" data-testid="portraiture-pack-folders">
+            {pp.folders.map((f) => (
+              <li key={f.sub_id} className="rounded-ctl bg-fill px-3 py-2.5">
+                <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1.5">
+                  {multi && <Checkbox checked={!!sel[f.sub_id]} onChange={(v) => setSel((x) => ({ ...x, [f.sub_id]: v }))} ariaLabel={`装 ${f.source_subdir || "这一套"}`} />}
+                  <span className="shrink-0 text-footnote text-ink-3">装到</span>
+                  <span className="num min-w-0 truncate text-footnote text-ink-2" title={`Mods/${base}/Portraits/`}>
+                    Mods/{base}/Portraits/
+                  </span>
+                  <Input
+                    fieldSize="sm"
+                    className="w-[220px] max-w-full min-w-[120px] flex-1"
+                    value={names[f.sub_id] ?? ""}
+                    onChange={(e) => setNames((x) => ({ ...x, [f.sub_id]: e.target.value }))}
+                    aria-label="立绘文件夹名"
+                    title="在 Portraiture 里显示的套名，可以改"
+                  />
+                  {f.already_exists && (
+                    <Badge size="xs" tone="warning" title="装的时候会先把原来的文件夹备份到里程碑存档，能撤销">
+                      已有同名文件夹
+                    </Badge>
+                  )}
+                </div>
+                <p className="mt-1.5 text-caption leading-relaxed break-words text-ink-2">
+                  认出 <span className="num font-medium text-ink">{f.matched_npcs.length}</span> 位角色：{f.matched_npcs.map(npcName).join("、") || "无"}
+                  <span className="text-ink-3">
+                    {" "}
+                    · {f.valid_image_count} 张立绘
+                    {f.sample_tile_size ? ` · ${f.sample_tile_size >= 128 ? `高清（单格 ${f.sample_tile_size} 像素）` : "普通分辨率"}` : ""}
+                    {f.ignored_file_count ? ` · 跳过 ${f.ignored_file_count} 个说明或预览图` : ""}
+                  </span>
+                </p>
+                {f.planned_renames.length > 0 && (
+                  <details className="mt-1 text-caption text-ink-3">
+                    <summary className="cursor-pointer select-none">装的时候会顺手改 {f.planned_renames.length} 个文件名，Portraiture 才认得</summary>
+                    <ul className="mt-1 space-y-0.5 break-all">
+                      {f.planned_renames.map((r) => (
+                        <li key={r.from_rel_path}>
+                          <span className="num">{r.from_rel_path}</span> → <span className="num text-ink-2">{r.to_filename}</span>（{r.reason}）
+                        </li>
+                      ))}
+                    </ul>
+                  </details>
+                )}
+              </li>
+            ))}
+          </ul>
+          <details className="mt-2 text-caption text-ink-3" data-testid="portraiture-pack-reasons">
+            <summary className="cursor-pointer select-none">为什么认成 Portraiture 立绘包</summary>
+            <ul className="mt-1 list-disc space-y-0.5 pl-4">
+              {pp.reasons.map((r) => (
+                <li key={r}>{r}</li>
+              ))}
+            </ul>
+          </details>
+          {pp.warnings.map((w) => (
+            <p key={w} className="mt-1.5 flex items-start gap-1 text-caption break-words text-warning">
+              <TriangleAlert className="mt-px size-3 shrink-0" />
+              <span className="min-w-0">{w}</span>
+            </p>
+          ))}
+          {!pp.portraiture_installed ? (
+            <div className="mt-2 rounded-ctl bg-warning-soft px-3 py-2 text-footnote text-ink">
+              <p>还没装 Portraiture，装了它这些高清立绘才会在游戏里显示。</p>
+              <Checkbox className="mt-1" checked={allow} onChange={setAllow} label={<span className="text-footnote">先放进 Mods/Portraiture/Portraits/，之后再装 Portraiture</span>} />
+            </div>
+          ) : !pp.portraiture_enabled ? (
+            <p className="mt-1.5 text-caption text-warning">Portraiture 现在是停用的，启用后这些高清立绘才会显示。</p>
+          ) : null}
+        </div>
+      </div>
+      <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
+        <Button size="sm" variant="ghost" icon={<Trash2 className="size-3.5" />} onClick={onRemove}>
+          删掉
+        </Button>
+        <Button size="sm" variant="secondary" onClick={() => void asNormal()} data-testid="portraiture-pack-as-mod">
+          当普通模组处理
+        </Button>
+        <Button
+          size="sm"
+          variant="primary"
+          icon={<PackageCheck className="size-3.5" />}
+          loading={working || busy}
+          disabled={chosen.length === 0 || needAllow || chosen.some((f) => !(names[f.sub_id] ?? "").trim())}
+          onClick={() => void confirmInstall()}
+          data-testid="portraiture-pack-confirm"
+        >
+          确认，装成 Portraiture 立绘包
+        </Button>
+      </div>
     </li>
   );
 }
