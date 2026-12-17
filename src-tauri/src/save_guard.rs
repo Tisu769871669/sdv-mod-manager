@@ -65,9 +65,7 @@ impl BgWarmCoordinator {
         if !*running {
             return;
         }
-        let _ = self
-            .cv
-            .wait_timeout_while(running, timeout, |busy| *busy);
+        let _ = self.cv.wait_timeout_while(running, timeout, |busy| *busy);
     }
 }
 
@@ -210,8 +208,6 @@ struct SaveHistoryEntry {
 /// 启动游戏前捕获的轻量只读上下文（传入退出后异步任务，不持有 `Engine` 锁）。
 #[derive(Debug, Clone, Default)]
 pub(crate) struct LaunchSaveGuardContext {
-    pub mods_dir: PathBuf,
-    pub saves_dir: PathBuf,
     pub enabled_csharp_fallbacks: Vec<ModMetadataSnapshot>,
     pub all_mod_snapshots: Vec<ModMetadataSnapshot>,
 }
@@ -235,7 +231,19 @@ struct SaveFileFingerprint {
 struct CompTarget {
     suite_key: String,
     comp_uid: String,
-    adds_to_save: bool,
+    enabled: bool,
+}
+
+/// 当两个套件声明了同一个实体键（例如老独立包已停用、内容已合并进新版大扩展包并启用）时，
+/// 优先将键归属给当前已启用的组件，避免把已合并迁移的旧停用包误报成缺模组。
+fn insert_prefer_enabled(map: &mut HashMap<String, CompTarget>, key: String, target: CompTarget) {
+    map.entry(key)
+        .and_modify(|cur| {
+            if !cur.enabled && target.enabled {
+                *cur = target.clone();
+            }
+        })
+        .or_insert(target);
 }
 
 /// 基于 `save_content.rs` 与 `npc.rs` 构建的全库实体键反查索引。
@@ -312,7 +320,7 @@ impl SaveContentLookupIndex {
                 let target = CompTarget {
                     suite_key: s.suite_key.clone(),
                     comp_uid: c.unique_id.clone(),
-                    adds_to_save: s.adds_to_save,
+                    enabled: c.enabled && !c.parent_disabled,
                 };
                 // 若有重复组件，优先保留已启用副本
                 all_uids
@@ -379,25 +387,25 @@ impl SaveContentLookupIndex {
 
         for ext in per_suite {
             for (k, v) in ext.locations {
-                locations.entry(k).or_insert(v);
+                insert_prefer_enabled(&mut locations, k, v);
             }
             for (k, v) in ext.npcs {
-                npcs.entry(k).or_insert(v);
+                insert_prefer_enabled(&mut npcs, k, v);
             }
             for (k, v) in ext.buildings {
-                buildings.entry(k).or_insert(v);
+                insert_prefer_enabled(&mut buildings, k, v);
             }
             for (k, v) in ext.items {
-                items.entry(k).or_insert(v);
+                insert_prefer_enabled(&mut items, k, v);
             }
             for (k, v) in ext.crops {
-                crops.entry(k).or_insert(v);
+                insert_prefer_enabled(&mut crops, k, v);
             }
             for (k, v) in ext.farms {
-                farms.entry(k).or_insert(v);
+                insert_prefer_enabled(&mut farms, k, v);
             }
             for (k, v) in ext.animals {
-                animals.entry(k).or_insert(v);
+                insert_prefer_enabled(&mut animals, k, v);
             }
         }
 
@@ -409,7 +417,7 @@ impl SaveContentLookupIndex {
                 continue;
             }
             if let Some(default_target) = suite_default_comp.get(sk) {
-                npcs.entry(nl).or_insert_with(|| default_target.clone());
+                insert_prefer_enabled(&mut npcs, nl, default_target.clone());
             }
         }
 
@@ -549,7 +557,7 @@ fn extract_suite_keys(
         let target = CompTarget {
             suite_key: s.suite_key.clone(),
             comp_uid: c.unique_id.clone(),
-            adds_to_save: s.adds_to_save,
+            enabled: c.enabled && !c.parent_disabled,
         };
 
         // 1. Json Assets 物品/作物内容包
@@ -988,6 +996,18 @@ enum CaptureKind {
     ModDataCustomBushValue,
 }
 
+/// 解析 PIF 真实存档地点名 `dlx.pif_mine_<RoomKey>_<FarmerId>_<DoorId>` 去掉前缀后的部分，
+/// 按数字农夫 ID 段（形如 `_-9035375095575551625_`）拆分出 `(room_key, optional_door_id)`。
+fn split_pif_mine_location(rest: &str) -> Option<(&str, Option<&str>)> {
+    let caps = re!(r"^(.+?)_-?\d{6,}(?:_(.*))?$").captures(rest)?;
+    let room_key = caps.get(1)?.as_str().trim();
+    if room_key.is_empty() {
+        return None;
+    }
+    let door = caps.get(2).map(|m| m.as_str().trim());
+    Some((room_key, door))
+}
+
 /// 剥离 SDV 1.6 物品限定类型前缀（如 `(O)`、`(BC)`、`(F)`、`(W)`、`(TR)` 等）。
 fn strip_qualified_prefix(raw: &str) -> &str {
     let trimmed = raw.trim();
@@ -1048,6 +1068,46 @@ fn match_captured_value(
         }
         CaptureKind::LocationName | CaptureKind::LocationUniqueName => {
             let lower = trimmed.to_ascii_lowercase();
+            // 规则 5（真存档实测增强）：PIF 实际存档地点名格式为
+            // `DLX.PIF_MINE_<RoomKey>_<FarmerId>_<DoorId>`，需同时识别 PIF 框架、房间子包与门包
+            if let Some(rest) = lower.strip_prefix("dlx.pif_mine_") {
+                if let Some(t) = index.all_uids.get("dlx.pif") {
+                    acc.hit_installed(t, HitCategory::Location, &lower);
+                }
+                if let Some((room_key, door_id)) = split_pif_mine_location(rest) {
+                    if let Some(t) = index.locations.get(room_key).or_else(|| {
+                        SaveContentLookupIndex::match_uid_prefix(&index.all_uids, room_key)
+                    }) {
+                        acc.hit_installed(t, HitCategory::Location, room_key);
+                    } else if let Some(sk) = index
+                        .uninstalled_entity_keys
+                        .get(room_key)
+                        .map(String::as_str)
+                        .or_else(|| {
+                            SaveContentLookupIndex::match_uninstalled_uid(
+                                &index.uninstalled_uids,
+                                room_key,
+                            )
+                        })
+                    {
+                        acc.hit_uninstalled(sk, HitCategory::Location, room_key);
+                    }
+                    if let Some(door) = door_id.filter(|d| !d.is_empty()) {
+                        let door_item_key = format!("dlx.pif_door_{door}");
+                        if let Some(t) = index
+                            .items
+                            .get(door)
+                            .or_else(|| index.items.get(&door_item_key))
+                            .or_else(|| {
+                                SaveContentLookupIndex::match_uid_prefix(&index.all_uids, door)
+                            })
+                        {
+                            acc.hit_installed(t, HitCategory::Item, door);
+                        }
+                    }
+                    return;
+                }
+            }
             // PIF 房间 uniqueName 形如 `pif_<roomkey>_<guid>`，同时尝试截去末段 UUID 后缀
             let pif_base = if lower.starts_with("pif_") {
                 lower.rsplit_once('_').map(|(head, _)| head)
@@ -1322,7 +1382,7 @@ fn inspect_xsi_type_attr(
         let key_str = attr.key.into_inner();
         if key_str == "xsi:type" || key_str.ends_with(":type") {
             let val = attr
-                .unescape_value()
+                .normalized_value(quick_xml::XmlVersion::Implicit1_0)
                 .map(|c| c.into_owned())
                 .unwrap_or_else(|_| attr.value.into_owned());
             if let Some(t) = index.match_xsi_type(&val) {
@@ -1580,43 +1640,75 @@ fn scan_single_save(
 
 // ─────────────────────── 文案合成、多组件依赖展开与最终条目装配 ───────────────────────
 
-fn format_evidence_zh(
-    farm_count: u32,
-    location_count: u32,
-    npc_count: u32,
-    building_count: u32,
-    item_count: u32,
-    crop_count: u32,
-    animal_count: u32,
-    mod_data_hits: u32,
-    required_uids: &[String],
-) -> Option<String> {
+#[derive(Clone, Copy, Default)]
+struct HitCounts {
+    farm: u32,
+    location: u32,
+    npc: u32,
+    building: u32,
+    item: u32,
+    crop: u32,
+    animal: u32,
+    mod_data: u32,
+}
+
+impl From<&ScannedSuiteHit> for HitCounts {
+    fn from(h: &ScannedSuiteHit) -> Self {
+        Self {
+            farm: h.farm_count,
+            location: h.location_count,
+            npc: h.npc_count,
+            building: h.building_count,
+            item: h.item_count,
+            crop: h.crop_count,
+            animal: h.animal_count,
+            mod_data: h.mod_data_hits,
+        }
+    }
+}
+
+impl From<&ScannedUninstalledHit> for HitCounts {
+    fn from(h: &ScannedUninstalledHit) -> Self {
+        Self {
+            farm: h.farm_count,
+            location: h.location_count,
+            npc: h.npc_count,
+            building: h.building_count,
+            item: h.item_count,
+            crop: h.crop_count,
+            animal: h.animal_count,
+            mod_data: h.mod_data_hits,
+        }
+    }
+}
+
+fn format_evidence_zh(c: HitCounts, required_uids: &[String]) -> Option<String> {
     let mut parts = Vec::new();
-    if farm_count > 0 {
-        parts.push(format!("{farm_count} 种农场地图"));
+    if c.farm > 0 {
+        parts.push(format!("{} 种农场地图", c.farm));
     }
-    if location_count > 0 {
-        parts.push(format!("{location_count} 处地点"));
+    if c.location > 0 {
+        parts.push(format!("{} 处地点", c.location));
     }
-    if npc_count > 0 {
-        parts.push(format!("{npc_count} 位角色"));
+    if c.npc > 0 {
+        parts.push(format!("{} 位角色", c.npc));
     }
-    if building_count > 0 {
-        parts.push(format!("{building_count} 座建筑"));
+    if c.building > 0 {
+        parts.push(format!("{} 座建筑", c.building));
     }
-    if item_count > 0 {
-        parts.push(format!("{item_count} 种物品"));
+    if c.item > 0 {
+        parts.push(format!("{} 种物品", c.item));
     }
-    if crop_count > 0 {
-        parts.push(format!("{crop_count} 种作物或果树"));
+    if c.crop > 0 {
+        parts.push(format!("{} 种作物或果树", c.crop));
     }
-    if animal_count > 0 {
-        parts.push(format!("{animal_count} 种动物或宠物"));
+    if c.animal > 0 {
+        parts.push(format!("{} 种动物或宠物", c.animal));
     }
     if !parts.is_empty() {
         return Some(format!("存档中含 {}", parts.join("、")));
     }
-    if mod_data_hits > 0 {
+    if c.mod_data > 0 {
         if required_uids
             .iter()
             .any(|u| u.eq_ignore_ascii_case("bcmpinc.WearMoreRings"))
@@ -1724,9 +1816,7 @@ fn consequence_zh_from_entries(entries: &[SaveContentEntry], suite: Option<&ModS
         let fallbacks: Vec<SaveContentEntry> = s
             .components
             .iter()
-            .filter_map(|c| {
-                save_content::csharp_static_fallback(&c.unique_id.to_ascii_lowercase())
-            })
+            .filter_map(|c| save_content::csharp_static_fallback(&c.unique_id.to_ascii_lowercase()))
             .collect();
         if !fallbacks.is_empty() && entries.len() <= fallbacks.len() {
             return fallbacks
@@ -1819,7 +1909,8 @@ fn resolve_required_unique_ids(suite: &ModSuite, matched_comp_uids: &[String]) -
         for dep in &comp.dependencies {
             if dep.is_required || dep.is_content_pack_for {
                 let dep_lower = dep.unique_id.to_ascii_lowercase();
-                if comp_by_lower.contains_key(&dep_lower) && required_lower.insert(dep_lower.clone())
+                if comp_by_lower.contains_key(&dep_lower)
+                    && required_lower.insert(dep_lower.clone())
                 {
                     queue.push_back(dep_lower);
                 }
@@ -1912,17 +2003,7 @@ fn assemble_used_mods(
                 })
                 .or_else(|| global_snapshots.get(&hit.suite_key))
             {
-                let evidence = format_evidence_zh(
-                    hit.farm_count,
-                    hit.location_count,
-                    hit.npc_count,
-                    hit.building_count,
-                    hit.item_count,
-                    hit.crop_count,
-                    hit.animal_count,
-                    hit.mod_data_hits,
-                    &snap.known_unique_ids,
-                );
+                let evidence = format_evidence_zh(hit.into(), &snap.known_unique_ids);
                 by_suite.insert(
                     hit.suite_key.clone(),
                     SaveUsedModItem {
@@ -1958,17 +2039,7 @@ fn assemble_used_mods(
         } else {
             synthetic_save_content_from_hit(hit)
         };
-        let evidence = format_evidence_zh(
-            hit.farm_count,
-            hit.location_count,
-            hit.npc_count,
-            hit.building_count,
-            hit.item_count,
-            hit.crop_count,
-            hit.animal_count,
-            hit.mod_data_hits,
-            &required_unique_ids,
-        );
+        let evidence = format_evidence_zh(hit.into(), &required_unique_ids);
         let consequence_zh = consequence_zh_from_entries(&save_content, Some(suite));
         let in_history = history.is_some_and(|h| {
             h.csharp_fallback_mods.contains_key(&hit.suite_key)
@@ -2013,17 +2084,7 @@ fn assemble_used_mods(
         else {
             continue;
         };
-        let evidence = format_evidence_zh(
-            uhit.farm_count,
-            uhit.location_count,
-            uhit.npc_count,
-            uhit.building_count,
-            uhit.item_count,
-            uhit.crop_count,
-            uhit.animal_count,
-            uhit.mod_data_hits,
-            &snap.known_unique_ids,
-        );
+        let evidence = format_evidence_zh(uhit.into(), &snap.known_unique_ids);
         by_suite.insert(
             uhit.suite_key.clone(),
             SaveUsedModItem {
@@ -2127,9 +2188,10 @@ fn assemble_used_mods(
                         parent_disabled: false,
                         source: "manager_history".into(),
                         save_content: rec.snapshot.save_content.clone(),
-                        save_evidence_zh: rec.save_evidence_zh.clone().or_else(|| {
-                            Some("此前识别到该存档使用过此模组（现已卸载）".into())
-                        }),
+                        save_evidence_zh: rec
+                            .save_evidence_zh
+                            .clone()
+                            .or_else(|| Some("此前识别到该存档使用过此模组（现已卸载）".into())),
                         consequence_zh: rec.snapshot.consequence_zh.clone(),
                     },
                 );
@@ -2149,9 +2211,11 @@ fn assemble_used_mods(
                 2
             }
         };
-        rank(a)
-            .cmp(&rank(b))
-            .then_with(|| a.display_name.to_lowercase().cmp(&b.display_name.to_lowercase()))
+        rank(a).cmp(&rank(b)).then_with(|| {
+            a.display_name
+                .to_lowercase()
+                .cmp(&b.display_name.to_lowercase())
+        })
     });
     out
 }
@@ -2163,9 +2227,7 @@ fn to_file_mod(item: &SaveUsedModItem) -> SaveGuardFileMod {
             categories.push(entry.category.clone());
         }
     }
-    let display_name = if item.installed {
-        item.display_name.clone()
-    } else if item.display_name.contains("已卸载") {
+    let display_name = if item.installed || item.display_name.contains("已卸载") {
         item.display_name.clone()
     } else {
         format!("{}（已卸载）", item.display_name)
@@ -2192,10 +2254,7 @@ fn read_existing_guard_doc(path: &Path) -> Option<SaveGuardFileDoc> {
 }
 
 /// 原子写入 `save-guard.json`；除 `generatedAt` 外业务内容未变时不写盘，返回 `(wrote, effective_generated_at)`。
-fn write_guard_doc_if_changed(
-    path: &Path,
-    mut doc: SaveGuardFileDoc,
-) -> AppResult<(bool, String)> {
+fn write_guard_doc_if_changed(path: &Path, mut doc: SaveGuardFileDoc) -> AppResult<(bool, String)> {
     if let Some(existing) = read_existing_guard_doc(path) {
         if existing.same_payload(&doc) {
             return Ok((false, existing.generated_at));
@@ -2215,8 +2274,7 @@ fn build_save_summary(
     last_scanned_at: Option<String>,
 ) -> SaveGuardSaveSummary {
     let profile_mismatch = !sv.bound_profile_ids.is_empty()
-        && !active_profile_id
-            .is_some_and(|aid| sv.bound_profile_ids.iter().any(|bid| bid == aid));
+        && !active_profile_id.is_some_and(|aid| sv.bound_profile_ids.iter().any(|bid| bid == aid));
     let bound_label = sv.bound_profile_names.join(" / ");
 
     let Some(mods) = used_mods else {
@@ -2321,7 +2379,7 @@ fn collect_historical_entity_keys(
     out
 }
 
-/// 将单次存档扫描中命中的已安装套件同步更新到 `save_guard_mod_snapshots` 与该存档的 `save_guard_history`。
+/// 将单次存档扫描中命中的已安装套件批量写入 `save_guard_mod_snapshots` 与该存档的 `save_guard_history`（单事务落盘避免逐条 fsync）。
 fn persist_recognized_snapshots(
     db: &db::Db,
     save_folder: &str,
@@ -2340,6 +2398,7 @@ fn persist_recognized_snapshots(
             ..Default::default()
         });
     let ts = now();
+    let mut snaps_to_write: Vec<ModMetadataSnapshot> = Vec::new();
     let mut changed = false;
 
     for hit in &cache.hits {
@@ -2348,20 +2407,8 @@ fn persist_recognized_snapshots(
         };
         let synth = synthetic_save_content_from_hit(hit);
         let snap = build_mod_snapshot(suite, Some(&synth));
-        let _ = db.put("save_guard_mod_snapshots", &snap.suite_key, &snap);
-
         let req_uids = resolve_required_unique_ids(suite, &hit.matched_comp_uids);
-        let evidence = format_evidence_zh(
-            hit.farm_count,
-            hit.location_count,
-            hit.npc_count,
-            hit.building_count,
-            hit.item_count,
-            hit.crop_count,
-            hit.animal_count,
-            hit.mod_data_hits,
-            &req_uids,
-        );
+        let evidence = format_evidence_zh(hit.into(), &req_uids);
         let mut keys: BTreeSet<String> = history
             .recognized_mods
             .get(&hit.suite_key)
@@ -2375,19 +2422,25 @@ fn persist_recognized_snapshots(
         history.recognized_mods.insert(
             hit.suite_key.clone(),
             RecognizedModRecord {
-                snapshot: snap,
+                snapshot: snap.clone(),
                 required_unique_ids: req_uids,
                 save_evidence_zh: evidence,
                 sample_entity_keys: keys.into_iter().collect(),
                 last_seen_at: ts.clone(),
             },
         );
+        snaps_to_write.push(snap);
         changed = true;
     }
 
     if changed {
         history.updated_at = ts;
-        let _ = db.put("save_guard_history", save_folder, &history);
+        let _ = db.transaction(|| {
+            for snap in &snaps_to_write {
+                db.put("save_guard_mod_snapshots", &snap.suite_key, snap)?;
+            }
+            db.put("save_guard_history", save_folder, &history)
+        });
     }
 }
 
@@ -2462,17 +2515,7 @@ pub(crate) fn record_exit_save_history(
                             keys.insert(k.clone());
                         }
                     }
-                    let evidence = format_evidence_zh(
-                        hit.farm_count,
-                        hit.location_count,
-                        hit.npc_count,
-                        hit.building_count,
-                        hit.item_count,
-                        hit.crop_count,
-                        hit.animal_count,
-                        hit.mod_data_hits,
-                        &snap.known_unique_ids,
-                    );
+                    let evidence = format_evidence_zh(hit.into(), &snap.known_unique_ids);
                     history.recognized_mods.insert(
                         hit.suite_key.clone(),
                         RecognizedModRecord {
@@ -2545,7 +2588,7 @@ fn spawn_background_warm(job: BackgroundWarmJob) {
     if !BG_WARM.try_acquire() {
         return;
     }
-    std::thread::Builder::new()
+    let spawned = std::thread::Builder::new()
         .name("sdv-save-guard-scan".into())
         .spawn(move || {
             let _guard = BgWarmGuard;
@@ -2600,13 +2643,11 @@ fn spawn_background_warm(job: BackgroundWarmJob) {
                         scan_single_save(&sv.folder_name, fp, &job.save_content_fp, &index)
                     })
                     .collect();
-                for res in scanned {
-                    if let Ok(entry) = res {
-                        let _ = db.put("save_guard_cache", &entry.save_folder, &entry);
-                        persist_recognized_snapshots(&db, &entry.save_folder, &entry, &suite_map);
-                        cached_map.insert(entry.save_folder.clone(), entry);
-                        rescanned += 1;
-                    }
+                for entry in scanned.into_iter().flatten() {
+                    let _ = db.put("save_guard_cache", &entry.save_folder, &entry);
+                    persist_recognized_snapshots(&db, &entry.save_folder, &entry, &suite_map);
+                    cached_map.insert(entry.save_folder.clone(), entry);
+                    rescanned += 1;
                 }
             }
 
@@ -2647,7 +2688,8 @@ fn spawn_background_warm(job: BackgroundWarmJob) {
             let mut wrote_file = false;
             let mut generated_at = doc.generated_at.clone();
             if let Some(bi_dir) = &job.builtin_dir {
-                if let Ok((w, g)) = write_guard_doc_if_changed(&bi_dir.join(SAVE_GUARD_FILE_NAME), doc)
+                if let Ok((w, g)) =
+                    write_guard_doc_if_changed(&bi_dir.join(SAVE_GUARD_FILE_NAME), doc)
                 {
                     wrote_file = w;
                     generated_at = g;
@@ -2671,18 +2713,85 @@ fn spawn_background_warm(job: BackgroundWarmJob) {
                 );
             }
         });
+    if spawned.is_err() {
+        BG_WARM.release();
+    }
 }
 
 // ─────────────────────── Engine 方法与 3 个正式 IPC 命令 ───────────────────────
 
 impl Engine {
+    /// 读取内存缓存的 `save_content` 内容指纹（未缓存时按当前库计算并缓存，随库失效一起清空）。
+    fn current_save_content_fp(&mut self, suites: &[ModSuite]) -> String {
+        if let Some(fp) = &self.save_content_fp {
+            return fp.clone();
+        }
+        let fp = save_content::compute_save_content_fingerprint(self.mods(), suites);
+        self.save_content_fp = Some(fp.clone());
+        fp
+    }
+
+    /// 获取或构建全库反查索引（同一内容指纹且无新增历史卸载快照时复用内存索引，避免多存档重复建表）。
+    fn ensure_save_guard_index(
+        &mut self,
+        suites: &[ModSuite],
+        save_content_fp: &str,
+        global_snapshots: &HashMap<String, ModMetadataSnapshot>,
+        histories: &HashMap<String, SaveHistoryEntry>,
+    ) -> Arc<SaveContentLookupIndex> {
+        let installed_keys: HashSet<&str> = suites.iter().map(|s| s.suite_key.as_str()).collect();
+        let has_uninstalled_history = global_snapshots
+            .keys()
+            .any(|k| !installed_keys.contains(k.as_str()))
+            || histories.values().any(|h| {
+                h.recognized_mods
+                    .keys()
+                    .any(|k| !installed_keys.contains(k.as_str()))
+            });
+
+        // 注意：同一内容指纹下，模组启停状态变化可能改变多提供者键归属优先级，
+        // 仅在无历史卸载快照且组件启停位图一致时复用内存索引。
+        let enabled_sig: String = suites
+            .iter()
+            .flat_map(|s| &s.components)
+            .map(|c| {
+                if c.enabled && !c.parent_disabled {
+                    '1'
+                } else {
+                    '0'
+                }
+            })
+            .collect();
+        let memo_key = format!("{save_content_fp}|{enabled_sig}");
+
+        if !has_uninstalled_history {
+            if let Some((fp, idx)) = &self.save_guard_index {
+                if *fp == memo_key {
+                    return idx.clone();
+                }
+            }
+        }
+
+        let mods_root = self.mods().to_owned();
+        let custom_npcs = self.collect_custom_npc_ids_by_suite(suites);
+        let snaps_vec: Vec<ModMetadataSnapshot> = global_snapshots.values().cloned().collect();
+        let hist_keys = collect_historical_entity_keys(histories);
+        let built = Arc::new(SaveContentLookupIndex::build(
+            &mods_root,
+            suites,
+            &custom_npcs,
+            &snaps_vec,
+            &hist_keys,
+        ));
+        if !has_uninstalled_history {
+            self.save_guard_index = Some((memo_key, built.clone()));
+        }
+        built
+    }
+
     /// 启动游戏前捕获当前已启用的纯 C# 兜底模组及全库 `adds_to_save` 快照（供退出后方案 A 落库）。
     pub(crate) fn capture_launch_save_guard_context(&mut self) -> LaunchSaveGuardContext {
-        let mut ctx = LaunchSaveGuardContext {
-            mods_dir: self.mods().to_owned(),
-            saves_dir: PathBuf::from(&self.cfg.public.saves_dir),
-            ..Default::default()
-        };
+        let mut ctx = LaunchSaveGuardContext::default();
         let Ok(lib) = self.lib() else {
             return ctx;
         };
@@ -2723,8 +2832,7 @@ impl Engine {
         }
         let saves = self.list_saves().unwrap_or_default();
         let suites = self.lib()?.suites.clone();
-        let mods_root = self.mods().to_owned();
-        let save_content_fp = save_content::compute_save_content_fingerprint(&mods_root, &suites);
+        let save_content_fp = self.current_save_content_fp(&suites);
 
         let mut stale_bytes = 0u64;
         for sv in &saves {
@@ -2751,36 +2859,6 @@ impl Engine {
         Ok(())
     }
 
-    /// 若存在未缓存大存档且游戏未运行，静默启动后台预扫线程（不持 `Engine` 锁）。
-    pub(crate) fn trigger_background_warm_if_needed(&mut self) {
-        if (self.game_running)() || self.cfg.public.mods_dir.trim().is_empty() {
-            return;
-        }
-        let Ok(saves) = self.list_saves() else {
-            return;
-        };
-        if saves.is_empty() {
-            return;
-        }
-        let Ok(suites) = self.lib().map(|l| l.suites.clone()) else {
-            return;
-        };
-        let mods_root = self.mods().to_owned();
-        let save_content_fp = save_content::compute_save_content_fingerprint(&mods_root, &suites);
-        let any_stale = saves.iter().any(|sv| {
-            let fp = inspect_save_fingerprint(Path::new(&sv.path), &sv.folder_name);
-            !self
-                .db
-                .get::<SaveScanCacheEntry>("save_guard_cache", &sv.folder_name)
-                .ok()
-                .flatten()
-                .is_some_and(|e| cache_matches(&e, &fp, &save_content_fp))
-        });
-        if any_stale {
-            self.trigger_background_warm_with(&saves, &suites, save_content_fp);
-        }
-    }
-
     fn trigger_background_warm_with(
         &mut self,
         saves: &[SaveGameInfo],
@@ -2792,11 +2870,7 @@ impl Engine {
         }
         let (active_profile_id, active_profile_name) = self.active_profile_pair();
         let bisect_active = self.bisect_in_progress();
-        let builtin_dir = self
-            .find_builtin_mod()
-            .ok()
-            .flatten()
-            .map(|b| b.dir);
+        let builtin_dir = self.find_builtin_mod().ok().flatten().map(|b| b.dir);
         let custom_npcs = self.collect_custom_npc_ids_by_suite(suites);
 
         spawn_background_warm(BackgroundWarmJob {
@@ -2838,10 +2912,8 @@ impl Engine {
         let bisect_active = self.bisect_in_progress();
         let histories = load_all_histories(&self.db);
         let global_snapshots = load_all_snapshots(&self.db);
-        let suite_map: HashMap<&str, &ModSuite> = suites
-            .iter()
-            .map(|s| (s.suite_key.as_str(), s))
-            .collect();
+        let suite_map: HashMap<&str, &ModSuite> =
+            suites.iter().map(|s| (s.suite_key.as_str(), s)).collect();
 
         let mut doc = SaveGuardFileDoc {
             version: 1,
@@ -2904,14 +2976,11 @@ impl Engine {
         emit_when_unchanged: bool,
     ) -> AppResult<SyncSaveGuardResult> {
         let t0 = Instant::now();
-        let mods_root = self.mods().to_owned();
         let saves = self.list_saves()?;
         let suites = self.lib()?.suites.clone();
-        let save_content_fp = save_content::compute_save_content_fingerprint(&mods_root, &suites);
-        let suite_map: HashMap<&str, &ModSuite> = suites
-            .iter()
-            .map(|s| (s.suite_key.as_str(), s))
-            .collect();
+        let save_content_fp = self.current_save_content_fp(&suites);
+        let suite_map: HashMap<&str, &ModSuite> =
+            suites.iter().map(|s| (s.suite_key.as_str(), s)).collect();
 
         let histories = load_all_histories(&self.db);
         let global_snapshots = load_all_snapshots(&self.db);
@@ -2938,17 +3007,13 @@ impl Engine {
         let rescanned_saves = to_scan.len() as u64;
         let cached_saves = cached_entries.len() as u64;
 
-        // 仅在至少有 1 个存档需要重扫时才构建全库内容键反查索引（全命中缓存时 0 构建开销）
+        // 仅在至少有 1 个存档需要重扫时才构建或复用全库内容键反查索引（全命中缓存时 0 构建开销）
         if !to_scan.is_empty() {
-            let custom_npcs = self.collect_custom_npc_ids_by_suite(&suites);
-            let snaps_vec: Vec<ModMetadataSnapshot> = global_snapshots.values().cloned().collect();
-            let hist_keys = collect_historical_entity_keys(&histories);
-            let index = SaveContentLookupIndex::build(
-                &mods_root,
+            let index = self.ensure_save_guard_index(
                 &suites,
-                &custom_npcs,
-                &snaps_vec,
-                &hist_keys,
+                &save_content_fp,
+                &global_snapshots,
+                &histories,
             );
 
             let scanned: Vec<AppResult<SaveScanCacheEntry>> = to_scan
@@ -3122,12 +3187,9 @@ impl Engine {
 
         let saves = self.list_saves()?;
         let suites = self.lib()?.suites.clone();
-        let mods_root = self.mods().to_owned();
-        let save_content_fp = save_content::compute_save_content_fingerprint(&mods_root, &suites);
-        let suite_map: HashMap<&str, &ModSuite> = suites
-            .iter()
-            .map(|s| (s.suite_key.as_str(), s))
-            .collect();
+        let save_content_fp = self.current_save_content_fp(&suites);
+        let suite_map: HashMap<&str, &ModSuite> =
+            suites.iter().map(|s| (s.suite_key.as_str(), s)).collect();
         let histories = load_all_histories(&self.db);
         let global_snapshots = load_all_snapshots(&self.db);
 
@@ -3221,13 +3283,10 @@ impl Engine {
                 .as_deref()
                 .is_some_and(|aid| bound_profile_ids.iter().any(|bid| bid == aid));
 
-        let mods_root = self.mods().to_owned();
         let suites = self.lib()?.suites.clone();
-        let save_content_fp = save_content::compute_save_content_fingerprint(&mods_root, &suites);
-        let suite_map: HashMap<&str, &ModSuite> = suites
-            .iter()
-            .map(|s| (s.suite_key.as_str(), s))
-            .collect();
+        let save_content_fp = self.current_save_content_fp(&suites);
+        let suite_map: HashMap<&str, &ModSuite> =
+            suites.iter().map(|s| (s.suite_key.as_str(), s)).collect();
         let fp = inspect_save_fingerprint(&save_dir, &p.save_folder);
 
         let histories = load_all_histories(&self.db);
@@ -3241,37 +3300,26 @@ impl Engine {
             {
                 (cached, true)
             } else {
-                let custom_npcs = self.collect_custom_npc_ids_by_suite(&suites);
-                let snaps_vec: Vec<ModMetadataSnapshot> =
-                    global_snapshots.values().cloned().collect();
-                let hist_keys = collect_historical_entity_keys(&histories);
-                let index = SaveContentLookupIndex::build(
-                    &mods_root,
+                let index = self.ensure_save_guard_index(
                     &suites,
-                    &custom_npcs,
-                    &snaps_vec,
-                    &hist_keys,
+                    &save_content_fp,
+                    &global_snapshots,
+                    &histories,
                 );
                 let scanned = scan_single_save(&p.save_folder, &fp, &save_content_fp, &index)?;
-                self.db
-                    .put("save_guard_cache", &p.save_folder, &scanned)?;
+                self.db.put("save_guard_cache", &p.save_folder, &scanned)?;
                 persist_recognized_snapshots(&self.db, &p.save_folder, &scanned, &suite_map);
                 (scanned, false)
             }
         } else {
-            let custom_npcs = self.collect_custom_npc_ids_by_suite(&suites);
-            let snaps_vec: Vec<ModMetadataSnapshot> = global_snapshots.values().cloned().collect();
-            let hist_keys = collect_historical_entity_keys(&histories);
-            let index = SaveContentLookupIndex::build(
-                &mods_root,
+            let index = self.ensure_save_guard_index(
                 &suites,
-                &custom_npcs,
-                &snaps_vec,
-                &hist_keys,
+                &save_content_fp,
+                &global_snapshots,
+                &histories,
             );
             let scanned = scan_single_save(&p.save_folder, &fp, &save_content_fp, &index)?;
-            self.db
-                .put("save_guard_cache", &p.save_folder, &scanned)?;
+            self.db.put("save_guard_cache", &p.save_folder, &scanned)?;
             persist_recognized_snapshots(&self.db, &p.save_folder, &scanned, &suite_map);
             (scanned, false)
         };

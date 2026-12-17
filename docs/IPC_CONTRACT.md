@@ -830,7 +830,7 @@ export interface StagingPortraiturePack {
 | `inspect_save_mods` | `InspectSaveModsRequest` | `SaveModsDetailResponse` | 读取或强制重新扫描（`force_rescan=true`）指定存档实际用到的「会往存档里加东西」的模组明细（含识别来源 `save_scan`/`manager_history`/`both`、存档内命中证据短句、当前是否启用、缺失后果大白话及方案绑定比对） |
 | `sync_save_guard` | `SyncSaveGuardRequest` | `SyncSaveGuardResult` | 增量（或 `force_rescan=true` 全量）扫描本地存档并将最新期望文件原子写入 `Mods/SdvModManager.NpcLook/save-guard.json`（内容除 `generatedAt` 外未变时不重复写盘），返回重扫存档数、缓存命中数与耗时 |
 
-*(第一阶段契约落地期间，上述 3 个新增命令在 Rust 后端暂返回错误码 `NOT_IMPLEMENTED`，第二阶段填入完整实现。)*
+*(第二阶段已在 Rust 后端 `src-tauri/src/save_guard.rs` 完整实现上述 3 个命令，并内嵌 Release 版 v1.2.0 内置模组。)*
 
 #### R.1 内置模组扩展约定与配置隔离
 
@@ -900,12 +900,12 @@ export interface StagingPortraiturePack {
 - **读档检查（`GameLoop.SaveLoaded`）**：
   1. 若 `EnableSaveGuard == false` 或 `save-guard.json` 中 `bisectActive == true`，跳过拦截；
   2. 按 `Constants.SaveFolderName` 在 `save-guard.json` 的 `saves` 中查找当前存档期望（大小写不敏感匹配兜底）；
-  3. **缺失模组判定**：遍历 `usedMods`，凡 `requiredUniqueIds` 为空（已卸载未装模组）或存在任意 `uid` 满足 `!Helper.ModRegistry.IsLoaded(uid)`（停用、未安装、或因缺必需前置被 SMAPI 跳过加载），均列入本次缺失模组清单；
+  3. **缺失模组判定**：遍历 `usedMods`，凡 `requiredUniqueIds` 为空（无历史 UID 的已卸载模组）或存在任意 `uid` 满足 `!Helper.ModRegistry.IsLoaded(uid)`（停用、已卸载、或因缺必需前置被 SMAPI 跳过加载），均列入本次缺失模组清单；对于方案 A / 历史快照记住过 `UniqueID` 的已卸载模组，管家保留其原 `requiredUniqueIds` 并在 `displayName` 标注「（已卸载）」（既在卸载态必然触发拦截，又在玩家外部重装后可自动识别已加载）；
   4. **方案不一致判定**：若 `boundProfileIds` 非空，且 `activeProfileId` 为空或不在 `boundProfileIds` 中，记为方案不一致；
-  5. **完全正常时**：什么都不弹、零打扰；
-  6. **存在问题时**：立即打开中文保护提示框（`Game1.activeClickableMenu`），清楚列出：
-     - 若方案不一致：存档绑定的方案名 vs 当前激活方案名；
-     - 若缺少模组：每个缺失模组的中文显示名、原本往存档里加了什么（`summaryZh` / `saveEvidenceZh`）、如果继续玩并睡觉存档会怎样（`consequenceZh`）；
+  5. **完全正常时**：什么都不弹、零打扰；同一次游戏里新建、尚未扫描入 `save-guard.json` 的存档静默放行，退出游戏或下次打开管家时自动增量纳入；
+  6. **存在问题时**：立即打开中文提示框（`Game1.activeClickableMenu`）：
+     - **仅方案不一致且存档模组均已加载**：弹出较轻的紧凑琥珀色提醒框，说明绑定方案与当前激活方案差异，提示可先返回标题切方案或继续游玩；
+     - **缺少模组（或同时方案不一致）**：弹出醒目深红警示框，清楚列出方案对比以及每个缺失模组的中文显示名、原本往存档里加了什么（`summaryZh` / `saveEvidenceZh`）、如果继续玩并睡觉存档会怎样（`consequenceZh`）；
      - 两个按钮：
        - **「返回标题画面（不存档）」**：调用 `Game1.ExitToTitle()` 直接退回标题画面，**绝不触发 `SaveGame.Save()`**，磁盘存档文件字节与哈希 100% 原封不动；
        - **「我知道了，继续玩」**：关闭弹窗，登记本次会话「睡前待提醒」状态。
@@ -916,7 +916,8 @@ export interface StagingPortraiturePack {
 
 1. **`get_save_guard_status`**：
    - **参数**：无。
-   - **错误码**：`NOT_FOUND`（`Mods/` 或 `Saves/` 未配置）、`IO_ERROR`、`DB_ERROR`、`NOT_IMPLEMENTED`（第一阶段占位）。
+   - **行为说明**：优先直接读取 SQLite 扫描缓存并实时核对当前模组启停与方案绑定；若存在尚未扫描或已过期的存档，对应条目返回 `status_kind: "unscanned"`，并在游戏未运行时于后台线程静默预扫，完成后推送 `"save_guard_updated"` 事件（绝不阻塞界面，也不与启动游戏抢资源）。若 `Saves/` 目录尚不存在则返回 `saves: []`。
+   - **错误码**：`NOT_FOUND`（`Mods/` 路径未配置）、`IO_ERROR`、`DB_ERROR`。
    - **示例 JSON（`SaveGuardStatusResponse`）**：
      ```json
      {
@@ -957,7 +958,8 @@ export interface StagingPortraiturePack {
 
 2. **`inspect_save_mods`**：
    - **参数 `InspectSaveModsRequest`**：`{ "save_folder": "太阳_413137557", "force_rescan": false }`
-   - **错误码**：`NOT_FOUND`（存档文件夹不存在）、`PATH_TRAVERSAL`（非法目录名）、`IO_ERROR`、`DB_ERROR`、`NOT_IMPLEMENTED`（第一阶段占位）。
+   - **字段说明**：`save_size_bytes` 为存档主 XML 文件字节大小；`used_mods` 按「已卸载 → 已停用 → 已启用」分组并组内按名称排序。
+   - **错误码**：`NOT_FOUND`（存档文件夹不存在）、`PATH_TRAVERSAL`（非法目录名）、`IO_ERROR`、`DB_ERROR`。
    - **示例 JSON（`SaveModsDetailResponse`）**：
      ```json
      {
@@ -1013,7 +1015,7 @@ export interface StagingPortraiturePack {
 
 3. **`sync_save_guard`**：
    - **参数 `SyncSaveGuardRequest`**：`{ "force_rescan": false }`
-   - **错误码**：`IO_ERROR`、`DB_ERROR`、`NOT_IMPLEMENTED`（第一阶段占位）。
+   - **错误码**：`IO_ERROR`、`DB_ERROR`。
    - **示例 JSON（`SyncSaveGuardResult`）**：
      ```json
      {

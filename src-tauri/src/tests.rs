@@ -19,6 +19,8 @@ mod v15;
 mod v15_launch;
 #[path = "v15_save_tests.rs"]
 mod v15_save;
+#[path = "v16_saveguard_tests.rs"]
+mod v16_saveguard;
 use std::io::Write;
 type Result = AppResult<()>;
 pub(super) fn sandbox() -> AppResult<(tempfile::TempDir, Engine)> {
@@ -2701,29 +2703,30 @@ fn resumable_translation_and_changelog_zh() -> Result {
     Ok(())
 }
 
-/// V1.6 R 第一阶段契约验证：占位命令返回 `NOT_IMPLEMENTED`，且请求/响应模型与 `docs/IPC_CONTRACT.md` 示例 JSON 严格对齐
+/// V1.6 R 契约与正式命令往返验证：验证 3 个正式命令已完整实现且契约模型序列化不丢字段
 #[test]
-fn v16_saveguard_contract_placeholders() -> Result {
+fn v16_saveguard_contract_and_commands() -> Result {
     let (_t, mut e) = setup()?;
-    assert_eq!(
-        e.get_save_guard_status().expect_err("第一阶段占位").error,
-        "NOT_IMPLEMENTED"
-    );
+    let st = e.get_save_guard_status()?;
+    assert!(!st.builtin_installed);
+    assert_eq!(st.bundled_version, "1.2.0");
+    assert!(!st.guard_ready);
+    assert!(st.saves.is_empty());
+
     assert_eq!(
         e.inspect_save_mods(InspectSaveModsRequest {
             save_folder: "太阳_413137557".into(),
             force_rescan: false,
         })
-        .expect_err("第一阶段占位")
+        .expect_err("空沙盒无该存档")
         .error,
-        "NOT_IMPLEMENTED"
+        "NOT_FOUND"
     );
-    assert_eq!(
-        e.sync_save_guard(SyncSaveGuardRequest { force_rescan: true })
-            .expect_err("第一阶段占位")
-            .error,
-        "NOT_IMPLEMENTED"
-    );
+
+    let sync_res = e.sync_save_guard(SyncSaveGuardRequest { force_rescan: true })?;
+    assert!(!sync_res.synced);
+    assert!(!sync_res.wrote_file);
+    assert_eq!(sync_res.total_saves, 0);
 
     // 验证契约示例 JSON 反序列化与序列化往返不丢字段
     let status_sample: SaveGuardStatusResponse = serde_json::from_value(json!({

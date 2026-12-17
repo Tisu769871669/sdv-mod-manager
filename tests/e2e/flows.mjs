@@ -723,8 +723,8 @@ await flow("V1.5 F3 首页开始游戏旁的下拉：列出最近的存档", asy
   await page.getByTestId("home-play-saves").click();
   const menu = page.getByRole("menu", { name: "最近的存档" });
   await menu.waitFor();
-  if ((await menu.getByRole("menuitem").count()) < 3) throw new Error("下拉应列出最近的存档");
   await menu.getByRole("menuitem", { name: /溪谷农场/ }).waitFor();
+  if ((await menu.getByRole("menuitem").count()) < 3) throw new Error("下拉应列出最近的存档");
   await page.keyboard.press("Escape");
 });
 
@@ -917,7 +917,7 @@ await flow("V1.5 高清立绘：所在模组被停用 → 失效提示写「高�
   await mockCall("mock_npc_look_state", { state: "update" });
   await nav("首页");
   await openGallery();
-  await page.getByTestId("npc-look-status").getByText(/v1\.0\.0 → v1\.1\.0。新版支持按角色选高清立绘/).waitFor();
+  await page.getByTestId("npc-look-status").getByText(/v1\.0\.0 → v1\.2\.0。新版支持按角色选高清立绘/).waitFor();
   await page.getByTestId("npc-look-mod-action").filter({ hasText: "更新" }).click();
   await toast(/换装模组更新好了/);
 });

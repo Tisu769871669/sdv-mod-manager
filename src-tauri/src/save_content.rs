@@ -61,7 +61,8 @@ pub(crate) const JA_ITEM_DIRS: &[(&str, &str)] = &[
     ("Fences", "fence.json"),
 ];
 
-pub(crate) const JA_CROP_DIRS: &[(&str, &str)] = &[("Crops", "crop.json"), ("FruitTrees", "tree.json")];
+pub(crate) const JA_CROP_DIRS: &[(&str, &str)] =
+    &[("Crops", "crop.json"), ("FruitTrees", "tree.json")];
 
 /// SQLite 持久化的存档新增内容扫描缓存（按与启停无关的内容指纹索引，避免切换模组时重复解析全库 JSON）。
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -1076,6 +1077,7 @@ impl Engine {
             return Ok(());
         };
         let fp = compute_save_content_fingerprint(&mods_root, &lib.suites);
+        self.save_content_fp = Some(fp.clone());
 
         if let Ok(Some(cached)) = self
             .db

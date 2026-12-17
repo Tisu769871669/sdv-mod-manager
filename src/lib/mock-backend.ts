@@ -748,8 +748,8 @@ function createState(): State {
     npcLook: {
       installed: true,
       enabled: true,
-      installedVersion: "1.1.0",
-      bundledVersion: "1.1.0",
+      installedVersion: "1.2.0",
+      bundledVersion: "1.2.0",
       looksGeneratedAt: now(5),
       choices: new Map([
         ["Abigail", { portrait: "nexus:21356", sprite: null }],
@@ -4343,14 +4343,21 @@ Object.assign(handlers, mockBisect(bisectHost), {
     const state = st();
     return buildLocalizationOverview(state.suites, state.pairings.length, state.npcLook.installed ? 3 : 2, hash);
   },
-  // ── V1.6 R：进存档时的保护（最小演示数据） ──
+  // ── V1.6 R：进存档时的保护（与真实后端 1.2.0 返回口径一致） ──
   get_save_guard_status: (): SaveGuardStatusResponse => {
     const state = st();
     const look = mockGetNpcLookStatus(state.npcLook);
     const active = state.profiles.find((x) => x.id === state.activeProfileId) ?? null;
+    const bisectActive = mockBisectActive();
     const saveContentSuites = state.suites.filter((s) => s.adds_to_save).slice(0, 6);
-    const expectationPath = look.installed ? `${state.settings.mods_dir}\\SdvModManager.NpcLook\\save-guard.json` : null;
+    const relPath = look.rel_path ?? "SdvModManager.NpcLook";
+    const expectationPath = look.installed ? `${state.settings.mods_dir}\\${relPath}\\save-guard.json` : null;
     const scannedAt = iso(5);
+    const supportsSaveGuard =
+      look.installed &&
+      look.enabled &&
+      look.installed_version !== null &&
+      cmpVer(look.installed_version, "1.2.0") >= 0;
     const saves: SaveGuardSaveSummary[] = state.saves.map((sv, idx) => {
       const bound = state.profiles.filter((p) => p.bound_save_folder === sv.folder_name);
       const profileMismatch = bound.length > 0 && (!active || !bound.some((b) => b.id === active.id));
@@ -4391,13 +4398,22 @@ Object.assign(handlers, mockBisect(bisectHost), {
         last_scanned_at: scannedAt,
       };
     });
-    const guardReady = look.installed && look.enabled;
+    const guardReady = supportsSaveGuard && look.installed;
+    const hintZh = !look.installed
+      ? "尚未安装管家内置模组「模组管家·换装与存档保护」，安装后即可开启进存档时的缺模组与错方案保护。"
+      : !look.enabled
+        ? "管家内置模组当前已停用，重新启用后即可恢复进存档保护。"
+        : !supportsSaveGuard
+          ? `当前内置模组为 v${look.installed_version ?? "?"}，更新至 v${look.bundled_version} 即可开启进存档时的缺模组与错方案保护。`
+          : bisectActive
+            ? "当前处于闪退排查期间，游戏内进存档保护弹窗已自动暂停，排查结束后恢复。"
+            : "进存档保护已就绪：读档时会自动核对存档用到的模组与绑定方案。";
     return {
       builtin_installed: look.installed,
       builtin_enabled: look.enabled,
       builtin_version: look.installed_version,
       bundled_version: look.bundled_version,
-      builtin_supports_save_guard: guardReady,
+      builtin_supports_save_guard: supportsSaveGuard,
       update_available: look.update_available,
       builtin_rel_path: look.rel_path,
       expectation_file_exists: look.installed,
@@ -4405,16 +4421,17 @@ Object.assign(handlers, mockBisect(bisectHost), {
       expectation_file_path: expectationPath,
       active_profile_id: active?.id ?? null,
       active_profile_name: active?.name ?? null,
-      bisect_active: false,
+      bisect_active: bisectActive,
       guard_ready: guardReady,
-      hint_zh: guardReady
-        ? "进存档保护已就绪：读档时会自动核对存档用到的模组与绑定方案。"
-        : "请先安装并启用管家内置模组，以开启进存档时的缺模组与错方案保护。",
+      hint_zh: hintZh,
       saves,
     };
   },
   inspect_save_mods: (p: InspectSaveModsRequest): SaveModsDetailResponse => {
     const state = st();
+    if (!p.save_folder || /[\\/]/.test(p.save_folder) || p.save_folder.includes("..")) {
+      fail("PATH_TRAVERSAL", "禁止越界路径、设备名或链接");
+    }
     const sv = state.saves.find((x) => x.folder_name === p.save_folder);
     if (!sv) fail("NOT_FOUND", `找不到存档：${p.save_folder}`);
     const active = state.profiles.find((x) => x.id === state.activeProfileId) ?? null;
@@ -4434,8 +4451,12 @@ Object.assign(handlers, mockBisect(bisectHost), {
         source: "save_scan",
         save_content: clone(s.save_content ?? []),
         save_evidence_zh: (s.save_content ?? []).map((e) => e.summary_zh).join("；") || "存档中检测到该模组实体 ID",
-        consequence_zh: "缺少该模组时，存档里的自定义物品、建筑或角色在睡觉存档后可能变成错误物品或永久丢失",
+        consequence_zh: "缺少该模组时，存档里的自定义物品、建筑、角色或地图内容在睡觉存档后可能永久丢失",
       };
+    });
+    usedMods.sort((a, b) => {
+      const rank = (m: SaveUsedModItem) => (!m.installed ? 0 : !m.currently_enabled ? 1 : 2);
+      return rank(a) - rank(b) || a.display_name.toLowerCase().localeCompare(b.display_name.toLowerCase());
     });
     const missingCount = usedMods.filter((m) => !m.currently_enabled).length;
     return {
@@ -4459,19 +4480,28 @@ Object.assign(handlers, mockBisect(bisectHost), {
   sync_save_guard: (p: SyncSaveGuardRequest): SyncSaveGuardResult => {
     const state = st();
     const look = mockGetNpcLookStatus(state.npcLook);
+    const relPath = look.rel_path ?? "SdvModManager.NpcLook";
     const total = state.saves.length;
     const rescanned = p?.force_rescan ? total : 0;
-    return {
+    const generatedAt = iso();
+    const message = !look.installed
+      ? `已扫描 ${total} 个存档，但尚未安装内置模组`
+      : rescanned > 0
+        ? `已扫描 ${rescanned} 个存档并更新进存档保护清单`
+        : `已同步 ${total} 个存档的进存档保护清单（全部命中缓存）`;
+    const res: SyncSaveGuardResult = {
       synced: look.installed,
-      wrote_file: look.installed,
-      expectation_file_path: look.installed ? `${state.settings.mods_dir}\\SdvModManager.NpcLook\\save-guard.json` : null,
-      generated_at: iso(),
+      wrote_file: look.installed && Boolean(p?.force_rescan),
+      expectation_file_path: look.installed ? `${state.settings.mods_dir}\\${relPath}\\save-guard.json` : null,
+      generated_at: generatedAt,
       total_saves: total,
       rescanned_saves: rescanned,
       cached_saves: total - rescanned,
       scan_duration_ms: p?.force_rescan ? 85 : 2,
-      message: look.installed ? `已同步 ${total} 个存档的进存档保护清单` : "已扫描存档，但尚未安装内置模组",
+      message,
     };
+    emit("save_guard_updated", total, total, message, null, res);
+    return res;
   },
   /** 仅 Mock：演示 / e2e 用的 V1.5 场景开关 */
   mock_v15_scenario: (p: { version_change?: VersionScenario | null; mismatch?: boolean; loaded_save?: string | null }): SimpleOk => {

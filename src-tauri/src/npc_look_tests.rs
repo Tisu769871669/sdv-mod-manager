@@ -1574,7 +1574,10 @@ fn bisect_leaves_builtin_mod_alone_and_keeps_look_choices() -> AppResult<()> {
     // 内置模组不算进候选
     let pre = e.bisect_preview(BisectPreviewRequest::default())?;
     assert_eq!(pre.all_count, 2, "只有 OhoDavi、Fisharia 两个候选");
-    assert!(pre.builtin_names.iter().any(|n| n.contains("NPC 外观选择")));
+    assert!(pre
+        .builtin_names
+        .iter()
+        .any(|n| n.contains("换装与存档保护")));
 
     let mut st = e.bisect_start(BisectStartRequest {
         symptom: "launch_crash".into(),
@@ -1586,7 +1589,7 @@ fn bisect_leaves_builtin_mod_alone_and_keeps_look_choices() -> AppResult<()> {
         .testing
         .iter()
         .chain(&st.paused)
-        .all(|u| u.display_name != "模组管家·NPC 外观选择"));
+        .all(|u| u.display_name != "模组管家·换装与存档保护"));
     // 两轮里两个美化包各被停一次；内置模组一直开着，选择一直不被清理（扫描一次也一样）
     for answer in ["good", "good"] {
         assert_eq!(st.paused.len(), 1);
@@ -2326,7 +2329,7 @@ fn v15_hd_scan_direct_folders_content_packs_pplus_hdp_and_warnings() -> AppResul
     let install_res = e.install_npc_look_mod()?;
     assert_eq!(
         install_res.status.installed_version.as_deref(),
-        Some("1.1.0")
+        Some("1.2.0")
     );
 
     let summary = e.get_npc_look_summary()?;
