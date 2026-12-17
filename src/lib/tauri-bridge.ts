@@ -162,6 +162,13 @@ import type {
   LaunchForSaveResponse,
   ResolveSaveProfileMismatchRequest,
   LocalizationOverviewResponse,
+  AppUpdateStatus,
+  CheckAppUpdateRequest,
+  DownloadAppUpdateRequest,
+  AppUpdateDownloadResult,
+  AppUpdateApplyResult,
+  AppUpdateRollbackResult,
+  SkipAppUpdateRequest,
 } from "./ipc-types";
 
 export function isTauriRuntime(): boolean {
@@ -505,4 +512,21 @@ export const api = {
     invokeCommand<SimpleOk>("resolve_save_profile_mismatch", payload),
   getLocalizationOverview: () =>
     invokeCommand<LocalizationOverviewResponse>("get_localization_overview"),
+  // S. V1.6 管家自更新（App Self-Update）
+  getAppUpdateStatus: () =>
+    invokeCommand<AppUpdateStatus>("get_app_update_status"),
+  checkAppUpdate: (payload: CheckAppUpdateRequest = {}) =>
+    invokeCommand<AppUpdateStatus>("check_app_update", payload),
+  downloadAppUpdate: (payload: DownloadAppUpdateRequest = {}) =>
+    invokeCommand<AppUpdateDownloadResult>("download_app_update", payload),
+  cancelAppUpdateDownload: () =>
+    invokeCommand<SimpleOk>("cancel_app_update_download"),
+  applyAppUpdate: () =>
+    invokeCommand<AppUpdateApplyResult>("apply_app_update"),
+  rollbackAppUpdate: () =>
+    invokeCommand<AppUpdateRollbackResult>("rollback_app_update"),
+  skipAppUpdateVersion: (payload: SkipAppUpdateRequest) =>
+    invokeCommand<AppUpdateStatus>("skip_app_update_version", payload),
+  restartApp: () =>
+    invokeCommand<SimpleOk>("restart_app"),
 };

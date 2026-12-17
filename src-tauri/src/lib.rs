@@ -17,6 +17,7 @@ macro_rules! re {
         &*R
     }};
 }
+mod app_update;
 mod bisect;
 mod catalog;
 mod changelog;
@@ -244,6 +245,8 @@ struct Engine {
     #[cfg(test)]
     test_save_risk_suites: HashMap<String, Vec<SaveContentEntry>>,
     game_running: fn() -> bool,
+    pub(crate) exe_path: PathBuf,
+    pub(crate) app_update_ctl: Arc<app_update::AppUpdateController>,
     root: PathBuf,
     db: db::Db,
     cfg: config::Config,
@@ -277,11 +280,15 @@ impl Engine {
         }
         let db = db::Db::open(&root)?;
         options::seed_exclusive_groups(&db)?;
+        let exe_path = root.parent().unwrap_or(&root).join("SDV-Mod-Manager.exe");
+        let app_update_ctl = Arc::new(app_update::AppUpdateController::default());
         let engine = Self {
             session: None,
             downloads: github_client::download_client(std::time::Duration::from_secs(60))?,
             http: nexus_client::Client::new(Redirects::Api.client()?, &root),
             images: Redirects::Public.client()?,
+            exe_path,
+            app_update_ctl,
             root,
             db,
             cfg,
@@ -308,6 +315,7 @@ impl Engine {
         engine.reset_stale_downloading_states()?;
         github_client::clean_downloads(&engine.root.join("staging"));
         github_client::clean_downloads(Path::new(&engine.cfg.public.downloads_dir));
+        app_update::cleanup_app_update_remnants(&engine.exe_path, &engine.root);
         Ok(engine)
     }
     fn invalidate_library(&mut self) {
@@ -529,6 +537,14 @@ apply_npc_look_set_to_all(payload:ApplyNpcLookSetToAllRequest)->ApplyNpcLookSetT
 launch_for_save(payload:LaunchForSaveRequest)->LaunchForSaveResponse;
 resolve_save_profile_mismatch(payload:ResolveSaveProfileMismatchRequest)->SimpleOk;
 get_localization_overview()->LocalizationOverviewResponse;
+get_app_update_status()->AppUpdateStatus;
+check_app_update(payload:CheckAppUpdateRequest)->AppUpdateStatus;
+download_app_update(payload:DownloadAppUpdateRequest)->AppUpdateDownloadResult;
+cancel_app_update_download()->SimpleOk;
+apply_app_update()->AppUpdateApplyResult;
+rollback_app_update()->AppUpdateRollbackResult;
+skip_app_update_version(payload:SkipAppUpdateRequest)->AppUpdateStatus;
+restart_app()->SimpleOk;
 }
 fn receive(app: &tauri::AppHandle, args: Vec<String>) {
     if let Some(w) = app.get_webview_window("main") {
@@ -556,19 +572,31 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
+            let current_exe = std::env::current_exe()?;
             let root = config::data_dir(
-                &std::env::current_exe()?,
+                &current_exe,
                 std::env::var_os("SDV_MM_DATA_DIR").map(Into::into),
             );
             let path = checked(&root, "settings.json")?;
             let cfg = config::Config::load(&path, config::detect)?;
             let mut engine = Engine::open(root, cfg, config::logs())?;
+            engine.exe_path = app_update::normalize_runtime_exe_path(&current_exe);
+            app_update::cleanup_app_update_remnants(&engine.exe_path, &engine.root);
             if !path.try_exists()? {
                 write_json(&path, &engine.cfg)?;
             }
             engine.app = Some(app.handle().clone());
-            app.manage(scheduler::Runtime::shared(engine));
+            let shared_state = scheduler::Runtime::shared(engine);
+            app.manage(shared_state.clone());
             receive(app.handle(), std::env::args().collect());
+            // 启动完成后延迟 3 秒在后台静默检查一次管家更新（命中 6 小时缓存时不发网络请求，错误静默忽略）
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                let _ = dispatch(shared_state, "check_app_update".into(), |e| {
+                    e.check_app_update(CheckAppUpdateRequest { force: false })
+                })
+                .await;
+            });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -686,7 +714,15 @@ pub fn run() {
             apply_npc_look_set_to_all,
             launch_for_save,
             resolve_save_profile_mismatch,
-            get_localization_overview
+            get_localization_overview,
+            get_app_update_status,
+            check_app_update,
+            download_app_update,
+            cancel_app_update_download,
+            apply_app_update,
+            rollback_app_update,
+            skip_app_update_version,
+            restart_app
         ])
         .run(tauri::generate_context!())
         .expect("无法启动 SDV Mod Manager")

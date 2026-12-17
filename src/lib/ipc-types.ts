@@ -63,7 +63,8 @@ export type AppEventType =
   | "profile_switched"
   | "smapi_launch_update"
   | "game_status_changed"
-  | "npc_looks_updated";
+  | "npc_looks_updated"
+  | "app_update_progress";
 
 export interface AppEvent {
   event_type: AppEventType;
@@ -2602,4 +2603,101 @@ export interface LocalizationOverviewResponse {
   total_pairings: number;
   hint_zh: string;
   groups: LocalizationOverviewGroup[];
+}
+
+// ── S. V1.6 管家自更新（App Self-Update） ─────────────────────────────────
+
+export type AppUpdateProgressPhase =
+  | "checking"
+  | "available"
+  | "downloading"
+  | "verifying"
+  | "verified"
+  | "applying"
+  | "applied"
+  | "cancelled"
+  | "failed";
+
+export type AppUpdateRestartReason = "upgrade" | "rollback";
+
+export interface AppUpdateReleaseInfo {
+  version: string;
+  tag_name: string;
+  name: string;
+  published_at: string | null;
+  body: string;
+  html_url: string;
+  asset_name: string;
+  asset_size: number;
+  download_url: string;
+  digest: string;
+  sha256: string;
+}
+
+export interface AppUpdateStatus {
+  current_version: string;
+  has_update: boolean;
+  is_skipped: boolean;
+  should_prompt: boolean;
+  skipped_version: string | null;
+  last_checked_at: string | null;
+  from_cache: boolean;
+  latest: AppUpdateReleaseInfo | null;
+  downloading: boolean;
+  downloaded_version: string | null;
+  downloaded_path: string | null;
+  pending_restart: boolean;
+  pending_restart_version: string | null;
+  restart_reason: AppUpdateRestartReason | string | null;
+  can_rollback: boolean;
+  rollback_version: string | null;
+  rollback_backed_up_at: string | null;
+  exe_path: string;
+  exe_dir_writable: boolean;
+  game_running: boolean;
+  releases_page_url: string;
+}
+
+export interface CheckAppUpdateRequest {
+  /** false（默认）：6 小时内已检查过则直接返回缓存；true：手动点击立即请求 GitHub */
+  force?: boolean;
+}
+
+export interface DownloadAppUpdateRequest {
+  /** 可选校验期望下载的目标版本号；省略时下载当前检测到的最新版本 */
+  version?: string | null;
+}
+
+export interface AppUpdateDownloadResult {
+  version: string;
+  temp_path: string;
+  size_bytes: number;
+  sha256: string;
+  reused_existing: boolean;
+  message: string;
+  status: AppUpdateStatus;
+}
+
+export interface AppUpdateApplyResult {
+  previous_version: string;
+  target_version: string;
+  exe_path: string;
+  old_exe_path: string;
+  backup_dir: string;
+  message: string;
+  status: AppUpdateStatus;
+}
+
+export interface AppUpdateRollbackResult {
+  restored_version: string | null;
+  exe_path: string;
+  restored_db: boolean;
+  restored_settings: boolean;
+  message: string;
+  status: AppUpdateStatus;
+}
+
+export interface SkipAppUpdateRequest {
+  /** 传入版本号（如 "1.6.0"）跳过该版提醒；传 null 或空串恢复提醒 */
+  version?: string | null;
 }
