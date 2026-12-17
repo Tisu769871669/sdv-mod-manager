@@ -830,7 +830,7 @@ export interface StagingPortraiturePack {
 | Command | Request (`payload`) | Response | 说明 |
 | :--- | :--- | :--- | :--- |
 | `get_app_update_status` | *(无)* | `AppUpdateStatus` | 纯本地零网络读取当前版本、缓存的远端版本、6 小时节流时间戳、跳过版本、已下载就绪包、待重启态、是否可回退上一版、目录可写态及游戏运行态 |
-| `check_app_update` | `CheckAppUpdateRequest` | `AppUpdateStatus` | 检查 `https://api.github.com/repos/Tisu769871669/sdv-mod-manager/releases/latest`（不带认证，复用 `github_client` / `http`）；`force=false` 时距上次成功检查未满 6 小时直接返回本地缓存（`from_cache=true`），`force=true` 时立即请求 GitHub |
+| `check_app_update` | `CheckAppUpdateRequest` | `AppUpdateStatus` | 检查 `https://api.github.com/repos/Tisu769871669/sdv-mod-manager/releases/latest`（不带认证，复用 `github_client` / `http`）；`force=false` 时受 `SettingsPublic.auto_check_app_update` 控制，关闭开关或距上次成功检查未满 6 小时直接返回本地状态不联网，`force=true` 手动检查不受开关限制、立即请求 GitHub |
 | `download_app_update` | `DownloadAppUpdateRequest` | `AppUpdateDownloadResult` | 流式下载新版 `SDV-Mod-Manager.exe` 到 exe 同目录临时文件 `.sdv-app-update-*.part`，实时推送 `app_update_progress` 事件，支持随时取消；下载后强制校验 SHA-256 与 GitHub Asset `digest` 一致，不一致立即删除并报错 |
 | `cancel_app_update_download` | *(无)* | `SimpleOk` | 立即中断正在进行的自更新下载并删除 `.part` 临时文件；若无进行中下载，则清理尚未替换的 `.sdv-app-update-ready.exe` 临时包 |
 | `apply_app_update` | *(无)* | `AppUpdateApplyResult` | 游戏未运行时：先通过 `VACUUM INTO` 将 `data/manager.db`（含未落盘 WAL）与 `data/settings.json` 备份至 `data/app_update_backup/`，再把运行中的 `SDV-Mod-Manager.exe` 改名为 `SDV-Mod-Manager.exe.old`、把校验通过的新版临时文件移入原名并置 `pending_restart=true` |
@@ -838,16 +838,19 @@ export interface StagingPortraiturePack {
 | `skip_app_update_version` | `SkipAppUpdateRequest` | `AppUpdateStatus` | 记录玩家选择跳过的版本号（传 `null` 或空串清除跳过）；跳过后自动检查与底部状态条不再提示这一版，直到更高版本发布 |
 | `restart_app` | *(无)* | `SimpleOk` | 执行 `PRAGMA wal_checkpoint(TRUNCATE)` 刷盘后释放 `tauri-plugin-single-instance` 互斥锁，拉起新版（或回退后的）`SDV-Mod-Manager.exe` 并退出当前进程 |
 
+**S 节设置模型新增字段（向后兼容，Rust 侧默认 `true`）**：
+- `SettingsPublic.auto_check_app_update`（`boolean`，默认 `true`）与 `UpdateSettingsRequest.auto_check_app_update`（`boolean | null`）：「启动时自动检查管家更新」开关，持久化于 `data/settings.json`（旧版配置文件缺省该键时自动按 `true` 加载）。关闭后启动不再自动联网检查，调用 `check_app_update({ force: false })` 也直接返回本地状态；手动点「检查管家更新」调用 `check_app_update({ force: true })` 照常可用。
+
 #### S.2 行为细则与安全边界
 
-1. **匿名请求与 6 小时自动检查节流**：
+1. **自动检查开关、匿名请求与 6 小时节流**：
    - 固定请求公开接口 `https://api.github.com/repos/Tisu769871669/sdv-mod-manager/releases/latest`，**严禁附带用户配置的 `github_token`**（避免过期或权限受限 Token 导致公开接口 401/403 失败），复用 `Redirects::Api` 与 `github_client::download_client` 代理及 TLS 策略。
-   - 管家启动完成后延迟约 3 秒在后台静默执行一次 `check_app_update({ force: false })`；若距 `meta["app_update"].last_checked_at` 不足 6 小时（21,600 秒）则直接命中 SQLite 缓存不发请求；若发现新版本且 `should_prompt == true`，主动广播一条 `app_update_progress`（`data.phase = "available"`）。
+   - 仅当 `SettingsPublic.auto_check_app_update == true`（默认开启）时，管家启动完成后延迟约 3 秒在后台静默执行一次 `check_app_update({ force: false })`；若开关已关闭则不发起启动检查（手动调用 `check_app_update({ force: false })` 同样直接返回本地状态、零网络请求与零事件推送）。开关开启且距 `meta["app_update"].last_checked_at` 不足 6 小时（21,600 秒）时直接命中 SQLite 缓存不发请求；若发现新版本且 `should_prompt == true`，主动广播一条 `app_update_progress`（`data.phase = "available"`）。手动检查调用 `check_app_update({ force: true })` 不受开关与 6 小时节流限制，照常联网查询。
    - 版本比较严格遵循语义化版本（SemVer 2.0.0，剥离前导 `v`/`V` 与 `+build` 元数据，正式版高于 `-rc`/`-beta` 预发布版）。
 2. **下载、取消与强制 SHA-256 校验**：
    - 下载前先探测 `exe` 所在目录写权限，不可写时立即返回 `APP_UPDATE_DIR_NOT_WRITABLE`（免去白下 35 MB 后才发现目录只读）。
    - GitHub API 的 Release Asset 必须带 `digest: "sha256:<64位十六进制>"`；缺失或格式非法时拒绝下载并返回 `APP_UPDATE_DIGEST_MISSING`。
-   - 流式写入 `<exe_dir>/.sdv-app-update-<id>.part` 期间同步计算 FIPS 180-4 SHA-256；下载完毕 `sync_all()` 后比对摘要，**不一致立即删除 `.part` 临时文件并返回 `APP_UPDATE_CHECKSUM_MISMATCH`**；一致则改名为 `<exe_dir>/.sdv-app-update-ready.exe`。
+   - 流式写入 `<exe_dir>/.sdv-app-update-<id>.part` 期间通过 `sha2::Sha256` 同步计算 SHA-256；下载完毕 `sync_all()` 后比对摘要，**不一致立即删除 `.part` 临时文件并返回 `APP_UPDATE_CHECKSUM_MISMATCH`**；一致则改名为 `<exe_dir>/.sdv-app-update-ready.exe`。
    - `cancel_app_update_download` 为非阻塞本地命令，通过原子标志与异步通知立即唤醒流式下载循环、关闭句柄并删除临时文件，返回 `APP_UPDATE_CANCELLED`。
 3. **数据备份、原地改名替换与回退（便携版布局）**：
    - **游戏运行保护**：星露谷或 SMAPI 运行期间调用 `apply_app_update` 或 `rollback_app_update` 一律返回 `GAME_RUNNING`。
@@ -1010,8 +1013,19 @@ export interface AppUpdateStatus {
 }
 
 export interface CheckAppUpdateRequest {
-  /** false（默认）：6 小时内命中缓存则跳过联网；true：手动点击立即检查 GitHub */
+  /** false（默认）：受 SettingsPublic.auto_check_app_update 控制，关闭或 6 小时内已检查过时直接返回本地状态；true：手动点击立即请求 GitHub */
   force?: boolean;
+}
+
+// SettingsPublic / UpdateSettingsRequest（F 节现有设置模型，S 节新增字段）
+export interface SettingsPublicAppUpdateFields {
+  /** 启动时是否自动检查管家新版本（默认 true；关闭后启动不再自动检查，手动检查照常可用） */
+  auto_check_app_update: boolean;
+}
+
+export interface UpdateSettingsAppUpdateFields {
+  /** 启动时自动检查管家新版本开关（默认 true） */
+  auto_check_app_update?: boolean | null;
 }
 
 export interface DownloadAppUpdateRequest {
@@ -1058,13 +1072,14 @@ export interface SkipAppUpdateRequest {
 
 1. **设置页 ·「关于管家与版本更新」卡片**：
    - 显示当前管家版本 `v{status.current_version}`、上次检查时间 `last_checked_at`（北京时间，未检查过显示「尚未检查」）以及「打开下载页」辅助链接（调 `openExternalUrl(status.releases_page_url)`）。
+   - 提供开关「启动时自动检查管家更新」：绑定现有设置字段 `settings.auto_check_app_update`（默认开启，通过 `api.updateSettings({ auto_check_app_update })` 保存）；关闭后启动不再自动联网检查，但下方手动「检查管家更新」按钮照常可用。
    - 主操作按钮「检查管家更新」调用 `api.checkAppUpdate({ force: true })`：
      - 若 `!status.has_update`，轻提示「当前已是最新版本（vX.Y.Z）」；
      - 若 `status.has_update`，即使玩家此前点过「跳过这个版本」（`status.is_skipped == true`），在设置页内也应显示「发现新版本 vX.Y.Z（你之前跳过了提醒）」并可直接点开「查看更新说明 / 立即更新」。
    - 当 `!status.exe_dir_writable` 时，在卡片内显示一行温和黄字：「当前管家所在文件夹不可写（如位于 Program Files），无法自动替换程序，可点击『打开下载页』手动下载覆盖，或把管家文件夹移到普通盘符目录」。
-   - **回到上一版入口**：当 `status.can_rollback == true` 时，在卡片底部提供次级操作「回到上一版{status.rollback_version ? `（v${status.rollback_version}）` : ""}」。点击前弹二次确认框，用大白话写清：「将把程序换回上一版，并把管家设置与数据库还原到升级前的备份（Mods 文件夹里的模组和游戏存档不会受影响）」。若 `status.game_running == true`，禁用该按钮并提示「请先退出星露谷再回退管家版本」。
+   - **回到上一版入口**：当 `status.can_rollback == true` 时，在卡片底部提供次级操作「回到上一版{status.rollback_version ? `（v${status.rollback_version}）` : ""}」。点击前弹二次确认框，明确展示这句大白话说明：「升级后新增的后悔药记录和方案会回到升级前，Mods 和存档不受影响」（同时提示程序与设置会一并换回上一版备份）。若 `status.game_running == true`，禁用该按钮并提示「请先退出星露谷再回退管家版本」。
 2. **底部状态条 · 轻量新版本提醒（不强弹打断）**：
-   - 应用启动挂载时调一次 `api.getAppUpdateStatus()`（或 `api.checkAppUpdate({ force: false })`），并在全局 `subscribeAppEvents` 中监听 `event_type === "app_update_progress"`（当后台 3 秒延迟自动检查发现新版推送 `data.phase === "available"` 时同步刷新状态）。
+   - 应用启动挂载时调一次 `api.getAppUpdateStatus()` 读取本地状态，并在全局 `subscribeAppEvents` 中监听 `event_type === "app_update_progress"`（当 `settings.auto_check_app_update === true` 且后台 3 秒延迟自动检查发现新版推送 `data.phase === "available"` 时同步刷新状态；若用户关闭了该开关，启动后不再自动检查）。
    - 仅当 `status.should_prompt === true` 时，在底部状态条显示醒目但不挡路的胶囊按钮：`有新版本 v{latest.version}`；玩家点击胶囊再打开「更新说明弹窗」，避免刚打开管家想开玩游戏时被强弹窗口打断。
 3. **更新说明弹窗（Release Notes Modal）**：
    - 顶部展示 `v{status.current_version} → v{latest.version}`、发布日期（`latest.published_at` 转北京时间）与安装包体积（`formatBytes(latest.asset_size)`，约 34 MB）。

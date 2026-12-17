@@ -1175,6 +1175,8 @@ export interface SettingsPublic {
   default_new_mod_category: string;
   /** 收到 N 网 nxm:// 下载后，能确定的更新/汉化是否自动安装（默认关闭） */
   auto_install_nxm_ready?: boolean;
+  /** 启动时是否自动检查管家新版本（默认开启；关闭后启动不再自动检查，手动检查照常可用） */
+  auto_check_app_update: boolean;
 }
 
 export interface UpdateSettingsRequest {
@@ -1198,6 +1200,8 @@ export interface UpdateSettingsRequest {
   default_new_mod_category?: string | null;
   /** 收到 N 网 nxm:// 下载后自动安装确定项开关 */
   auto_install_nxm_ready?: boolean | null;
+  /** 启动时自动检查管家新版本开关（默认 true） */
+  auto_check_app_update?: boolean | null;
 }
 
 
@@ -2659,7 +2663,7 @@ export interface AppUpdateStatus {
 }
 
 export interface CheckAppUpdateRequest {
-  /** false（默认）：6 小时内已检查过则直接返回缓存；true：手动点击立即请求 GitHub */
+  /** false（默认）：受 SettingsPublic.auto_check_app_update 控制，关闭或 6 小时内已检查过时直接返回本地状态；true：手动点击立即请求 GitHub */
   force?: boolean;
 }
 

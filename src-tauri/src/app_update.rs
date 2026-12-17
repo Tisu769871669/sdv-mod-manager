@@ -1,14 +1,15 @@
 //! SDV Mod Manager — V1.6 管家自更新后端模块（对应 `docs/IPC_CONTRACT.md` S 节）
 //!
 //! 职责涵盖：
-//! 1. 零新增外部依赖的 FIPS 180-4 增量流式 SHA-256（`Sha256Hasher` 与 `sha256_file`）；
-//! 2. GitHub Releases 最新版本匿名检查、6 小时自动检查节流缓存、语义化版本比较与跳过指定版本；
+//! 1. 基于 `sha2::Sha256` 的流式文件与下载完整性校验（`sha256_finalize_hex` 与 `sha256_file`）；
+//! 2. GitHub Releases 最新版本匿名检查、启动自动检查开关、6 小时自动检查节流缓存、语义化版本比较与跳过指定版本；
 //! 3. 目录写权限前置探测、流式下载进度推送、非阻塞即时取消与强制 SHA-256 摘要核验；
 //! 4. SQLite WAL 安全快照备份（`VACUUM INTO`）、便携版 `.exe` -> `.exe.old` 原地改名替换与失败自愈；
 //! 5. 单事务 `ATTACH DATABASE` 全库对齐还原、`settings.json` 原子恢复与释放单实例锁重启。
 
 use super::*;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     io::Read,
     sync::atomic::{AtomicBool, Ordering},
@@ -43,161 +44,24 @@ const BACKUP_TMP_DIR_NAME: &str = ".app_update_backup_tmp";
 const BACKUP_PREV_DIR_NAME: &str = ".app_update_backup_prev";
 const BACKUP_META_FILE: &str = "backup_meta.json";
 
-// ─────────────────────── 1. 零外部依赖 FIPS 180-4 流式 SHA-256 ───────────────────────
+// ─────────────────────── 1. 基于 sha2::Sha256 的流式完整性校验 ───────────────────────
 
-/// FIPS 180-4 SHA-256 64 轮轮常数表
-const SHA256_K: [u32; 64] = [
-    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
-    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
-    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
-    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
-    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
-    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
-    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
-    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
-];
-
-/// SHA-256 初始哈希寄存器值
-const SHA256_H0: [u32; 8] = [
-    0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
-];
-
-/// 遵循 FIPS 180-4 的增量流式 SHA-256 计算器（64 字节块缓冲，零堆分配）
-#[derive(Clone)]
-pub(crate) struct Sha256Hasher {
-    state: [u32; 8],
-    buffer: [u8; 64],
-    buffer_len: usize,
-    total_bytes: u64,
+/// 将 `sha2::Sha256` 计算结果格式化为 64 位小写十六进制摘要
+pub(crate) fn sha256_finalize_hex(hasher: Sha256) -> String {
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    hex
 }
 
-impl Default for Sha256Hasher {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Sha256Hasher {
-    /// 创建处于初始状态的流式 SHA-256 计算器
-    pub(crate) fn new() -> Self {
-        Self {
-            state: SHA256_H0,
-            buffer: [0u8; 64],
-            buffer_len: 0,
-            total_bytes: 0,
-        }
-    }
-
-    /// 压缩单个 64 字节消息块
-    fn compress_block(state: &mut [u32; 8], block: &[u8; 64]) {
-        let mut w = [0u32; 64];
-        for (i, word_bytes) in block.as_chunks::<4>().0.iter().enumerate() {
-            w[i] = u32::from_be_bytes(*word_bytes);
-        }
-        for i in 16..64 {
-            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
-            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
-            w[i] = w[i - 16]
-                .wrapping_add(s0)
-                .wrapping_add(w[i - 7])
-                .wrapping_add(s1);
-        }
-
-        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = *state;
-        for i in 0..64 {
-            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
-            let ch = (e & f) ^ ((!e) & g);
-            let t1 = hh
-                .wrapping_add(s1)
-                .wrapping_add(ch)
-                .wrapping_add(SHA256_K[i])
-                .wrapping_add(w[i]);
-            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
-            let maj = (a & b) ^ (a & c) ^ (b & c);
-            let t2 = s0.wrapping_add(maj);
-
-            hh = g;
-            g = f;
-            f = e;
-            e = d.wrapping_add(t1);
-            d = c;
-            c = b;
-            b = a;
-            a = t1.wrapping_add(t2);
-        }
-
-        state[0] = state[0].wrapping_add(a);
-        state[1] = state[1].wrapping_add(b);
-        state[2] = state[2].wrapping_add(c);
-        state[3] = state[3].wrapping_add(d);
-        state[4] = state[4].wrapping_add(e);
-        state[5] = state[5].wrapping_add(f);
-        state[6] = state[6].wrapping_add(g);
-        state[7] = state[7].wrapping_add(hh);
-    }
-
-    /// 增量喂入任意长度的字节切片
-    pub(crate) fn update(&mut self, mut chunk: &[u8]) {
-        if chunk.is_empty() {
-            return;
-        }
-        self.total_bytes = self.total_bytes.wrapping_add(chunk.len() as u64);
-
-        if self.buffer_len > 0 {
-            let needed = 64 - self.buffer_len;
-            if chunk.len() < needed {
-                self.buffer[self.buffer_len..self.buffer_len + chunk.len()].copy_from_slice(chunk);
-                self.buffer_len += chunk.len();
-                return;
-            }
-            self.buffer[self.buffer_len..64].copy_from_slice(&chunk[..needed]);
-            Self::compress_block(&mut self.state, &self.buffer);
-            self.buffer_len = 0;
-            chunk = &chunk[needed..];
-        }
-
-        let (blocks, remainder) = chunk.as_chunks::<64>();
-        for block in blocks {
-            Self::compress_block(&mut self.state, block);
-        }
-
-        if !remainder.is_empty() {
-            self.buffer[..remainder.len()].copy_from_slice(remainder);
-            self.buffer_len = remainder.len();
-        }
-    }
-
-    /// 完成 FIPS 180-4 尾部填充并输出 64 位小写十六进制 SHA-256 摘要
-    pub(crate) fn finalize_hex(mut self) -> String {
-        let bit_len = self.total_bytes.wrapping_mul(8);
-        self.buffer[self.buffer_len] = 0x80;
-        self.buffer_len += 1;
-
-        if self.buffer_len > 56 {
-            self.buffer[self.buffer_len..64].fill(0);
-            Self::compress_block(&mut self.state, &self.buffer);
-            self.buffer.fill(0);
-        } else {
-            self.buffer[self.buffer_len..56].fill(0);
-        }
-
-        self.buffer[56..64].copy_from_slice(&bit_len.to_be_bytes());
-        Self::compress_block(&mut self.state, &self.buffer);
-
-        let mut hex = String::with_capacity(64);
-        for word in self.state {
-            use std::fmt::Write;
-            let _ = write!(&mut hex, "{word:08x}");
-        }
-        hex
-    }
-}
-
-/// 按 64KB 缓冲流式读取磁盘文件并计算 SHA-256 十六进制小写摘要
+/// 按 64KB 缓冲流式读取磁盘文件并用 `sha2::Sha256` 计算十六进制小写摘要
 pub(crate) fn sha256_file(path: &Path) -> AppResult<String> {
     let mut file = fs::File::open(long_path(path))?;
     let mut buf = vec![0u8; 64 * 1024];
-    let mut hasher = Sha256Hasher::new();
+    let mut hasher = Sha256::new();
     loop {
         let n = file.read(&mut buf)?;
         if n == 0 {
@@ -205,7 +69,7 @@ pub(crate) fn sha256_file(path: &Path) -> AppResult<String> {
         }
         hasher.update(&buf[..n]);
     }
-    Ok(hasher.finalize_hex())
+    Ok(sha256_finalize_hex(hasher))
 }
 
 // ─────────────────────── 2. 运行时控制器与持久化状态模型 ───────────────────────
@@ -761,13 +625,17 @@ impl Engine {
         self.build_app_update_status(has_cached_check)
     }
 
-    /// 2) `check_app_update`：匿名查询 GitHub Releases `/latest`（支持 6 小时自动检查节流与强制刷新）
+    /// 2) `check_app_update`：匿名查询 GitHub Releases `/latest`（支持启动自动检查开关、6 小时节流与强制刷新）
     pub fn check_app_update(
         &mut self,
         payload: CheckAppUpdateRequest,
     ) -> AppResult<AppUpdateStatus> {
         let mut meta = self.load_app_update_meta()?;
         if !payload.force {
+            // 关闭「启动时自动检查管家更新」开关时，非强制自动检查直接返回本地状态，不联网也不推送事件
+            if !self.cfg.public.auto_check_app_update {
+                return self.build_app_update_status(meta.last_checked_at.is_some());
+            }
             if let Some(last_ts) = meta.last_checked_at.as_deref() {
                 if let Ok(parsed) = chrono::DateTime::parse_from_rfc3339(last_ts) {
                     let elapsed = chrono::Utc::now()
@@ -999,7 +867,7 @@ impl Engine {
 
         let outcome = self.network(async {
             let mut out_file = tokio::fs::File::from_std(std_part_file);
-            let mut hasher = Sha256Hasher::new();
+            let mut hasher = Sha256::new();
             let mut downloaded_bytes = 0u64;
             let mut total_bytes = fallback_total;
 
@@ -1154,7 +1022,7 @@ impl Engine {
 
             StreamOutcome::Completed {
                 downloaded_bytes,
-                actual_sha256: hasher.finalize_hex(),
+                actual_sha256: sha256_finalize_hex(hasher),
             }
         });
 
@@ -1947,7 +1815,7 @@ mod tests {
 
     #[test]
     fn sha256_streaming_matches_fips_vectors_and_npc_look() -> AppResult<()> {
-        // 1) NIST FIPS 180-4 标准向量（含空串、单块、56 字节跨双块填充边界）
+        // 1) NIST FIPS 180-4 标准向量（含空串、单块、56 字节跨双块填充边界），走 sha2::Sha256 流式与文件校验路径
         let vectors = [
             (
                 &b""[..],
@@ -1962,11 +1830,16 @@ mod tests {
                 "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1",
             ),
         ];
-        for (input, expected) in vectors {
-            let mut h = Sha256Hasher::new();
+        let tmp = tempfile::tempdir()?;
+        for (idx, (input, expected)) in vectors.iter().enumerate() {
+            let mut h = Sha256::new();
             h.update(input);
-            assert_eq!(h.finalize_hex(), expected);
-            assert_eq!(crate::npc_look::sha256_hex(input), expected);
+            assert_eq!(sha256_finalize_hex(h), *expected);
+
+            let vec_path = tmp.path().join(format!("nist_{idx}.bin"));
+            fs::write(&vec_path, input)?;
+            assert_eq!(sha256_file(&vec_path)?, *expected);
+            assert_eq!(crate::npc_look::sha256_hex(input), *expected);
         }
 
         // 2) 不同块切分粒度（1B / 7B / 63B / 64B / 4096B）与 >64KB 磁盘文件流式摘要交叉验证
@@ -1976,17 +1849,29 @@ mod tests {
         let expected_large = crate::npc_look::sha256_hex(&large);
 
         for step in [1usize, 7, 55, 63, 64, 65, 1023, 4096, 65536] {
-            let mut h = Sha256Hasher::new();
+            let mut h = Sha256::new();
             for chunk in large.chunks(step) {
                 h.update(chunk);
             }
-            assert_eq!(h.finalize_hex(), expected_large, "step={step}");
+            assert_eq!(sha256_finalize_hex(h), expected_large, "step={step}");
         }
 
-        let tmp = tempfile::tempdir()?;
         let p = tmp.path().join("sample.bin");
         fs::write(&p, &large)?;
         assert_eq!(sha256_file(&p)?, expected_large);
+
+        // 3) 内置 SdvModManager.NpcLook.dll 真实文件哈希比对（sha2 流式与文件路径对齐 npc_look::sha256_hex）
+        let dll_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("resources/npc-look/SdvModManager.NpcLook.dll");
+        let dll_bytes = fs::read(&dll_path)?;
+        assert!(!dll_bytes.is_empty(), "内置 NpcLook DLL 不应为空");
+        let expected_dll_sha = crate::npc_look::sha256_hex(&dll_bytes);
+        assert_eq!(sha256_file(&dll_path)?, expected_dll_sha);
+        let mut dll_stream = Sha256::new();
+        for chunk in dll_bytes.chunks(8192) {
+            dll_stream.update(chunk);
+        }
+        assert_eq!(sha256_finalize_hex(dll_stream), expected_dll_sha);
         Ok(())
     }
 
@@ -2114,6 +1999,97 @@ mod tests {
                 .and_then(|d| d["releases_url"].as_str()),
             Some(RELEASES_PAGE_URL)
         );
+
+        server.join().unwrap()?;
+        Ok(())
+    }
+
+    #[test]
+    fn auto_check_app_update_setting_defaults_true_and_disables_only_auto_check() -> AppResult<()> {
+        let (_tmp, mut e) = app_update_sandbox("1.5.0")?;
+
+        // 1) 新配置默认开启 auto_check_app_update；缺省该字段的旧版 settings.json 也按 true 向后兼容加载
+        assert!(e.get_settings()?.auto_check_app_update);
+        let from_empty: SettingsPublic = serde_json::from_str("{}")?;
+        assert!(from_empty.auto_check_app_update);
+
+        let legacy_settings_path = e.root.join("settings.json");
+        fs::write(
+            &legacy_settings_path,
+            r#"{"default_new_mod_category":"[1]旧版配置","preserve_config_json":true}"#,
+        )?;
+        let legacy_cfg = config::Config::load(&legacy_settings_path, config::detect)?;
+        assert!(legacy_cfg.public.auto_check_app_update);
+
+        // 2) 关闭开关并校验已持久化到 settings.json
+        let updated = e.update_settings(UpdateSettingsRequest {
+            auto_check_app_update: Some(false),
+            ..Default::default()
+        })?;
+        assert!(!updated.auto_check_app_update);
+        let reloaded = config::Config::load(&legacy_settings_path, config::detect)?;
+        assert!(!reloaded.public.auto_check_app_update);
+
+        let dummy_sha = "3e15be02567e66ff5daad3a11babb5f03313d329313c65f221fe4a2ac2258168";
+        let body_v160 = release_json(
+            "v1.6.0",
+            "### Added\n- 手动检查仍可用",
+            "https://github.com/Tisu769871669/sdv-mod-manager/releases/download/v1.6.0/SDV-Mod-Manager.exe",
+            1024,
+            Some(&format!("sha256:{dummy_sha}")),
+        );
+        let body_v161 = release_json(
+            "v1.6.1",
+            "### Fixed\n- 重新开启自动检查后命中",
+            "https://github.com/Tisu769871669/sdv-mod-manager/releases/download/v1.6.1/SDV-Mod-Manager.exe",
+            2048,
+            Some(&format!("sha256:{dummy_sha}")),
+        );
+        let (base_url, hits, server) = spawn_mock_http_sequence(vec![
+            ("200 OK", "application/json", body_v160.into_bytes()),
+            ("200 OK", "application/json", body_v161.into_bytes()),
+        ])?;
+        *e.app_update_ctl.api_url_override.lock().unwrap() =
+            Some(format!("{base_url}/releases/latest"));
+
+        // 3) 开关关闭时：force=false 自动检查零网络请求、不广播检查/发现事件
+        e.full_events.lock().unwrap().clear();
+        let skipped_auto = e.check_app_update(CheckAppUpdateRequest { force: false })?;
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+        assert!(!skipped_auto.from_cache);
+        assert!(skipped_auto.latest.is_none());
+        assert!(skipped_auto.last_checked_at.is_none());
+        assert!(e.full_events.lock().unwrap().is_empty());
+
+        // 4) 开关关闭时：手动检查（force=true）照常联网并正常识别新版本
+        let manual = e.check_app_update(CheckAppUpdateRequest { force: true })?;
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        assert!(!manual.from_cache);
+        assert!(manual.has_update && manual.should_prompt);
+        assert_eq!(manual.latest.as_ref().unwrap().version, "1.6.0");
+
+        // 5) 即使上次检查时间已超过 6 小时窗口，开关仍关闭时 force=false 依然绝不联网
+        let mut meta = e.load_app_update_meta()?;
+        meta.last_checked_at = Some(
+            (chrono::Utc::now() - chrono::Duration::seconds(CHECK_THROTTLE_SECS + 120))
+                .to_rfc3339(),
+        );
+        e.save_app_update_meta(&meta)?;
+        let still_off = e.check_app_update(CheckAppUpdateRequest { force: false })?;
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        assert!(still_off.from_cache);
+        assert_eq!(still_off.latest.as_ref().unwrap().version, "1.6.0");
+
+        // 6) 重新开启开关后，超过 6 小时窗口的 force=false 恢复自动联网检查
+        let reenabled = e.update_settings(UpdateSettingsRequest {
+            auto_check_app_update: Some(true),
+            ..Default::default()
+        })?;
+        assert!(reenabled.auto_check_app_update);
+        let auto_again = e.check_app_update(CheckAppUpdateRequest { force: false })?;
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+        assert!(!auto_again.from_cache);
+        assert_eq!(auto_again.latest.as_ref().unwrap().version, "1.6.1");
 
         server.join().unwrap()?;
         Ok(())

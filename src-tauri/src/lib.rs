@@ -586,17 +586,20 @@ pub fn run() {
                 write_json(&path, &engine.cfg)?;
             }
             engine.app = Some(app.handle().clone());
+            let auto_check_on_startup = engine.cfg.public.auto_check_app_update;
             let shared_state = scheduler::Runtime::shared(engine);
             app.manage(shared_state.clone());
             receive(app.handle(), std::env::args().collect());
-            // 启动完成后延迟 3 秒在后台静默检查一次管家更新（命中 6 小时缓存时不发网络请求，错误静默忽略）
-            tauri::async_runtime::spawn(async move {
-                tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-                let _ = dispatch(shared_state, "check_app_update".into(), |e| {
-                    e.check_app_update(CheckAppUpdateRequest { force: false })
-                })
-                .await;
-            });
+            // 仅在开启「启动时自动检查管家更新」时，延迟 3 秒在后台静默检查一次（命中 6 小时缓存时不发网络请求，错误静默忽略）
+            if auto_check_on_startup {
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                    let _ = dispatch(shared_state, "check_app_update".into(), |e| {
+                        e.check_app_update(CheckAppUpdateRequest { force: false })
+                    })
+                    .await;
+                });
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

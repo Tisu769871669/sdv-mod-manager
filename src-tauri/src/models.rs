@@ -1376,6 +1376,9 @@ pub struct SettingsPublic {
     /// 收到 N 网 nxm:// 下载后，能确定的常规更新/汉化是否自动安装（默认关闭）
     #[serde(default)]
     pub auto_install_nxm_ready: bool,
+    /// 启动时是否自动检查管家新版本（默认开启；关闭后启动不再自动检查，手动检查照常可用）
+    #[serde(default = "default_true")]
+    pub auto_check_app_update: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1400,6 +1403,8 @@ pub struct UpdateSettingsRequest {
     pub default_new_mod_category: Option<String>,
     /// 收到 N 网 nxm:// 下载后自动安装确定项开关
     pub auto_install_nxm_ready: Option<bool>,
+    /// 启动时自动检查管家新版本开关（默认 true）
+    pub auto_check_app_update: Option<bool>,
 }
 
 fn default_group_icon() -> String {
@@ -3148,7 +3153,7 @@ pub struct AppUpdateStatus {
 /// S 节：`check_app_update` 请求参数
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CheckAppUpdateRequest {
-    /// `false`（默认）：启动自动检查，6 小时内已检查过则直接返回缓存；`true`：手动检查，立即联网请求 GitHub
+    /// `false`（默认）：启动自动检查，受 `auto_check_app_update` 开关与 6 小时缓存控制；`true`：手动检查，立即联网请求 GitHub
     #[serde(default)]
     pub force: bool,
 }

@@ -256,6 +256,7 @@ impl Config {
                 preserve_config_json: true,
                 default_new_mod_category: "[1]未分类".into(),
                 auto_install_nxm_ready: false,
+                auto_check_app_update: true,
                 ..Default::default()
             },
             nexus_api_key: String::new(),
@@ -329,7 +330,8 @@ impl Engine {
             auto_backup_save_on_launch,
             launch_args,
             default_new_mod_category,
-            auto_install_nxm_ready
+            auto_install_nxm_ready,
+            auto_check_app_update
         );
         c.flags();
         write_json(&self.root.join("settings.json"), &c)?;

@@ -726,6 +726,7 @@ function createState(): State {
     launch_args: "",
     default_new_mod_category: "[1]功能性",
     auto_install_nxm_ready: false,
+    auto_check_app_update: true,
   };
 
   const st: State = {
@@ -3770,6 +3771,7 @@ const handlers: Record<string, Handler> = {
     str("launch_args", p.launch_args);
     str("default_new_mod_category", p.default_new_mod_category);
     str("auto_install_nxm_ready", p.auto_install_nxm_ready);
+    str("auto_check_app_update", p.auto_check_app_update);
     if (p.nexus_api_key !== null && p.nexus_api_key !== undefined) {
       if (p.nexus_api_key === "") {
         s.has_nexus_api_key = false;
@@ -4447,8 +4449,14 @@ Object.assign(handlers, mockBisect(bisectHost), {
     const u = state.appUpdate;
     const RELEASES_URL = "https://github.com/Tisu769871669/sdv-mod-manager/releases";
     const SIX_HOURS_MS = 6 * 3600 * 1000;
-    if (!p?.force && u.lastCheckedAt && Date.now() - Date.parse(u.lastCheckedAt) < SIX_HOURS_MS) {
-      return buildMockAppUpdateStatus(state, true);
+    if (!p?.force) {
+      // 关闭「启动时自动检查管家更新」开关时，非强制自动检查直接返回本地状态，不模拟联网与推送提醒
+      if (!state.settings.auto_check_app_update) {
+        return buildMockAppUpdateStatus(state, !!u.lastCheckedAt);
+      }
+      if (u.lastCheckedAt && Date.now() - Date.parse(u.lastCheckedAt) < SIX_HOURS_MS) {
+        return buildMockAppUpdateStatus(state, true);
+      }
     }
     await sleep(160);
     if (u.errorMode === "network_error") {
