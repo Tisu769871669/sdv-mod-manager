@@ -4414,6 +4414,107 @@ fn look_memo_key(game_dir: &Path, cache_dir: Option<&Path>) -> String {
     )
 }
 
+// ─────────────────────── 整套换高清立绘联动纯逻辑（与 C# LookCycleHelper 对齐） ───────────────────────
+
+/// 规范化高清立绘选项 ID：去首尾空白，空串转 `None`，`"vanilla"` 不区分大小写统一为小写 `"vanilla"`。
+pub(crate) fn normalize_hd_option_id(raw: Option<&str>) -> Option<String> {
+    raw.map(str::trim).filter(|s| !s.is_empty()).map(|s| {
+        if s.eq_ignore_ascii_case("vanilla") {
+            "vanilla".to_owned()
+        } else {
+            s.to_owned()
+        }
+    })
+}
+
+/// 整套切换（`kind == "both"`）时高清立绘（`hd` 槽位）的联动计算结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LinkedSetHdDecision {
+    /// 切换后应写入的 `hd` 值（`None` = 跟随 Portraiture，`Some("vanilla")` = 不用高清，`Some(id)` = 指定高清文件夹）
+    pub next_hd: Option<String>,
+    /// 本次是否实际写入或变更了 `hd` 槽位（为 `true` 时需同步离线镜像到 `Portraiture/config.json`）
+    pub applied_hd: bool,
+    /// 是否由后端自动从非 `"vanilla"`（`None` 跟随 Portraiture 或某套高清）改成了 `"vanilla"`（不用高清）
+    pub hd_auto_disabled: bool,
+    /// 切换前规范化的 `hd` 值（供前端在 `hd_auto_disabled == true` 时一键「改回高清」）
+    pub previous_hd_id: Option<String>,
+}
+
+/// 按游戏内 F6（`smapi-mod/NpcLook/Core/LookCycleHelper.cs` 的 `CycleLinkedSet`）规则计算整套切换时的高清立绘联动结果：
+/// - 若该角色无任何可用高清文件夹（`hd.options` 除去 `"vanilla"` 为空）：保持当前 `hd` 不动；
+/// - 若该角色有可用高清文件夹：
+///   - 目标为默认（`target_set_id == None`）：`hd` 回归 `None`（跟随 Portraiture）；
+///   - 目标为某套（`target_set_id == Some(set_id)`）：
+///     1. 同套件恰好有 1 个可用高清文件夹（`suite_key == Some(set_id)`，无论是否有普通立绘）：联动切换到该高清文件夹；
+///     2. 否则若该套含普通立绘（`has_portrait == true`）：自动将 `hd` 设为 `"vanilla"`（不用高清），避免高清遮挡普通立绘；
+///        若切换前 `hd` 不是 `"vanilla"`，标记 `hd_auto_disabled = true`；
+///     3. 否则（仅含行走图、`has_portrait == false`）：`hd` 回归 `None`（立绘与高清均跟随默认）。
+pub(crate) fn compute_linked_set_hd(
+    entry: &LooksNpcEntry,
+    target_set_id: Option<&str>,
+    has_portrait: bool,
+    current_hd: Option<&str>,
+) -> LinkedSetHdDecision {
+    let previous_hd_id = normalize_hd_option_id(current_hd);
+    let real_hd_opts: Vec<&HdLookOption> = entry
+        .hd
+        .options
+        .iter()
+        .filter(|o| o.source_kind != "vanilla" && !o.id.eq_ignore_ascii_case("vanilla"))
+        .collect();
+
+    if real_hd_opts.is_empty() {
+        return LinkedSetHdDecision {
+            next_hd: previous_hd_id.clone(),
+            applied_hd: false,
+            hd_auto_disabled: false,
+            previous_hd_id,
+        };
+    }
+
+    let Some(set_id) = target_set_id else {
+        let applied_hd = previous_hd_id.is_some();
+        return LinkedSetHdDecision {
+            next_hd: None,
+            applied_hd,
+            hd_auto_disabled: false,
+            previous_hd_id,
+        };
+    };
+
+    let same_suite_hds: Vec<&HdLookOption> = real_hd_opts
+        .into_iter()
+        .filter(|o| o.suite_key.as_deref() == Some(set_id))
+        .collect();
+
+    if same_suite_hds.len() == 1 {
+        return LinkedSetHdDecision {
+            next_hd: Some(same_suite_hds[0].id.clone()),
+            applied_hd: true,
+            hd_auto_disabled: false,
+            previous_hd_id,
+        };
+    }
+
+    if has_portrait {
+        let hd_auto_disabled = previous_hd_id.as_deref() != Some("vanilla");
+        return LinkedSetHdDecision {
+            next_hd: Some("vanilla".to_owned()),
+            applied_hd: true,
+            hd_auto_disabled,
+            previous_hd_id,
+        };
+    }
+
+    let applied_hd = previous_hd_id.is_some();
+    LinkedSetHdDecision {
+        next_hd: None,
+        applied_hd,
+        hd_auto_disabled: false,
+        previous_hd_id,
+    }
+}
+
 // ─────────────────────── 内置模组定位、事务安装/更新/停用与 IPC 入口 ───────────────────────
 
 struct BuiltinInstallInfo {
@@ -5197,8 +5298,10 @@ impl Engine {
         let mut applied_portrait = false;
         let mut applied_sprite = false;
         let mut applied_hd = false;
+        let mut hd_auto_disabled = false;
 
         let npc_choice = choices.npcs.entry(npc_id.clone()).or_default();
+        let previous_hd_id = normalize_hd_option_id(npc_choice.hd.as_deref());
         match kind.as_str() {
             "portrait" => {
                 if let Some(ref opt_id) = req_opt {
@@ -5244,22 +5347,26 @@ impl Engine {
                     npc_choice.sprite = has_s.then(|| opt_id.clone());
                     applied_portrait = has_p;
                     applied_sprite = has_s;
-                    // 同套件同时提供唯一 Portraiture 高清文件夹时一并联动
-                    let matching_hd: Vec<&HdLookOption> = entry
-                        .hd
-                        .options
-                        .iter()
-                        .filter(|o| o.suite_key.as_deref() == Some(opt_id.as_str()))
-                        .collect();
-                    if matching_hd.len() == 1 {
-                        npc_choice.hd = Some(matching_hd[0].id.clone());
-                        applied_hd = true;
-                    }
+                    // 与游戏内 F6（LookCycleHelper.CycleLinkedSet）保持完全一致的高清立绘联动规则
+                    let hd_decision = compute_linked_set_hd(
+                        &entry,
+                        Some(opt_id.as_str()),
+                        has_p,
+                        previous_hd_id.as_deref(),
+                    );
+                    npc_choice.hd = hd_decision.next_hd;
+                    applied_hd = hd_decision.applied_hd;
+                    hd_auto_disabled = hd_decision.hd_auto_disabled;
                 } else {
                     npc_choice.portrait = None;
                     npc_choice.sprite = None;
                     applied_portrait = true;
                     applied_sprite = true;
+                    // 有可用高清选项时，整套恢复默认同步把高清立绘恢复为跟随 Portraiture
+                    let hd_decision =
+                        compute_linked_set_hd(&entry, None, false, previous_hd_id.as_deref());
+                    npc_choice.hd = hd_decision.next_hd;
+                    applied_hd = hd_decision.applied_hd;
                 }
             }
             _ => unreachable!(),
@@ -5292,13 +5399,24 @@ impl Engine {
             )?;
         }
 
-        let hd_occluding_portrait = applied_portrait
+        // 仅在分开选模式改了普通立绘且未联动高清时提示「高清会盖住普通立绘」
+        let hd_occluding_portrait = !applied_hd
+            && applied_portrait
             && sel_portrait.is_some()
             && entry.portraiture_managed
             && sel_hd.as_deref() != Some("vanilla");
 
         let message = match (kind.as_str(), &req_opt) {
-            ("both", None) => format!("已将「{}」的立绘与行走图恢复默认", entry.display_name),
+            ("both", None) => {
+                if applied_hd {
+                    format!(
+                        "已将「{}」的立绘、行走图与高清立绘恢复默认",
+                        entry.display_name
+                    )
+                } else {
+                    format!("已将「{}」的立绘与行走图恢复默认", entry.display_name)
+                }
+            }
             ("both", Some(opt_id)) => {
                 let opt_name = entry
                     .portrait
@@ -5308,7 +5426,7 @@ impl Engine {
                     .find(|o| &o.id == opt_id)
                     .map(|o| o.name.as_str())
                     .unwrap_or(opt_id.as_str());
-                match (applied_portrait, applied_sprite) {
+                let mut base = match (applied_portrait, applied_sprite) {
                     (true, true) => {
                         format!(
                             "已将「{}」的立绘与行走图切换为「{opt_name}」",
@@ -5324,7 +5442,17 @@ impl Engine {
                         entry.display_name
                     ),
                     (false, false) => format!("已将「{}」恢复默认", entry.display_name),
+                };
+                if hd_auto_disabled {
+                    base.push_str("，高清立绘已自动改成不用高清");
+                } else if applied_hd
+                    && sel_hd
+                        .as_deref()
+                        .is_some_and(|h| !h.eq_ignore_ascii_case("vanilla"))
+                {
+                    base.push_str("，同套高清立绘已一并切换");
                 }
+                base
             }
             ("portrait", None) => format!("已将「{}」的立绘恢复默认", entry.display_name),
             ("sprite", None) => format!("已将「{}」的行走图恢复默认", entry.display_name),
@@ -5384,6 +5512,8 @@ impl Engine {
             applied_hd,
             portraiture_managed: entry.portraiture_managed,
             hd_occluding_portrait,
+            hd_auto_disabled,
+            previous_hd_id,
             message,
         })
     }
@@ -5423,6 +5553,7 @@ impl Engine {
         let mut applied = Vec::new();
         let mut changed = 0u64;
         let mut skipped = 0u64;
+        let mut hd_auto_disabled_count = 0u64;
         for (npc_id, entry) in &built.looks.npcs {
             if kind == "hd" {
                 let hd_opt = entry.hd.options.iter().find(|o| o.id == set_id);
@@ -5476,15 +5607,12 @@ impl Engine {
                 _ => {
                     after.portrait = want_p.then(|| set_id.clone());
                     after.sprite = want_s.then(|| set_id.clone());
-                    // 同套件同时提供唯一 Portraiture 高清文件夹时一并联动（与单个 NPC both 切换一致）
-                    let matching_hd: Vec<&HdLookOption> = entry
-                        .hd
-                        .options
-                        .iter()
-                        .filter(|o| o.suite_key.as_deref() == Some(set_id.as_str()))
-                        .collect();
-                    if matching_hd.len() == 1 {
-                        after.hd = Some(matching_hd[0].id.clone());
+                    // 与单个 NPC 整套换及游戏内 F6（LookCycleHelper.CycleLinkedSet）保持完全一致
+                    let hd_decision =
+                        compute_linked_set_hd(entry, Some(&set_id), want_p, before.hd.as_deref());
+                    after.hd = hd_decision.next_hd;
+                    if hd_decision.hd_auto_disabled {
+                        hd_auto_disabled_count += 1;
                     }
                 }
             }
@@ -5529,7 +5657,7 @@ impl Engine {
             "hd" => "高清立绘",
             _ => "外观",
         };
-        let message = if skipped > 0 {
+        let mut message = if skipped > 0 {
             format!(
                 "已把 {} 位角色的{what}换成「{set_name}」，另有 {skipped} 位没有这一套，保持不变",
                 applied.len()
@@ -5537,6 +5665,11 @@ impl Engine {
         } else {
             format!("已把 {} 位角色的{what}换成「{set_name}」", applied.len())
         };
+        if hd_auto_disabled_count > 0 {
+            message.push_str(&format!(
+                "；其中 {hd_auto_disabled_count} 位的高清立绘已自动改成不用高清，可在角色详情里改回"
+            ));
+        }
         Ok(ApplyNpcLookSetToAllResult {
             set_id,
             set_name,
@@ -5544,6 +5677,7 @@ impl Engine {
             applied_count: applied.len() as u64,
             changed_count: changed,
             skipped_count: skipped,
+            hd_auto_disabled_count,
             applied_npc_ids: applied,
             message,
         })

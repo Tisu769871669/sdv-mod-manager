@@ -2390,8 +2390,12 @@ export interface SetNpcLookChoiceResult {
   /** V1.5：本次调用是否修改或应用了 hd 槽位 */
   applied_hd: boolean;
   portraiture_managed: boolean;
-  /** V1.5：修改了普通立绘但当前角色存在优先显示的 Portraiture 高清立绘（且未选 "vanilla"）时为 true */
+  /** V1.5 / V1.6：分开选模式修改了普通立绘（未联动修改 hd）但当前角色存在优先显示的 Portraiture 高清立绘（且未选 "vanilla"）时为 true */
   hd_occluding_portrait: boolean;
+  /** V1.6：整套换（kind === "both"）切到有普通立绘且同套件无唯一对应高清的套时，后端自动把原本非 "vanilla" 的高清选择改成 "vanilla" 时为 true */
+  hd_auto_disabled: boolean;
+  /** V1.6：本次调用修改前该角色的 hd 选择（null = 跟随 Portraiture，"vanilla" = 不用高清，其余为文件夹名），用于「改回高清」精准还原 */
+  previous_hd_id: string | null;
   message: string;
 }
 
@@ -2418,6 +2422,8 @@ export interface ApplyNpcLookSetToAllResult {
   changed_count: number;
   /** 没有这一套、保持不变的 */
   skipped_count: number;
+  /** V1.6：整套换（kind === "both"）时高清立绘被自动从非 "vanilla" 改成 "vanilla" 的角色数 */
+  hd_auto_disabled_count: number;
   applied_npc_ids: string[];
   message: string;
 }

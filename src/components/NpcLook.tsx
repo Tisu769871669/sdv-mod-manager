@@ -361,7 +361,10 @@ function BulkConfirm({ set, total, hdFolders, onClose }: { set: BulkSet | null; 
     setBusy(true);
     try {
       const r = await api.applyNpcLookSetToAll({ set_id: set.id, kind });
-      toast.success(`已把 ${r.applied_count} 位角色换成「${r.set_name}」`, r.skipped_count ? `另有 ${r.skipped_count} 位没有这一套，保持不变` : undefined);
+      const notes: string[] = [];
+      if (r.hd_auto_disabled_count > 0) notes.push(`其中 ${r.hd_auto_disabled_count} 位的高清立绘已自动改成不用高清，可在角色详情里改回`);
+      if (r.skipped_count > 0) notes.push(`另有 ${r.skipped_count} 位没有这一套，保持不变`);
+      toast.success(`已把 ${r.applied_count} 位角色换成「${r.set_name}」`, notes.length ? notes.join("；") : undefined);
       bumpLooks();
       onClose();
     } catch (e) {
@@ -411,8 +414,12 @@ function BulkConfirm({ set, total, hdFolders, onClose }: { set: BulkSet | null; 
         {kind === "both" && set.oneSided > 0 && (
           <p className="text-footnote text-ink-3">其中 {formatNumber(set.oneSided)} 位在这一套里只有立绘或只有行走图，缺的那一类会回到默认。</p>
         )}
-        {kind === "both" && hdFolders.some((f) => f.suite_key === set.id) && (
-          <p className="text-footnote text-ink-3" data-testid="npc-look-bulk-hd-linked">这一套的模组还自带高清立绘：只自带一套高清的角色，高清立绘也会一起换成它；其他角色的高清立绘保持不变。</p>
+        {kind === "both" && hdFolders.length > 0 && (
+          <p className="text-footnote text-ink-3" data-testid="npc-look-bulk-hd-linked">
+            {hdFolders.some((f) => f.suite_key === set.id)
+              ? "装了高清立绘的角色会按整套联动（和游戏内 F6 一致）：这一套自带唯一高清的会一起换上；有普通立绘但没对应高清的会自动改成「不用高清」（以免盖住普通立绘，之后可改回）；只有行走图的，高清回到「跟随 Portraiture」。"
+              : "装了高清立绘的角色会按整套联动（和游戏内 F6 一致）：这一套有普通立绘的，高清会自动改成「不用高清」（以免盖住普通立绘，之后可在角色详情里改回）；只有行走图的，高清回到「跟随 Portraiture」。"}
+          </p>
         )}
         <p className="text-footnote text-ink-3">之后还能一个个单独改，也可以「全部恢复默认」。</p>
       </div>
@@ -498,9 +505,31 @@ function LookBody({ c }: { c: NpcLookCandidatesResponse }) {
     try {
       const r = await api.setNpcLookChoice({ npc_id: c.npc_id, kind, option_id: optionId });
       setSaved(`已换成「${label}」${gameRunning ? "，游戏里大约 2 秒后生效" : ""}`);
-      // V1.5 P.3：换了普通立绘，但对话里会被高清立绘盖住 → 顺手问一句（不自动改）
-      // 这次高清也跟着同一套一起换了（applied_hd）就不再问
-      if (r.hd_occluding_portrait && !r.applied_hd)
+      // V1.6 P.3：
+      // 1) 整套换切到无对应高清的普通立绘时，后端已自动把高清改成「不用高清」（与游戏内 F6 一致），弹提示并允许一键「改回高清」
+      // 2) 分开选模式只换普通立绘时不动高清，若会被高清盖住仍照旧顺手问一句
+      if (r.hd_auto_disabled) {
+        const prevId = r.previous_hd_id ?? null;
+        const prevOpt = prevId ? c.hd.options.find((o) => o.id === prevId) : null;
+        const prevLabel = prevId ? `「${prevOpt?.name ?? prevId}」` : "「跟随 Portraiture」";
+        toast.push({
+          tone: "accent",
+          title: "高清已改成不用高清",
+          message: `为了显示刚选的普通立绘，「${c.display_name}」的高清立绘已自动从${prevLabel}改成不用高清，随时可以改回。`,
+          duration: 10000,
+          action: {
+            label: "改回高清",
+            onClick: () =>
+              void api
+                .setNpcLookChoice({ npc_id: c.npc_id, kind: "hd", option_id: prevId })
+                .then(() => {
+                  toast.success(prevId ? `已改回高清立绘${prevLabel}` : "已改回跟随 Portraiture", "对话里会继续优先显示高清立绘");
+                  bumpLooks();
+                })
+                .catch((e) => toast.error("没改回", e)),
+          },
+        });
+      } else if (r.hd_occluding_portrait && !r.applied_hd)
         toast.push({
           tone: "accent",
           title: "对话里还是会显示高清立绘",
@@ -677,7 +706,8 @@ function HdRow({ c, mode, pending, canPick, onPick }: { c: NpcLookCandidatesResp
       <p className="text-footnote font-semibold text-ink-2">高清立绘（Portraiture）</p>
       <p className="mt-0.5 mb-2 text-caption leading-relaxed text-ink-3">
         「不用高清」= 对话里显示上面选的普通立绘；选某一套 = 这个角色固定用这套高清立绘；「跟随 Portraiture」= 管家不插手，由 Portraiture 自己的设置决定。
-        {mode === "set" && " 整套换只换普通立绘和行走图：那一套的模组如果正好也带这个角色的一套高清立绘，高清会一起换成它，否则高清保持现在的选择。"}
+        {mode === "set" &&
+          " 整套换会和游戏内 F6 一样联动高清：同模组刚好带唯一一套高清时会一起换上；有普通立绘但没对应高清时会自动改成「不用高清」（以免盖住普通立绘，随时可以改回）；选「默认」或只有行走图的套时，高清回到「跟随 Portraiture」。"}
       </p>
       {hd.warnings.length > 0 && (
         <details className="mb-2 rounded-ctl bg-warning-soft px-3.5 py-2 text-footnote text-ink" data-testid="npc-look-hd-warnings">

@@ -241,8 +241,6 @@ struct Engine {
     events: RawEventSink,
     #[cfg(test)]
     full_events: FullEventSink,
-    #[cfg(test)]
-    test_save_risk_suites: HashMap<String, Vec<SaveContentEntry>>,
     game_running: fn() -> bool,
     root: PathBuf,
     db: db::Db,
@@ -298,8 +296,6 @@ impl Engine {
             events: Arc::default(),
             #[cfg(test)]
             full_events: Arc::default(),
-            #[cfg(test)]
-            test_save_risk_suites: HashMap::new(),
             game_running: ops::running,
         };
         engine.recover_installs()?;

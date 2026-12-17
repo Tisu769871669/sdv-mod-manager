@@ -216,10 +216,11 @@ import {
   setMockPortraitureState,
   mockAddHdFolder,
   mockRemoveHdFolder,
+  mockComputeLinkedSetHd,
   mockHdOptionIds,
   mockHdOptionName,
-  mockHdSuiteFolders,
   mockLookChoiceIsDefault,
+  mockNormalizeHdId,
   mockPortraitureManaged,
   type MockNpcLookState,
 } from "./mock-npcs";
@@ -4064,9 +4065,11 @@ const handlers: Record<string, Handler> = {
     if (!["portrait", "sprite", "both", "hd"].includes(p.kind)) fail("INVALID_INPUT", `无效的外观类型：${p.kind}`);
     const optId = p.option_id && p.option_id.trim() ? p.option_id.trim() : null;
     const cur = look.choices.get(seed.npc_id) ?? { portrait: null, sprite: null, hd: null };
+    const previousHdId = mockNormalizeHdId(cur.hd);
     let appliedPortrait = false;
     let appliedSprite = false;
     let appliedHd = false;
+    let hdAutoDisabled = false;
 
     if (p.kind === "hd") {
       // V1.5 P.3：null = 跟随 Portraiture，"vanilla" = 不用高清，其余 = 高清文件夹名
@@ -4091,17 +4094,19 @@ const handlers: Record<string, Handler> = {
         cur.sprite = hasS ? optId : null;
         appliedPortrait = hasP;
         appliedSprite = hasS;
-        // 同一套件刚好提供唯一一个高清文件夹 → 高清一起换；否则高清保持不动（契约 P.3）
-        const paired = mockHdSuiteFolders(seed.npc_id, optId);
-        if (paired.length === 1) {
-          cur.hd = paired[0];
-          appliedHd = true;
-        }
+        // V1.6：与游戏内 F6（LookCycleHelper.CycleLinkedSet）保持完全一致
+        const hdDecision = mockComputeLinkedSetHd(seed.npc_id, optId, hasP, previousHdId);
+        cur.hd = hdDecision.nextHd;
+        appliedHd = hdDecision.appliedHd;
+        hdAutoDisabled = hdDecision.hdAutoDisabled;
       } else {
         cur.portrait = null;
         cur.sprite = null;
         appliedPortrait = true;
         appliedSprite = true;
+        const hdDecision = mockComputeLinkedSetHd(seed.npc_id, null, false, previousHdId);
+        cur.hd = hdDecision.nextHd;
+        appliedHd = hdDecision.appliedHd;
       }
     }
 
@@ -4113,6 +4118,11 @@ const handlers: Record<string, Handler> = {
         seed.sprite_options.find((o) => o.id === optId)?.name ??
         optId)
       : "默认";
+    const bothSuffix = hdAutoDisabled
+      ? "，高清立绘已自动改成不用高清"
+      : appliedHd && cur.hd && cur.hd !== "vanilla"
+        ? "，同套高清立绘已一并切换"
+        : "";
     const message =
       p.kind === "hd"
         ? optId === null
@@ -4121,16 +4131,18 @@ const handlers: Record<string, Handler> = {
             ? `已将「${seed.display_name}」设为不用高清立绘（显示所选普通立绘）`
             : `已将「${seed.display_name}」的高清立绘切换为「${mockHdOptionName(seed.npc_id, cur.hd!)}」`
         : p.kind === "both"
-        ? optId === null
-          ? `已将「${seed.display_name}」的立绘与行走图恢复默认`
-          : appliedPortrait && appliedSprite
-            ? `已将「${seed.display_name}」的立绘与行走图切换为「${optName}」`
-            : appliedPortrait
-              ? `已将「${seed.display_name}」切换为「${optName}」（仅含立绘，行走图保持默认）`
-              : `已将「${seed.display_name}」切换为「${optName}」（仅含行走图，立绘保持默认）`
-        : optId === null
-          ? `已将「${seed.display_name}」的${p.kind === "portrait" ? "立绘" : "行走图"}恢复默认`
-          : `已将「${seed.display_name}」的${p.kind === "portrait" ? "立绘" : "行走图"}切换为「${optName}」`;
+          ? optId === null
+            ? appliedHd
+              ? `已将「${seed.display_name}」的立绘、行走图与高清立绘恢复默认`
+              : `已将「${seed.display_name}」的立绘与行走图恢复默认`
+            : (appliedPortrait && appliedSprite
+                ? `已将「${seed.display_name}」的立绘与行走图切换为「${optName}」`
+                : appliedPortrait
+                  ? `已将「${seed.display_name}」切换为「${optName}」（仅含立绘，行走图保持默认）`
+                  : `已将「${seed.display_name}」切换为「${optName}」（仅含行走图，立绘保持默认）`) + bothSuffix
+          : optId === null
+            ? `已将「${seed.display_name}」的${p.kind === "portrait" ? "立绘" : "行走图"}恢复默认`
+            : `已将「${seed.display_name}」的${p.kind === "portrait" ? "立绘" : "行走图"}切换为「${optName}」`;
 
     return {
       npc_id: seed.npc_id,
@@ -4143,7 +4155,9 @@ const handlers: Record<string, Handler> = {
       applied_sprite: appliedSprite,
       applied_hd: appliedHd,
       portraiture_managed: mockPortraitureManaged(seed.npc_id),
-      hd_occluding_portrait: appliedPortrait && !!cur.portrait && mockPortraitureManaged(seed.npc_id) && cur.hd !== "vanilla",
+      hd_occluding_portrait: !appliedHd && appliedPortrait && !!cur.portrait && mockPortraitureManaged(seed.npc_id) && cur.hd !== "vanilla",
+      hd_auto_disabled: hdAutoDisabled,
+      previous_hd_id: previousHdId,
       message,
     };
   },
@@ -4157,6 +4171,7 @@ const handlers: Record<string, Handler> = {
     const r = mockApplyLookSetToAll(look, kind === "hd" && p.set_id.trim().toLowerCase() === "vanilla" ? "vanilla" : p.set_id.trim(), kind);
     if (!r.setName) fail("NOT_FOUND", p.set_id);
     const what = kind === "portrait" ? "立绘" : kind === "sprite" ? "行走图" : kind === "hd" ? "高清立绘" : "外观";
+    const autoNote = r.hdAutoDisabledCount > 0 ? `；其中 ${r.hdAutoDisabledCount} 位的高清立绘已自动改成不用高清，可在角色详情里改回` : "";
     return {
       set_id: kind === "hd" && p.set_id.trim().toLowerCase() === "vanilla" ? "vanilla" : p.set_id.trim(),
       set_name: r.setName,
@@ -4164,8 +4179,9 @@ const handlers: Record<string, Handler> = {
       applied_count: r.applied.length,
       changed_count: r.changed,
       skipped_count: r.skipped,
+      hd_auto_disabled_count: r.hdAutoDisabledCount,
       applied_npc_ids: r.applied,
-      message: `已把 ${r.applied.length} 位角色的${what}换成「${r.setName}」${r.skipped ? `，另有 ${r.skipped} 位没有这一套，保持不变` : ""}`,
+      message: `已把 ${r.applied.length} 位角色的${what}换成「${r.setName}」${r.skipped ? `，另有 ${r.skipped} 位没有这一套，保持不变` : ""}${autoNote}`,
     };
   },
   /** 仅开发 Mock：把内置模组设成「没装 / 已停用 / 有新版 / 就绪」，供 e2e 与布局回归 */

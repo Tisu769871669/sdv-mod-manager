@@ -819,7 +819,7 @@ await flow("V1.5 F5 随父模组停用：显示并计入停用数；单独启用
 await page.evaluate(() => localStorage.removeItem("sdv.mock.quickExit"));
 
 // ── V1.5 P 节：Portraiture 高清立绘 ──
-const HD_FIELDS = /\b(portraiture_pack|source_kind|direct_folder|content_pack|hdp_aggregate|hdp_sideload|tile_size|requires_portraiture_plus|selected_hd_id|hd_occluding_portrait|confidence_score|planned_renames|sub_id|target_folder|vanilla|null|undefined|NaN)\b/;
+const HD_FIELDS = /\b(portraiture_pack|source_kind|direct_folder|content_pack|hdp_aggregate|hdp_sideload|tile_size|requires_portraiture_plus|selected_hd_id|hd_occluding_portrait|hd_auto_disabled|previous_hd_id|hd_auto_disabled_count|confidence_score|planned_renames|sub_id|target_folder|vanilla|null|undefined|NaN)\b/;
 async function noHdFields(scope, where) {
   const m = (await scope.innerText()).match(HD_FIELDS);
   if (m) throw new Error(`${where} 出现了内部字段名「${m[0]}」`);
@@ -857,7 +857,7 @@ await flow("V1.5 高清立绘：详情里「不用高清 / 某一套 / 跟随 Po
   await closeNpc();
 });
 
-await flow("V1.5 高清立绘：PortraiturePlus 没装时显示提醒；整套换同套件高清一起换；高清盖住普通立绘时顺手提示", async () => {
+await flow("V1.6 高清立绘联动统一：PortraiturePlus 提醒；整套换对齐 F6（同套高清联动 / 无高清普通套自动改不用高清并可改回 / 仅行走图与默认回归跟随）；分开选照旧追问；全员换成同步联动", async () => {
   await openGallery();
   const h = await openNpc("Haley");
   await h.getByTestId("npc-look-row-hd").getByTestId("npc-look-partial").getByText(/PortraiturePlus/).waitFor();
@@ -865,18 +865,54 @@ await flow("V1.5 高清立绘：PortraiturePlus 没装时显示提醒；整套�
   const d = await openNpc("Abigail");
   const sec = d.getByTestId("npc-look-section");
   await sec.getByRole("tab", { name: "整套换" }).click();
-  await sec.getByTestId("npc-look-row-hd").getByText(/整套换只换普通立绘和行走图/).waitFor();
+  await sec.getByTestId("npc-look-row-hd").getByText(/整套换会和游戏内 F6 一样联动高清/).waitFor();
+  // 1. 整套换到同套件唯一高清：一起换上高清
   await optionCard(sec.getByTestId("npc-look-sets"), "OhoDavi 二次元立绘").click();
   await sec.getByTestId("npc-look-saved").getByText("已换成「OhoDavi 二次元立绘」").waitFor();
   if ((await hdOf("Abigail")) !== "OhoDavi.PortraitureHD") throw new Error("同一模组只带一套高清时，整套换应把高清一起换过去");
-  // 换成另一套普通立绘：高清不动，提示高清会盖住它，可以一键改成不用高清
+  // 2. 当前是某套高清 → 整套换到无对应高清的普通立绘：自动改成不用高清，弹提示可一键「改回高清」还原为 OhoDavi.PortraitureHD
   await optionCard(sec.getByTestId("npc-look-sets"), "Manch's Fisharia 二次元立绘（XNB）").click();
+  await toast(/高清已改成不用高清/);
+  if ((await hdOf("Abigail")) !== "vanilla") throw new Error("整套换到无对应高清的普通立绘时，应自动把高清改成不用高清");
+  await page.getByRole("status").filter({ hasText: "高清已改成不用高清" }).last().locator("[data-toast-action]").click();
+  await toast(/已改回高清立绘/);
+  if ((await hdOf("Abigail")) !== "OhoDavi.PortraitureHD") throw new Error("点「改回高清」应精准还原为切换前的高清套");
+  // 3. 整套换到「仅行走图」套：立绘与高清均回归跟随 Portraiture（null）
+  await optionCard(sec.getByTestId("npc-look-sets"), "Peach yogurt 行走图美化").click();
+  await sec.getByTestId("npc-look-saved").getByText("已换成「Peach yogurt 行走图美化」").waitFor();
+  if ((await hdOf("Abigail")) !== null) throw new Error("整套换到仅行走图套时，高清应回到跟随 Portraiture");
+  // 4. 当前跟随 Portraiture（null）→ 整套换到无对应高清的普通立绘：自动改成不用高清，点「改回高清」还原为跟随 Portraiture
+  await optionCard(sec.getByTestId("npc-look-sets"), "Manch's Fisharia 二次元立绘（XNB）").click();
+  await toast(/高清已改成不用高清/);
+  if ((await hdOf("Abigail")) !== "vanilla") throw new Error("跟随 Portraiture 时整套换普通立绘也应自动改成不用高清");
+  await page.getByRole("status").filter({ hasText: "高清已改成不用高清" }).last().locator("[data-toast-action]").click();
+  await toast(/已改回跟随 Portraiture/);
+  if ((await hdOf("Abigail")) !== null) throw new Error("点「改回高清」应精准还原为跟随 Portraiture");
+  // 5. 分开选模式不受影响：单换普通立绘不改高清，仍顺手问要不要改成不用高清
+  await sec.getByRole("tab", { name: "分开选" }).click();
+  await optionCard(sec.getByTestId("npc-look-row-portrait"), "OhoDavi 二次元立绘").click();
   await toast(/对话里还是会显示高清立绘/);
-  if ((await hdOf("Abigail")) !== "OhoDavi.PortraitureHD") throw new Error("换普通立绘不应自动改高清");
-  await page.getByRole("status").filter({ hasText: "对话里还是会显示高清立绘" }).locator("[data-toast-action]").click();
+  if ((await hdOf("Abigail")) !== null) throw new Error("分开选模式换普通立绘不应自动改高清");
+  await page.getByRole("status").filter({ hasText: "对话里还是会显示高清立绘" }).last().locator("[data-toast-action]").click();
   await toast(/已改成不用高清/);
-  if ((await hdOf("Abigail")) !== "vanilla") throw new Error("点「改成不用高清」后应为不用高清");
+  if ((await hdOf("Abigail")) !== "vanilla") throw new Error("分开选模式点「改成不用高清」后应为不用高清");
+  // 6. 整套换回「默认」：高清同步回到跟随 Portraiture
+  await sec.getByRole("tab", { name: "整套换" }).click();
+  await optionCard(sec.getByTestId("npc-look-sets"), "默认").click();
+  await sec.getByTestId("npc-look-saved").getByText("已换成「默认」").waitFor();
+  if ((await hdOf("Abigail")) !== null) throw new Error("整套换回「默认」后高清应回到跟随 Portraiture");
   await closeNpc();
+  // 7. 全员换成普通立绘套（kind = both）：自动联动把有高清选项的覆盖角色改成不用高清，并展示联动说明
+  await page.getByTestId("npc-look-bulk").click();
+  await page.getByTestId("npc-look-bulk-list").getByRole("menuitem").filter({ hasText: "Manch's Fisharia 二次元立绘（XNB）" }).click();
+  const bulkDlg = page.getByTestId("npc-look-bulk-dialog");
+  await bulkDlg.getByTestId("npc-look-bulk-hd-linked").getByText(/和游戏内 F6 一致/).waitFor();
+  await page.getByTestId("npc-look-bulk-confirm").click();
+  await toast(/高清立绘已自动改成不用高清/);
+  if ((await hdOf("Abigail")) !== "vanilla" || (await hdOf("Haley")) !== "vanilla") {
+    throw new Error("全员整套换成无对应高清的普通立绘套时，Abigail 与 Haley 的高清应自动改成不用高清");
+  }
+  await mockCall("reset_npc_look_choices", { kind: "all" });
 });
 
 await flow("V1.5 高清立绘：全员不用高清 / 全员换成某套高清（确认框写明人数）", async () => {

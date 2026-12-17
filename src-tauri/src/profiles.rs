@@ -777,16 +777,6 @@ impl Engine {
             profile_id: target_profile.id.clone(),
             dry_run: true,
         })?;
-        #[cfg(test)]
-        let preview_report = {
-            let mut r = preview_report;
-            self.inject_test_save_risks_for_switch(
-                &target_profile.id,
-                active_profile.as_ref(),
-                &mut r,
-            )?;
-            r
-        };
 
         // F1 存档内容风险确认拦截（复用 switch_profile dry_run 产出的 save_content_risks）
         if !preview_report.save_content_risks.is_empty() && !p.confirm_save_risk {
@@ -930,49 +920,6 @@ impl Engine {
             ),
             ..Default::default()
         })
-    }
-
-    /// 仅供单元测试在 B1 合流前模拟 F1 停用风险注入，验证 `launch_for_save` 的 `needs_save_risk_confirm` 分支
-    #[cfg(test)]
-    fn inject_test_save_risks_for_switch(
-        &mut self,
-        target_profile_id: &str,
-        active_profile: Option<&ModProfile>,
-        report: &mut ProfileSwitchReport,
-    ) -> AppResult<()> {
-        if !report.save_content_risks.is_empty() || self.test_save_risk_suites.is_empty() {
-            return Ok(());
-        }
-        let states: States = self.db.need("profile_states", target_profile_id)?;
-        let suites = self.lib()?.suites.clone();
-        for s in &suites {
-            let Some(entries) = self.test_save_risk_suites.get(&s.suite_key) else {
-                continue;
-            };
-            let will_disable = s
-                .components
-                .iter()
-                .any(|c| c.enabled && states.get(&key(c)).copied() == Some(false));
-            if will_disable {
-                report.save_content_risks.push(SaveContentRiskItem {
-                    suite_key: s.suite_key.clone(),
-                    display_name: s.display_name.clone(),
-                    category: s.category.clone(),
-                    reason_kind: "direct".into(),
-                    via_suite_name: None,
-                    save_content: entries.clone(),
-                });
-            }
-        }
-        if !report.save_content_risks.is_empty() {
-            if let Some(folder) = active_profile.and_then(|p| p.bound_save_folder.clone()) {
-                let (farm, _) =
-                    crash::read_save_names(Some(Path::new(&self.cfg.public.saves_dir)), &folder);
-                report.active_bound_save_folder = Some(folder);
-                report.active_bound_save_farm_name = Some(farm);
-            }
-        }
-        Ok(())
     }
 }
 

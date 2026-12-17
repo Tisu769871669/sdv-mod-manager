@@ -694,14 +694,25 @@ interface ApplyNpcLookSetToAllResult {
 2. **`set_npc_look_choice`**（扩展 `SetNpcLookChoiceRequest.kind` 与 `SetNpcLookChoiceResult`）：
    - `kind` 取值扩展为 `"portrait" | "sprite" | "both" | "hd"`：
      - `kind = "hd"` 时：`option_id` 传 `null`（恢复跟随 Portraiture）、`"vanilla"`（不用高清，显示普通立绘）或 `hd.options` 中的某个 `id`（即 `folder` 名）；若传入不存在的文件夹名返回 `NOT_FOUND`；
-     - `kind = "both"` 时：保持整套切换普通立绘与行走图的既有语义不变（默认不强绑不同作者的高清包；仅当所选 `option_id` 对应的同一套件 `suite_key` 在该角色 `hd.options` 中也恰好提供了唯一的高清文件夹时，一并同步 `hd` 到该文件夹）；
+     - `kind = "both"`（整套换，V1.6 与游戏内 F6 `LookCycleHelper.CycleLinkedSet` 规则完全统一）：
+       - 当该角色无任何可用高清文件夹（`hd.options` 除去 `"vanilla"` 为空）时：`hd` 保持原样不变；
+       - 当该角色存在可用高清文件夹时：
+         - `option_id = null`（恢复默认）：`portrait`、`sprite`、`hd` 全部回到 `null`（高清回归「跟随 Portraiture」）；
+         - `option_id = <套 id>` 且同套件 `suite_key` 恰好提供 1 个可用高清文件夹（无论该套是否有普通立绘）：`hd` 同步切换到该高清文件夹；
+         - `option_id = <套 id>`、同套件有 0 个或多个高清文件夹，且该套含普通立绘：`hd` 自动设为 `"vanilla"`（不用高清，解除高清对普通立绘的遮挡）；若切换前 `hd` 不是 `"vanilla"`（即此前为 `null` 跟随 Portraiture 或某套高清），置 `hd_auto_disabled = true` 并通过 `previous_hd_id` 返回切换前的 `hd` 值；
+         - `option_id = <套 id>`、同套件有 0 个或多个高清文件夹，且该套仅含行走图：`hd` 回到 `null`（立绘与高清均跟随默认）。
+     - `kind = "portrait" | "sprite"`（分开选模式）保持原语义不变，不自动修改 `hd`；
    - `SetNpcLookChoiceResult` 新增：
      - `selected_hd_id: string | null`：本次保存后该角色当前的 `hd` 选择；
-     - `applied_hd: boolean`：本次调用是否实际修改或应用了 `hd` 槽位；
-     - `hd_occluding_portrait: boolean`：当玩家修改了普通立绘（`applied_portrait == true`），但该角色 `portraiture_managed == true` 且当前 `selected_hd_id !== "vanilla"` 时为 `true`，供前端顺手提示「当前高清立绘会盖住普通立绘，是否改为不用高清？」（不自动暗改）。
-3. **`apply_npc_look_set_to_all`**（扩展 `ApplyNpcLookSetToAllRequest.kind`）：
+     - `applied_hd: boolean`：本次调用是否实际修改或应用了 `hd` 槽位（为 `true` 时游戏未运行会触发离线镜像到 `Portraiture/config.json`）；
+     - `hd_occluding_portrait: boolean`：当分开选模式修改了普通立绘（`applied_portrait == true` 且未联动 `hd`），但该角色 `portraiture_managed == true` 且当前 `selected_hd_id !== "vanilla"` 时为 `true`，供前端顺手提示「当前高清立绘会盖住普通立绘，是否改为不用高清？」（不自动暗改）；
+     - `hd_auto_disabled: boolean`（V1.6）：当整套换（`kind = "both"`）自动把原本非 `"vanilla"` 的高清选择改成了 `"vanilla"`（不用高清）时为 `true`，供前端弹出「高清已改成不用高清，可以改回」提示；
+     - `previous_hd_id: string | null`（V1.6）：本次调用修改前规范化的 `hd` 选择（`null` = 跟随 Portraiture，`"vanilla"` = 不用高清，其余 = 原高清文件夹名）；当 `hd_auto_disabled == true` 时，前端点「改回高清」直接传回 `set_npc_look_choice({ kind: "hd", option_id: previous_hd_id })` 即可精准还原。
+3. **`apply_npc_look_set_to_all`**（扩展 `ApplyNpcLookSetToAllRequest.kind` 与 `ApplyNpcLookSetToAllResult`）：
    - `kind` 取值扩展为 `"both"`（默认）| `"portrait"` | `"sprite"` | `"hd"`：
-     - `kind = "hd"` 时：`set_id` 传 `"vanilla"`（将所有拥有高清选项的角色一键设为「不用高清」）或某个高清文件夹名 `<folder>`（将所有 `hd.options` 中含该文件夹的角色一键设为它，不含的角色跳过保持不变；没有任何角色含该项时返回 `NOT_FOUND`）。
+     - `kind = "both"` 时与单个 NPC 整套换及游戏内 F6 规则完全一致（同套件唯一高清联动、含普通立绘无唯一高清自动改 `"vanilla"`、仅行走图无唯一高清回归 `null`、无可用高清角色不动）；
+     - `kind = "hd"` 时：`set_id` 传 `"vanilla"`（将所有拥有高清选项的角色一键设为「不用高清」）或某个高清文件夹名 `<folder>`（将所有 `hd.options` 中含该文件夹的角色一键设为它，不含的角色跳过保持不变；没有任何角色含该项时返回 `NOT_FOUND`）；
+   - `ApplyNpcLookSetToAllResult` 新增 `hd_auto_disabled_count: number`（V1.6）：`kind = "both"` 时高清立绘被自动从非 `"vanilla"` 改为 `"vanilla"` 的角色数量。
 4. **`reset_npc_look_choices`**（扩展 `ResetNpcLookChoicesRequest.kind`）：
    - `kind` 取值扩展为 `"both"`（默认，重置普通立绘 + 行走图，保留 `hd` 不变以兼容 V1.4）| `"portrait"` | `"sprite"` | `"hd"`（仅重置高清立绘回 `null` 跟随 Portraiture）| `"all"`（同时重置普通立绘、行走图与高清立绘）。
 5. **`get_npc_look_summary` 与 `get_npc_look_status`**：
