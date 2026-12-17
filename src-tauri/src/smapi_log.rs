@@ -713,6 +713,7 @@ pub(super) fn parse_text(text: &str, ss: &[ModSuite]) -> SmapiLogReport {
     r.load_times_top
         .sort_by_key(|x| std::cmp::Reverse(x.load_ms));
     r.load_times_top.truncate(20);
+    r.boot_timing = Some(boot_perf::analyze_smapi_boot_log(text, ss));
     r
 }
 

@@ -348,11 +348,12 @@ impl Engine {
             }
         }
 
-        let folder = p.save_folder_override.or(self
-            .list_profiles()?
-            .into_iter()
-            .find(|pr| pr.is_active)
-            .and_then(|pr| pr.bound_save_folder));
+        let active_profile = self.list_profiles()?.into_iter().find(|pr| pr.is_active);
+        let active_profile_id = active_profile.as_ref().map(|pr| pr.id.clone());
+        let active_profile_name = active_profile.as_ref().map(|pr| pr.name.clone());
+        let folder = p
+            .save_folder_override
+            .or_else(|| active_profile.and_then(|pr| pr.bound_save_folder));
         let mut result = LaunchGameResult::default();
         let should_backup_single = override_should_backup
             .unwrap_or(p.backup_bound_save || self.cfg.public.auto_backup_save_on_launch);
@@ -369,7 +370,7 @@ impl Engine {
                 result.backups_created.push(b);
             }
         } else if should_backup_single && !bisecting {
-            if let Some(f) = folder {
+            if let Some(f) = folder.clone() {
                 result.backup_created = Some(self.backup_save(BackupSaveRequest {
                     save_folder: f,
                     label: Some(backup_label.into()),
@@ -384,6 +385,16 @@ impl Engine {
         let _ = self.sync_save_guard_before_launch();
         let sg_launch_ctx = self.capture_launch_save_guard_context();
         let cfg_public_for_exit = self.cfg.public.clone();
+        // 启动前捕获不可变模组库快照与方案上下文，供异步任务追踪启动耗时并落库 boot_runs
+        let suites_snapshot = self.lib().map(|l| l.suites.clone()).unwrap_or_default();
+        let fallback_versions = config::versions(&self.cfg.public.game_dir, &self.logs);
+        let boot_ctx = boot_perf::BootLaunchContext::capture(
+            suites_snapshot,
+            active_profile_id,
+            active_profile_name,
+            folder,
+            fallback_versions,
+        );
 
         let app = self.app.clone();
         #[cfg(test)]
@@ -392,7 +403,7 @@ impl Engine {
         let (root, logs) = (self.root.clone(), self.logs.clone());
         let saves_dir = PathBuf::from(&self.cfg.public.saves_dir);
         let pre_save_mtimes = crash::snapshot_save_info_mtimes(&saves_dir);
-        let mut last = stamp(&log).ok();
+        let initial_log_sig = boot_perf::file_signature(&log);
         let launched = std::time::SystemTime::now();
         let started = Instant::now();
         let mut child = std::process::Command::new(exe)
@@ -422,6 +433,10 @@ impl Engine {
         tauri::async_runtime::spawn(async move {
             let mut following = true;
             let mut baseline_synced = false;
+            let mut log_started = false;
+            let mut boot_run_recorded = false;
+            let mut recorded_run_id: Option<String> = None;
+            let mut tracker = boot_perf::BootLiveTracker::new();
             let mut interval = tokio::time::interval(std::time::Duration::from_millis(500));
             interval.tick().await;
             let exit_code = loop {
@@ -430,62 +445,166 @@ impl Engine {
                         break res.ok().flatten();
                     }
                     _ = interval.tick(), if following => {
-                        if stamp(&log).ok() != last {
-                            last = stamp(&log).ok();
-                            if let Ok(r) = smapi_log::parse(&log, &[]) {
-                                if !baseline_synced
-                                    && (r.game_version.is_some() || r.smapi_version.is_some())
-                                {
-                                    pe_version::sync_baseline_from_smapi_log(
-                                        &root,
-                                        &game,
-                                        r.game_version.as_deref(),
-                                        r.smapi_version.as_deref(),
-                                    );
-                                    baseline_synced = true;
+                        let elapsed_ms = started.elapsed().as_millis() as u64;
+                        if !log_started {
+                            let cur_sig = boot_perf::file_signature(&log);
+                            if cur_sig.is_some() && cur_sig != initial_log_sig {
+                                log_started = true;
+                            }
+                        }
+                        if log_started {
+                            let changed = tracker.poll_file(&log, elapsed_ms).unwrap_or(false);
+                            if !baseline_synced
+                                && (tracker.game_version.is_some() || tracker.smapi_version.is_some())
+                            {
+                                pe_version::sync_baseline_from_smapi_log(
+                                    &root,
+                                    &game,
+                                    tracker.game_version.as_deref(),
+                                    tracker.smapi_version.as_deref(),
+                                );
+                                baseline_synced = true;
+                            }
+                            if tracker.reached_title_ready {
+                                following = false;
+                                if let Ok(saved) = boot_perf::finalize_and_persist_boot_run(
+                                    &root,
+                                    &boot_ctx,
+                                    &tracker,
+                                    "completed",
+                                    elapsed_ms,
+                                ) {
+                                    recorded_run_id = Some(saved.summary.run_id);
+                                    boot_run_recorded = true;
                                 }
-                                following = r.total_load_ms.is_none();
+                                let title_ms = tracker.title_ready_ms.unwrap_or(elapsed_ms);
+                                let secs = title_ms as f64 / 1000.0;
+                                let msg = if tracker.error_count == 0 && tracker.warn_count == 0 {
+                                    format!("游戏已到标题画面（用时 {secs:.1} 秒）")
+                                } else {
+                                    format!(
+                                        "游戏已到标题画面（用时 {secs:.1} 秒，{} 个报错，{} 个警告）",
+                                        tracker.error_count, tracker.warn_count
+                                    )
+                                };
                                 let payload = Some(json!({
-                                    "mods": r.loaded_mod_count,
-                                    "packs": r.content_pack_count,
-                                    "errors": r.errors.len(),
-                                    "warnings": r.warnings.len(),
-                                    "load_ms": r.total_load_ms,
-                                    "phase": if following { "loading" } else { "ready" }
+                                    "mods": tracker.loaded_mods,
+                                    "packs": tracker.loaded_packs,
+                                    "errors": tracker.error_count,
+                                    "warnings": tracker.warn_count,
+                                    "load_ms": title_ms,
+                                    "phase": "ready",
+                                    "sub_phase": "title_ready",
+                                    "sub_phase_zh": "游戏已到标题画面",
+                                    "elapsed_ms": elapsed_ms,
+                                    "mods_ready_ms": tracker.mods_ready_ms,
+                                    "title_ready_ms": title_ms,
+                                    "boot_run_id": recorded_run_id,
                                 }));
                                 #[cfg(test)]
                                 push_test_event(
                                     &test_events,
                                     "smapi_launch_update",
-                                    usize::from(!following),
-                                    1,
-                                    "SMAPI 加载进度",
+                                    8,
+                                    8,
+                                    &msg,
                                     &payload,
                                 );
                                 event(
                                     &app,
                                     "smapi_launch_update",
                                     "",
-                                    usize::from(!following),
-                                    1,
-                                    "SMAPI 加载进度",
+                                    8,
+                                    8,
+                                    &msg,
                                     payload,
                                 );
+                            } else if tracker.timed_out {
+                                following = false;
+                                if let Ok(saved) = boot_perf::finalize_and_persist_boot_run(
+                                    &root,
+                                    &boot_ctx,
+                                    &tracker,
+                                    "timeout",
+                                    elapsed_ms,
+                                ) {
+                                    recorded_run_id = Some(saved.summary.run_id);
+                                    boot_run_recorded = true;
+                                }
+                            } else if changed {
+                                let sub_zh = tracker.sub_phase_zh();
+                                let payload = Some(json!({
+                                    "mods": tracker.loaded_mods,
+                                    "packs": tracker.loaded_packs,
+                                    "errors": tracker.error_count,
+                                    "warnings": tracker.warn_count,
+                                    "load_ms": tracker.mods_ready_ms,
+                                    "phase": "loading",
+                                    "sub_phase": tracker.sub_phase,
+                                    "sub_phase_zh": sub_zh,
+                                    "elapsed_ms": elapsed_ms,
+                                    "mods_ready_ms": tracker.mods_ready_ms,
+                                    "title_ready_ms": Value::Null,
+                                    "boot_run_id": Value::Null,
+                                }));
+                                #[cfg(test)]
+                                push_test_event(
+                                    &test_events,
+                                    "smapi_launch_update",
+                                    tracker.current_stage_order,
+                                    8,
+                                    &sub_zh,
+                                    &payload,
+                                );
+                                event(
+                                    &app,
+                                    "smapi_launch_update",
+                                    "",
+                                    tracker.current_stage_order,
+                                    8,
+                                    &sub_zh,
+                                    payload,
+                                );
+                            }
+                        } else if tracker.tick_timers(elapsed_ms) && tracker.timed_out {
+                            following = false;
+                            if let Ok(saved) = boot_perf::finalize_and_persist_boot_run(
+                                &root,
+                                &boot_ctx,
+                                &tracker,
+                                "timeout",
+                                elapsed_ms,
+                            ) {
+                                recorded_run_id = Some(saved.summary.run_id);
+                                boot_run_recorded = true;
                             }
                         }
                     }
                 }
             };
 
-            // 若极快启动退出但已写出新日志头，仍尝试同步一次日志头版本基线
-            if !baseline_synced && stamp(&log).ok() != last {
-                if let Ok(r) = smapi_log::parse(&log, &[]) {
-                    pe_version::sync_baseline_from_smapi_log(
-                        &root,
-                        &game,
-                        r.game_version.as_deref(),
-                        r.smapi_version.as_deref(),
-                    );
+            let exit_elapsed_ms = started.elapsed().as_millis() as u64;
+            // 若极快启动退出且已写出新日志，补读末尾并同步版本基线
+            if !boot_run_recorded {
+                if !log_started {
+                    let cur_sig = boot_perf::file_signature(&log);
+                    if cur_sig.is_some() && cur_sig != initial_log_sig {
+                        log_started = true;
+                    }
+                }
+                if log_started {
+                    let _ = tracker.poll_file(&log, exit_elapsed_ms);
+                    tracker.flush_partial(exit_elapsed_ms);
+                    if !baseline_synced
+                        && (tracker.game_version.is_some() || tracker.smapi_version.is_some())
+                    {
+                        pe_version::sync_baseline_from_smapi_log(
+                            &root,
+                            &game,
+                            tracker.game_version.as_deref(),
+                            tracker.smapi_version.as_deref(),
+                        );
+                    }
                 }
             }
 
@@ -504,6 +623,26 @@ impl Engine {
                 started.elapsed().as_secs(),
                 Some(&sg_launch_ctx),
             );
+
+            // 若在到达标题画面之前退出或闪退，补充落库一条状态准确的启动记录
+            if !boot_run_recorded {
+                let status = if tracker.reached_title_ready {
+                    "completed"
+                } else if verdict.kind == "crash" {
+                    "crashed"
+                } else {
+                    "exited_before_title"
+                };
+                if let Ok(saved) = boot_perf::finalize_and_persist_boot_run(
+                    &root,
+                    &boot_ctx,
+                    &tracker,
+                    status,
+                    exit_elapsed_ms,
+                ) {
+                    recorded_run_id = Some(saved.summary.run_id);
+                }
+            }
 
             // 游戏退出后静默增量同步 save-guard.json（自动纳入同一次游戏内新建或玩过变新的存档）
             let (exit_root, exit_logs, exit_cfg, exit_app) = (
@@ -524,7 +663,11 @@ impl Engine {
                 "packs": 0,
                 "errors": 0,
                 "warnings": 0,
-                "load_ms": Value::Null
+                "load_ms": Value::Null,
+                "elapsed_ms": exit_elapsed_ms,
+                "mods_ready_ms": tracker.mods_ready_ms,
+                "title_ready_ms": tracker.title_ready_ms,
+                "boot_run_id": recorded_run_id,
             }));
             #[cfg(test)]
             {

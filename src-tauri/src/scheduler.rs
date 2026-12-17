@@ -29,7 +29,7 @@ fn every_ipc_command_has_an_explicit_scheduling_policy() -> AppResult<()> {
         .filter_map(|line| line.split_once('(').map(|(name, _)| name.trim()))
         .collect();
     assert_eq!(registered, commands);
-    assert_eq!(commands.len(), 126);
+    assert_eq!(commands.len(), 131);
     for name in commands {
         let read_only = matches!(
             name,
@@ -76,6 +76,9 @@ fn every_ipc_command_has_an_explicit_scheduling_policy() -> AppResult<()> {
                 | "get_app_update_status"
                 | "get_save_guard_status"
                 | "inspect_save_mods"
+                | "list_boot_runs"
+                | "get_boot_run_detail"
+                | "preview_boot_optimizations"
         );
         // These local operations only read Mods and serialize other effects under the engine lock.
         let local = matches!(
@@ -259,6 +262,8 @@ fn changes_mods(name: &str) -> bool {
             | "install_npc_look_mod"
             | "disable_npc_look_mod"
             | "launch_for_save"
+            | "apply_boot_optimization"
+            | "revert_boot_optimization"
     )
 }
 fn conflicts(a: &str, b: &str) -> bool {

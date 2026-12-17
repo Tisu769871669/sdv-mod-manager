@@ -170,6 +170,8 @@ impl Engine {
             "保存模组配置".into()
         } else if kind == "save_portraiture_config" {
             "同步 Portraiture 高清立绘配置".into()
+        } else if kind == "apply_boot_optimization" {
+            format!("应用启动加速：[管家] 音乐边播边读（{count} 项）")
         } else if kind == "bisect" {
             format!("闪退排查：切换 {count} 个组件")
         } else if kind == "bisect_restore" {
@@ -180,7 +182,10 @@ impl Engine {
         let r = JobRecord {
             job_id: job.into(),
             // 配置写入归入契约已有的安装事务，独立使用配置备份恢复。
-            job_type: if matches!(kind, "save_config" | "save_portraiture_config") {
+            job_type: if matches!(
+                kind,
+                "save_config" | "save_portraiture_config" | "apply_boot_optimization"
+            ) {
                 "install"
             } else {
                 kind
@@ -597,7 +602,7 @@ impl Engine {
         } else {
             None
         };
-        for (a, b) in u.moves.iter().rev() {
+        for (rev_idx, (a, b)) in u.moves.iter().rev().enumerate() {
             if tid.is_some_and(|t| !b.starts_with(self.root.join("trash").join(t))) {
                 continue;
             }
@@ -612,7 +617,14 @@ impl Engine {
                     &txt(path.strip_prefix(root).map_err(|_| unsafe_path())?),
                 )?;
             }
-            moves.push((b.clone(), a.clone()))
+            if let Some(ref tmp_dir) = temp {
+                // 安装事务携带的连带原地改名（如停用旧手工包）在回滚时经由临时目录中转，满足崩溃恢复器单端入临时目录约束
+                let stage = tmp_dir.path().join(format!("rev{rev_idx}"));
+                moves.push((b.clone(), stage.clone()));
+                moves.push((stage, a.clone()));
+            } else {
+                moves.push((b.clone(), a.clone()))
+            }
         }
         let files = tid.is_none() && !u.i18n_files.is_empty();
         if files {

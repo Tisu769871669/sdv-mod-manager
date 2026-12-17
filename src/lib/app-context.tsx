@@ -278,7 +278,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
             errors: d.errors ?? l.errors,
             warnings: d.warnings ?? l.warnings,
           }));
-          if (phase === "ready") toastRef.current.success("SMAPI 已加载完成", ev.message);
+          if (phase === "ready") toastRef.current.success("游戏已到标题画面", ev.message);
           break;
         }
         case "profile_switched":

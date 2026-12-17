@@ -174,6 +174,14 @@ import type {
   SaveModsDetailResponse,
   SaveGuardStatusResponse,
   SyncSaveGuardResult,
+  ListBootRunsRequest,
+  BootRunListResponse,
+  BootRunDetailRequest,
+  BootRunDetailResponse,
+  BootOptimizationPreviewResponse,
+  ApplyBootOptimizationRequest,
+  RevertBootOptimizationRequest,
+  BootOptimizationActionResult,
 } from "./ipc-types";
 
 export function isTauriRuntime(): boolean {
@@ -541,4 +549,15 @@ export const api = {
     invokeCommand<SaveModsDetailResponse>("inspect_save_mods", payload),
   syncSaveGuard: (payload: SyncSaveGuardRequest = {}) =>
     invokeCommand<SyncSaveGuardResult>("sync_save_guard", payload),
+  // Q. V1.6 启动加速与耗时体检
+  listBootRuns: (payload: ListBootRunsRequest = {}) =>
+    invokeCommand<BootRunListResponse>("list_boot_runs", payload),
+  getBootRunDetail: (payload: BootRunDetailRequest = {}) =>
+    invokeCommand<BootRunDetailResponse>("get_boot_run_detail", payload),
+  previewBootOptimizations: () =>
+    invokeCommand<BootOptimizationPreviewResponse>("preview_boot_optimizations"),
+  applyBootOptimization: (payload: ApplyBootOptimizationRequest) =>
+    invokeCommand<BootOptimizationActionResult>("apply_boot_optimization", payload),
+  revertBootOptimization: (payload: RevertBootOptimizationRequest) =>
+    invokeCommand<BootOptimizationActionResult>("revert_boot_optimization", payload),
 };

@@ -19,6 +19,8 @@ macro_rules! re {
 }
 mod app_update;
 mod bisect;
+mod boot_opt;
+mod boot_perf;
 mod catalog;
 mod changelog;
 mod compat;
@@ -278,6 +280,7 @@ impl Engine {
             "save_backups",
             "thumbnails",
             "backups/configs",
+            "boot_logs",
         ] {
             fs::create_dir_all(checked(&root, sub)?)?
         }
@@ -553,6 +556,11 @@ restart_app()->SimpleOk;
 get_save_guard_status()->SaveGuardStatusResponse;
 inspect_save_mods(payload:InspectSaveModsRequest)->SaveModsDetailResponse;
 sync_save_guard(payload:SyncSaveGuardRequest)->SyncSaveGuardResult;
+list_boot_runs(payload:ListBootRunsRequest)->BootRunListResponse;
+get_boot_run_detail(payload:BootRunDetailRequest)->BootRunDetailResponse;
+preview_boot_optimizations()->BootOptimizationPreviewResponse;
+apply_boot_optimization(payload:ApplyBootOptimizationRequest)->BootOptimizationActionResult;
+revert_boot_optimization(payload:RevertBootOptimizationRequest)->BootOptimizationActionResult;
 }
 fn receive(app: &tauri::AppHandle, args: Vec<String>) {
     if let Some(w) = app.get_webview_window("main") {
@@ -736,7 +744,12 @@ pub fn run() {
             restart_app,
             get_save_guard_status,
             inspect_save_mods,
-            sync_save_guard
+            sync_save_guard,
+            list_boot_runs,
+            get_boot_run_detail,
+            preview_boot_optimizations,
+            apply_boot_optimization,
+            revert_boot_optimization
         ])
         .run(tauri::generate_context!())
         .expect("无法启动 SDV Mod Manager")

@@ -19,6 +19,8 @@ mod v15;
 mod v15_launch;
 #[path = "v15_save_tests.rs"]
 mod v15_save;
+#[path = "v16_boot_tests.rs"]
+mod v16_boot;
 #[path = "v16_saveguard_tests.rs"]
 mod v16_saveguard;
 use std::io::Write;
@@ -782,14 +784,14 @@ fn contract_registration() {
     }
     assert_eq!(
         handlers.split(',').filter(|s| !s.trim().is_empty()).count(),
-        126
+        131
     );
     let registered: HashSet<_> = handlers
         .split(',')
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .collect();
-    assert_eq!(registered.len(), 126);
+    assert_eq!(registered.len(), 131);
     for name in [
         "sync_suite_summaries",
         "translate_suite_summaries",
@@ -836,6 +838,11 @@ fn contract_registration() {
         "get_save_guard_status",
         "inspect_save_mods",
         "sync_save_guard",
+        "list_boot_runs",
+        "get_boot_run_detail",
+        "preview_boot_optimizations",
+        "apply_boot_optimization",
+        "revert_boot_optimization",
     ] {
         assert_eq!(
             handlers.split(',').filter(|x| x.trim() == name).count(),

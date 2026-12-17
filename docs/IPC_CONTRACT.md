@@ -1,4 +1,4 @@
-# SDV Mod Manager — 前后端共享 Tauri v2 IPC 契约（同步至 V1.6：R 进存档保护 + S 管家自更新，共 126 个命令）
+# SDV Mod Manager — 前后端共享 Tauri v2 IPC 契约（同步至 V1.6：Q 启动加速 + R 进存档保护 + S 管家自更新，共 131 个命令）
 
 本文档是 `src-tauri/`（Rust 后端）与 `src/`（React/TypeScript 前端）之间的**唯一契约真相源**。
 所有 TypeScript 类型定义在 `src/lib/ipc-types.ts`，Rust Serde 结构定义在 `src-tauri/src/models.rs`，两边必须 1:1 严格一致。
@@ -60,14 +60,14 @@
 - **`event_type` 枚举**：
   `"scan_progress" | "discover_progress" | "download_progress" | "staging_updated" | "install_progress" | "translate_progress" | "nxm_received" | "profile_switched" | "smapi_launch_update" | "game_status_changed" | "npc_looks_updated" | "save_guard_updated" | "app_update_progress"`
 
-- **`game_status_changed` 的 `data`**（V1.4 / V1.5）：启动时 `{ "game_running": true, "running": true, "pid": 1234 }`；退出时（含关闭 SMAPI 黑窗口 `0xC000013A`）后端确认进程已清理完毕后立即推送 `{ "game_running": false, "running": false, "exit": GameExitVerdict }`，`message` 为判断标题（如「游戏闪退了」「你关掉了游戏」），并紧随推送一条 `smapi_launch_update`（`current: 0, total: 0, data: { "phase": "exited" }`）使前端加载卡片与状态条立即复位。`smapi_launch_update` 的 `data.phase` 取值为 `"loading" | "ready" | "exited"`。
+- **`game_status_changed` 的 `data`**（V1.4 / V1.5）：启动时 `{ "game_running": true, "running": true, "pid": 1234 }`；退出时（含关闭 SMAPI 黑窗口 `0xC000013A`）后端确认进程已清理完毕后立即推送 `{ "game_running": false, "running": false, "exit": GameExitVerdict }`，`message` 为判断标题（如「游戏闪退了」「你关掉了游戏」），并紧随推送一条 `smapi_launch_update`（`current: 0, total: 0, data: { "phase": "exited" }`）使前端加载卡片与状态条立即复位。`smapi_launch_update` 的 `data.phase` 取值为 `"loading" | "ready" | "exited"`；V1.6 Q 节起 `smapi_launch_update.data` 向后兼容新增可选字段 `sub_phase`、`sub_phase_zh`、`elapsed_ms`、`mods_ready_ms`、`title_ready_ms` 与 `boot_run_id`（详见 Q.2）。
 
 - **原生文件拖拽**：
   - 使用 Tauri v2 窗口拖拽事件 `getCurrentWebview().onDragDropEvent(...)`，收到本地压缩包路径数组（`.zip` / `.7z` / `.rar`）后直接调用 `stage_archive_paths({ payload: { paths, default_category } })`。
 
 ---
 
-## 3. 全量 Tauri Commands 清单（共 126 个：M0 59 + M0.1 12 + V1.1 9 + V1.2 5 + V1.3 4 + V1.2.3 更新流修复 4 + V1.3 NPC 图鉴 2 + V1.4 9 + NPC 外观选择 8 + V1.5 3 + V1.6 进存档保护 3 + V1.6 自更新 8）
+## 3. 全量 Tauri Commands 清单（共 131 个：M0 59 + M0.1 12 + V1.1 9 + V1.2 5 + V1.3 4 + V1.2.3 更新流修复 4 + V1.3 NPC 图鉴 2 + V1.4 9 + NPC 外观选择 8 + V1.5 3 + V1.6 启动加速 5 + V1.6 进存档保护 3 + V1.6 自更新 8）
 
 ### A. 健康状态、总览与环境探测（4 个）
 | Command | Request (`payload`) | Response | 说明 |
@@ -832,6 +832,277 @@ export interface StagingPortraiturePack {
 
 ---
 
+### Q. V1.6 启动加速与耗时体检（新增 5 个命令）
+
+| Command | Request (`payload`) | Response | 说明 |
+| :--- | :--- | :--- | :--- |
+| `list_boot_runs` | `ListBootRunsRequest` | `BootRunListResponse` | 读取从管家启动游戏的历史耗时记录（按启动时间倒序，最多保留 50 条），同时返回最近一次已完成启动与上一次的耗时/模组变动对比 `latest_diff`、历史最快与中位耗时 |
+| `get_boot_run_detail` | `BootRunDetailRequest` | `BootRunDetailResponse` | 读取某次启动记录（`run_id`）或只读剖析指定 SMAPI 日志（`log_path`，两者均省略时取最新记录或回退 `SMAPI-latest.txt`）的完整 8 阶段耗时拆分、高置信度慢模组归因、运行环境体检建议，以及与对比基准（默认紧邻上一次，或指定 `compare_with_run_id`）的模组增删改启停差异 |
+| `preview_boot_optimizations` | *(无)* | `BootOptimizationPreviewResponse` | 只读扫描当前 `Mods/` 库，预览所有零玩法影响的加载加速项（核心项 `music_stream_vorbis`「`[管家] 音乐边播边读`」：命中内容包明细、符合条件的 `Category: Music` 长 OGG 曲目数与总字节数、不触碰的安全边界统计及补充环境体检建议） |
+| `apply_boot_optimization` | `ApplyBootOptimizationRequest` | `BootOptimizationActionResult` | 生成（或按当前模组库重新生成更新）并启用指定加载加速项（支持 `dry_run`；游戏运行中拒绝 `GAME_RUNNING`；走管家现有安装/启用事务写入 `jobs` + `undo` 并返回 `job_id`，支持 `rollback_job` 后悔药一键撤销） |
+| `revert_boot_optimization` | `RevertBootOptimizationRequest` | `BootOptimizationActionResult` | 撤销或停用指定加载加速项：`mode="trash"`（默认）软卸载移入 `./data/trash/<trash_id>/` 并记 `uninstall` 事务（可在回收站一键还原或永久清空）；`mode="disable"` 通过 `.` 前缀原地停用并记 `toggle` 事务；支持 `dry_run`，游戏运行中拒绝 `GAME_RUNNING` |
+
+*(第二阶段后端完整实现已落地：上述 5 个命令、`SmapiLogReport.boot_timing`、增量启动实时追踪与 `boot_runs`/`boot_logs` 持久化均已正式生效，前端 Mock 后端与之 1:1 保持结构与行为一致。)*
+
+---
+
+#### Q.1 启动耗时 8 阶段拆分口径与防误判归因契约
+
+1. **「标题画面真正就绪」总耗时校准（修复旧 `Mods loaded and ready!` 早报偏差）**：
+   - SMAPI 的 `Mods loaded and ready!` 仅标志 C# 模组 `Entry()` 调用完毕，此时尚未执行 `Instance_LoadContent()`、各框架 `GameLaunched`、Content Patcher 首帧解析与失效传播以及中文界面二次贴图合成（450 模组实测 `Mods loaded and ready!` 仅占真正到标题画面总耗时的 20%~35%）。
+   - 新契约同时保留 `mods_ready_ms`（旧节点参考）与 **`total_to_title_ms`**（真正到达标题画面可点击锚点：`Context: locale set to <locale>` 及紧随 2 秒内的 `Window_ClientSizeChanged()`；英文原版无语言切换时回退为 `Type 'help' for help` 之后的首帧核心资源 `Propagated ... core assets` 完成点；一旦遇到 `Context: loaded save` / `Context: before save` / `$>` / `Disposing...` 立即截止，绝不混入游玩期耗时）。
+   - **精度标注**：SMAPI 日志行头 `[HH:mm:ss LEVEL Source]` 仅为整秒（`precision_ms: 1000`，`timing_source: "log_seconds"`）；由管家实时启动监控时结合进程 `Instant` 与 500ms 轮询补齐 `process_spawn_ms` 与亚秒级里程碑（`precision_ms: 500`，`timing_source: "live_watch"`）。
+
+2. **固定 8 个首尾衔接阶段（`BootStageTiming.order = 1..=8`）**：
+   1. `smapi_init` — **SMAPI 与游戏底层启动**：首行日志 → `Loading mod metadata...`（含 .NET 运行时、`Instance_Initialize` 与安全扫描）。
+   2. `mod_metadata_scan` — **扫描模组清单与依赖排序**：`Loading mod metadata...` → `Loading mods...`。
+   3. `dll_load_and_entry` — **加载 C# 模组与初始化**：`Loading mods...` → `Mods loaded and ready!`（整段归属全体 C# 模组；**严禁把 `No update keys` 列表末尾模组误判为慢模组**）。
+   4. `game_load_content` — **游戏核心资源初始化**：`Mods loaded and ready!` → `Instance_LoadContent() finished` / `Type 'help' for help`（游戏自报 `elapsed = 'HH:MM:SS.fffffff'` 单独填入 `internal_elapsed_ms`，不与阶段 3 并发重叠时间重复累加）。
+   5. `game_launched_event` — **框架启动钩子（FS / AT 等）**：阶段 4 终点 → Content Patcher 首帧开始（自定义 Token 注册 / 迁移检查 / 首轮 `Requested cache invalidation`）。
+   6. `cp_first_tick_parse` — **内容补丁首帧解析**：CP 首帧开始 → 首轮 `[Content Patcher] Requested cache invalidation for all assets matching a predicate.`（全体 CP 内容包联合解析与条件求值；**严禁把静默期碰巧打印 `Ignored ... token` 警告的单个包误判为慢模组**）。
+   7. `first_tick_asset_propagation` — **首帧资源与音频生效**：首轮 `Requested cache invalidation` → 语言切换 `CurrentLanguageCode CHANGING`（或二轮 CP 失效）前的最后一次 `Propagated ... core assets`（当检测到 `Data/AudioChanges` 同步阻塞 $\ge 5\text{s}$ 时，在 `explain_zh` 中用人话说明「这一段 X 秒，主要是首帧应用核心资源与解压音乐类改动」，不强扣给单个音乐包）。
+   8. `locale_switch_propagation` — **中文界面与大贴图就绪**：语言切换开始 → 标题画面就绪锚点（未发生语言切换时 `duration_ms = 0`）。
+
+3. **高置信度单模组归因（`BootModTimingAttribution`，拿不准的绝不入榜）**：
+   - `self_reported`（`confidence: "exact"`）：框架自报 `Stopwatch`（如 `Alternative Textures` 的 `[<包名>] finished loading in X.XX seconds`），收录累计 $\ge 500\text{ ms}$ 的条目。
+   - `smapi_asset_edit`（`confidence: "high"`）：SMAPI 在某模组或 CP 内容包完成 `edited` / `loaded asset` 返回后打印的时间戳与紧邻前一条资源加载链记录之差；为过滤 `HH:mm:ss` 跨秒截断噪声，仅收录**单次 $\ge 2000\text{ ms}$** 或**同次启动多次累计 $\ge 3000\text{ ms}$** 的条目（如多套 UI 包 4 次合成 `LooseSprites/Cursors`）；若前一行是 `edited Data/AudioChanges` 而当前行是其他资源，则跳过归因以防把音频同步解压停顿冤枉给下一个贴图包。
+   - `exclusive_log_block`（`confidence: "high"`）：`GameLaunched` 阶段如 `Fashion Sense` 连续按包加载块且单包跨度 $\ge 2000\text{ ms}$。
+   - **只读体检建议规则（`BootHealthAdvisory.advisory_id`）**：内置 `unstreamed_music_ogg`、`duplicate_ui_themes`、`integrated_gpu_detected`、`speedy_audio_file_lock_race`、`stardropium_sinz_cache_conflict`（`Stardropium` 避让 `SinZ` 图片缓存而后者未开缓存导致阶段 8 重算暴涨）。
+   - **结构化建议操作（`BootHealthAdvisory.suggested_action?: BootAdvisorySuggestedAction | null`）**：
+     - 当命中 `stardropium_sinz_cache_conflict` 且**本地模组库中 `SinZational Speedy Solutions` 与 `Stardropium` 两者均处于实际启用态**时，`action_kind` 为 `"toggle_mods"`，`action_target` 为 `SinZ` 的 `suite_key`，并在 `suggested_action` 中返回前端调用既有 `toggle_mods` 所需的全部字段：`{ kind: "toggle_mods", target_type: "suite", suite_key, display_name, enable: false, currently_enabled: true, consequence_zh }`（其中 `consequence_zh` 用大白话说明预计省下约 14~18 秒、修好并发音频丢音效、其附带的游戏内切地图加速未做长玩实测，以及可经后悔药撤销）。
+     - 若 `SinZ` 或 `Stardropium` 任一方已停用或缺失，`stardropium_sinz_cache_conflict` 在历史日志剖析中仍可正常展示，但 `suggested_action` 必为 `null`。后端**不新增**停用 `SinZ` 的专用命令，亦**绝不修改**任何第三方模组的 `config.json`。
+
+4. **向后兼容扩展字段**：
+   - `SmapiLogReport`（`parse_smapi_log` 返回值）：新增 `boot_timing?: BootTimingBreakdown | null`（Rust 侧 `#[serde(default)]`）。
+
+---
+
+#### Q.2 实时启动事件 `smapi_launch_update` 扩展与启动历史存储规范
+
+1. **`smapi_launch_update` 事件 `data` 扩展（全部可选，100% 兼容现有前端）**：
+   - 保留原有字段：`mods`、`packs`、`errors`、`warnings`、`load_ms`、`phase`（`"loading" | "ready" | "exited"`）。
+   - 新增可选字段：
+     - `sub_phase`: 当前所处的 `BootStageKey` 或 `"title_ready"`；
+     - `sub_phase_zh`: 面向玩家的实时人话提示（如 `"内容补丁正在解析 273 个内容包..."`、`"正在切换中文界面与合成贴图..."`）；
+     - `elapsed_ms`: 自点击启动起算的实时已耗时毫秒数；
+     - `mods_ready_ms`: 到达 `Mods loaded and ready!` 的毫秒数；
+     - `title_ready_ms`: 真正到达标题画面就绪锚点时的总毫秒数；`phase: "ready"` 已正式校准至标题画面真正就绪锚点（附 600 秒安全上限与极简环境 `Type 'help' for help` 后静默 5 秒兜底，且采用增量字节追加追踪，避免加载期间每 500 ms 整份重解析日志抢占 CPU）；
+     - `boot_run_id`: 写入启动历史后的 `run_id`。
+   - **启动记录状态（`BootRunSummary.status`）**：
+     - `"completed"`：已到达标题画面就绪锚点；
+     - `"exited_before_title"`：到达标题画面前正常退出或关闭窗口；
+     - `"crashed"`：到达标题画面前发生闪退（与现有 `last_game_exit` 闪退判定及闪退排查完全独立、互不干扰）；
+     - `"timeout"`：达到 600 秒安全上限仍未命中标题画面锚点而停止实时追踪；
+     - `"aborted"`：兼容旧值保留。
+
+2. **持久化位置、保留策略与前后模组差异对比（`./data/`）**：
+   - **结构化记录表**：存于便携数据库 `./data/manager.db` 的 `boot_runs` 表（主键 `run_id`，JSON 载荷含 `BootRunSummary` 及当次全库套件轻量快照 `{ suite_key, display_name, category, installed_version, effective_enabled }[]`），**按 `launched_at` 最多保留最近 `50` 条**，超出自动淘汰最旧记录。
+   - **启动日志快照**：存于 `./data/boot_logs/<run_id>.txt`（仅截取启动至标题画面就绪段，单文件上限 `2 MiB`），**最多保留最近 `20` 份**；第 21~50 条记录的原始 `.txt` 淘汰后，`has_log_snapshot` 置为 `false`，但结构化 8 阶段拆分与模组对比摘要仍可从 `boot_runs` 秒读。
+   - **与上次启动对比（`BootRunDiff`）**：通过比对两次启动记录携带的全库套件快照与 `applied_optimizations`，精确输出期间 **新装（`installed`）、卸载（`uninstalled`）、更新（`updated`，带新旧版本号）、启用（`enabled`）、停用（`disabled`）** 的模组名单，并生成面向玩家的一句话 `summary_zh`（如 `"这次比上次慢了 41 秒，期间新装了「星洛谷音乐包 V1.1」等 2 个模组"`）。
+
+---
+
+#### Q.3 零玩法影响加载加速项：`[管家] 音乐边播边读`（`music_stream_vorbis`）与示例 JSON
+
+1. **生成与安全边界规则（`SdvModManager.MusicStream`）**：
+   - 内置组件标识：`UniqueID = "SdvModManager.MusicStream"`，安装路径 `Mods/[管家] 音乐边播边读/`，由 `scanner::is_builtin_uid` 识别为 `is_builtin = true`（自动跳过远端更新检查、汉化配对、汉化总览与二分排查）。
+   - 只读扫描已启用的 Content Patcher 内容包中针对 `Data/AudioChanges` 的无动态配置条件 `EditData` `Entries`：
+     - 仅挑选 **`Category == "Music"`（忽略大小写）**、关联音频文件**全部为 `.ogg`**、原始 `StreamedVorbis` 为 `false` 或缺省、且关联 OGG 总大小 **$\ge 128\text{ KiB}$（`131,072` 字节）** 的长音轨；
+     - **绝不触碰** `Sound` 音效、`Footsteps`、`Ambient` 环境音及 `.wav` 文件；**绝不修改**音量、循环（`Looped`）、分类或文件路径；
+     - 生成 `Action: "EditData", Target: "Data/AudioChanges", Priority: "Late", When: { "HasMod": "<源包 UniqueID>" }, Fields: { "<字典键>": { "StreamedVorbis": true } }`。
+   - 事务、旧手工包接管与回收站闭环：
+     - 扫描当前模组库时若检测到旧版手工包 `Tisu.StreamedVorbisMusicOptimizer` 处于启用状态，`preview_boot_optimizations` 在 `notes_zh` 明确提示「检测到旧版手工包，启用后由管家接管」；
+     - `apply_boot_optimization` 在**同一个安装事务**里生成/更新并启用 `Mods/[管家] 音乐边播边读`，同时将已启用的旧手工包原地加 `.` 前缀停用（不移入回收站），写入 `backups/` + `jobs` + `undo` 返回 `job_id`，通过 `rollback_job` 后悔药撤销时两者一并原子还原；
+     - 模组库增删改启停导致当前已生成的 `content.json` 与最新扫描结果不一致时，`preview_boot_optimizations` 返回 `status: "outdated"` 提示刷新；
+     - `revert_boot_optimization` 仅处理管家自己的 `[管家] 音乐边播边读` 包（默认 `mode="trash"` 软卸载移入 `./data/trash/<trash_id>/` 并记 `uninstall` 事务；`mode="disable"` 原地加 `.` 前缀停用并记 `toggle` 事务），**绝不自动重新启用旧手工包**，并在返回 `message` 中明确说明。
+
+2. **错误码**：`GAME_RUNNING`（应用或撤销优化时游戏正在运行）、`NOT_FOUND`（指定的 `run_id` / `log_path` / `optimization_id` 不存在）、`INVALID_INPUT`（参数非法）、`JOB_RUNNING`、`IO_ERROR`、`DB_ERROR`。
+
+3. **示例 JSON**：
+
+   **`list_boot_runs` 响应示例**：
+   ```json
+   {
+     "runs": [
+       {
+         "run_id": "boot_20261217_1053",
+         "launched_at": "2026-12-17T02:53:10Z",
+         "ready_at": "2026-12-17T02:54:29Z",
+         "status": "completed",
+         "profile_id": "prof_full",
+         "profile_name": "SVE 全扩展主档",
+         "target_save_folder": null,
+         "game_version": "1.6.15",
+         "smapi_version": "4.5.2",
+         "enabled_suite_count": 389,
+         "enabled_component_count": 448,
+         "loaded_mod_count": 175,
+         "content_pack_count": 273,
+         "mods_fingerprint": "8c24f9b103e7d64a",
+         "timing_source": "live_watch",
+         "mods_ready_ms": 20220,
+         "total_to_title_ms": 78800,
+         "delta_vs_prev_ms": -38700,
+         "diff_summary_zh": "比上次快了 39 秒，期间启用了「[管家] 音乐边播边读」",
+         "top_stages": [
+           {
+             "stage_key": "locale_switch_propagation",
+             "order": 8,
+             "title_zh": "中文界面与大贴图就绪",
+             "duration_ms": 18000,
+             "share_pct": 23.1,
+             "start_offset_ms": 60000,
+             "end_offset_ms": 78000,
+             "start_line": 6020,
+             "end_line": 6961,
+             "explain_zh": "切换到中文界面后重新加载本地化文本与界面大贴图",
+             "internal_elapsed_ms": null
+           }
+         ],
+         "top_slow_mods": [
+           {
+             "mod_name": "DBB's Victorian Gothic UI",
+             "matched_suite_key": "nexus:35996",
+             "display_name": "DBB's Victorian Gothic UI",
+             "category": "[1]美化包",
+             "duration_ms": 13000,
+             "hit_count": 4,
+             "stage_key": "locale_switch_propagation",
+             "evidence_kind": "smapi_asset_edit",
+             "confidence": "high",
+             "target_assets": ["LooseSprites/Cursors"],
+             "line_numbers": [4858, 6310, 6321, 6332],
+             "summary_zh": "4 次加载或合成 LooseSprites/Cursors，累计约 13 秒"
+           }
+         ],
+         "applied_optimizations": ["music_stream_vorbis"],
+         "has_log_snapshot": true
+       }
+     ],
+     "total_recorded": 2,
+     "retention_limit": 50,
+     "log_snapshot_retention_limit": 20,
+     "latest_completed": {
+       "run_id": "boot_20261217_1053",
+       "launched_at": "2026-12-17T02:53:10Z",
+       "ready_at": "2026-12-17T02:54:29Z",
+       "status": "completed",
+       "profile_id": "prof_full",
+       "profile_name": "SVE 全扩展主档",
+       "target_save_folder": null,
+       "game_version": "1.6.15",
+       "smapi_version": "4.5.2",
+       "enabled_suite_count": 389,
+       "enabled_component_count": 448,
+       "loaded_mod_count": 175,
+       "content_pack_count": 273,
+       "mods_fingerprint": "8c24f9b103e7d64a",
+       "timing_source": "live_watch",
+       "mods_ready_ms": 20220,
+       "total_to_title_ms": 78800,
+       "delta_vs_prev_ms": -38700,
+       "diff_summary_zh": "比上次快了 39 秒，期间启用了「[管家] 音乐边播边读」",
+       "top_stages": [],
+       "top_slow_mods": [],
+       "applied_optimizations": ["music_stream_vorbis"],
+       "has_log_snapshot": true
+     },
+     "latest_diff": {
+       "previous_run_id": "boot_20261217_1050",
+       "previous_launched_at": "2026-12-17T02:50:38Z",
+       "previous_profile_name": "SVE 全扩展主档",
+       "previous_total_ms": 117500,
+       "delta_ms": -38700,
+       "fingerprint_changed": true,
+       "installed": [],
+       "uninstalled": [],
+       "updated": [],
+       "enabled": [],
+       "disabled": [],
+       "optimization_changes": ["启用了「[管家] 音乐边播边读」"],
+       "summary_zh": "比上次快了 39 秒，期间启用了「[管家] 音乐边播边读」"
+     },
+     "fastest_total_ms": 78800,
+     "median_total_ms": 98150
+   }
+   ```
+
+   **`preview_boot_optimizations` 响应示例**：
+   ```json
+   {
+     "items": [
+       {
+         "optimization_id": "music_stream_vorbis",
+         "title_zh": "[管家] 音乐边播边读",
+         "builtin_unique_id": "SdvModManager.MusicStream",
+         "target_rel_path": "[管家] 音乐边播边读",
+         "status": "not_applied",
+         "zero_gameplay_impact": true,
+         "what_it_does_zh": "自动把大型音乐包里未开启流式读取的 Music 类长 OGG 曲目设为边播边读（StreamedVorbis: true），免除启动时一次性把整首歌解压进内存。",
+         "safety_boundaries_zh": [
+           "只处理 Category 为 Music 且体积 ≥ 128 KB 的无动态条件长 OGG 音轨",
+           "绝不改音量、循环与分类，绝不触碰 Sound 音效与 .wav 文件",
+           "生成、停用与移入回收站全部走管家事务，可随时一键撤销"
+         ],
+         "eligible_mod_count": 6,
+         "eligible_track_count": 52,
+         "eligible_ogg_bytes": 63163481,
+         "already_streamed_track_count": 92,
+         "untouched_sound_or_wav_count": 148,
+         "external_accelerator_detected": null,
+         "expected_benefit_zh": "原版音频管线下预计可省下数十秒启动解压等待及超 1 GB 内存占用；已装多线程音频加速模组时仍可显著降低内存峰值。",
+         "notes_zh": [],
+         "affected_mods": [
+           {
+             "suite_key": "nexus:7286",
+             "unique_id": "Rafseazz.RSVCP",
+             "display_name": "Ridgeside Village",
+             "category": "[1]里村",
+             "eligible_music_track_count": 37,
+             "eligible_ogg_bytes": 33072128,
+             "already_streamed_count": 0,
+             "untouched_sound_count": 0,
+             "untouched_ambient_count": 0,
+             "sample_cue_ids": ["SincereSteps", "FallInRidgeside", "AlissaConcert", "JunePiano", "WinterMountain"]
+           }
+         ]
+       }
+     ],
+     "advisories": [
+       {
+         "advisory_id": "duplicate_ui_themes",
+         "severity": "recommend",
+         "title_zh": "同时开启了多套界面美化包，重复合成超大界面贴图",
+         "detail_zh": "「DBB's Victorian Gothic UI」（约 13s）与「猫露谷物语Cat Valley UI」（约 8s）同时反复编辑了 LooseSprites/Cursors。",
+         "estimated_saving_zh": "在「界面美化」单选组里只留一套，预计可省下约 8 秒",
+         "action_kind": "open_exclusive_group",
+         "action_target": "ui_themes",
+         "related_suite_keys": ["nexus:35996", "nexus:39379"],
+         "suggested_action": null
+       },
+       {
+         "advisory_id": "stardropium_sinz_cache_conflict",
+         "severity": "recommend",
+         "title_zh": "Stardropium 与 SinZational Speedy Solutions 发生图片缓存避让冲突",
+         "detail_zh": "同时启用了 Stardropium 与 SinZational Speedy Solutions，Stardropium 会主动关闭图片缓存，而 SinZ 默认未开启 EnableImageCache，导致界面大贴图无缓存重复合成。",
+         "estimated_saving_zh": "停用冲突的 SinZational Speedy Solutions 后，实测阶段 8 可省下约 14~18 秒",
+         "action_kind": "toggle_mods",
+         "action_target": "nexus:37301",
+         "related_suite_keys": ["nexus:37301", "nexus:52803"],
+         "suggested_action": {
+           "kind": "toggle_mods",
+           "target_type": "suite",
+           "suite_key": "nexus:37301",
+           "display_name": "SinZational Speedy Solutions",
+           "enable": false,
+           "currently_enabled": true,
+           "consequence_zh": "停用 SinZational Speedy Solutions 后，改由 Stardropium 接管贴图缓存并配合「[管家] 音乐边播边读」，实测可省下约 14~18 秒启动时间，同时修好它的多线程音频竞争导致的丢音效报错；但它另外开启的游戏内切地图加速（EnableSlowGameLocationLoaderBypass）这部分尚未做长玩实测。停用走管家事务，可随时在「后悔药」里一键还原。"
+         }
+       }
+     ]
+   }
+   ```
+
 ### R. 进存档时的保护：存档模组识别、期望文件同步与游戏内读档拦截（V1.6，新增 3 个命令）
 
 本节定义模组管家与内置 SMAPI 模组 `SdvModManager.NpcLook`（v1.2.0 起扩展名称为「模组管家·换装与存档保护」，`UniqueID` 保持 `"SdvModManager.NpcLook"` 不变）联动实现的**进存档时保护**契约：管家在离线/后台扫描存档实际用到的「会往存档里加东西」的模组（方案 B 直接扫存档实体与 `save_content` 索引为主 + 方案 A 管家读档记录补充），结合各存档绑定的玩法方案写出 `Mods/SdvModManager.NpcLook/save-guard.json`；游戏内读档那一刻（`GameLoop.SaveLoaded`）通过 `Helper.ModRegistry.IsLoaded` 毫秒级核对，发现缺模组或错方案时立即弹出中文提示框（支持「返回标题画面（不存档）」或「我知道了，继续玩」+ 睡前 HUD 二次提醒）。
@@ -1421,4 +1692,4 @@ export interface SkipAppUpdateRequest {
    - `applyAppUpdate()` 或 `rollbackAppUpdate()` 成功后（`status.pending_restart === true`），在弹窗及状态条固定显示醒目提示条：「重启管家完成更新（将切换至 v{status.pending_restart_version}）」，主按钮「立即重启管家」调用 `api.restartApp()`，旁配「稍后手动重启」。
    - 所有失败场景（连不上 GitHub、限流、目录只读、校验不一致）均直接展示后端返回的大白话 `error.message`，并在弹窗/Toast 旁固定附上「打开下载页」按钮（读取 `error.details?.releases_url ?? status.releases_page_url`）。
 
-*(总计 126 个注册命令，均在 `src/lib/ipc-types.ts`、`src/lib/tauri-bridge.ts`、`src-tauri/src/models.rs` 与 `src-tauri/src/lib.rs` 中 1:1 强类型对齐。)*
+*(总计 131 个注册命令，均在 `src/lib/ipc-types.ts`、`src/lib/tauri-bridge.ts`、`src-tauri/src/models.rs` 与 `src-tauri/src/lib.rs` 中 1:1 强类型对齐。)*

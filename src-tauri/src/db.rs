@@ -103,6 +103,7 @@ impl Db {
             "save_guard_cache",
             "save_guard_history",
             "save_guard_mod_snapshots",
+            "boot_runs",
         ] {
             db.execute_batch(&format!(
                 "CREATE TABLE IF NOT EXISTS {t}(id TEXT PRIMARY KEY,body TEXT NOT NULL)"
