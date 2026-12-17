@@ -206,6 +206,11 @@ await check("L16,L17", "多选 + 批量栏（启用/停用/移分类/加标签/�
 });
 await check("L17,X03", "卸载 → toast 撤销", async () => {
   await page.getByLabel(/搜索我的模组/).fill("Gift Taste");
+  // 等搜索过滤完（虚拟列表只剩这一行）再勾选，否则可能勾到正在被替换掉的旧行
+  await page.waitForFunction(() => {
+    const rows = document.querySelectorAll("main [data-row-index]");
+    return rows.length === 1 && rows[0].textContent.includes("Gift Taste Helper");
+  });
   await main.locator("[data-row-index] input[type=checkbox]").first().check({ force: true });
   await page.getByRole("toolbar", { name: "批量操作" }).getByRole("button", { name: "卸载" }).click();
   await page.getByRole("status").filter({ hasText: "已卸载" }).first().waitFor();
