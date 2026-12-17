@@ -233,6 +233,14 @@ import type {
   ResolveSaveProfileMismatchRequest,
   SaveProfileMismatchNotice,
   VersionChangeCheck,
+  AppUpdateReleaseInfo,
+  AppUpdateStatus,
+  CheckAppUpdateRequest,
+  DownloadAppUpdateRequest,
+  AppUpdateDownloadResult,
+  AppUpdateApplyResult,
+  AppUpdateRollbackResult,
+  SkipAppUpdateRequest,
 } from "./ipc-types";
 import { boundSaveOf, buildLocalizationOverview, buildMismatch, buildVersionChange, countsAsDisabled, saveContentFor, saveRisks, syncNestedPaths, V15_SEEDS, type VersionScenario } from "./mock-v15";
 
@@ -382,6 +390,28 @@ interface State {
   npcLook: MockNpcLookState;
   /** V1.5：版本变化拦截（null = 指纹没变）、存档-方案不一致提醒、下次启动时「读的是哪个存档」 */
   v15: { versionChange: VersionChangeCheck | null; mismatch: SaveProfileMismatchNotice | null; nextLoadedSave: string | null };
+  /** V1.6 S 节：管家自更新有状态模拟 */
+  appUpdate: MockAppUpdateState;
+}
+
+interface MockAppUpdateState {
+  currentVersion: string;
+  remoteRelease: AppUpdateReleaseInfo | null;
+  skippedVersion: string | null;
+  lastCheckedAt: string | null;
+  downloading: boolean;
+  cancelRequested: boolean;
+  downloadedVersion: string | null;
+  downloadedPath: string | null;
+  pendingRestart: boolean;
+  pendingRestartVersion: string | null;
+  restartReason: "upgrade" | "rollback" | null;
+  canRollback: boolean;
+  rollbackVersion: string | null;
+  rollbackBackedUpAt: string | null;
+  rollbackSettingsSnap: SettingsPublic | null;
+  exeDirWritable: boolean;
+  errorMode: "none" | "network_error" | "rate_limited" | "checksum_mismatch" | "digest_missing";
 }
 
 interface ChangelogCache {
@@ -697,6 +727,7 @@ function createState(): State {
     launch_args: "",
     default_new_mod_category: "[1]功能性",
     auto_install_nxm_ready: false,
+    auto_check_app_update: true,
   };
 
   const st: State = {
@@ -752,6 +783,44 @@ function createState(): State {
       cleanedChoices: [],
     },
     v15: { versionChange: null, mismatch: null, nextLoadedSave: null },
+    appUpdate: {
+      currentVersion: "1.5.0",
+      remoteRelease: {
+        version: "1.6.0",
+        tag_name: "v1.6.0",
+        name: "v1.6.0",
+        published_at: now(45),
+        body: [
+          "1.6 主打启动提速、进存档保护与管家自更新：以后有新版本直接在管家里一键下载替换，不用再去网页手动搬文件。",
+          "",
+          "### Added",
+          "- **管家自更新**：自动或手动检查 GitHub 最新正式版，下载完成自动校验 SHA-256，备份便携数据库后原地替换，支持随时一键回到上一版。",
+          "- **启动加速与耗时体检**：优化冷启动与增量扫描耗时。",
+          "- **进存档保护**：加载存档前进一步核查模组变更风险。",
+        ].join("\n"),
+        html_url: "https://github.com/Tisu769871669/sdv-mod-manager/releases/tag/v1.6.0",
+        asset_name: "SDV-Mod-Manager.exe",
+        asset_size: 35_618_816,
+        download_url: "https://github.com/Tisu769871669/sdv-mod-manager/releases/download/v1.6.0/SDV-Mod-Manager.exe",
+        digest: "sha256:3e15be02567e66ff5daad3a11babb5f03313d329313c65f221fe4a2ac2258168",
+        sha256: "3e15be02567e66ff5daad3a11babb5f03313d329313c65f221fe4a2ac2258168",
+      },
+      skippedVersion: null,
+      lastCheckedAt: now(30),
+      downloading: false,
+      cancelRequested: false,
+      downloadedVersion: null,
+      downloadedPath: null,
+      pendingRestart: false,
+      pendingRestartVersion: null,
+      restartReason: null,
+      canRollback: false,
+      rollbackVersion: null,
+      rollbackBackedUpAt: null,
+      rollbackSettingsSnap: null,
+      exeDirWritable: true,
+      errorMode: "none",
+    },
   };
 
   // V1.2：中文功能简介（预置机翻 / 手动 / 原版中文；原生中文 Mod 自动识别为 manifest_cn）
@@ -1943,7 +2012,7 @@ const handlers: Record<string, Handler> = {
     const state = st();
     const ap = state.profiles.find((p) => p.id === state.activeProfileId) ?? null;
     return {
-      status: "ok", version: "1.5.0", platform: "windows (browser-mock)", portable_data_dir: DATA_DIR, game_running: state.gameRunning,
+      status: "ok", version: state.appUpdate.currentVersion, platform: "windows (browser-mock)", portable_data_dir: DATA_DIR, game_running: state.gameRunning,
       active_profile_id: ap?.id ?? null, active_profile_name: ap?.name ?? null,
     };
   },
@@ -3703,6 +3772,7 @@ const handlers: Record<string, Handler> = {
     str("launch_args", p.launch_args);
     str("default_new_mod_category", p.default_new_mod_category);
     str("auto_install_nxm_ready", p.auto_install_nxm_ready);
+    str("auto_check_app_update", p.auto_check_app_update);
     if (p.nexus_api_key !== null && p.nexus_api_key !== undefined) {
       if (p.nexus_api_key === "") {
         s.has_nexus_api_key = false;
@@ -4387,7 +4457,325 @@ Object.assign(handlers, mockBisect(bisectHost), {
     }
     return r;
   },
+
+  // ── S. V1.6 管家自更新（App Self-Update） ──
+  get_app_update_status: (): AppUpdateStatus => buildMockAppUpdateStatus(st(), true),
+  check_app_update: async (p: CheckAppUpdateRequest): Promise<AppUpdateStatus> => {
+    const state = st();
+    const u = state.appUpdate;
+    const RELEASES_URL = "https://github.com/Tisu769871669/sdv-mod-manager/releases";
+    const SIX_HOURS_MS = 6 * 3600 * 1000;
+    if (!p?.force) {
+      // 关闭「启动时自动检查管家更新」开关时，非强制自动检查直接返回本地状态，不模拟联网与推送提醒
+      if (!state.settings.auto_check_app_update) {
+        return buildMockAppUpdateStatus(state, !!u.lastCheckedAt);
+      }
+      if (u.lastCheckedAt && Date.now() - Date.parse(u.lastCheckedAt) < SIX_HOURS_MS) {
+        return buildMockAppUpdateStatus(state, true);
+      }
+    }
+    await sleep(160);
+    if (u.errorMode === "network_error") {
+      fail("NETWORK_ERROR", "连不上 GitHub，暂时没法检查新版本。你可以检查网络或代理后重试，或点击「打开下载页」手动查看。", { releases_url: RELEASES_URL });
+    }
+    if (u.errorMode === "rate_limited") {
+      fail("APP_UPDATE_RATE_LIMITED", "GitHub 访问太频繁暂时受限，请稍后再试，或直接打开下载页手动查看新版。", { releases_url: RELEASES_URL });
+    }
+    u.lastCheckedAt = iso();
+    const status = buildMockAppUpdateStatus(state, false);
+    if (status.should_prompt && status.latest) {
+      emit("app_update_progress", 0, status.latest.asset_size, `发现新版管家 v${status.latest.version}`, null, {
+        phase: "available",
+        version: status.latest.version,
+      });
+    }
+    return status;
+  },
+  download_app_update: async (p: DownloadAppUpdateRequest): Promise<AppUpdateDownloadResult> => {
+    const state = st();
+    const u = state.appUpdate;
+    const RELEASES_URL = "https://github.com/Tisu769871669/sdv-mod-manager/releases";
+    const exeDir = "E:\\Tools\\SDV-Mod-Manager";
+    if (u.downloading) fail("JOB_RUNNING", "正在下载新版管家，请勿重复操作");
+    const rel = u.remoteRelease;
+    if (!rel || cmpVer(rel.version, u.currentVersion) <= 0) {
+      fail("APP_UPDATE_NOT_AVAILABLE", "当前已经是最新版本，无需下载更新");
+    }
+    if (p?.version && p.version.replace(/^[vV]/, "") !== rel.version) {
+      fail("INVALID_INPUT", `请求下载的版本 ${p.version} 与当前检测到的最新版 v${rel.version} 不一致`);
+    }
+    if (!u.exeDirWritable) {
+      fail(
+        "APP_UPDATE_DIR_NOT_WRITABLE",
+        "管家所在的文件夹没有写入权限，没法自动下载或替换程序。请把整个管家文件夹移到普通盘符目录，或打开下载页手动下载。",
+        { exe_dir: exeDir, releases_url: RELEASES_URL },
+      );
+    }
+    if (u.errorMode === "digest_missing" || !rel.sha256) {
+      fail("APP_UPDATE_DIGEST_MISSING", "远端发布包缺少 SHA-256 校验摘要，为安全起见已停止自动下载，请打开下载页手动查看。", {
+        releases_url: RELEASES_URL,
+      });
+    }
+    const readyPath = `${exeDir}\\.sdv-app-update-ready.exe`;
+    if (u.downloadedVersion === rel.version && u.downloadedPath) {
+      const status = buildMockAppUpdateStatus(state, true);
+      return {
+        version: rel.version,
+        temp_path: u.downloadedPath,
+        size_bytes: rel.asset_size,
+        sha256: rel.sha256,
+        reused_existing: true,
+        message: `v${rel.version} 安装包已就绪并通过校验，可以立即替换更新。`,
+        status,
+      };
+    }
+    const jobId = newId("app_upd");
+    u.downloading = true;
+    u.cancelRequested = false;
+    const total = rel.asset_size;
+    try {
+      const steps = 5;
+      for (let i = 1; i <= steps; i++) {
+        await sleep(90);
+        if (u.cancelRequested) {
+          emit("app_update_progress", 0, total, "已取消下载新版管家", jobId, {
+            phase: "cancelled",
+            version: rel.version,
+            downloaded_bytes: 0,
+            total_bytes: total,
+            percent: 0,
+          });
+          fail("APP_UPDATE_CANCELLED", "已取消下载新版管家，临时文件已清理。");
+        }
+        if (u.errorMode === "network_error" && i === 3) {
+          emit("app_update_progress", Math.round((total * i) / steps), total, "下载中断", jobId, {
+            phase: "failed",
+            version: rel.version,
+            error: "NETWORK_ERROR",
+            releases_url: RELEASES_URL,
+          });
+          fail("NETWORK_ERROR", "下载途中网络连接中断，临时文件已清理。你可以重试，或点击「打开下载页」用浏览器下载。", {
+            releases_url: RELEASES_URL,
+          });
+        }
+        const cur = Math.round((total * i) / steps);
+        const pct = Math.round((cur / total) * 1000) / 10;
+        emit(
+          "app_update_progress",
+          cur,
+          total,
+          `正在下载新版管家 v${rel.version}（${(cur / 1048576).toFixed(1)} / ${(total / 1048576).toFixed(1)} MB）…`,
+          jobId,
+          { phase: "downloading", version: rel.version, downloaded_bytes: cur, total_bytes: total, percent: pct },
+        );
+      }
+      emit("app_update_progress", total, total, "正在核对 SHA-256 文件完整性…", jobId, {
+        phase: "verifying",
+        version: rel.version,
+        downloaded_bytes: total,
+        total_bytes: total,
+        percent: 100,
+      });
+      await sleep(60);
+      if (u.errorMode === "checksum_mismatch") {
+        const badSha = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+        emit("app_update_progress", total, total, "安装包校验未通过，已自动删除临时文件", jobId, {
+          phase: "failed",
+          version: rel.version,
+          error: "APP_UPDATE_CHECKSUM_MISMATCH",
+          releases_url: RELEASES_URL,
+        });
+        fail(
+          "APP_UPDATE_CHECKSUM_MISMATCH",
+          "下载的安装包校验未通过（文件可能不完整或损坏），已自动删掉临时文件。请重新下载，或打开下载页手动下载。",
+          { expected_sha256: rel.sha256, actual_sha256: badSha, releases_url: RELEASES_URL },
+        );
+      }
+      u.downloadedVersion = rel.version;
+      u.downloadedPath = readyPath;
+      emit("app_update_progress", total, total, `v${rel.version} 下载并校验完成`, jobId, {
+        phase: "verified",
+        version: rel.version,
+        downloaded_bytes: total,
+        total_bytes: total,
+        percent: 100,
+      });
+    } finally {
+      u.downloading = false;
+      u.cancelRequested = false;
+    }
+    return {
+      version: rel.version,
+      temp_path: readyPath,
+      size_bytes: total,
+      sha256: rel.sha256,
+      reused_existing: false,
+      message: `v${rel.version} 下载完成并通过 SHA-256 安全校验。`,
+      status: buildMockAppUpdateStatus(state, true),
+    };
+  },
+  cancel_app_update_download: (): SimpleOk => {
+    const u = st().appUpdate;
+    if (u.downloading) {
+      u.cancelRequested = true;
+      return { ok: true, message: "正在取消下载并清理临时文件…" };
+    }
+    u.downloadedVersion = null;
+    u.downloadedPath = null;
+    return { ok: true, message: "已清理待安装的临时更新文件" };
+  },
+  apply_app_update: async (): Promise<AppUpdateApplyResult> => {
+    const state = st();
+    const u = state.appUpdate;
+    const RELEASES_URL = "https://github.com/Tisu769871669/sdv-mod-manager/releases";
+    const exeDir = "E:\\Tools\\SDV-Mod-Manager";
+    const exePath = `${exeDir}\\SDV-Mod-Manager.exe`;
+    const oldExePath = `${exeDir}\\SDV-Mod-Manager.exe.old`;
+    const backupDir = `${DATA_DIR}\\app_update_backup`;
+    if (state.gameRunning) {
+      fail("GAME_RUNNING", "星露谷或 SMAPI 正在运行，请先退出游戏再替换管家版本。");
+    }
+    if (!u.exeDirWritable) {
+      fail(
+        "APP_UPDATE_DIR_NOT_WRITABLE",
+        "管家所在的文件夹没有写入权限，没法自动替换程序。请把整个管家文件夹移到普通盘符目录，或打开下载页手动替换。",
+        { exe_dir: exeDir, releases_url: RELEASES_URL },
+      );
+    }
+    if (!u.downloadedVersion) {
+      fail("APP_UPDATE_NOT_AVAILABLE", "未找到已下载就绪的新版安装包，请先下载新版管家。");
+    }
+    const targetVersion = u.downloadedVersion;
+    const prevVersion = u.currentVersion;
+    await sleep(100);
+    u.rollbackSettingsSnap = clone(state.settings);
+    u.canRollback = true;
+    u.rollbackVersion = prevVersion;
+    u.rollbackBackedUpAt = iso();
+    u.downloadedVersion = null;
+    u.downloadedPath = null;
+    u.pendingRestart = true;
+    u.pendingRestartVersion = targetVersion;
+    u.restartReason = "upgrade";
+    if (u.skippedVersion === targetVersion) u.skippedVersion = null;
+    emit("app_update_progress", 1, 1, `新版 v${targetVersion} 已替换就绪，重启管家完成更新`, null, {
+      phase: "applied",
+      version: targetVersion,
+    });
+    return {
+      previous_version: prevVersion,
+      target_version: targetVersion,
+      exe_path: exePath,
+      old_exe_path: oldExePath,
+      backup_dir: backupDir,
+      message: `新版 v${targetVersion} 已替换就绪（上一版程序与数据已自动备份），重启管家完成更新。`,
+      status: buildMockAppUpdateStatus(state, true),
+    };
+  },
+  rollback_app_update: async (): Promise<AppUpdateRollbackResult> => {
+    const state = st();
+    const u = state.appUpdate;
+    const exePath = "E:\\Tools\\SDV-Mod-Manager\\SDV-Mod-Manager.exe";
+    if (state.gameRunning) {
+      fail("GAME_RUNNING", "星露谷或 SMAPI 正在运行，请先退出游戏再回退管家版本。");
+    }
+    if (!u.canRollback) {
+      fail("APP_UPDATE_BACKUP_MISSING", "找不到上一版程序（.exe.old）或升级前数据备份，为保护当前数据无法回退。");
+    }
+    await sleep(100);
+    const restoredVersion = u.rollbackVersion;
+    const hadSettings = !!u.rollbackSettingsSnap;
+    if (u.rollbackSettingsSnap) {
+      state.settings = clone(u.rollbackSettingsSnap);
+    }
+    u.canRollback = false;
+    u.rollbackVersion = null;
+    u.rollbackBackedUpAt = null;
+    u.rollbackSettingsSnap = null;
+    u.pendingRestart = true;
+    u.pendingRestartVersion = restoredVersion;
+    u.restartReason = "rollback";
+    return {
+      restored_version: restoredVersion,
+      exe_path: exePath,
+      restored_db: true,
+      restored_settings: hadSettings,
+      message: `已换回上一版管家${restoredVersion ? `（v${restoredVersion}）` : ""}并还原升级前的数据，重启管家即可生效。`,
+      status: buildMockAppUpdateStatus(state, true),
+    };
+  },
+  skip_app_update_version: (p: SkipAppUpdateRequest): AppUpdateStatus => {
+    const state = st();
+    const v = p?.version?.trim().replace(/^[vV]/, "") || null;
+    state.appUpdate.skippedVersion = v;
+    return buildMockAppUpdateStatus(state, true);
+  },
+  restart_app: (): SimpleOk => {
+    const u = st().appUpdate;
+    if (u.pendingRestart && u.pendingRestartVersion) {
+      u.currentVersion = u.pendingRestartVersion;
+    }
+    u.pendingRestart = false;
+    u.pendingRestartVersion = null;
+    u.restartReason = null;
+    return { ok: true, message: "浏览器预览模式：已模拟重启并切换到目标版本" };
+  },
+  /** 仅 Mock：演示与前端 e2e 切换自更新测试场景 */
+  mock_v16_app_update: (p: {
+    error_mode?: MockAppUpdateState["errorMode"];
+    exe_dir_writable?: boolean;
+    remote_version?: string | null;
+    can_rollback?: boolean;
+    rollback_version?: string | null;
+  }): AppUpdateStatus => {
+    const state = st();
+    const u = state.appUpdate;
+    if (p.error_mode !== undefined) u.errorMode = p.error_mode;
+    if (p.exe_dir_writable !== undefined) u.exeDirWritable = p.exe_dir_writable;
+    if (p.remote_version !== undefined) {
+      if (p.remote_version === null) {
+        u.remoteRelease = null;
+      } else if (u.remoteRelease) {
+        const clean = p.remote_version.replace(/^[vV]/, "");
+        u.remoteRelease = { ...u.remoteRelease, version: clean, tag_name: `v${clean}`, name: `v${clean}` };
+      }
+    }
+    if (p.can_rollback !== undefined) u.canRollback = p.can_rollback;
+    if (p.rollback_version !== undefined) u.rollbackVersion = p.rollback_version;
+    return buildMockAppUpdateStatus(state, true);
+  },
 });
+
+function buildMockAppUpdateStatus(state: State, fromCache: boolean): AppUpdateStatus {
+  const u = state.appUpdate;
+  const latest = u.remoteRelease ? clone(u.remoteRelease) : null;
+  const hasUpdate = !!latest && cmpVer(latest.version, u.currentVersion) > 0;
+  const isSkipped = !!latest && hasUpdate && u.skippedVersion === latest.version;
+  const shouldPrompt = hasUpdate && !isSkipped && !u.pendingRestart;
+  return {
+    current_version: u.currentVersion,
+    has_update: hasUpdate,
+    is_skipped: isSkipped,
+    should_prompt: shouldPrompt,
+    skipped_version: u.skippedVersion,
+    last_checked_at: u.lastCheckedAt,
+    from_cache: fromCache,
+    latest,
+    downloading: u.downloading,
+    downloaded_version: u.downloadedVersion,
+    downloaded_path: u.downloadedPath,
+    pending_restart: u.pendingRestart,
+    pending_restart_version: u.pendingRestartVersion,
+    restart_reason: u.restartReason,
+    can_rollback: u.canRollback,
+    rollback_version: u.rollbackVersion,
+    rollback_backed_up_at: u.rollbackBackedUpAt,
+    exe_path: "E:\\Tools\\SDV-Mod-Manager\\SDV-Mod-Manager.exe",
+    exe_dir_writable: u.exeDirWritable,
+    game_running: state.gameRunning,
+    releases_page_url: "https://github.com/Tisu769871669/sdv-mod-manager/releases",
+  };
+}
 
 // ─────────────────────────── entry ───────────────────────────
 

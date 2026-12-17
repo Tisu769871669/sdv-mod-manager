@@ -1,4 +1,4 @@
-# SDV Mod Manager — 前后端共享 Tauri v2 IPC 契约（同步至 V1.5.0，共 115 个命令）
+# SDV Mod Manager — 前后端共享 Tauri v2 IPC 契约（同步至 V1.6 自更新线，共 123 个命令）
 
 本文档是 `src-tauri/`（Rust 后端）与 `src/`（React/TypeScript 前端）之间的**唯一契约真相源**。
 所有 TypeScript 类型定义在 `src/lib/ipc-types.ts`，Rust Serde 结构定义在 `src-tauri/src/models.rs`，两边必须 1:1 严格一致。
@@ -36,6 +36,7 @@
      - `ROLLBACK_ORDER`（V1.4）：要撤销的安装之后，同一组件又被另一次还没撤销的安装或词典改动写过；必须先撤销较晚的那次（`details.job_id` 为被拒的事务）。
      - `PATH_TRAVERSAL` 在备份/回滚/覆盖安装搬动本机已有文件时，`details.file` 给出是哪个文件（V1.4，Q5）。
      - `NOT_IMPLEMENTED`（V1.5 第一阶段契约占位）：命令签名与数据结构已注册，尚未进入完整逻辑实现阶段。
+     - `APP_UPDATE_RATE_LIMITED` / `APP_UPDATE_DIR_NOT_WRITABLE` / `APP_UPDATE_DIGEST_MISSING` / `APP_UPDATE_CHECKSUM_MISMATCH` / `APP_UPDATE_CANCELLED` / `APP_UPDATE_NOT_AVAILABLE` / `APP_UPDATE_BACKUP_MISSING`（V1.6 S 节管家自更新专属错误码，网络/权限/校验异常均在 `details.releases_url` 附官方下载页地址）。
      - `ARCHIVE_ERROR` / `NETWORK_ERROR` / `IO_ERROR` / `DB_ERROR` / `INTERNAL_ERROR`
 4. **时间格式**：所有时间戳均为 ISO-8601 UTC 字符串（如 `"2026-12-14T09:00:00Z"`）；前端统一按**北京时间（Asia/Shanghai, UTC+8）**展示。
 
@@ -57,7 +58,7 @@
   }
   ```
 - **`event_type` 枚举**：
-  `"scan_progress" | "discover_progress" | "download_progress" | "staging_updated" | "install_progress" | "translate_progress" | "nxm_received" | "profile_switched" | "smapi_launch_update" | "game_status_changed" | "npc_looks_updated"`
+  `"scan_progress" | "discover_progress" | "download_progress" | "staging_updated" | "install_progress" | "translate_progress" | "nxm_received" | "profile_switched" | "smapi_launch_update" | "game_status_changed" | "npc_looks_updated" | "app_update_progress"`
 
 - **`game_status_changed` 的 `data`**（V1.4 / V1.5）：启动时 `{ "game_running": true, "running": true, "pid": 1234 }`；退出时（含关闭 SMAPI 黑窗口 `0xC000013A`）后端确认进程已清理完毕后立即推送 `{ "game_running": false, "running": false, "exit": GameExitVerdict }`，`message` 为判断标题（如「游戏闪退了」「你关掉了游戏」），并紧随推送一条 `smapi_launch_update`（`current: 0, total: 0, data: { "phase": "exited" }`）使前端加载卡片与状态条立即复位。`smapi_launch_update` 的 `data.phase` 取值为 `"loading" | "ready" | "exited"`。
 
@@ -66,7 +67,7 @@
 
 ---
 
-## 3. 全量 Tauri Commands 清单（共 115 个：M0 59 + M0.1 12 + V1.1 9 + V1.2 5 + V1.3 4 + V1.2.3 更新流修复 4 + V1.3 NPC 图鉴 2 + V1.4 9 + NPC 外观选择 8 + V1.5 3）
+## 3. 全量 Tauri Commands 清单（共 123 个：M0 59 + M0.1 12 + V1.1 9 + V1.2 5 + V1.3 4 + V1.2.3 更新流修复 4 + V1.3 NPC 图鉴 2 + V1.4 9 + NPC 外观选择 8 + V1.5 3 + V1.6 自更新 8）
 
 ### A. 健康状态、总览与环境探测（4 个）
 | Command | Request (`payload`) | Response | 说明 |
@@ -829,4 +830,285 @@ export interface StagingPortraiturePack {
 }
 ```
 
-*(总计 115 个注册命令，均在 `src/lib/ipc-types.ts`、`src/lib/tauri-bridge.ts`、`src-tauri/src/models.rs` 与 `src-tauri/src/lib.rs` 中 1:1 强类型对齐。)*
+---
+
+### S. V1.6：管家自更新（8 个命令）
+
+便携版管家（`SDV-Mod-Manager.exe` 与 `data\` 同目录）支持自动/手动检查 GitHub Releases 最新正式版、流式下载单文件 exe 并校验 SHA-256、备份 `data\` 核心数据库与配置文件后原地改名替换、一键重启以及从 `.exe.old` 连同数据备份一键回到上一版。
+
+#### S.1 命令清单
+
+| Command | Request (`payload`) | Response | 说明 |
+| :--- | :--- | :--- | :--- |
+| `get_app_update_status` | *(无)* | `AppUpdateStatus` | 纯本地零网络读取当前版本、缓存的远端版本、6 小时节流时间戳、跳过版本、已下载就绪包、待重启态、是否可回退上一版、目录可写态及游戏运行态 |
+| `check_app_update` | `CheckAppUpdateRequest` | `AppUpdateStatus` | 检查 `https://api.github.com/repos/Tisu769871669/sdv-mod-manager/releases/latest`（不带认证，复用 `github_client` / `http`）；`force=false` 时受 `SettingsPublic.auto_check_app_update` 控制，关闭开关或距上次成功检查未满 6 小时直接返回本地状态不联网，`force=true` 手动检查不受开关限制、立即请求 GitHub |
+| `download_app_update` | `DownloadAppUpdateRequest` | `AppUpdateDownloadResult` | 流式下载新版 `SDV-Mod-Manager.exe` 到 exe 同目录临时文件 `.sdv-app-update-*.part`，实时推送 `app_update_progress` 事件，支持随时取消；下载后强制校验 SHA-256 与 GitHub Asset `digest` 一致，不一致立即删除并报错 |
+| `cancel_app_update_download` | *(无)* | `SimpleOk` | 立即中断正在进行的自更新下载并删除 `.part` 临时文件；若无进行中下载，则清理尚未替换的 `.sdv-app-update-ready.exe` 临时包 |
+| `apply_app_update` | *(无)* | `AppUpdateApplyResult` | 游戏未运行时：先通过 `VACUUM INTO` 将 `data/manager.db`（含未落盘 WAL）与 `data/settings.json` 备份至 `data/app_update_backup/`，再把运行中的 `SDV-Mod-Manager.exe` 改名为 `SDV-Mod-Manager.exe.old`、把校验通过的新版临时文件移入原名并置 `pending_restart=true` |
+| `rollback_app_update` | *(无)* | `AppUpdateRollbackResult` | 游戏未运行且 `.exe.old` 与 `data/app_update_backup/manager.db` 均在时：把 `.exe.old` 换回 `SDV-Mod-Manager.exe`，同时在单事务内还原升级前的 `manager.db` 与 `settings.json`，置 `pending_restart=true` |
+| `skip_app_update_version` | `SkipAppUpdateRequest` | `AppUpdateStatus` | 记录玩家选择跳过的版本号（传 `null` 或空串清除跳过）；跳过后自动检查与底部状态条不再提示这一版，直到更高版本发布 |
+| `restart_app` | *(无)* | `SimpleOk` | 执行 `PRAGMA wal_checkpoint(TRUNCATE)` 刷盘后释放 `tauri-plugin-single-instance` 互斥锁，拉起新版（或回退后的）`SDV-Mod-Manager.exe` 并退出当前进程 |
+
+**S 节设置模型新增字段（向后兼容，Rust 侧默认 `true`）**：
+- `SettingsPublic.auto_check_app_update`（`boolean`，默认 `true`）与 `UpdateSettingsRequest.auto_check_app_update`（`boolean | null`）：「启动时自动检查管家更新」开关，持久化于 `data/settings.json`（旧版配置文件缺省该键时自动按 `true` 加载）。关闭后启动不再自动联网检查，调用 `check_app_update({ force: false })` 也直接返回本地状态；手动点「检查管家更新」调用 `check_app_update({ force: true })` 照常可用。
+
+#### S.2 行为细则与安全边界
+
+1. **自动检查开关、匿名请求与 6 小时节流**：
+   - 固定请求公开接口 `https://api.github.com/repos/Tisu769871669/sdv-mod-manager/releases/latest`，**严禁附带用户配置的 `github_token`**（避免过期或权限受限 Token 导致公开接口 401/403 失败），复用 `Redirects::Api` 与 `github_client::download_client` 代理及 TLS 策略。
+   - 仅当 `SettingsPublic.auto_check_app_update == true`（默认开启）时，管家启动完成后延迟约 3 秒在后台静默执行一次 `check_app_update({ force: false })`；若开关已关闭则不发起启动检查（手动调用 `check_app_update({ force: false })` 同样直接返回本地状态、零网络请求与零事件推送）。开关开启且距 `meta["app_update"].last_checked_at` 不足 6 小时（21,600 秒）时直接命中 SQLite 缓存不发请求；若发现新版本且 `should_prompt == true`，主动广播一条 `app_update_progress`（`data.phase = "available"`）。手动检查调用 `check_app_update({ force: true })` 不受开关与 6 小时节流限制，照常联网查询。
+   - 版本比较严格遵循语义化版本（SemVer 2.0.0，剥离前导 `v`/`V` 与 `+build` 元数据，正式版高于 `-rc`/`-beta` 预发布版）。
+2. **下载、取消与强制 SHA-256 校验**：
+   - 下载前先探测 `exe` 所在目录写权限，不可写时立即返回 `APP_UPDATE_DIR_NOT_WRITABLE`（免去白下 35 MB 后才发现目录只读）。
+   - GitHub API 的 Release Asset 必须带 `digest: "sha256:<64位十六进制>"`；缺失或格式非法时拒绝下载并返回 `APP_UPDATE_DIGEST_MISSING`。
+   - 流式写入 `<exe_dir>/.sdv-app-update-<id>.part` 期间通过 `sha2::Sha256` 同步计算 SHA-256；下载完毕 `sync_all()` 后比对摘要，**不一致立即删除 `.part` 临时文件并返回 `APP_UPDATE_CHECKSUM_MISMATCH`**；一致则改名为 `<exe_dir>/.sdv-app-update-ready.exe`。
+   - `cancel_app_update_download` 为非阻塞本地命令，通过原子标志与异步通知立即唤醒流式下载循环、关闭句柄并删除临时文件，返回 `APP_UPDATE_CANCELLED`。
+3. **数据备份、原地改名替换与回退（便携版布局）**：
+   - **游戏运行保护**：星露谷或 SMAPI 运行期间调用 `apply_app_update` 或 `rollback_app_update` 一律返回 `GAME_RUNNING`。
+   - **数据库 WAL 安全备份**：`manager.db` 运行在 SQLite WAL 模式下（实机 `manager.db-wal` 常达数 MB），**严禁直接 `fs::copy("manager.db")`**；后端统一使用 `VACUUM INTO` 生成完整合并 WAL 帧后的独立一致性快照至 `data/app_update_backup/manager.db`，并一并备份 `data/settings.json` 与 `backup_meta.json`。
+   - **Windows 运行中改名替换**：替换前二次复核 `.sdv-app-update-ready.exe` 的 SHA-256；将正在运行的 `SDV-Mod-Manager.exe` 改名为 `SDV-Mod-Manager.exe.old`，再将新文件移入 `SDV-Mod-Manager.exe`（若第二步失败则立即把 `.old` 改回原名自愈）。
+   - **一键回到上一版**：当 `SDV-Mod-Manager.exe.old` 与 `data/app_update_backup/manager.db` 均在且通过 `PRAGMA integrity_check` 时，`rollback_app_update` 先将当前运行 exe 移至 `.exe.rolled-back`、把 `.exe.old` 换回 `SDV-Mod-Manager.exe`，再通过 `ATTACH DATABASE` 在单事务内将全部表结构与数据还原至升级前备份、刷盘截断 WAL 并还原 `settings.json`。残留的 `.exe.rolled-back` 在重启进入旧版后由启动清理逻辑自动删除。
+
+#### S.3 进度事件（`app_update_progress`）与错误码
+
+- **`app_update_progress` 事件示例**：
+  ```json
+  {
+    "event_type": "app_update_progress",
+    "job_id": "app_upd_9f2c1a",
+    "current": 18874368,
+    "total": 35570688,
+    "message": "正在下载新版管家 v1.6.0（18.0 / 33.9 MB）…",
+    "timestamp": "2026-12-17T03:00:00Z",
+    "data": {
+      "phase": "downloading",
+      "version": "1.6.0",
+      "downloaded_bytes": 18874368,
+      "total_bytes": 35570688,
+      "percent": 53.1
+    }
+  }
+  ```
+  `data.phase` 取值：`"checking" | "available" | "downloading" | "verifying" | "verified" | "applying" | "applied" | "cancelled" | "failed"`。
+
+- **S 节错误码与大白话兜底约定**：
+  - `GAME_RUNNING`：星露谷或 SMAPI 正在运行时执行替换或回退（`details: null`）；前端提示先退出游戏，监听 `game_status_changed` 游戏退出后解锁按钮。
+  - `JOB_RUNNING`：已有下载或替换任务正在进行（`details: null`）；前端保持当前进度条展示，勿重复提交。
+  - `NETWORK_ERROR`：GitHub 连不上、连接超时或下载中途断流（`details: { "releases_url": "https://github.com/Tisu769871669/sdv-mod-manager/releases" }`）；前端展示大白话原因，提供「重试」与「打开下载页」按钮。
+  - `APP_UPDATE_RATE_LIMITED`：GitHub 匿名接口限流（HTTP 403 / 429，`details: { "releases_url": "..." }`）；前端提示访问频繁稍后再试，提供「打开下载页」按钮。
+  - `APP_UPDATE_DIR_NOT_WRITABLE`：管家所在文件夹只读或无管理员写入权限，如位于 `Program Files`（`details: { "exe_dir": "...", "releases_url": "..." }`）；前端提示把管家文件夹移到普通盘符目录，或点击「打开下载页」手动下载。
+  - `APP_UPDATE_DIGEST_MISSING`：Release 缺少 `.exe` 资产或缺少 `sha256:...` 摘要（`details: { "releases_url": "..." }`）；前端提示无法自动核验安装包，提供「打开下载页」手动查看。
+  - `APP_UPDATE_CHECKSUM_MISMATCH`：下载文件 SHA-256 与 GitHub `digest` 不一致，临时文件已自动删除（`details: { "expected_sha256": "...", "actual_sha256": "...", "releases_url": "..." }`）；前端提示文件损坏已自动清理，提供「重新下载」与「打开下载页」。
+  - `APP_UPDATE_CANCELLED`：玩家主动点击取消下载，临时文件已删除（`details: null`）；前端收起进度条并回到「立即更新」初始态，无需弹红字报错。
+  - `APP_UPDATE_NOT_AVAILABLE`：当前已是最新版或无可用新版可下载（`details: null`）；前端刷新状态展示「当前已是最新版本」。
+  - `APP_UPDATE_BACKUP_MISSING`：回退时缺少 `.exe.old` 或 `data/app_update_backup/manager.db` 损坏（`details: null`）；前端提示升级前备份不存在或已清理，为保护数据不执行回退。
+
+#### S.4 示例 JSON 与 TypeScript 类型定义
+
+- **`check_app_update` / `get_app_update_status` 响应示例（`AppUpdateStatus`）**：
+  ```json
+  {
+    "current_version": "1.5.0",
+    "has_update": true,
+    "is_skipped": false,
+    "should_prompt": true,
+    "skipped_version": null,
+    "last_checked_at": "2026-12-17T03:00:00Z",
+    "from_cache": false,
+    "latest": {
+      "version": "1.6.0",
+      "tag_name": "v1.6.0",
+      "name": "v1.6.0",
+      "published_at": "2026-12-17T02:30:00Z",
+      "body": "### Added\n- **管家自更新**：在设置页或底部状态条即可一键下载、校验并更新管家。",
+      "html_url": "https://github.com/Tisu769871669/sdv-mod-manager/releases/tag/v1.6.0",
+      "asset_name": "SDV-Mod-Manager.exe",
+      "asset_size": 35618816,
+      "download_url": "https://github.com/Tisu769871669/sdv-mod-manager/releases/download/v1.6.0/SDV-Mod-Manager.exe",
+      "digest": "sha256:3e15be02567e66ff5daad3a11babb5f03313d329313c65f221fe4a2ac2258168",
+      "sha256": "3e15be02567e66ff5daad3a11babb5f03313d329313c65f221fe4a2ac2258168"
+    },
+    "downloading": false,
+    "downloaded_version": null,
+    "downloaded_path": null,
+    "pending_restart": false,
+    "pending_restart_version": null,
+    "restart_reason": null,
+    "can_rollback": false,
+    "rollback_version": null,
+    "rollback_backed_up_at": null,
+    "exe_path": "D:\\SDV-Mod-Manager\\SDV-Mod-Manager.exe",
+    "exe_dir_writable": true,
+    "game_running": false,
+    "releases_page_url": "https://github.com/Tisu769871669/sdv-mod-manager/releases"
+  }
+  ```
+
+- **`apply_app_update` 响应示例（`AppUpdateApplyResult`）**：
+  ```json
+  {
+    "previous_version": "1.5.0",
+    "target_version": "1.6.0",
+    "exe_path": "D:\\SDV-Mod-Manager\\SDV-Mod-Manager.exe",
+    "old_exe_path": "D:\\SDV-Mod-Manager\\SDV-Mod-Manager.exe.old",
+    "backup_dir": "D:\\SDV-Mod-Manager\\data\\app_update_backup",
+    "message": "新版 v1.6.0 已替换就绪（上一版程序与数据已自动备份），重启管家完成更新。",
+    "status": { "...": "同上 AppUpdateStatus（pending_restart: true, can_rollback: true）" }
+  }
+  ```
+
+- **错误响应示例（校验失败 / 网络失败）**：
+  ```json
+  {
+    "error": "APP_UPDATE_CHECKSUM_MISMATCH",
+    "message": "下载的安装包校验未通过（文件可能不完整或损坏），已自动删掉临时文件。请重新下载，或打开下载页手动下载。",
+    "details": {
+      "expected_sha256": "3e15be02567e66ff5daad3a11babb5f03313d329313c65f221fe4a2ac2258168",
+      "actual_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "releases_url": "https://github.com/Tisu769871669/sdv-mod-manager/releases"
+    }
+  }
+  ```
+
+```ts
+// S 节 TypeScript 类型定义（严格对应 src/lib/ipc-types.ts 与 src-tauri/src/models.rs）
+export type AppUpdateProgressPhase =
+  | "checking"
+  | "available"
+  | "downloading"
+  | "verifying"
+  | "verified"
+  | "applying"
+  | "applied"
+  | "cancelled"
+  | "failed";
+
+export type AppUpdateRestartReason = "upgrade" | "rollback";
+
+export interface AppUpdateReleaseInfo {
+  version: string;
+  tag_name: string;
+  name: string;
+  published_at: string | null;
+  body: string;
+  html_url: string;
+  asset_name: string;
+  asset_size: number;
+  download_url: string;
+  digest: string;
+  sha256: string;
+}
+
+export interface AppUpdateStatus {
+  current_version: string;
+  has_update: boolean;
+  is_skipped: boolean;
+  should_prompt: boolean;
+  skipped_version: string | null;
+  last_checked_at: string | null;
+  from_cache: boolean;
+  latest: AppUpdateReleaseInfo | null;
+  downloading: boolean;
+  downloaded_version: string | null;
+  downloaded_path: string | null;
+  pending_restart: boolean;
+  pending_restart_version: string | null;
+  restart_reason: AppUpdateRestartReason | string | null;
+  can_rollback: boolean;
+  rollback_version: string | null;
+  rollback_backed_up_at: string | null;
+  exe_path: string;
+  exe_dir_writable: boolean;
+  game_running: boolean;
+  releases_page_url: string;
+}
+
+export interface CheckAppUpdateRequest {
+  /** false（默认）：受 SettingsPublic.auto_check_app_update 控制，关闭或 6 小时内已检查过时直接返回本地状态；true：手动点击立即请求 GitHub */
+  force?: boolean;
+}
+
+// SettingsPublic / UpdateSettingsRequest（F 节现有设置模型，S 节新增字段）
+export interface SettingsPublicAppUpdateFields {
+  /** 启动时是否自动检查管家新版本（默认 true；关闭后启动不再自动检查，手动检查照常可用） */
+  auto_check_app_update: boolean;
+}
+
+export interface UpdateSettingsAppUpdateFields {
+  /** 启动时自动检查管家新版本开关（默认 true） */
+  auto_check_app_update?: boolean | null;
+}
+
+export interface DownloadAppUpdateRequest {
+  /** 可选校验期望下载的目标版本号；省略时下载当前检测到的最新版本 */
+  version?: string | null;
+}
+
+export interface AppUpdateDownloadResult {
+  version: string;
+  temp_path: string;
+  size_bytes: number;
+  sha256: string;
+  reused_existing: boolean;
+  message: string;
+  status: AppUpdateStatus;
+}
+
+export interface AppUpdateApplyResult {
+  previous_version: string;
+  target_version: string;
+  exe_path: string;
+  old_exe_path: string;
+  backup_dir: string;
+  message: string;
+  status: AppUpdateStatus;
+}
+
+export interface AppUpdateRollbackResult {
+  restored_version: string | null;
+  exe_path: string;
+  restored_db: boolean;
+  restored_settings: boolean;
+  message: string;
+  status: AppUpdateStatus;
+}
+
+export interface SkipAppUpdateRequest {
+  /** 传入版本号（如 "1.6.0"）跳过该版提醒；传 null 或空串恢复提醒 */
+  version?: string | null;
+}
+```
+
+#### S.5 写给前端的界面与交互建议
+
+1. **设置页 ·「关于管家与版本更新」卡片**：
+   - 显示当前管家版本 `v{status.current_version}`、上次检查时间 `last_checked_at`（北京时间，未检查过显示「尚未检查」）以及「打开下载页」辅助链接（调 `openExternalUrl(status.releases_page_url)`）。
+   - 提供开关「启动时自动检查管家更新」：绑定现有设置字段 `settings.auto_check_app_update`（默认开启，通过 `api.updateSettings({ auto_check_app_update })` 保存）；关闭后启动不再自动联网检查，但下方手动「检查管家更新」按钮照常可用。
+   - 主操作按钮「检查管家更新」调用 `api.checkAppUpdate({ force: true })`：
+     - 若 `!status.has_update`，轻提示「当前已是最新版本（vX.Y.Z）」；
+     - 若 `status.has_update`，即使玩家此前点过「跳过这个版本」（`status.is_skipped == true`），在设置页内也应显示「发现新版本 vX.Y.Z（你之前跳过了提醒）」并可直接点开「查看更新说明 / 立即更新」。
+   - 当 `!status.exe_dir_writable` 时，在卡片内显示一行温和黄字：「当前管家所在文件夹不可写（如位于 Program Files），无法自动替换程序，可点击『打开下载页』手动下载覆盖，或把管家文件夹移到普通盘符目录」。
+   - **回到上一版入口**：当 `status.can_rollback == true` 时，在卡片底部提供次级操作「回到上一版{status.rollback_version ? `（v${status.rollback_version}）` : ""}」。点击前弹二次确认框，明确展示这句大白话说明：「升级后新增的后悔药记录和方案会回到升级前，Mods 和存档不受影响」（同时提示程序与设置会一并换回上一版备份）。若 `status.game_running == true`，禁用该按钮并提示「请先退出星露谷再回退管家版本」。
+2. **底部状态条 · 轻量新版本提醒（不强弹打断）**：
+   - 应用启动挂载时调一次 `api.getAppUpdateStatus()` 读取本地状态，并在全局 `subscribeAppEvents` 中监听 `event_type === "app_update_progress"`（当 `settings.auto_check_app_update === true` 且后台 3 秒延迟自动检查发现新版推送 `data.phase === "available"` 时同步刷新状态；若用户关闭了该开关，启动后不再自动检查）。
+   - 仅当 `status.should_prompt === true` 时，在底部状态条显示醒目但不挡路的胶囊按钮：`有新版本 v{latest.version}`；玩家点击胶囊再打开「更新说明弹窗」，避免刚打开管家想开玩游戏时被强弹窗口打断。
+3. **更新说明弹窗（Release Notes Modal）**：
+   - 顶部展示 `v{status.current_version} → v{latest.version}`、发布日期（`latest.published_at` 转北京时间）与安装包体积（`formatBytes(latest.asset_size)`，约 34 MB）。
+   - 主体区域渲染 `latest.body`（Keep a Changelog 中文说明列表），下方可折叠显示 `SHA-256: {latest.sha256}` 与「在 GitHub 查看完整发布页」。
+   - 底部三按钮：
+     - 主按钮「立即下载并更新」（若 `downloaded_version === latest.version` 已下载好，则直接文案变为「立即替换新版本」）；
+     - 次按钮「稍后再说」（仅关闭弹窗，保留状态条胶囊）；
+     - 文字按钮「跳过这个版本」（调用 `api.skipAppUpdateVersion({ version: latest.version })`，关闭弹窗且状态条不再提示该版本）。
+4. **下载进度条与取消交互**：
+   - 点击更新后调用 `api.downloadAppUpdate({ version: latest.version })`，根据 `app_update_progress` 事件实时渲染进度条：
+     - `phase === "downloading"`：展示百分比 `data.percent.toFixed(0)%`、字节进度（如 `18.0 / 33.9 MB`）以及「取消下载」按钮（调用 `api.cancelAppUpdateDownload()`；捕获到 `APP_UPDATE_CANCELLED` 时静默复位按钮，不当作错误弹窗）；
+     - `phase === "verifying"`：进度条满格并显示「正在核对 SHA-256 安全校验…」。
+   - 若玩家在下载途中关闭弹窗，底部状态条胶囊可同步显示 `正在下载新版 53%…`，点开可回到弹窗。
+5. **游戏运行拦截与重启完成提示**：
+   - 下载并校验通过后：
+     - 若当时 `game_running === false`，可自动衔接调用 `api.applyAppUpdate()`（或让玩家点「立即替换并重启」）；
+     - 若当时 `game_running === true`，不调用 `applyAppUpdate`，而是在弹窗和状态条提示「新版已下载校验完成，等退出游戏后即可替换」（收到 `game_status_changed` 且 `!running` 时自动点亮「立即替换」按钮）。
+   - `applyAppUpdate()` 或 `rollbackAppUpdate()` 成功后（`status.pending_restart === true`），在弹窗及状态条固定显示醒目提示条：「重启管家完成更新（将切换至 v{status.pending_restart_version}）」，主按钮「立即重启管家」调用 `api.restartApp()`，旁配「稍后手动重启」。
+   - 所有失败场景（连不上 GitHub、限流、目录只读、校验不一致）均直接展示后端返回的大白话 `error.message`，并在弹窗/Toast 旁固定附上「打开下载页」按钮（读取 `error.details?.releases_url ?? status.releases_page_url`）。
+
+*(总计 123 个注册命令，均在 `src/lib/ipc-types.ts`、`src/lib/tauri-bridge.ts`、`src-tauri/src/models.rs` 与 `src-tauri/src/lib.rs` 中 1:1 强类型对齐。)*

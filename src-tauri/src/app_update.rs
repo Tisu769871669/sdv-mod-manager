@@ -1,0 +1,2820 @@
+//! SDV Mod Manager — V1.6 管家自更新后端模块（对应 `docs/IPC_CONTRACT.md` S 节）
+//!
+//! 职责涵盖：
+//! 1. 基于 `sha2::Sha256` 的流式文件与下载完整性校验（`sha256_finalize_hex` 与 `sha256_file`）；
+//! 2. GitHub Releases 最新版本匿名检查、启动自动检查开关、6 小时自动检查节流缓存、语义化版本比较与跳过指定版本；
+//! 3. 目录写权限前置探测、流式下载进度推送、非阻塞即时取消与强制 SHA-256 摘要核验；
+//! 4. SQLite WAL 安全快照备份（`VACUUM INTO`）、便携版 `.exe` -> `.exe.old` 原地改名替换与失败自愈；
+//! 5. 单事务 `ATTACH DATABASE` 全库对齐还原、`settings.json` 原子恢复与释放单实例锁重启。
+
+use super::*;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    io::Read,
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
+};
+use tokio::io::AsyncWriteExt;
+
+/// 官方 GitHub Releases 页面地址（网络/权限/校验错误统一附于 `details.releases_url`）
+pub(crate) const RELEASES_PAGE_URL: &str =
+    "https://github.com/Tisu769871669/sdv-mod-manager/releases";
+
+/// 默认的 GitHub 最新正式版查询接口（匿名访问，严禁附带用户 `github_token`）
+const DEFAULT_LATEST_API_URL: &str =
+    "https://api.github.com/repos/Tisu769871669/sdv-mod-manager/releases/latest";
+
+/// 自动检查节流窗口：6 小时（21,600 秒）
+const CHECK_THROTTLE_SECS: i64 = 21_600;
+
+/// SQLite `meta` 表中的自更新状态持久化键
+const META_KEY: &str = "app_update";
+
+/// 下载完成并通过 SHA-256 校验的待替换安装包文件名（位于 exe 同目录）
+const READY_EXE_NAME: &str = ".sdv-app-update-ready.exe";
+
+/// 流式下载过程中的临时文件名前缀与后缀
+const PART_PREFIX: &str = ".sdv-app-update-";
+const PART_SUFFIX: &str = ".part";
+
+/// 升级前核心数据库与设置备份目录名（位于 `data/` 下）
+const BACKUP_DIR_NAME: &str = "app_update_backup";
+const BACKUP_TMP_DIR_NAME: &str = ".app_update_backup_tmp";
+const BACKUP_PREV_DIR_NAME: &str = ".app_update_backup_prev";
+const BACKUP_META_FILE: &str = "backup_meta.json";
+
+// ─────────────────────── 1. 基于 sha2::Sha256 的流式完整性校验 ───────────────────────
+
+/// 将 `sha2::Sha256` 计算结果格式化为 64 位小写十六进制摘要
+pub(crate) fn sha256_finalize_hex(hasher: Sha256) -> String {
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    hex
+}
+
+/// 按 64KB 缓冲流式读取磁盘文件并用 `sha2::Sha256` 计算十六进制小写摘要
+pub(crate) fn sha256_file(path: &Path) -> AppResult<String> {
+    let mut file = fs::File::open(long_path(path))?;
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut hasher = Sha256::new();
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(sha256_finalize_hex(hasher))
+}
+
+// ─────────────────────── 2. 运行时控制器与持久化状态模型 ───────────────────────
+
+/// 跨 `Engine::session` 共享的自更新并发控制与状态容器
+#[derive(Default)]
+pub(crate) struct AppUpdateController {
+    /// 当前是否正在后台流式下载新版安装包
+    pub(crate) downloading: AtomicBool,
+    /// 用户是否已请求取消当前流式下载
+    pub(crate) cancelled: AtomicBool,
+    /// 异步通知：立即唤醒阻塞在网络流上的 `tokio::select!` 下载循环
+    pub(crate) cancel_notify: tokio::sync::Notify,
+    /// 已完成替换或回退、等待重启生效的 `(target_version, reason)`
+    pub(crate) pending_restart: Mutex<Option<(String, String)>>,
+    /// 测试或本地沙盒覆盖 GitHub `/releases/latest` 地址
+    pub(crate) api_url_override: Mutex<Option<String>>,
+    /// 单元测试覆盖当前管家运行版本号（生产环境不启用，固定取 `CARGO_PKG_VERSION`）
+    #[cfg(test)]
+    pub(crate) current_version_override: Mutex<Option<String>>,
+}
+
+/// 下载进行态 RAII 守卫，保证任何正常返回、错误分支或 panic 均复位 `downloading`
+struct DownloadingGuard<'a>(&'a AppUpdateController);
+
+impl Drop for DownloadingGuard<'_> {
+    fn drop(&mut self) {
+        self.0.downloading.store(false, Ordering::SeqCst);
+    }
+}
+
+/// SQLite `meta` 表 `"app_update"` 键持久化记录
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct PersistedAppUpdateMeta {
+    last_checked_at: Option<String>,
+    skipped_version: Option<String>,
+    latest: Option<AppUpdateReleaseInfo>,
+    downloaded_version: Option<String>,
+    downloaded_sha256: Option<String>,
+}
+
+/// `data/app_update_backup/backup_meta.json` 备份元信息
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct AppUpdateBackupMeta {
+    previous_version: String,
+    target_version: String,
+    backed_up_at: String,
+}
+
+// ─────────────────────── 3. 路径、版本与摘要校验辅助函数 ───────────────────────
+
+/// 规范化真实运行 exe 路径：转为绝对路径，并在意外以 `.old` 或 `.rolled-back` 启动时还原到 `.exe`
+pub(crate) fn normalize_runtime_exe_path(raw_exe: &Path) -> PathBuf {
+    let mut p = std::path::absolute(raw_exe).unwrap_or_else(|_| raw_exe.to_path_buf());
+    let replacement = p.file_name().and_then(|n| n.to_str()).and_then(|name| {
+        let mut clean = name;
+        loop {
+            let lower = clean.to_ascii_lowercase();
+            if lower.ends_with(".old") {
+                clean = &clean[..clean.len() - 4];
+            } else if lower.ends_with(".rolled-back") {
+                clean = &clean[..clean.len() - ".rolled-back".len()];
+            } else {
+                break;
+            }
+        }
+        (clean != name && !clean.is_empty()).then(|| clean.to_owned())
+    });
+    if let Some(clean_name) = replacement {
+        p.set_file_name(clean_name);
+    }
+    p
+}
+
+/// 拼接 `<exe_path>.old` 备份路径
+fn old_exe_path(exe_path: &Path) -> PathBuf {
+    let mut os = exe_path.as_os_str().to_os_string();
+    os.push(".old");
+    PathBuf::from(os)
+}
+
+/// 拼接 `<exe_path>.rolled-back` 临时回退路径
+fn rolled_back_exe_path(exe_path: &Path) -> PathBuf {
+    let mut os = exe_path.as_os_str().to_os_string();
+    os.push(".rolled-back");
+    PathBuf::from(os)
+}
+
+/// 启动时自动清理上次异常中断或回退遗留的临时文件（`.exe.rolled-back`、`.sdv-app-update-*.part`、临时备份目录）。
+/// 注意：严格保留 `.exe.old` 与 `data/app_update_backup/`，以便升级重启后玩家仍可一键回到上一版！
+pub(crate) fn cleanup_app_update_remnants(exe_path: &Path, data_root: &Path) {
+    let rolled_back = rolled_back_exe_path(exe_path);
+    if long_path(&rolled_back)
+        .symlink_metadata()
+        .is_ok_and(|m| m.is_file() && !link(&m))
+    {
+        let _ = fs::remove_file(long_path(&rolled_back));
+    }
+
+    if let Some(exe_dir) = exe_path.parent() {
+        if let Ok(entries) = fs::read_dir(long_path(exe_dir)) {
+            for entry in entries.flatten() {
+                let name = txt(entry.file_name());
+                if name.starts_with(PART_PREFIX)
+                    && name.ends_with(PART_SUFFIX)
+                    && entry
+                        .path()
+                        .symlink_metadata()
+                        .is_ok_and(|m| m.is_file() && !link(&m))
+                {
+                    let _ = fs::remove_file(long_path(&entry.path()));
+                }
+            }
+        }
+    }
+
+    for stale_dir in [BACKUP_TMP_DIR_NAME, BACKUP_PREV_DIR_NAME] {
+        let p = data_root.join(stale_dir);
+        if long_path(&p)
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_dir() && !link(&m))
+        {
+            let _ = fs::remove_dir_all(long_path(&p));
+        }
+    }
+}
+
+/// 剥离首尾空白与前导 `v` / `V`，保留预发布后缀用于规范化展示
+pub(crate) fn normalize_version(raw: &str) -> String {
+    raw.trim().trim_start_matches(['v', 'V']).trim().to_owned()
+}
+
+/// 语义化版本比较：`candidate` 是否严格高于 `current`（对齐 `deps::newer`，支持 `v` 前缀、`-rc`/`-beta`、`+build`）
+pub(crate) fn is_newer_version(candidate: &str, current: &str) -> bool {
+    let c = normalize_version(candidate);
+    let cur = normalize_version(current);
+    !c.is_empty() && !cur.is_empty() && deps::newer(&c, &cur)
+}
+
+/// 判断两个版本号在语义化版本意义下是否等价（忽略 `v` 前缀与 `+build` 元数据）
+pub(crate) fn same_version(a: &str, b: &str) -> bool {
+    let na = normalize_version(a);
+    let nb = normalize_version(b);
+    !na.is_empty() && !nb.is_empty() && !deps::newer(&na, &nb) && !deps::newer(&nb, &na)
+}
+
+/// 解析并校验 GitHub Asset `digest` 字段（必须形如 `"sha256:<64位十六进制>"`），返回全小写 64 位摘要
+pub(crate) fn parse_sha256_digest(digest: &str) -> Option<String> {
+    let trimmed = digest.trim();
+    let hex = trimmed
+        .strip_prefix("sha256:")
+        .or_else(|| trimmed.strip_prefix("SHA256:"))?;
+    let hex = hex.trim();
+    if hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Some(hex.to_ascii_lowercase())
+    } else {
+        None
+    }
+}
+
+/// 构造附带官方下载页地址的 `NETWORK_ERROR`
+fn app_update_network_err(message: impl Into<String>) -> AppError {
+    AppError::with_details(
+        "NETWORK_ERROR",
+        message,
+        json!({ "releases_url": RELEASES_PAGE_URL }),
+    )
+}
+
+/// 构造附带 `exe_dir` 与官方下载页地址的 `APP_UPDATE_DIR_NOT_WRITABLE`
+fn dir_not_writable_err(exe_dir: &Path, detail: &dyn std::fmt::Display) -> AppError {
+    AppError::with_details(
+        "APP_UPDATE_DIR_NOT_WRITABLE",
+        format!(
+            "管家所在文件夹无法写入（{detail}）。如果管家放在了 Program Files 等受保护目录，请把管家整个文件夹移到普通盘符目录后再试，或打开下载页手动下载。"
+        ),
+        json!({
+            "exe_dir": txt(exe_dir),
+            "releases_url": RELEASES_PAGE_URL,
+        }),
+    )
+}
+
+/// 真实探测 `exe` 所在目录当前是否可创建并删除临时文件（避免误判 Windows 文件夹 `FILE_ATTRIBUTE_READONLY` 装饰位）
+fn probe_dir_writable(dir: &Path) -> bool {
+    if !long_path(dir).is_dir() {
+        return false;
+    }
+    tempfile::Builder::new()
+        .prefix(".sdv-write-probe-")
+        .tempfile_in(long_path(dir))
+        .is_ok()
+}
+
+/// 读取 `data/app_update_backup/backup_meta.json`
+fn read_backup_meta(backup_dir: &Path) -> Option<AppUpdateBackupMeta> {
+    let bytes = fs::read(long_path(&backup_dir.join(BACKUP_META_FILE))).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+/// 从 GitHub `/releases/latest` JSON 解析 `AppUpdateReleaseInfo`
+/// 挑选规则：优先匹配 `SDV-Mod-Manager.exe`（忽略大小写）；若无同名资产，则回退唯一的 `.exe` 资产。
+fn parse_latest_release(v: &Value) -> AppResult<AppUpdateReleaseInfo> {
+    let tag_name = v["tag_name"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            app_update_network_err(
+                "GitHub 返回的版本信息缺少 tag_name，请稍后重试或打开下载页查看。",
+            )
+        })?;
+    let version = normalize_version(tag_name);
+    if version.is_empty() {
+        return Err(app_update_network_err(
+            "GitHub 返回的版本号格式无效，请打开下载页手动查看。",
+        ));
+    }
+
+    let name = v["name"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(tag_name)
+        .to_owned();
+    let published_at = v["published_at"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let body = v["body"].as_str().unwrap_or_default().to_owned();
+    let html_url = v["html_url"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(RELEASES_PAGE_URL)
+        .to_owned();
+
+    let exe_assets: Vec<&Value> = v["assets"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|a| {
+            a["name"]
+                .as_str()
+                .is_some_and(|n| n.trim().to_ascii_lowercase().ends_with(".exe"))
+        })
+        .collect();
+
+    let chosen = exe_assets
+        .iter()
+        .copied()
+        .find(|a| {
+            a["name"]
+                .as_str()
+                .is_some_and(|n| n.trim().eq_ignore_ascii_case("SDV-Mod-Manager.exe"))
+        })
+        .or_else(|| (exe_assets.len() == 1).then(|| exe_assets[0]));
+
+    let (asset_name, asset_size, download_url, digest, sha256) = if let Some(asset) = chosen {
+        let a_name = asset["name"].as_str().unwrap_or_default().trim().to_owned();
+        let a_size = asset["size"].as_u64().unwrap_or(0);
+        let a_url = asset["browser_download_url"]
+            .as_str()
+            .unwrap_or_default()
+            .trim()
+            .to_owned();
+        let raw_digest = asset["digest"]
+            .as_str()
+            .unwrap_or_default()
+            .trim()
+            .to_owned();
+        let parsed_sha = parse_sha256_digest(&raw_digest).unwrap_or_default();
+        (a_name, a_size, a_url, raw_digest, parsed_sha)
+    } else {
+        (
+            String::new(),
+            0,
+            String::new(),
+            String::new(),
+            String::new(),
+        )
+    };
+
+    Ok(AppUpdateReleaseInfo {
+        version,
+        tag_name: tag_name.to_owned(),
+        name,
+        published_at,
+        body,
+        html_url,
+        asset_name,
+        asset_size,
+        download_url,
+        digest,
+        sha256,
+    })
+}
+
+/// SQLite 标识符双引号安全转义
+fn quote_ident(ident: &str) -> String {
+    format!("\"{}\"", ident.replace('"', "\"\""))
+}
+
+/// 通过 `ATTACH DATABASE` 在单笔事务内将当前 `main` 数据库完整对齐还原到升级前备份库，并截断 WAL
+fn restore_db_from_backup(conn: &rusqlite::Connection, backup_db_path: &Path) -> AppResult<()> {
+    conn.execute(
+        "ATTACH DATABASE ?1 AS app_rollback_src;",
+        [txt(backup_db_path)],
+    )?;
+
+    let tx_result = (|| -> AppResult<()> {
+        let src_tables: Vec<(String, String)> = {
+            let mut stmt = conn.prepare(
+                "SELECT name, sql FROM app_rollback_src.sqlite_master \
+                 WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND sql IS NOT NULL \
+                 ORDER BY rootpage ASC",
+            )?;
+            let rows =
+                stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+
+        let src_extras: Vec<String> = {
+            let mut stmt = conn.prepare(
+                "SELECT sql FROM app_rollback_src.sqlite_master \
+                 WHERE type IN ('index', 'trigger', 'view') \
+                   AND name NOT LIKE 'sqlite_%' \
+                   AND sql IS NOT NULL",
+            )?;
+            let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+
+        let main_objects: Vec<(String, String)> = {
+            let mut stmt = conn.prepare(
+                "SELECT type, name FROM main.sqlite_master \
+                 WHERE type IN ('view', 'trigger', 'index', 'table') \
+                   AND name NOT LIKE 'sqlite_%' \
+                   AND (type = 'table' OR sql IS NOT NULL)",
+            )?;
+            let rows =
+                stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+
+        conn.execute_batch("BEGIN IMMEDIATE;")?;
+        let inner = (|| -> AppResult<()> {
+            // 先移除自定义视图、触发器与二级索引，再删除全部用户表（包含升级后新增的表）
+            for kind in ["view", "trigger", "index", "table"] {
+                for (obj_type, obj_name) in &main_objects {
+                    if obj_type == kind {
+                        let kw = kind.to_ascii_uppercase();
+                        conn.execute_batch(&format!(
+                            "DROP {kw} IF EXISTS main.{};",
+                            quote_ident(obj_name)
+                        ))?;
+                    }
+                }
+            }
+
+            // 按备份库 DDL 原样重建每张表并还原全部数据（保留原始 rowid 排序）
+            for (table_name, create_sql) in &src_tables {
+                conn.execute_batch(create_sql)?;
+                let q_table = quote_ident(table_name);
+
+                let cols: Vec<String> = {
+                    let mut stmt = conn.prepare(&format!("PRAGMA main.table_info({q_table});"))?;
+                    let rows = stmt.query_map([], |r| r.get::<_, String>(1))?;
+                    rows.collect::<Result<Vec<_>, _>>()?
+                };
+
+                let has_explicit_rowid_alias = cols.iter().any(|c| {
+                    matches!(c.to_ascii_lowercase().as_str(), "rowid" | "oid" | "_rowid_")
+                });
+                let without_rowid = create_sql.to_ascii_uppercase().contains("WITHOUT ROWID");
+
+                let copied_with_rowid =
+                    if !cols.is_empty() && !has_explicit_rowid_alias && !without_rowid {
+                        let col_list = cols
+                            .iter()
+                            .map(|c| quote_ident(c))
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        let sql = format!(
+                            "INSERT INTO main.{q_table} (rowid, {col_list}) \
+                         SELECT rowid, {col_list} FROM app_rollback_src.{q_table};"
+                        );
+                        conn.execute_batch(&sql).is_ok()
+                    } else {
+                        false
+                    };
+
+                if !copied_with_rowid {
+                    conn.execute_batch(&format!(
+                        "INSERT INTO main.{q_table} SELECT * FROM app_rollback_src.{q_table};"
+                    ))?;
+                }
+            }
+
+            // 重建备份库中的自定义索引、触发器与视图
+            for extra_sql in &src_extras {
+                conn.execute_batch(extra_sql)?;
+            }
+
+            Ok(())
+        })();
+
+        match inner {
+            Ok(()) => {
+                conn.execute_batch("COMMIT;")?;
+                Ok(())
+            }
+            Err(err) => {
+                let _ = conn.execute_batch("ROLLBACK;");
+                Err(err)
+            }
+        }
+    })();
+
+    let detach_res = conn.execute_batch("DETACH DATABASE app_rollback_src;");
+    tx_result?;
+    detach_res?;
+    conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
+    Ok(())
+}
+
+// ─────────────────────── 4. Engine 8 个自更新 IPC 命令实现 ───────────────────────
+
+impl Engine {
+    /// 获取当前运行的管家版本号（单测支持通过 `current_version_override` 模拟任意起始版本）
+    pub(crate) fn current_app_version(&self) -> String {
+        #[cfg(test)]
+        if let Some(v) = self
+            .app_update_ctl
+            .current_version_override
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        {
+            return v;
+        }
+        env!("CARGO_PKG_VERSION").to_owned()
+    }
+
+    /// 读取 SQLite `meta["app_update"]` 持久化状态
+    fn load_app_update_meta(&self) -> AppResult<PersistedAppUpdateMeta> {
+        Ok(self.db.get("meta", META_KEY)?.unwrap_or_default())
+    }
+
+    /// 保存 SQLite `meta["app_update"]` 持久化状态
+    fn save_app_update_meta(&self, meta: &PersistedAppUpdateMeta) -> AppResult<()> {
+        self.db.put("meta", META_KEY, meta)
+    }
+
+    /// 组装完整的 `AppUpdateStatus` 本地快照（零网络请求）
+    pub(crate) fn build_app_update_status(&self, from_cache: bool) -> AppResult<AppUpdateStatus> {
+        let current_version = self.current_app_version();
+        let meta = self.load_app_update_meta()?;
+        let latest = meta.latest.clone();
+        let has_update = latest
+            .as_ref()
+            .is_some_and(|rel| is_newer_version(&rel.version, &current_version));
+
+        let skipped_version = meta
+            .skipped_version
+            .clone()
+            .map(|s| normalize_version(&s))
+            .filter(|s| !s.is_empty());
+        let is_skipped = match (&latest, &skipped_version) {
+            (Some(rel), Some(skip)) => same_version(&rel.version, skip),
+            _ => false,
+        };
+
+        let pending_pair = self
+            .app_update_ctl
+            .pending_restart
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let (pending_restart, pending_restart_version, restart_reason) = match pending_pair {
+            Some((ver, reason)) => (true, (!ver.trim().is_empty()).then_some(ver), Some(reason)),
+            None => (false, None, None),
+        };
+
+        let should_prompt = has_update && !is_skipped && !pending_restart;
+        let downloading = self.app_update_ctl.downloading.load(Ordering::SeqCst);
+
+        let exe_dir = self.exe_path.parent().unwrap_or(Path::new("."));
+        let ready_path = exe_dir.join(READY_EXE_NAME);
+        let (downloaded_version, downloaded_path) = if long_path(&ready_path).is_file() {
+            match meta
+                .downloaded_version
+                .as_ref()
+                .filter(|v| is_newer_version(v, &current_version))
+            {
+                Some(ver) => (Some(ver.clone()), Some(txt(&ready_path))),
+                None => (None, None),
+            }
+        } else {
+            (None, None)
+        };
+
+        let old_exe = old_exe_path(&self.exe_path);
+        let backup_dir = self.root.join(BACKUP_DIR_NAME);
+        let backup_db = backup_dir.join("manager.db");
+        let can_rollback = long_path(&old_exe).is_file() && long_path(&backup_db).is_file();
+        let (rollback_version, rollback_backed_up_at) = if can_rollback {
+            match read_backup_meta(&backup_dir) {
+                Some(bm) => (
+                    (!bm.previous_version.trim().is_empty()).then_some(bm.previous_version),
+                    (!bm.backed_up_at.trim().is_empty()).then_some(bm.backed_up_at),
+                ),
+                None => (None, None),
+            }
+        } else {
+            (None, None)
+        };
+
+        let exe_dir_writable = probe_dir_writable(exe_dir);
+        let game_running = (self.game_running)();
+
+        Ok(AppUpdateStatus {
+            current_version,
+            has_update,
+            is_skipped,
+            should_prompt,
+            skipped_version,
+            last_checked_at: meta.last_checked_at,
+            from_cache,
+            latest,
+            downloading,
+            downloaded_version,
+            downloaded_path,
+            pending_restart,
+            pending_restart_version,
+            restart_reason,
+            can_rollback,
+            rollback_version,
+            rollback_backed_up_at,
+            exe_path: txt(&self.exe_path),
+            exe_dir_writable,
+            game_running,
+            releases_page_url: RELEASES_PAGE_URL.to_owned(),
+        })
+    }
+
+    /// 1) `get_app_update_status`：纯本地零网络读取管家当前自更新状态
+    pub fn get_app_update_status(&self) -> AppResult<AppUpdateStatus> {
+        let has_cached_check = self.load_app_update_meta()?.last_checked_at.is_some();
+        self.build_app_update_status(has_cached_check)
+    }
+
+    /// 2) `check_app_update`：匿名查询 GitHub Releases `/latest`（支持启动自动检查开关、6 小时节流与强制刷新）
+    pub fn check_app_update(
+        &mut self,
+        payload: CheckAppUpdateRequest,
+    ) -> AppResult<AppUpdateStatus> {
+        let mut meta = self.load_app_update_meta()?;
+        if !payload.force {
+            // 关闭「启动时自动检查管家更新」开关时，非强制自动检查直接返回本地状态，不联网也不推送事件
+            if !self.cfg.public.auto_check_app_update {
+                return self.build_app_update_status(meta.last_checked_at.is_some());
+            }
+            if let Some(last_ts) = meta.last_checked_at.as_deref() {
+                if let Ok(parsed) = chrono::DateTime::parse_from_rfc3339(last_ts) {
+                    let elapsed = chrono::Utc::now()
+                        .signed_duration_since(parsed.with_timezone(&chrono::Utc))
+                        .num_seconds();
+                    if (0..CHECK_THROTTLE_SECS).contains(&elapsed) {
+                        return self.build_app_update_status(true);
+                    }
+                }
+            }
+        }
+
+        let api_url = self
+            .app_update_ctl
+            .api_url_override
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .unwrap_or_else(|| DEFAULT_LATEST_API_URL.to_owned());
+
+        self.emit(
+            "app_update_progress",
+            "",
+            0,
+            0,
+            "正在连接 GitHub 检查管家新版本…",
+            Some(json!({ "phase": "checking" })),
+        );
+
+        // 严禁携带用户配置的 github_token，复用 Redirects::Api 客户端策略并在释放 Engine 锁期间请求
+        let http = self.http.clone();
+        let release_json: Value = self.network(async move {
+            let resp = http
+                .get(&api_url)
+                .header(reqwest::header::ACCEPT, "application/vnd.github+json")
+                .send_checked()
+                .await
+                .map_err(|e| {
+                    app_update_network_err(format!(
+                        "无法连接 GitHub 检查管家更新（{}）。请检查网络或代理设置，也可直接打开下载页查看。",
+                        e.message
+                    ))
+                })?;
+
+            let code = resp.status().as_u16();
+            if matches!(code, 403 | 429) {
+                return Err(AppError::with_details(
+                    "APP_UPDATE_RATE_LIMITED",
+                    "GitHub 公开接口访问过于频繁，暂时触发限流。请稍后再试，或点击打开下载页直接查看最新版本。",
+                    json!({ "releases_url": RELEASES_PAGE_URL }),
+                ));
+            }
+            if !resp.status().is_success() {
+                return Err(app_update_network_err(format!(
+                    "检查管家更新失败（GitHub 返回 HTTP {code}），请稍后重试或打开下载页手动查看。"
+                )));
+            }
+            resp.json::<Value>().await.map_err(|_| {
+                app_update_network_err(
+                    "GitHub 返回的版本信息格式异常，请稍后重试或打开下载页手动查看。",
+                )
+            })
+        })?;
+
+        let latest_info = parse_latest_release(&release_json)?;
+        meta.last_checked_at = Some(now());
+        meta.latest = Some(latest_info);
+        self.save_app_update_meta(&meta)?;
+
+        let status = self.build_app_update_status(false)?;
+        if status.should_prompt {
+            if let Some(rel) = &status.latest {
+                self.emit(
+                    "app_update_progress",
+                    "",
+                    0,
+                    0,
+                    &format!("发现管家新版本 v{}", rel.version),
+                    Some(json!({
+                        "phase": "available",
+                        "version": rel.version,
+                    })),
+                );
+            }
+        }
+        Ok(status)
+    }
+
+    /// 3) `download_app_update`：流式下载新版单文件 exe，支持实时进度、即时取消与强制 SHA-256 核验
+    pub fn download_app_update(
+        &mut self,
+        payload: DownloadAppUpdateRequest,
+    ) -> AppResult<AppUpdateDownloadResult> {
+        let mut meta = self.load_app_update_meta()?;
+        let latest = meta.latest.clone().ok_or_else(|| {
+            AppError::new(
+                "APP_UPDATE_NOT_AVAILABLE",
+                "尚未获取到可下载的新版本信息，请先点击检查管家更新。",
+            )
+        })?;
+
+        let current_version = self.current_app_version();
+        if !is_newer_version(&latest.version, &current_version) {
+            return Err(AppError::new(
+                "APP_UPDATE_NOT_AVAILABLE",
+                format!("当前管家 v{current_version} 已是最新版本，无需下载更新。"),
+            ));
+        }
+
+        if let Some(req_ver) = payload
+            .version
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if !same_version(req_ver, &latest.version) {
+                return Err(AppError::invalid(format!(
+                    "请求下载的版本 v{} 与最新检测到的版本 v{} 不一致，请先重新检查更新。",
+                    normalize_version(req_ver),
+                    latest.version
+                )));
+            }
+        }
+
+        let expected_sha256 = parse_sha256_digest(&latest.digest).ok_or_else(|| {
+            AppError::with_details(
+                "APP_UPDATE_DIGEST_MISSING",
+                "该版本发布包缺少可执行文件资源或官方 SHA-256 摘要，为确保安全已拒绝自动下载，请打开下载页手动查看。",
+                json!({ "releases_url": RELEASES_PAGE_URL }),
+            )
+        })?;
+
+        let allow_local_http = self
+            .app_update_ctl
+            .api_url_override
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
+            || cfg!(test);
+        let url_ok = latest.download_url.starts_with("https://")
+            || allow_local_http
+                && (latest.download_url.starts_with("http://127.0.0.1:")
+                    || latest.download_url.starts_with("http://localhost:"));
+        if latest.download_url.is_empty() || !url_ok {
+            return Err(AppError::with_details(
+                "APP_UPDATE_DIGEST_MISSING",
+                "该版本发布包缺少有效的安全下载地址，请打开下载页手动查看。",
+                json!({ "releases_url": RELEASES_PAGE_URL }),
+            ));
+        }
+
+        let exe_dir = self.exe_path.parent().ok_or_else(invalid)?.to_path_buf();
+        let ready_path = exe_dir.join(READY_EXE_NAME);
+        let job_id = format!("app_upd_{}", &id()[..8]);
+
+        // 若磁盘上已存在待替换包且实际 SHA-256 与官方 digest 完全一致，直接复用免重复下载
+        if long_path(&ready_path).is_file() {
+            if let Ok(existing_sha) = sha256_file(&ready_path) {
+                if existing_sha == expected_sha256 {
+                    let size_bytes = long_path(&ready_path).metadata()?.len();
+                    meta.downloaded_version = Some(latest.version.clone());
+                    meta.downloaded_sha256 = Some(expected_sha256.clone());
+                    self.save_app_update_meta(&meta)?;
+                    self.emit(
+                        "app_update_progress",
+                        &job_id,
+                        size_bytes as usize,
+                        size_bytes as usize,
+                        &format!("新版管家 v{} 已在本地校验就绪", latest.version),
+                        Some(json!({
+                            "phase": "verified",
+                            "version": latest.version,
+                            "downloaded_bytes": size_bytes,
+                            "total_bytes": size_bytes,
+                            "percent": 100.0,
+                        })),
+                    );
+                    let status = self.build_app_update_status(meta.last_checked_at.is_some())?;
+                    return Ok(AppUpdateDownloadResult {
+                        version: latest.version.clone(),
+                        temp_path: txt(&ready_path),
+                        size_bytes,
+                        sha256: expected_sha256,
+                        reused_existing: true,
+                        message: format!(
+                            "新版管家 v{} 安装包已通过 SHA-256 校验，随时可替换。",
+                            latest.version
+                        ),
+                        status,
+                    });
+                }
+            }
+            let _ = fs::remove_file(long_path(&ready_path));
+        }
+
+        // 在发起 35MB 网络下载前，直接创建 `.part` 文件完成 exe_dir 真实写权限探测
+        let part_path = exe_dir.join(format!("{PART_PREFIX}{}{PART_SUFFIX}", id()));
+        let std_part_file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(long_path(&part_path))
+            .map_err(|e| dir_not_writable_err(&exe_dir, &e))?;
+
+        // 持锁期间复位取消状态并清空 Notify 上可能残留的旧许可，再标记进入下载态
+        let ctl = self.app_update_ctl.clone();
+        ctl.cancelled.store(false, Ordering::SeqCst);
+        let _ = futures_util::FutureExt::now_or_never(ctl.cancel_notify.notified());
+        ctl.downloading.store(true, Ordering::SeqCst);
+        let dl_guard = DownloadingGuard(&ctl);
+
+        let client = self.downloads.clone();
+        let download_url = latest.download_url.clone();
+        let target_ver = latest.version.clone();
+        let fallback_total = latest.asset_size;
+
+        enum StreamOutcome {
+            Completed {
+                downloaded_bytes: u64,
+                actual_sha256: String,
+            },
+            Cancelled {
+                downloaded_bytes: u64,
+                total_bytes: u64,
+            },
+            RateLimited,
+            NetworkFailed(String),
+            IoFailed(std::io::Error),
+        }
+
+        let outcome = self.network(async {
+            let mut out_file = tokio::fs::File::from_std(std_part_file);
+            let mut hasher = Sha256::new();
+            let mut downloaded_bytes = 0u64;
+            let mut total_bytes = fallback_total;
+
+            if ctl.cancelled.load(Ordering::SeqCst) {
+                drop(out_file);
+                return StreamOutcome::Cancelled {
+                    downloaded_bytes,
+                    total_bytes,
+                };
+            }
+
+            let send_res = tokio::select! {
+                biased;
+                _ = ctl.cancel_notify.notified() => {
+                    drop(out_file);
+                    return StreamOutcome::Cancelled { downloaded_bytes, total_bytes };
+                }
+                r = client.get(&download_url).send_checked() => r,
+            };
+
+            let mut resp = match send_res {
+                Ok(r) => r,
+                Err(e) => {
+                    drop(out_file);
+                    return StreamOutcome::NetworkFailed(format!(
+                        "下载新版管家失败，无法连接下载源（{}）。请重试或打开下载页手动下载。",
+                        e.message
+                    ));
+                }
+            };
+
+            let code = resp.status().as_u16();
+            if matches!(code, 403 | 429) {
+                drop(out_file);
+                return StreamOutcome::RateLimited;
+            }
+            if !resp.status().is_success() {
+                drop(out_file);
+                return StreamOutcome::NetworkFailed(format!(
+                    "下载新版管家失败（服务器返回 HTTP {code}），请稍后重试或打开下载页手动下载。"
+                ));
+            }
+
+            if let Some(len) = resp.content_length().filter(|&n| n > 0) {
+                total_bytes = len;
+            }
+
+            self.emit(
+                "app_update_progress",
+                &job_id,
+                0,
+                total_bytes as usize,
+                &format!("正在开始下载新版管家 v{target_ver}…"),
+                Some(json!({
+                    "phase": "downloading",
+                    "version": target_ver,
+                    "downloaded_bytes": 0,
+                    "total_bytes": total_bytes,
+                    "percent": 0.0,
+                })),
+            );
+
+            let mut last_emit_bytes = 0u64;
+            let mut last_emit_at = Instant::now();
+
+            loop {
+                if ctl.cancelled.load(Ordering::SeqCst) {
+                    drop(out_file);
+                    return StreamOutcome::Cancelled {
+                        downloaded_bytes,
+                        total_bytes,
+                    };
+                }
+
+                let next_chunk = tokio::select! {
+                    biased;
+                    _ = ctl.cancel_notify.notified() => {
+                        drop(out_file);
+                        return StreamOutcome::Cancelled { downloaded_bytes, total_bytes };
+                    }
+                    c = resp.chunk() => c,
+                };
+
+                match next_chunk {
+                    Ok(Some(chunk)) => {
+                        if let Err(e) = out_file.write_all(&chunk).await {
+                            drop(out_file);
+                            return StreamOutcome::IoFailed(e);
+                        }
+                        hasher.update(&chunk);
+                        downloaded_bytes += chunk.len() as u64;
+
+                        let should_emit = downloaded_bytes - last_emit_bytes >= 256 * 1024
+                            || last_emit_at.elapsed() >= Duration::from_millis(100)
+                            || (total_bytes > 0 && downloaded_bytes >= total_bytes);
+                        if should_emit {
+                            last_emit_bytes = downloaded_bytes;
+                            last_emit_at = Instant::now();
+                            let percent = if total_bytes > 0 {
+                                ((downloaded_bytes as f64 / total_bytes as f64) * 1000.0)
+                                    .round()
+                                    .clamp(0.0, 1000.0)
+                                    / 10.0
+                            } else {
+                                0.0
+                            };
+                            let mb_done = downloaded_bytes as f64 / (1024.0 * 1024.0);
+                            let msg = if total_bytes > 0 {
+                                let mb_total = total_bytes as f64 / (1024.0 * 1024.0);
+                                format!(
+                                    "正在下载新版管家 v{target_ver}（{mb_done:.1} / {mb_total:.1} MB）…"
+                                )
+                            } else {
+                                format!("正在下载新版管家 v{target_ver}（已下载 {mb_done:.1} MB）…")
+                            };
+                            self.emit(
+                                "app_update_progress",
+                                &job_id,
+                                downloaded_bytes as usize,
+                                total_bytes as usize,
+                                &msg,
+                                Some(json!({
+                                    "phase": "downloading",
+                                    "version": target_ver,
+                                    "downloaded_bytes": downloaded_bytes,
+                                    "total_bytes": total_bytes,
+                                    "percent": percent,
+                                })),
+                            );
+                        }
+                    }
+                    Ok(None) => break,
+                    Err(e) => {
+                        drop(out_file);
+                        return StreamOutcome::NetworkFailed(format!(
+                            "下载新版管家中途断流（{}），临时文件已自动清理。请点击重试或打开下载页手动下载。",
+                            AppError::from(e).message
+                        ));
+                    }
+                }
+            }
+
+            if let Err(e) = out_file.flush().await {
+                drop(out_file);
+                return StreamOutcome::IoFailed(e);
+            }
+            if let Err(e) = out_file.sync_all().await {
+                drop(out_file);
+                return StreamOutcome::IoFailed(e);
+            }
+            drop(out_file);
+
+            StreamOutcome::Completed {
+                downloaded_bytes,
+                actual_sha256: sha256_finalize_hex(hasher),
+            }
+        });
+
+        // 提前复位 downloading 标志，使后续事件回调和 status 快照立即呈现 downloading == false
+        drop(dl_guard);
+
+        match outcome {
+            StreamOutcome::Cancelled {
+                downloaded_bytes,
+                total_bytes,
+            } => {
+                let _ = fs::remove_file(long_path(&part_path));
+                self.emit(
+                    "app_update_progress",
+                    &job_id,
+                    downloaded_bytes as usize,
+                    total_bytes as usize,
+                    "已取消下载新版管家",
+                    Some(json!({
+                        "phase": "cancelled",
+                        "version": latest.version,
+                        "downloaded_bytes": downloaded_bytes,
+                        "total_bytes": total_bytes,
+                    })),
+                );
+                Err(AppError::new(
+                    "APP_UPDATE_CANCELLED",
+                    "已取消下载新版管家，临时文件已自动清理。",
+                ))
+            }
+            StreamOutcome::RateLimited => {
+                let _ = fs::remove_file(long_path(&part_path));
+                self.emit(
+                    "app_update_progress",
+                    &job_id,
+                    0,
+                    0,
+                    "GitHub 下载触发限流",
+                    Some(json!({
+                        "phase": "failed",
+                        "version": latest.version,
+                    })),
+                );
+                Err(AppError::with_details(
+                    "APP_UPDATE_RATE_LIMITED",
+                    "GitHub 下载访问过于频繁触发限流，请稍后再试或打开下载页手动下载。",
+                    json!({ "releases_url": RELEASES_PAGE_URL }),
+                ))
+            }
+            StreamOutcome::NetworkFailed(msg) => {
+                let _ = fs::remove_file(long_path(&part_path));
+                self.emit(
+                    "app_update_progress",
+                    &job_id,
+                    0,
+                    0,
+                    &msg,
+                    Some(json!({
+                        "phase": "failed",
+                        "version": latest.version,
+                    })),
+                );
+                Err(app_update_network_err(msg))
+            }
+            StreamOutcome::IoFailed(err) => {
+                let _ = fs::remove_file(long_path(&part_path));
+                self.emit(
+                    "app_update_progress",
+                    &job_id,
+                    0,
+                    0,
+                    "写入新版安装包失败",
+                    Some(json!({
+                        "phase": "failed",
+                        "version": latest.version,
+                    })),
+                );
+                if err.kind() == std::io::ErrorKind::PermissionDenied {
+                    Err(dir_not_writable_err(&exe_dir, &err))
+                } else {
+                    Err(AppError::with_details(
+                        "IO_ERROR",
+                        format!("写入新版管家临时文件失败（{err}），请检查磁盘空间与目录权限。"),
+                        json!({
+                            "exe_dir": txt(&exe_dir),
+                            "releases_url": RELEASES_PAGE_URL,
+                        }),
+                    ))
+                }
+            }
+            StreamOutcome::Completed {
+                downloaded_bytes,
+                actual_sha256,
+            } => {
+                self.emit(
+                    "app_update_progress",
+                    &job_id,
+                    downloaded_bytes as usize,
+                    downloaded_bytes as usize,
+                    "正在核对安装包 SHA-256 安全校验…",
+                    Some(json!({
+                        "phase": "verifying",
+                        "version": latest.version,
+                        "downloaded_bytes": downloaded_bytes,
+                        "total_bytes": downloaded_bytes,
+                        "percent": 100.0,
+                    })),
+                );
+
+                if actual_sha256 != expected_sha256 {
+                    let _ = fs::remove_file(long_path(&part_path));
+                    self.emit(
+                        "app_update_progress",
+                        &job_id,
+                        downloaded_bytes as usize,
+                        downloaded_bytes as usize,
+                        "安装包 SHA-256 校验未通过，已自动删除临时文件",
+                        Some(json!({
+                            "phase": "failed",
+                            "version": latest.version,
+                        })),
+                    );
+                    return Err(AppError::with_details(
+                        "APP_UPDATE_CHECKSUM_MISMATCH",
+                        "下载的安装包校验未通过（文件可能不完整或损坏），已自动删掉临时文件。请重新下载，或打开下载页手动下载。",
+                        json!({
+                            "expected_sha256": expected_sha256,
+                            "actual_sha256": actual_sha256,
+                            "releases_url": RELEASES_PAGE_URL,
+                        }),
+                    ));
+                }
+
+                if long_path(&ready_path).exists() {
+                    let _ = fs::remove_file(long_path(&ready_path));
+                }
+                if let Err(e) = fs::rename(long_path(&part_path), long_path(&ready_path)) {
+                    let _ = fs::remove_file(long_path(&part_path));
+                    return Err(dir_not_writable_err(&exe_dir, &e));
+                }
+
+                // 重新读取最新 meta 以保留下载期间用户可能修改的 skipped_version 等字段
+                let mut fresh_meta = self.load_app_update_meta()?;
+                fresh_meta.downloaded_version = Some(latest.version.clone());
+                fresh_meta.downloaded_sha256 = Some(expected_sha256.clone());
+                self.save_app_update_meta(&fresh_meta)?;
+
+                self.emit(
+                    "app_update_progress",
+                    &job_id,
+                    downloaded_bytes as usize,
+                    downloaded_bytes as usize,
+                    &format!("新版管家 v{} 下载并校验通过", latest.version),
+                    Some(json!({
+                        "phase": "verified",
+                        "version": latest.version,
+                        "downloaded_bytes": downloaded_bytes,
+                        "total_bytes": downloaded_bytes,
+                        "percent": 100.0,
+                    })),
+                );
+
+                let status = self.build_app_update_status(fresh_meta.last_checked_at.is_some())?;
+                Ok(AppUpdateDownloadResult {
+                    version: latest.version,
+                    temp_path: txt(&ready_path),
+                    size_bytes: downloaded_bytes,
+                    sha256: expected_sha256,
+                    reused_existing: false,
+                    message: "新版安装包下载完成并通过 SHA-256 安全校验。".to_owned(),
+                    status,
+                })
+            }
+        }
+    }
+
+    /// 4) `cancel_app_update_download`：非阻塞中断正在进行的下载；若无进行中下载则清理待替换临时包
+    pub fn cancel_app_update_download(&mut self) -> AppResult<SimpleOk> {
+        if self.app_update_ctl.downloading.load(Ordering::SeqCst) {
+            self.app_update_ctl.cancelled.store(true, Ordering::SeqCst);
+            self.app_update_ctl.cancel_notify.notify_one();
+            return Ok(SimpleOk {
+                ok: true,
+                message: Some("已发出取消下载指令。".to_owned()),
+            });
+        }
+
+        if let Some(exe_dir) = self.exe_path.parent() {
+            let ready_path = exe_dir.join(READY_EXE_NAME);
+            if long_path(&ready_path).is_file() {
+                let _ = fs::remove_file(long_path(&ready_path));
+            }
+            cleanup_app_update_remnants(&self.exe_path, &self.root);
+        }
+
+        let mut meta = self.load_app_update_meta()?;
+        if meta.downloaded_version.is_some() || meta.downloaded_sha256.is_some() {
+            meta.downloaded_version = None;
+            meta.downloaded_sha256 = None;
+            self.save_app_update_meta(&meta)?;
+        }
+
+        Ok(SimpleOk {
+            ok: true,
+            message: Some("已清理尚未替换的安装包临时文件。".to_owned()),
+        })
+    }
+
+    /// 5) `apply_app_update`：校验就绪包 -> `VACUUM INTO` WAL 安全备份 -> `.exe` 改名 `.exe.old` 替换
+    pub fn apply_app_update(&mut self) -> AppResult<AppUpdateApplyResult> {
+        if (self.game_running)() {
+            return Err(AppError::new(
+                "GAME_RUNNING",
+                "检测到星露谷物语或 SMAPI 正在运行，请先退出游戏后再替换管家新版本。",
+            ));
+        }
+
+        let exe_dir = self.exe_path.parent().ok_or_else(invalid)?.to_path_buf();
+        let ready_path = exe_dir.join(READY_EXE_NAME);
+        if !long_path(&ready_path).is_file() {
+            return Err(AppError::new(
+                "APP_UPDATE_NOT_AVAILABLE",
+                "未找到已下载就绪的新版安装包，请先下载新版管家。",
+            ));
+        }
+        if !long_path(&self.exe_path).is_file() {
+            return Err(AppError::with_details(
+                "IO_ERROR",
+                format!(
+                    "未找到当前管家程序文件（{}），无法执行原地备份与替换，请打开下载页手动下载覆盖。",
+                    txt(&self.exe_path)
+                ),
+                json!({
+                    "exe_dir": txt(&exe_dir),
+                    "releases_url": RELEASES_PAGE_URL,
+                }),
+            ));
+        }
+
+        let mut meta = self.load_app_update_meta()?;
+        let (target_version, expected_sha256) = if let Some(rel) = &meta.latest {
+            let sha = parse_sha256_digest(&rel.digest).ok_or_else(|| {
+                AppError::with_details(
+                    "APP_UPDATE_DIGEST_MISSING",
+                    "目标版本缺少有效的官方 SHA-256 校验摘要，为确保安全已阻止替换。",
+                    json!({ "releases_url": RELEASES_PAGE_URL }),
+                )
+            })?;
+            (rel.version.clone(), sha)
+        } else if let (Some(ver), Some(sha)) = (
+            meta.downloaded_version.clone(),
+            meta.downloaded_sha256
+                .as_deref()
+                .and_then(|h| parse_sha256_digest(&format!("sha256:{h}"))),
+        ) {
+            (ver, sha)
+        } else {
+            return Err(AppError::new(
+                "APP_UPDATE_NOT_AVAILABLE",
+                "缺少目标版本的校验信息，请重新检查并下载更新。",
+            ));
+        };
+
+        let previous_version = self.current_app_version();
+        if !is_newer_version(&target_version, &previous_version) {
+            return Err(AppError::new(
+                "APP_UPDATE_NOT_AVAILABLE",
+                format!(
+                    "当前管家 v{previous_version} 已不低于目标版本 v{target_version}，无需替换。"
+                ),
+            ));
+        }
+
+        self.emit(
+            "app_update_progress",
+            "",
+            0,
+            1,
+            &format!("正在复核安装包并备份数据，准备替换至 v{target_version}…"),
+            Some(json!({
+                "phase": "applying",
+                "version": target_version,
+            })),
+        );
+
+        // 1) 替换前二次复核磁盘上 `.sdv-app-update-ready.exe` 的 SHA-256，防下载后被损坏或篡改
+        let actual_sha256 = sha256_file(&ready_path)?;
+        if actual_sha256 != expected_sha256 {
+            let _ = fs::remove_file(long_path(&ready_path));
+            meta.downloaded_version = None;
+            meta.downloaded_sha256 = None;
+            let _ = self.save_app_update_meta(&meta);
+            self.emit(
+                "app_update_progress",
+                "",
+                0,
+                1,
+                "待替换安装包二次 SHA-256 校验未通过，已自动清理",
+                Some(json!({
+                    "phase": "failed",
+                    "version": target_version,
+                })),
+            );
+            return Err(AppError::with_details(
+                "APP_UPDATE_CHECKSUM_MISMATCH",
+                "待替换的新版安装包校验未通过（可能已被修改或损坏），已自动删掉临时文件，请重新下载。",
+                json!({
+                    "expected_sha256": expected_sha256,
+                    "actual_sha256": actual_sha256,
+                    "releases_url": RELEASES_PAGE_URL,
+                }),
+            ));
+        }
+
+        // 2) 在 data/.app_update_backup_tmp/ 中用 VACUUM INTO 生成完整合并 WAL 帧后的 manager.db 快照
+        let tmp_backup_dir = self.root.join(BACKUP_TMP_DIR_NAME);
+        let prev_backup_dir = self.root.join(BACKUP_PREV_DIR_NAME);
+        let backup_dir = self.root.join(BACKUP_DIR_NAME);
+
+        if long_path(&tmp_backup_dir).exists() {
+            fs::remove_dir_all(long_path(&tmp_backup_dir))?;
+        }
+        if long_path(&prev_backup_dir).exists() {
+            let _ = fs::remove_dir_all(long_path(&prev_backup_dir));
+        }
+        fs::create_dir_all(long_path(&tmp_backup_dir))?;
+
+        let vacuum_target = tmp_backup_dir.join("manager.db");
+        if let Err(e) = self.db.0.execute("VACUUM INTO ?1;", [txt(&vacuum_target)]) {
+            let _ = fs::remove_dir_all(long_path(&tmp_backup_dir));
+            return Err(AppError::db(e));
+        }
+
+        let settings_src = self.root.join("settings.json");
+        if long_path(&settings_src).is_file() {
+            if let Err(e) = fs::copy(
+                long_path(&settings_src),
+                long_path(&tmp_backup_dir.join("settings.json")),
+            ) {
+                let _ = fs::remove_dir_all(long_path(&tmp_backup_dir));
+                return Err(e.into());
+            }
+        }
+
+        let backup_meta = AppUpdateBackupMeta {
+            previous_version: previous_version.clone(),
+            target_version: target_version.clone(),
+            backed_up_at: now(),
+        };
+        if let Err(e) = write_json(&tmp_backup_dir.join(BACKUP_META_FILE), &backup_meta) {
+            let _ = fs::remove_dir_all(long_path(&tmp_backup_dir));
+            return Err(e);
+        }
+
+        let had_prev_backup = long_path(&backup_dir).exists();
+        if had_prev_backup {
+            fs::rename(long_path(&backup_dir), long_path(&prev_backup_dir))?;
+        }
+        if let Err(e) = fs::rename(long_path(&tmp_backup_dir), long_path(&backup_dir)) {
+            let _ = fs::remove_dir_all(long_path(&tmp_backup_dir));
+            if had_prev_backup {
+                let _ = fs::rename(long_path(&prev_backup_dir), long_path(&backup_dir));
+            }
+            return Err(e.into());
+        }
+
+        let restore_prev_backup = || {
+            let _ = fs::remove_dir_all(long_path(&backup_dir));
+            if had_prev_backup {
+                let _ = fs::rename(long_path(&prev_backup_dir), long_path(&backup_dir));
+            }
+        };
+
+        // 3) 原地改名替换：SDV-Mod-Manager.exe -> SDV-Mod-Manager.exe.old，再把就绪包移入原名
+        let old_exe = old_exe_path(&self.exe_path);
+        if long_path(&old_exe).exists() {
+            if let Err(e) = fs::remove_file(long_path(&old_exe)) {
+                restore_prev_backup();
+                return Err(AppError::with_details(
+                    "IO_ERROR",
+                    format!(
+                        "无法清理旧版备份程序 {}（{e}）。可能有上一版管家进程仍在后台驻留，请关闭后重试，或打开下载页手动更新。",
+                        txt(&old_exe)
+                    ),
+                    json!({
+                        "exe_dir": txt(&exe_dir),
+                        "releases_url": RELEASES_PAGE_URL,
+                    }),
+                ));
+            }
+        }
+
+        if let Err(e) = fs::rename(long_path(&self.exe_path), long_path(&old_exe)) {
+            restore_prev_backup();
+            return if e.kind() == std::io::ErrorKind::PermissionDenied {
+                Err(dir_not_writable_err(&exe_dir, &e))
+            } else {
+                Err(AppError::with_details(
+                    "IO_ERROR",
+                    format!("将当前管家程序改名为备份文件失败（{e}），未做任何改动。"),
+                    json!({
+                        "exe_dir": txt(&exe_dir),
+                        "releases_url": RELEASES_PAGE_URL,
+                    }),
+                ))
+            };
+        }
+
+        if let Err(e) = fs::rename(long_path(&ready_path), long_path(&self.exe_path)) {
+            // 自愈：立即将 `.old` 改回 `SDV-Mod-Manager.exe` 并恢复原备份目录
+            let _ = fs::rename(long_path(&old_exe), long_path(&self.exe_path));
+            restore_prev_backup();
+            return if e.kind() == std::io::ErrorKind::PermissionDenied {
+                Err(dir_not_writable_err(&exe_dir, &e))
+            } else {
+                Err(AppError::with_details(
+                    "IO_ERROR",
+                    format!("移入新版管家程序失败（{e}），已自动恢复原有程序文件。"),
+                    json!({
+                        "exe_dir": txt(&exe_dir),
+                        "releases_url": RELEASES_PAGE_URL,
+                    }),
+                ))
+            };
+        }
+
+        if had_prev_backup {
+            let _ = fs::remove_dir_all(long_path(&prev_backup_dir));
+        }
+
+        // 4) 清理已消费的下载标记并置 pending_restart = (target_version, "upgrade")
+        meta.downloaded_version = None;
+        meta.downloaded_sha256 = None;
+        let _ = self.save_app_update_meta(&meta);
+
+        *self
+            .app_update_ctl
+            .pending_restart
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) =
+            Some((target_version.clone(), "upgrade".to_owned()));
+
+        self.emit(
+            "app_update_progress",
+            "",
+            1,
+            1,
+            &format!("新版 v{target_version} 已替换就绪，重启管家完成更新"),
+            Some(json!({
+                "phase": "applied",
+                "version": target_version,
+            })),
+        );
+
+        let status = self.build_app_update_status(meta.last_checked_at.is_some())?;
+        Ok(AppUpdateApplyResult {
+            previous_version,
+            target_version: target_version.clone(),
+            exe_path: txt(&self.exe_path),
+            old_exe_path: txt(&old_exe),
+            backup_dir: txt(&backup_dir),
+            message: format!(
+                "新版 v{target_version} 已替换就绪（上一版程序与数据已自动备份），重启管家完成更新。"
+            ),
+            status,
+        })
+    }
+
+    /// 6) `rollback_app_update`：将 `.exe.old`、`manager.db` 与 `settings.json` 一并原子还原至升级前状态
+    pub fn rollback_app_update(&mut self) -> AppResult<AppUpdateRollbackResult> {
+        if (self.game_running)() {
+            return Err(AppError::new(
+                "GAME_RUNNING",
+                "检测到星露谷物语或 SMAPI 正在运行，请先退出游戏后再回退管家版本。",
+            ));
+        }
+
+        let old_exe = old_exe_path(&self.exe_path);
+        let rolled_back_exe = rolled_back_exe_path(&self.exe_path);
+        let backup_dir = self.root.join(BACKUP_DIR_NAME);
+        let backup_db_path = backup_dir.join("manager.db");
+
+        // 1) 校验 `.exe.old` 与 `data/app_update_backup/manager.db` 均存在并通过 `PRAGMA integrity_check`
+        if !long_path(&old_exe).is_file() || !long_path(&backup_db_path).is_file() {
+            return Err(AppError::new(
+                "APP_UPDATE_BACKUP_MISSING",
+                "未找到升级前的程序备份（.exe.old）或数据库备份，为保护你的数据不执行回退。",
+            ));
+        }
+        if !long_path(&self.exe_path).is_file() {
+            return Err(AppError::new(
+                "APP_UPDATE_BACKUP_MISSING",
+                "未找到当前管家程序文件，无法安全执行版本换回。",
+            ));
+        }
+
+        {
+            let check_conn = rusqlite::Connection::open_with_flags(
+                &backup_db_path,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )
+            .map_err(|e| {
+                AppError::new(
+                    "APP_UPDATE_BACKUP_MISSING",
+                    format!("升级前数据库备份无法读取（{e}），为保护当前数据已中止回退。"),
+                )
+            })?;
+            let verdict: String = check_conn
+                .query_row("PRAGMA integrity_check;", [], |r| r.get(0))
+                .map_err(|e| {
+                    AppError::new(
+                        "APP_UPDATE_BACKUP_MISSING",
+                        format!("升级前数据库备份校验出错（{e}），为保护当前数据已中止回退。"),
+                    )
+                })?;
+            if !verdict.eq_ignore_ascii_case("ok") {
+                return Err(AppError::new(
+                    "APP_UPDATE_BACKUP_MISSING",
+                    format!("升级前数据库备份已损坏（{verdict}），为保护当前数据已中止回退。"),
+                ));
+            }
+        }
+
+        let restored_version = read_backup_meta(&backup_dir)
+            .map(|m| m.previous_version)
+            .filter(|s| !s.trim().is_empty());
+
+        // 2) 将当前 exe 移至 `.exe.rolled-back`，再将 `.exe.old` 换回 `.exe`（保留 `.rolled-back` 直至 DB 还原成功以便双向自愈）
+        let exe_dir = self.exe_path.parent().ok_or_else(invalid)?.to_path_buf();
+        if long_path(&rolled_back_exe).exists() {
+            if let Err(e) = fs::remove_file(long_path(&rolled_back_exe)) {
+                return Err(AppError::with_details(
+                    "IO_ERROR",
+                    format!(
+                        "无法清理上次遗留的回退临时文件 {}（{e}），请先重启管家后再试。",
+                        txt(&rolled_back_exe)
+                    ),
+                    json!({ "exe_dir": txt(&exe_dir), "releases_url": RELEASES_PAGE_URL }),
+                ));
+            }
+        }
+
+        if let Err(e) = fs::rename(long_path(&self.exe_path), long_path(&rolled_back_exe)) {
+            return if e.kind() == std::io::ErrorKind::PermissionDenied {
+                Err(dir_not_writable_err(&exe_dir, &e))
+            } else {
+                Err(e.into())
+            };
+        }
+
+        if let Err(e) = fs::rename(long_path(&old_exe), long_path(&self.exe_path)) {
+            let _ = fs::rename(long_path(&rolled_back_exe), long_path(&self.exe_path));
+            return if e.kind() == std::io::ErrorKind::PermissionDenied {
+                Err(dir_not_writable_err(&exe_dir, &e))
+            } else {
+                Err(e.into())
+            };
+        }
+
+        let revert_exe_swap = || {
+            let _ = fs::rename(long_path(&self.exe_path), long_path(&old_exe));
+            let _ = fs::rename(long_path(&rolled_back_exe), long_path(&self.exe_path));
+        };
+
+        // 3) 单事务 ATTACH DATABASE 将 main 库全部表与行还原到升级前快照，失败则连 exe 一并换回避免半回退
+        if let Err(e) = restore_db_from_backup(&self.db.0, &backup_db_path) {
+            revert_exe_swap();
+            return Err(e);
+        }
+
+        // 4) 原子写回备份中的 settings.json（若存在）并重载内存配置、清空模组库缓存
+        let backup_settings = backup_dir.join("settings.json");
+        let restored_settings = if long_path(&backup_settings).is_file() {
+            let raw_bytes = match fs::read(long_path(&backup_settings)) {
+                Ok(b) => b,
+                Err(e) => {
+                    revert_exe_swap();
+                    return Err(e.into());
+                }
+            };
+            let live_settings = self.root.join("settings.json");
+            let write_res = (|| -> AppResult<()> {
+                let mut tmp = tempfile::NamedTempFile::new_in(long_path(&self.root))?;
+                std::io::Write::write_all(&mut tmp, &raw_bytes)?;
+                tmp.as_file().sync_all()?;
+                tmp.persist(long_path(&live_settings))
+                    .map_err(|e| e.error)?;
+                Ok(())
+            })();
+            if let Err(e) = write_res {
+                revert_exe_swap();
+                return Err(e);
+            }
+            self.cfg = config::Config::load(&live_settings, config::detect)?;
+            true
+        } else {
+            false
+        };
+
+        self.invalidate_library();
+
+        // 全部还原落稳后：尽力删除 `.exe.rolled-back`（Windows 当前进程锁定时忽略，下次启动自动清理）并移除已消费的备份目录
+        let _ = fs::remove_file(long_path(&rolled_back_exe));
+        let _ = fs::remove_dir_all(long_path(&backup_dir));
+
+        *self
+            .app_update_ctl
+            .pending_restart
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some((
+            restored_version.clone().unwrap_or_default(),
+            "rollback".to_owned(),
+        ));
+
+        let has_cached_check = self
+            .load_app_update_meta()
+            .ok()
+            .and_then(|m| m.last_checked_at)
+            .is_some();
+        let status = self.build_app_update_status(has_cached_check)?;
+        let ver_text = restored_version
+            .as_deref()
+            .map(|v| format!(" v{v}"))
+            .unwrap_or_default();
+
+        Ok(AppUpdateRollbackResult {
+            restored_version,
+            exe_path: txt(&self.exe_path),
+            restored_db: true,
+            restored_settings,
+            message: format!(
+                "已换回上一版管家{ver_text}，数据库与设置均已恢复到升级前备份，重启管家即可生效。"
+            ),
+            status,
+        })
+    }
+
+    /// 7) `skip_app_update_version`：记录或清除玩家选择跳过的更新版本号
+    pub fn skip_app_update_version(
+        &mut self,
+        payload: SkipAppUpdateRequest,
+    ) -> AppResult<AppUpdateStatus> {
+        let mut meta = self.load_app_update_meta()?;
+        meta.skipped_version = payload
+            .version
+            .as_deref()
+            .map(normalize_version)
+            .filter(|s| !s.is_empty());
+        self.save_app_update_meta(&meta)?;
+        self.build_app_update_status(meta.last_checked_at.is_some())
+    }
+
+    /// 8) `restart_app`：截断刷盘 SQLite WAL，释放单实例互斥锁并拉起目标 `SDV-Mod-Manager.exe`
+    pub fn restart_app(&mut self) -> AppResult<SimpleOk> {
+        let _ = self.db.0.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+        if !long_path(&self.exe_path).is_file() {
+            return Err(AppError::not_found(format!(
+                "未找到可启动的管家程序文件：{}",
+                txt(&self.exe_path)
+            )));
+        }
+
+        if let Some(handle) = self.app.clone() {
+            let exe_path = self.exe_path.clone();
+            let exe_dir = exe_path
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| PathBuf::from("."));
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(120)).await;
+                tauri_plugin_single_instance::destroy(&handle);
+                let _ = std::process::Command::new(&exe_path)
+                    .current_dir(&exe_dir)
+                    .spawn();
+                handle.exit(0);
+            });
+        }
+
+        Ok(SimpleOk {
+            ok: true,
+            message: Some("正在重启管家…".to_owned()),
+        })
+    }
+}
+
+// ─────────────────────── 5. 单元测试（覆盖 S 节全部核心链路与异常防护） ───────────────────────
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        io::{BufRead, BufReader, Write},
+        net::TcpListener,
+        sync::{
+            atomic::{AtomicUsize, Ordering},
+            mpsc,
+        },
+        thread,
+    };
+
+    /// 创建带模拟当前版本号与初始便携版 `SDV-Mod-Manager.exe` 文件的独立沙盒
+    fn app_update_sandbox(current_ver: &str) -> AppResult<(tempfile::TempDir, Engine)> {
+        let (tmp, e) = crate::tests::sandbox()?;
+        *e.app_update_ctl.current_version_override.lock().unwrap() = Some(current_ver.to_owned());
+        if let Some(parent) = e.exe_path.parent() {
+            fs::create_dir_all(long_path(parent))?;
+        }
+        fs::write(
+            long_path(&e.exe_path),
+            format!("SDV-MOD-MANAGER-PORTABLE-EXE-{current_ver}").as_bytes(),
+        )?;
+        Ok((tmp, e))
+    }
+
+    /// 构造 GitHub `/releases/latest` 模拟 JSON 响应体
+    fn release_json(
+        tag: &str,
+        body: &str,
+        download_url: &str,
+        size: usize,
+        digest: Option<&str>,
+    ) -> String {
+        let asset = match digest {
+            Some(d) => json!({
+                "name": "SDV-Mod-Manager.exe",
+                "size": size,
+                "browser_download_url": download_url,
+                "digest": d,
+            }),
+            None => json!({
+                "name": "SDV-Mod-Manager.exe",
+                "size": size,
+                "browser_download_url": download_url,
+                "digest": Value::Null,
+            }),
+        };
+        json!({
+            "tag_name": tag,
+            "name": format!("星露谷模组管家 {tag}"),
+            "published_at": "2026-12-17T02:30:00Z",
+            "body": body,
+            "html_url": format!("https://github.com/Tisu769871669/sdv-mod-manager/releases/tag/{tag}"),
+            "assets": [asset],
+        })
+        .to_string()
+    }
+
+    /// 启动按队列顺序返回 HTTP 响应的本地回环桩服务，并校验绝不附带 `Authorization` 头
+    fn spawn_mock_http_sequence(
+        responses: Vec<(&'static str, &'static str, Vec<u8>)>,
+    ) -> AppResult<(String, Arc<AtomicUsize>, thread::JoinHandle<AppResult<()>>)> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let base_url = format!("http://{}", listener.local_addr()?);
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_clone = hits.clone();
+        let handle = thread::spawn(move || -> AppResult<()> {
+            for (status, content_type, body) in responses {
+                let (mut socket, _) = listener.accept()?;
+                socket.set_read_timeout(Some(Duration::from_secs(5)))?;
+                let mut reader = BufReader::new(&socket);
+                let mut saw_auth = false;
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line)? == 0 || line == "\r\n" {
+                        break;
+                    }
+                    if let Some((k, _)) = line.split_once(':') {
+                        if k.trim().eq_ignore_ascii_case("authorization") {
+                            saw_auth = true;
+                        }
+                    }
+                }
+                assert!(
+                    !saw_auth,
+                    "自更新公开接口严禁携带 Authorization / github_token"
+                );
+                hits_clone.fetch_add(1, Ordering::SeqCst);
+                write!(
+                    socket,
+                    "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
+                    body.len()
+                )?;
+                socket.write_all(&body)?;
+                socket.flush()?;
+            }
+            Ok(())
+        });
+        Ok((base_url, hits, handle))
+    }
+
+    #[test]
+    fn sha256_streaming_matches_fips_vectors_and_npc_look() -> AppResult<()> {
+        // 1) NIST FIPS 180-4 标准向量（含空串、单块、56 字节跨双块填充边界），走 sha2::Sha256 流式与文件校验路径
+        let vectors = [
+            (
+                &b""[..],
+                "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            ),
+            (
+                &b"abc"[..],
+                "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+            ),
+            (
+                &b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"[..],
+                "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1",
+            ),
+        ];
+        let tmp = tempfile::tempdir()?;
+        for (idx, (input, expected)) in vectors.iter().enumerate() {
+            let mut h = Sha256::new();
+            h.update(input);
+            assert_eq!(sha256_finalize_hex(h), *expected);
+
+            let vec_path = tmp.path().join(format!("nist_{idx}.bin"));
+            fs::write(&vec_path, input)?;
+            assert_eq!(sha256_file(&vec_path)?, *expected);
+            assert_eq!(crate::npc_look::sha256_hex(input), *expected);
+        }
+
+        // 2) 不同块切分粒度（1B / 7B / 63B / 64B / 4096B）与 >64KB 磁盘文件流式摘要交叉验证
+        let large: Vec<u8> = (0..180_333u32)
+            .map(|i| ((i.wrapping_mul(31) ^ (i >> 3)) & 0xff) as u8)
+            .collect();
+        let expected_large = crate::npc_look::sha256_hex(&large);
+
+        for step in [1usize, 7, 55, 63, 64, 65, 1023, 4096, 65536] {
+            let mut h = Sha256::new();
+            for chunk in large.chunks(step) {
+                h.update(chunk);
+            }
+            assert_eq!(sha256_finalize_hex(h), expected_large, "step={step}");
+        }
+
+        let p = tmp.path().join("sample.bin");
+        fs::write(&p, &large)?;
+        assert_eq!(sha256_file(&p)?, expected_large);
+
+        // 3) 内置 SdvModManager.NpcLook.dll 真实文件哈希比对（sha2 流式与文件路径对齐 npc_look::sha256_hex）
+        let dll_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("resources/npc-look/SdvModManager.NpcLook.dll");
+        let dll_bytes = fs::read(&dll_path)?;
+        assert!(!dll_bytes.is_empty(), "内置 NpcLook DLL 不应为空");
+        let expected_dll_sha = crate::npc_look::sha256_hex(&dll_bytes);
+        assert_eq!(sha256_file(&dll_path)?, expected_dll_sha);
+        let mut dll_stream = Sha256::new();
+        for chunk in dll_bytes.chunks(8192) {
+            dll_stream.update(chunk);
+        }
+        assert_eq!(sha256_finalize_hex(dll_stream), expected_dll_sha);
+        Ok(())
+    }
+
+    #[test]
+    fn semver_comparison_covers_prefixes_prereleases_and_build_metadata() {
+        assert!(is_newer_version("1.6.0", "1.5.0"));
+        assert!(is_newer_version("v1.6.0", "1.5.0"));
+        assert!(is_newer_version("V1.6.0", "v1.5.9"));
+        assert!(!is_newer_version("1.5.0", "1.5.0"));
+        assert!(!is_newer_version("v1.5.0", "1.5.0"));
+        assert!(!is_newer_version("1.4.9", "1.5.0"));
+
+        // 预发布版本低于同号正式版，但高于更低主/次版本
+        assert!(is_newer_version("1.6.0", "1.6.0-rc.1"));
+        assert!(is_newer_version("1.6.0-rc.2", "1.6.0-rc.1"));
+        assert!(is_newer_version("1.6.0-rc.1", "1.6.0-beta.2"));
+        assert!(is_newer_version("1.6.0-beta.1", "1.5.0"));
+        assert!(!is_newer_version("1.5.0-rc.1", "1.5.0"));
+
+        // +build 元数据不影响版本先后
+        assert!(same_version("1.6.0+20261217", "v1.6.0+20260101"));
+        assert!(!is_newer_version("1.6.0+20261217", "1.6.0"));
+
+        // 运行 exe 路径后缀剥离还原
+        let tmp = std::env::temp_dir();
+        assert_eq!(
+            normalize_runtime_exe_path(&tmp.join("SDV-Mod-Manager.exe.old"))
+                .file_name()
+                .and_then(|s| s.to_str()),
+            Some("SDV-Mod-Manager.exe")
+        );
+        assert_eq!(
+            normalize_runtime_exe_path(&tmp.join("SDV-Mod-Manager.exe.rolled-back"))
+                .file_name()
+                .and_then(|s| s.to_str()),
+            Some("SDV-Mod-Manager.exe")
+        );
+    }
+
+    #[test]
+    fn check_update_six_hour_throttle_cache_and_force_refresh() -> AppResult<()> {
+        let (_tmp, mut e) = app_update_sandbox("1.5.0")?;
+        // 故意配置一个 github_token，验证自更新检查绝不附带 Authorization 头
+        e.cfg.github_token = "ghp_synthetic_token_must_not_be_sent".to_owned();
+
+        let dummy_sha = "3e15be02567e66ff5daad3a11babb5f03313d329313c65f221fe4a2ac2258168";
+        let body_v160 = release_json(
+            "v1.6.0",
+            "### Added\n- 管家自更新",
+            "https://github.com/Tisu769871669/sdv-mod-manager/releases/download/v1.6.0/SDV-Mod-Manager.exe",
+            1024,
+            Some(&format!("sha256:{dummy_sha}")),
+        );
+        let body_v161 = release_json(
+            "v1.6.1",
+            "### Fixed\n- 热修复",
+            "https://github.com/Tisu769871669/sdv-mod-manager/releases/download/v1.6.1/SDV-Mod-Manager.exe",
+            2048,
+            Some(&format!("sha256:{dummy_sha}")),
+        );
+        let body_v162 = release_json(
+            "v1.6.2",
+            "### Fixed\n- 强制刷新发现新版",
+            "https://github.com/Tisu769871669/sdv-mod-manager/releases/download/v1.6.2/SDV-Mod-Manager.exe",
+            4096,
+            Some(&format!("sha256:{dummy_sha}")),
+        );
+
+        let (base_url, hits, server) = spawn_mock_http_sequence(vec![
+            ("200 OK", "application/json", body_v160.into_bytes()),
+            ("200 OK", "application/json", body_v161.into_bytes()),
+            ("200 OK", "application/json", body_v162.into_bytes()),
+            (
+                "429 Too Many Requests",
+                "application/json",
+                br#"{"message":"rate limit"}"#.to_vec(),
+            ),
+        ])?;
+        *e.app_update_ctl.api_url_override.lock().unwrap() =
+            Some(format!("{base_url}/releases/latest"));
+
+        // 1) 首次自动检查（force: false）：发起网络请求，推送 available 事件
+        let s1 = e.check_app_update(CheckAppUpdateRequest { force: false })?;
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        assert!(!s1.from_cache);
+        assert!(s1.has_update && s1.should_prompt && !s1.is_skipped);
+        assert_eq!(s1.latest.as_ref().unwrap().version, "1.6.0");
+        assert!(e.full_events.lock().unwrap().iter().any(|ev| {
+            ev.event_type == "app_update_progress"
+                && ev.data.as_ref().and_then(|d| d["phase"].as_str()) == Some("available")
+        }));
+
+        // 2) 6 小时窗口内再次自动检查（force: false）：直接命中本地缓存，不发网络请求
+        let s2 = e.check_app_update(CheckAppUpdateRequest { force: false })?;
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        assert!(s2.from_cache);
+        assert_eq!(s2.latest.as_ref().unwrap().version, "1.6.0");
+
+        // 3) 将上次检查时间拨回 6 小时 2 分钟前：再次 force=false 自动触发联网刷新
+        let mut meta = e.load_app_update_meta()?;
+        meta.last_checked_at = Some(
+            (chrono::Utc::now() - chrono::Duration::seconds(CHECK_THROTTLE_SECS + 120))
+                .to_rfc3339(),
+        );
+        e.save_app_update_meta(&meta)?;
+        let s3 = e.check_app_update(CheckAppUpdateRequest { force: false })?;
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+        assert!(!s3.from_cache);
+        assert_eq!(s3.latest.as_ref().unwrap().version, "1.6.1");
+
+        // 4) 刚检查完立即点击手动检查（force: true）：绕过 6 小时缓存立即请求 GitHub
+        let s4 = e.check_app_update(CheckAppUpdateRequest { force: true })?;
+        assert_eq!(hits.load(Ordering::SeqCst), 3);
+        assert!(!s4.from_cache);
+        assert_eq!(s4.latest.as_ref().unwrap().version, "1.6.2");
+
+        // 5) GitHub 限流 429 映射为 APP_UPDATE_RATE_LIMITED 并附带 releases_url
+        let err = e
+            .check_app_update(CheckAppUpdateRequest { force: true })
+            .unwrap_err();
+        assert_eq!(err.error, "APP_UPDATE_RATE_LIMITED");
+        assert_eq!(
+            err.details
+                .as_ref()
+                .and_then(|d| d["releases_url"].as_str()),
+            Some(RELEASES_PAGE_URL)
+        );
+
+        server.join().unwrap()?;
+        Ok(())
+    }
+
+    #[test]
+    fn auto_check_app_update_setting_defaults_true_and_disables_only_auto_check() -> AppResult<()> {
+        let (_tmp, mut e) = app_update_sandbox("1.5.0")?;
+
+        // 1) 新配置默认开启 auto_check_app_update；缺省该字段的旧版 settings.json 也按 true 向后兼容加载
+        assert!(e.get_settings()?.auto_check_app_update);
+        let from_empty: SettingsPublic = serde_json::from_str("{}")?;
+        assert!(from_empty.auto_check_app_update);
+
+        let legacy_settings_path = e.root.join("settings.json");
+        fs::write(
+            &legacy_settings_path,
+            r#"{"default_new_mod_category":"[1]旧版配置","preserve_config_json":true}"#,
+        )?;
+        let legacy_cfg = config::Config::load(&legacy_settings_path, config::detect)?;
+        assert!(legacy_cfg.public.auto_check_app_update);
+
+        // 2) 关闭开关并校验已持久化到 settings.json
+        let updated = e.update_settings(UpdateSettingsRequest {
+            auto_check_app_update: Some(false),
+            ..Default::default()
+        })?;
+        assert!(!updated.auto_check_app_update);
+        let reloaded = config::Config::load(&legacy_settings_path, config::detect)?;
+        assert!(!reloaded.public.auto_check_app_update);
+
+        let dummy_sha = "3e15be02567e66ff5daad3a11babb5f03313d329313c65f221fe4a2ac2258168";
+        let body_v160 = release_json(
+            "v1.6.0",
+            "### Added\n- 手动检查仍可用",
+            "https://github.com/Tisu769871669/sdv-mod-manager/releases/download/v1.6.0/SDV-Mod-Manager.exe",
+            1024,
+            Some(&format!("sha256:{dummy_sha}")),
+        );
+        let body_v161 = release_json(
+            "v1.6.1",
+            "### Fixed\n- 重新开启自动检查后命中",
+            "https://github.com/Tisu769871669/sdv-mod-manager/releases/download/v1.6.1/SDV-Mod-Manager.exe",
+            2048,
+            Some(&format!("sha256:{dummy_sha}")),
+        );
+        let (base_url, hits, server) = spawn_mock_http_sequence(vec![
+            ("200 OK", "application/json", body_v160.into_bytes()),
+            ("200 OK", "application/json", body_v161.into_bytes()),
+        ])?;
+        *e.app_update_ctl.api_url_override.lock().unwrap() =
+            Some(format!("{base_url}/releases/latest"));
+
+        // 3) 开关关闭时：force=false 自动检查零网络请求、不广播检查/发现事件
+        e.full_events.lock().unwrap().clear();
+        let skipped_auto = e.check_app_update(CheckAppUpdateRequest { force: false })?;
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+        assert!(!skipped_auto.from_cache);
+        assert!(skipped_auto.latest.is_none());
+        assert!(skipped_auto.last_checked_at.is_none());
+        assert!(e.full_events.lock().unwrap().is_empty());
+
+        // 4) 开关关闭时：手动检查（force=true）照常联网并正常识别新版本
+        let manual = e.check_app_update(CheckAppUpdateRequest { force: true })?;
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        assert!(!manual.from_cache);
+        assert!(manual.has_update && manual.should_prompt);
+        assert_eq!(manual.latest.as_ref().unwrap().version, "1.6.0");
+
+        // 5) 即使上次检查时间已超过 6 小时窗口，开关仍关闭时 force=false 依然绝不联网
+        let mut meta = e.load_app_update_meta()?;
+        meta.last_checked_at = Some(
+            (chrono::Utc::now() - chrono::Duration::seconds(CHECK_THROTTLE_SECS + 120))
+                .to_rfc3339(),
+        );
+        e.save_app_update_meta(&meta)?;
+        let still_off = e.check_app_update(CheckAppUpdateRequest { force: false })?;
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        assert!(still_off.from_cache);
+        assert_eq!(still_off.latest.as_ref().unwrap().version, "1.6.0");
+
+        // 6) 重新开启开关后，超过 6 小时窗口的 force=false 恢复自动联网检查
+        let reenabled = e.update_settings(UpdateSettingsRequest {
+            auto_check_app_update: Some(true),
+            ..Default::default()
+        })?;
+        assert!(reenabled.auto_check_app_update);
+        let auto_again = e.check_app_update(CheckAppUpdateRequest { force: false })?;
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+        assert!(!auto_again.from_cache);
+        assert_eq!(auto_again.latest.as_ref().unwrap().version, "1.6.1");
+
+        server.join().unwrap()?;
+        Ok(())
+    }
+
+    #[test]
+    fn skip_version_suppresses_prompt_until_cleared_or_newer_release() -> AppResult<()> {
+        let (_tmp, mut e) = app_update_sandbox("1.5.0")?;
+        let dummy_sha = "3e15be02567e66ff5daad3a11babb5f03313d329313c65f221fe4a2ac2258168";
+        let (base_url, _hits, server) = spawn_mock_http_sequence(vec![
+            (
+                "200 OK",
+                "application/json",
+                release_json(
+                    "v1.6.0",
+                    "1.6.0 说明",
+                    "https://github.com/Tisu769871669/sdv-mod-manager/releases/download/v1.6.0/SDV-Mod-Manager.exe",
+                    1024,
+                    Some(&format!("sha256:{dummy_sha}")),
+                )
+                .into_bytes(),
+            ),
+            (
+                "200 OK",
+                "application/json",
+                release_json(
+                    "v1.7.0",
+                    "1.7.0 说明",
+                    "https://github.com/Tisu769871669/sdv-mod-manager/releases/download/v1.7.0/SDV-Mod-Manager.exe",
+                    2048,
+                    Some(&format!("sha256:{dummy_sha}")),
+                )
+                .into_bytes(),
+            ),
+        ])?;
+        *e.app_update_ctl.api_url_override.lock().unwrap() =
+            Some(format!("{base_url}/releases/latest"));
+
+        let initial = e.check_app_update(CheckAppUpdateRequest { force: true })?;
+        assert!(initial.has_update && !initial.is_skipped && initial.should_prompt);
+
+        // 跳过 v1.6.0 -> is_skipped=true, should_prompt=false（但设置页仍可见 has_update=true）
+        let skipped = e.skip_app_update_version(SkipAppUpdateRequest {
+            version: Some("v1.6.0".to_owned()),
+        })?;
+        assert!(skipped.has_update);
+        assert!(skipped.is_skipped);
+        assert!(!skipped.should_prompt);
+        assert_eq!(skipped.skipped_version.as_deref(), Some("1.6.0"));
+
+        // 取消跳过（传 None） -> 立即恢复提醒
+        let cleared = e.skip_app_update_version(SkipAppUpdateRequest { version: None })?;
+        assert!(!cleared.is_skipped && cleared.should_prompt && cleared.skipped_version.is_none());
+
+        // 再次跳过 1.6.0，随后远端发布更高版本 1.7.0 -> 自动恢复提醒
+        e.skip_app_update_version(SkipAppUpdateRequest {
+            version: Some("1.6.0".to_owned()),
+        })?;
+        let newer = e.check_app_update(CheckAppUpdateRequest { force: true })?;
+        assert_eq!(newer.latest.as_ref().unwrap().version, "1.7.0");
+        assert!(newer.has_update && !newer.is_skipped && newer.should_prompt);
+
+        server.join().unwrap()?;
+        Ok(())
+    }
+
+    #[test]
+    fn download_rejects_missing_digest_and_checksum_mismatch_cleans_temp_file() -> AppResult<()> {
+        let (_tmp, mut e) = app_update_sandbox("1.5.0")?;
+        let tampered_bytes = b"corrupted-or-tampered-exe-payload".to_vec();
+        let expected_sha = crate::npc_look::sha256_hex(b"authentic-official-exe-payload");
+        let actual_tampered_sha = crate::npc_look::sha256_hex(&tampered_bytes);
+
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let addr = listener.local_addr()?;
+        let dl_url = format!("http://{addr}/SDV-Mod-Manager.exe");
+        let json_no_digest = release_json("v1.6.0", "无摘要发布包", &dl_url, 128, None);
+        let json_with_digest = release_json(
+            "v1.6.0",
+            "正常摘要但返回篡改内容",
+            &dl_url,
+            tampered_bytes.len(),
+            Some(&format!("sha256:{expected_sha}")),
+        );
+
+        let server = thread::spawn(move || -> AppResult<()> {
+            for (content_type, body) in [
+                ("application/json", json_no_digest.into_bytes()),
+                ("application/json", json_with_digest.into_bytes()),
+                ("application/octet-stream", tampered_bytes),
+            ] {
+                let (mut socket, _) = listener.accept()?;
+                let mut reader = BufReader::new(&socket);
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line)? == 0 || line == "\r\n" {
+                        break;
+                    }
+                }
+                write!(
+                    socket,
+                    "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
+                    body.len()
+                )?;
+                socket.write_all(&body)?;
+            }
+            Ok(())
+        });
+
+        *e.app_update_ctl.api_url_override.lock().unwrap() =
+            Some(format!("http://{addr}/releases/latest"));
+
+        // 1) 缺失 digest 时直接拒绝下载，返回 APP_UPDATE_DIGEST_MISSING
+        e.check_app_update(CheckAppUpdateRequest { force: true })?;
+        let missing_err = e
+            .download_app_update(DownloadAppUpdateRequest::default())
+            .unwrap_err();
+        assert_eq!(missing_err.error, "APP_UPDATE_DIGEST_MISSING");
+        assert_eq!(
+            missing_err
+                .details
+                .as_ref()
+                .and_then(|d| d["releases_url"].as_str()),
+            Some(RELEASES_PAGE_URL)
+        );
+
+        // 2) 下载文件 SHA-256 与官方 digest 不一致时，自动删干净临时文件并返回 APP_UPDATE_CHECKSUM_MISMATCH
+        e.check_app_update(CheckAppUpdateRequest { force: true })?;
+        let mismatch_err = e
+            .download_app_update(DownloadAppUpdateRequest::default())
+            .unwrap_err();
+        assert_eq!(mismatch_err.error, "APP_UPDATE_CHECKSUM_MISMATCH");
+        let details = mismatch_err.details.expect("校验错误详情");
+        assert_eq!(
+            details["expected_sha256"].as_str(),
+            Some(expected_sha.as_str())
+        );
+        assert_eq!(
+            details["actual_sha256"].as_str(),
+            Some(actual_tampered_sha.as_str())
+        );
+        assert_eq!(details["releases_url"].as_str(), Some(RELEASES_PAGE_URL));
+
+        let exe_dir = e.exe_path.parent().unwrap();
+        assert!(!exe_dir.join(READY_EXE_NAME).exists());
+        for entry in fs::read_dir(exe_dir)? {
+            let name = txt(entry?.file_name());
+            assert!(
+                !name.starts_with(PART_PREFIX),
+                "校验失败后不得残留任何 .part 临时文件: {name}"
+            );
+        }
+
+        server.join().unwrap()?;
+        Ok(())
+    }
+
+    #[test]
+    fn streaming_download_emits_progress_and_cancels_cleanly_mid_flight() -> AppResult<()> {
+        // 第一部分：验证完整多块流式下载的进度事件链（downloading -> verifying -> verified）与二次复用
+        {
+            let (_tmp, mut e) = app_update_sandbox("1.5.0")?;
+            let new_exe: Vec<u8> = (0..600_000u32).map(|i| (i % 251) as u8).collect();
+            let sha = crate::npc_look::sha256_hex(&new_exe);
+
+            let listener = TcpListener::bind("127.0.0.1:0")?;
+            let addr = listener.local_addr()?;
+            let dl_url = format!("http://{addr}/SDV-Mod-Manager.exe");
+            let rel_body = release_json(
+                "v1.6.0",
+                "流式下载测试",
+                &dl_url,
+                new_exe.len(),
+                Some(&format!("sha256:{sha}")),
+            );
+            let payload_copy = new_exe.clone();
+            let server = thread::spawn(move || -> AppResult<()> {
+                // 请求 1：releases/latest
+                let (mut s1, _) = listener.accept()?;
+                let mut r1 = BufReader::new(&s1);
+                loop {
+                    let mut line = String::new();
+                    if r1.read_line(&mut line)? == 0 || line == "\r\n" {
+                        break;
+                    }
+                }
+                write!(
+                    s1,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
+                    rel_body.len()
+                )?;
+                s1.write_all(rel_body.as_bytes())?;
+
+                // 请求 2：分块流式发送 600KB 二进制
+                let (mut s2, _) = listener.accept()?;
+                let mut r2 = BufReader::new(&s2);
+                loop {
+                    let mut line = String::new();
+                    if r2.read_line(&mut line)? == 0 || line == "\r\n" {
+                        break;
+                    }
+                }
+                write!(
+                    s2,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
+                    payload_copy.len()
+                )?;
+                for chunk in payload_copy.chunks(64 * 1024) {
+                    s2.write_all(chunk)?;
+                    s2.flush()?;
+                }
+                Ok(())
+            });
+
+            *e.app_update_ctl.api_url_override.lock().unwrap() =
+                Some(format!("http://{addr}/releases/latest"));
+            e.check_app_update(CheckAppUpdateRequest { force: true })?;
+            e.full_events.lock().unwrap().clear();
+
+            let res = e.download_app_update(DownloadAppUpdateRequest {
+                version: Some("1.6.0".to_owned()),
+            })?;
+            assert!(!res.reused_existing);
+            assert_eq!(res.sha256, sha);
+            assert_eq!(res.size_bytes, new_exe.len() as u64);
+            assert_eq!(res.status.downloaded_version.as_deref(), Some("1.6.0"));
+
+            let phases: Vec<String> = e
+                .full_events
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|ev| ev.event_type == "app_update_progress")
+                .filter_map(|ev| {
+                    ev.data
+                        .as_ref()
+                        .and_then(|d| d["phase"].as_str())
+                        .map(str::to_owned)
+                })
+                .collect();
+            assert!(phases.contains(&"downloading".to_owned()));
+            assert!(phases.contains(&"verifying".to_owned()));
+            assert_eq!(phases.last().map(String::as_str), Some("verified"));
+
+            // 再次调用 download_app_update 直接校验复用已有包，无需再请求服务端
+            let reused = e.download_app_update(DownloadAppUpdateRequest::default())?;
+            assert!(reused.reused_existing);
+            assert_eq!(reused.sha256, sha);
+            server.join().unwrap()?;
+        }
+
+        // 第二部分：通过 scheduler::dispatch 并发流式下载，中途调用 cancel_app_update_download 零阻塞中断并清理 .part
+        {
+            let (_tmp, mut e) = app_update_sandbox("1.5.0")?;
+            let exe_dir = e.exe_path.parent().unwrap().to_path_buf();
+            let total_len = 1_024 * 1_024usize;
+            let fake_sha = "3e15be02567e66ff5daad3a11babb5f03313d329313c65f221fe4a2ac2258168";
+
+            let listener = TcpListener::bind("127.0.0.1:0")?;
+            let addr = listener.local_addr()?;
+            let dl_url = format!("http://{addr}/SDV-Mod-Manager.exe");
+            let rel_body = release_json(
+                "v1.6.0",
+                "中途取消下载测试",
+                &dl_url,
+                total_len,
+                Some(&format!("sha256:{fake_sha}")),
+            );
+
+            let (first_chunk_tx, first_chunk_rx) = mpsc::channel();
+            let (release_srv_tx, release_srv_rx) = mpsc::channel();
+
+            let server = thread::spawn(move || -> AppResult<()> {
+                let (mut s1, _) = listener.accept()?;
+                let mut r1 = BufReader::new(&s1);
+                loop {
+                    let mut line = String::new();
+                    if r1.read_line(&mut line)? == 0 || line == "\r\n" {
+                        break;
+                    }
+                }
+                write!(
+                    s1,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
+                    rel_body.len()
+                )?;
+                s1.write_all(rel_body.as_bytes())?;
+
+                let (mut s2, _) = listener.accept()?;
+                let mut r2 = BufReader::new(&s2);
+                loop {
+                    let mut line = String::new();
+                    if r2.read_line(&mut line)? == 0 || line == "\r\n" {
+                        break;
+                    }
+                }
+                write!(
+                    s2,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nConnection: close\r\nContent-Length: {total_len}\r\n\r\n"
+                )?;
+                // 发送前 300KB 触发一次进度推送，然后挂起等待客户端取消
+                s2.write_all(&vec![0x42u8; 300 * 1024])?;
+                s2.flush()?;
+                first_chunk_tx.send(()).unwrap();
+                let _ = release_srv_rx.recv_timeout(Duration::from_secs(5));
+                Ok(())
+            });
+
+            *e.app_update_ctl.api_url_override.lock().unwrap() =
+                Some(format!("http://{addr}/releases/latest"));
+            e.check_app_update(CheckAppUpdateRequest { force: true })?;
+            e.full_events.lock().unwrap().clear();
+            let events_sink = e.full_events.clone();
+
+            let state = scheduler::Runtime::shared(e);
+            let dl_state = state.clone();
+            let dl_worker = thread::spawn(move || {
+                block(dispatch(dl_state, "download_app_update".into(), |eng| {
+                    eng.download_app_update(DownloadAppUpdateRequest::default())
+                }))
+            });
+
+            // 等待流式下载已经写入首块并至少推送了一条 downloading 进度事件
+            first_chunk_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            let wait_deadline = Instant::now() + Duration::from_secs(3);
+            while Instant::now() < wait_deadline {
+                let has_dl_event = events_sink.lock().unwrap().iter().any(|ev| {
+                    ev.event_type == "app_update_progress"
+                        && ev.data.as_ref().and_then(|d| d["phase"].as_str()) == Some("downloading")
+                        && ev.current > 0
+                });
+                if has_dl_event {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+
+            // 在下载仍挂起在网络流期间，验证只读状态可见 downloading == true，并立即派发 local 取消命令
+            let mid_status = block(dispatch(
+                state.clone(),
+                "get_app_update_status".into(),
+                |eng| eng.get_app_update_status(),
+            ))?;
+            assert!(mid_status.downloading);
+
+            let cancel_ok = block(dispatch(
+                state.clone(),
+                "cancel_app_update_download".into(),
+                |eng| eng.cancel_app_update_download(),
+            ))?;
+            assert!(cancel_ok.ok);
+
+            let dl_err = dl_worker.join().unwrap().unwrap_err();
+            let _ = release_srv_tx.send(());
+            assert_eq!(dl_err.error, "APP_UPDATE_CANCELLED");
+
+            assert!(events_sink.lock().unwrap().iter().any(|ev| {
+                ev.event_type == "app_update_progress"
+                    && ev.data.as_ref().and_then(|d| d["phase"].as_str()) == Some("cancelled")
+            }));
+
+            for entry in fs::read_dir(&exe_dir)? {
+                let name = txt(entry?.file_name());
+                assert!(
+                    !name.starts_with(PART_PREFIX) && name != READY_EXE_NAME,
+                    "取消下载后不得残留任何临时文件: {name}"
+                );
+            }
+
+            server.join().unwrap()?;
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn game_running_blocks_apply_and_rollback() -> AppResult<()> {
+        let (_tmp, mut e) = app_update_sandbox("1.5.0")?;
+        let new_exe = b"NEW-EXE-V1.6.0-GUARD-TEST";
+        let sha = crate::npc_look::sha256_hex(new_exe);
+        let ready_path = e.exe_path.parent().unwrap().join(READY_EXE_NAME);
+        fs::write(&ready_path, new_exe)?;
+
+        e.save_app_update_meta(&PersistedAppUpdateMeta {
+            last_checked_at: Some(now()),
+            skipped_version: None,
+            latest: Some(AppUpdateReleaseInfo {
+                version: "1.6.0".to_owned(),
+                tag_name: "v1.6.0".to_owned(),
+                name: "v1.6.0".to_owned(),
+                published_at: None,
+                body: String::new(),
+                html_url: RELEASES_PAGE_URL.to_owned(),
+                asset_name: "SDV-Mod-Manager.exe".to_owned(),
+                asset_size: new_exe.len() as u64,
+                download_url: "https://github.com/Tisu769871669/sdv-mod-manager/releases/download/v1.6.0/SDV-Mod-Manager.exe".to_owned(),
+                digest: format!("sha256:{sha}"),
+                sha256: sha.clone(),
+            }),
+            downloaded_version: Some("1.6.0".to_owned()),
+            downloaded_sha256: Some(sha),
+        })?;
+
+        // 1) 游戏运行中拒绝替换新版
+        e.game_running = || true;
+        let apply_err = e.apply_app_update().unwrap_err();
+        assert_eq!(apply_err.error, "GAME_RUNNING");
+        assert!(!old_exe_path(&e.exe_path).exists());
+
+        // 2) 游戏关闭后成功替换，随后再次打开游戏时拒绝回退
+        e.game_running = || false;
+        let applied = e.apply_app_update()?;
+        assert!(applied.status.can_rollback);
+
+        e.game_running = || true;
+        let rb_err = e.rollback_app_update().unwrap_err();
+        assert_eq!(rb_err.error, "GAME_RUNNING");
+        assert_eq!(fs::read(&e.exe_path)?, new_exe);
+        Ok(())
+    }
+
+    #[test]
+    fn portable_apply_with_wal_backup_and_full_rollback_restores_exe_db_and_settings(
+    ) -> AppResult<()> {
+        let (_tmp, mut e) = app_update_sandbox("1.5.0")?;
+        let v15_exe_bytes = b"PORTABLE-EXE-BINARY-V1.5.0-ORIGINAL".to_vec();
+        let v16_exe_bytes = b"PORTABLE-EXE-BINARY-V1.6.0-UPGRADED".to_vec();
+        fs::write(&e.exe_path, &v15_exe_bytes)?;
+
+        // 1) 构造升级前的初始 settings.json 与尚未 checkpoint 落盘的 SQLite WAL 数据
+        e.update_settings(UpdateSettingsRequest {
+            default_new_mod_category: Some("[1]升级前原分类".to_owned()),
+            launch_args: Some("--before-upgrade".to_owned()),
+            preserve_config_json: Some(true),
+            ..Default::default()
+        })?;
+        e.db.put(
+            "suite_notes",
+            "uid:StardewExpanded",
+            &"升级前的重要中文笔记".to_owned(),
+        )?;
+        e.db.put(
+            "suite_tags",
+            "uid:StardewExpanded",
+            &vec!["大型扩展".to_owned(), "必装".to_owned()],
+        )?;
+        // 确认当前确实处于 WAL 模式且未手动执行 checkpoint（模拟实机未刷盘的 manager.db-wal 帧）
+        let wal_path = e.root.join("manager.db-wal");
+        assert!(wal_path.exists() && wal_path.metadata()?.len() > 0);
+
+        // 2) 准备校验通过的 v1.6.0 就绪包并调用 apply_app_update
+        let v16_sha = crate::npc_look::sha256_hex(&v16_exe_bytes);
+        let ready_path = e.exe_path.parent().unwrap().join(READY_EXE_NAME);
+        fs::write(&ready_path, &v16_exe_bytes)?;
+        e.save_app_update_meta(&PersistedAppUpdateMeta {
+            last_checked_at: Some(now()),
+            skipped_version: None,
+            latest: Some(AppUpdateReleaseInfo {
+                version: "1.6.0".to_owned(),
+                tag_name: "v1.6.0".to_owned(),
+                name: "v1.6.0".to_owned(),
+                published_at: Some("2026-12-17T02:30:00Z".to_owned()),
+                body: "### Added\n- 自更新与一键回到上一版".to_owned(),
+                html_url: RELEASES_PAGE_URL.to_owned(),
+                asset_name: "SDV-Mod-Manager.exe".to_owned(),
+                asset_size: v16_exe_bytes.len() as u64,
+                download_url: "https://github.com/Tisu769871669/sdv-mod-manager/releases/download/v1.6.0/SDV-Mod-Manager.exe".to_owned(),
+                digest: format!("sha256:{v16_sha}"),
+                sha256: v16_sha.clone(),
+            }),
+            downloaded_version: Some("1.6.0".to_owned()),
+            downloaded_sha256: Some(v16_sha),
+        })?;
+
+        let apply_res = e.apply_app_update()?;
+        assert_eq!(apply_res.previous_version, "1.5.0");
+        assert_eq!(apply_res.target_version, "1.6.0");
+        assert!(apply_res.status.pending_restart);
+        assert_eq!(
+            apply_res.status.pending_restart_version.as_deref(),
+            Some("1.6.0")
+        );
+        assert_eq!(apply_res.status.restart_reason.as_deref(), Some("upgrade"));
+        assert!(apply_res.status.can_rollback);
+        assert_eq!(apply_res.status.rollback_version.as_deref(), Some("1.5.0"));
+        assert_eq!(fs::read(&e.exe_path)?, v16_exe_bytes);
+        assert_eq!(fs::read(old_exe_path(&e.exe_path))?, v15_exe_bytes);
+        assert!(!ready_path.exists());
+
+        // 3) 模拟重启进入新版 v1.6.0：验证 Engine::open 清理 .rolled-back 与残留 .part，但保留 .exe.old 与备份目录！
+        let exe_dir = e.exe_path.parent().unwrap().to_path_buf();
+        let stale_rolled = rolled_back_exe_path(&e.exe_path);
+        let stale_part = exe_dir.join(".sdv-app-update-stale123.part");
+        fs::write(&stale_rolled, b"stale-rolled-back")?;
+        fs::write(&stale_part, b"stale-part")?;
+
+        let root_copy = e.root.clone();
+        let logs_copy = e.logs.clone();
+        let cfg_reloaded = config::Config::load(&root_copy.join("settings.json"), config::detect)?;
+        drop(e);
+
+        let mut e_v16 = Engine::open(root_copy.clone(), cfg_reloaded, logs_copy)?;
+        e_v16.game_running = || false;
+        *e_v16
+            .app_update_ctl
+            .current_version_override
+            .lock()
+            .unwrap() = Some("1.6.0".to_owned());
+
+        assert!(!stale_rolled.exists(), "启动时应自动清理 .exe.rolled-back");
+        assert!(!stale_part.exists(), "启动时应自动清理残留 .part");
+        assert!(
+            old_exe_path(&e_v16.exe_path).is_file()
+                && root_copy.join(BACKUP_DIR_NAME).join("manager.db").is_file(),
+            "重启后必须保留 .exe.old 与 app_update_backup 以支持回退"
+        );
+        assert!(e_v16.get_app_update_status()?.can_rollback);
+
+        // 4) 模拟升级到 v1.6.0 后发生的数据变更：新建表、改写原有笔记与标签、修改 settings.json
+        e_v16.db.0.execute_batch(
+            "CREATE TABLE v16_new_feature_table(id TEXT PRIMARY KEY, payload TEXT NOT NULL); \
+             INSERT INTO v16_new_feature_table VALUES ('k1', 'only-in-v1.6');",
+        )?;
+        e_v16.db.put(
+            "suite_notes",
+            "uid:StardewExpanded",
+            &"v1.6 改坏的笔记".to_owned(),
+        )?;
+        e_v16.db.put(
+            "suite_notes",
+            "uid:OnlyInV16",
+            &"升级后新增的另一条记录".to_owned(),
+        )?;
+        e_v16.db.del("suite_tags", "uid:StardewExpanded")?;
+        e_v16.update_settings(UpdateSettingsRequest {
+            default_new_mod_category: Some("[9]v1.6改过的分类".to_owned()),
+            launch_args: Some("--mutated-in-v16".to_owned()),
+            preserve_config_json: Some(false),
+            ..Default::default()
+        })?;
+
+        // 5) 调用 rollback_app_update 并全方位验证 100% 还原到升级前状态
+        let rb = e_v16.rollback_app_update()?;
+        assert_eq!(rb.restored_version.as_deref(), Some("1.5.0"));
+        assert!(rb.restored_db && rb.restored_settings);
+        assert!(rb.status.pending_restart);
+        assert_eq!(rb.status.restart_reason.as_deref(), Some("rollback"));
+        assert_eq!(rb.status.pending_restart_version.as_deref(), Some("1.5.0"));
+        assert!(!rb.status.can_rollback);
+
+        // 验证 .exe 二进制 100% 还原
+        assert_eq!(fs::read(&e_v16.exe_path)?, v15_exe_bytes);
+        assert!(!old_exe_path(&e_v16.exe_path).exists());
+        assert!(!root_copy.join(BACKUP_DIR_NAME).exists());
+
+        // 验证 manager.db：升级后新建的表已不存在，升级前未刷盘 WAL 中的笔记和标签 100% 还原
+        let v16_table_count: i64 = e_v16.db.0.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='v16_new_feature_table'",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(v16_table_count, 0, "升级后新增的表在回退后必须彻底移除");
+        assert_eq!(
+            e_v16
+                .db
+                .get::<String>("suite_notes", "uid:StardewExpanded")?
+                .as_deref(),
+            Some("升级前的重要中文笔记")
+        );
+        assert_eq!(
+            e_v16.db.get::<String>("suite_notes", "uid:OnlyInV16")?,
+            None
+        );
+        assert_eq!(
+            e_v16
+                .db
+                .get::<Vec<String>>("suite_tags", "uid:StardewExpanded")?,
+            Some(vec!["大型扩展".to_owned(), "必装".to_owned()])
+        );
+
+        // 验证内存与磁盘 settings.json 100% 还原
+        let restored_mem_cfg = e_v16.get_settings()?;
+        assert_eq!(restored_mem_cfg.default_new_mod_category, "[1]升级前原分类");
+        assert_eq!(restored_mem_cfg.launch_args, "--before-upgrade");
+        assert!(restored_mem_cfg.preserve_config_json);
+
+        let disk_cfg = config::Config::load(&root_copy.join("settings.json"), config::detect)?;
+        assert_eq!(disk_cfg.public.default_new_mod_category, "[1]升级前原分类");
+        assert_eq!(disk_cfg.public.launch_args, "--before-upgrade");
+        assert!(disk_cfg.public.preserve_config_json);
+
+        // 验证无 AppHandle 时调用 restart_app 安全执行 WAL checkpoint 并返回成功
+        assert!(e_v16.restart_app()?.ok);
+        Ok(())
+    }
+
+    #[test]
+    fn dir_not_writable_tampered_ready_exe_and_corrupted_backup_guards() -> AppResult<()> {
+        let (tmp, mut e) = app_update_sandbox("1.5.0")?;
+
+        // 1) 未检查或已是最新时下载返回 APP_UPDATE_NOT_AVAILABLE
+        assert_eq!(
+            e.download_app_update(DownloadAppUpdateRequest::default())
+                .unwrap_err()
+                .error,
+            "APP_UPDATE_NOT_AVAILABLE"
+        );
+
+        let auth_bytes = b"VALID-PORTABLE-BINARY-1.6.0";
+        let auth_sha = crate::npc_look::sha256_hex(auth_bytes);
+        e.save_app_update_meta(&PersistedAppUpdateMeta {
+            last_checked_at: Some(now()),
+            skipped_version: None,
+            latest: Some(AppUpdateReleaseInfo {
+                version: "1.6.0".to_owned(),
+                tag_name: "v1.6.0".to_owned(),
+                name: "v1.6.0".to_owned(),
+                published_at: None,
+                body: String::new(),
+                html_url: RELEASES_PAGE_URL.to_owned(),
+                asset_name: "SDV-Mod-Manager.exe".to_owned(),
+                asset_size: auth_bytes.len() as u64,
+                download_url: "https://github.com/Tisu769871669/sdv-mod-manager/releases/download/v1.6.0/SDV-Mod-Manager.exe".to_owned(),
+                digest: format!("sha256:{auth_sha}"),
+                sha256: auth_sha.clone(),
+            }),
+            downloaded_version: None,
+            downloaded_sha256: None,
+        })?;
+
+        // 2) exe 所在路径不可写（父路径指向普通文件而非可写目录）时前置探测立即拦截返回 APP_UPDATE_DIR_NOT_WRITABLE
+        let original_exe_path = e.exe_path.clone();
+        let blocker_file = tmp.path().join("readonly_blocker");
+        fs::write(&blocker_file, b"not-a-directory")?;
+        e.exe_path = blocker_file.join("SDV-Mod-Manager.exe");
+        assert!(!e.get_app_update_status()?.exe_dir_writable);
+        let dir_err = e
+            .download_app_update(DownloadAppUpdateRequest::default())
+            .unwrap_err();
+        assert_eq!(dir_err.error, "APP_UPDATE_DIR_NOT_WRITABLE");
+        assert_eq!(
+            dir_err
+                .details
+                .as_ref()
+                .and_then(|d| d["releases_url"].as_str()),
+            Some(RELEASES_PAGE_URL)
+        );
+        e.exe_path = original_exe_path;
+
+        // 3) apply_app_update 二次校验发现 .sdv-app-update-ready.exe 被篡改时立即删除并报错
+        let ready_path = e.exe_path.parent().unwrap().join(READY_EXE_NAME);
+        fs::write(&ready_path, b"TAMPERED-AFTER-DOWNLOAD")?;
+        let apply_err = e.apply_app_update().unwrap_err();
+        assert_eq!(apply_err.error, "APP_UPDATE_CHECKSUM_MISMATCH");
+        assert!(!ready_path.exists(), "篡改的就绪包必须被立即清理");
+
+        // 4) rollback_app_update 缺少备份或备份数据库损坏时返回 APP_UPDATE_BACKUP_MISSING
+        assert_eq!(
+            e.rollback_app_update().unwrap_err().error,
+            "APP_UPDATE_BACKUP_MISSING"
+        );
+        fs::write(old_exe_path(&e.exe_path), b"OLD-EXE")?;
+        let backup_dir = e.root.join(BACKUP_DIR_NAME);
+        fs::create_dir_all(&backup_dir)?;
+        fs::write(
+            backup_dir.join("manager.db"),
+            b"NOT-A-VALID-SQLITE-DATABASE",
+        )?;
+        let corrupt_err = e.rollback_app_update().unwrap_err();
+        assert_eq!(corrupt_err.error, "APP_UPDATE_BACKUP_MISSING");
+        Ok(())
+    }
+
+    #[test]
+    fn scheduler_conflicts_block_apply_and_rollback_during_download() -> AppResult<()> {
+        let (_tmp, e) = app_update_sandbox("1.5.0")?;
+        let state = scheduler::Runtime::shared(e);
+
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (resume_tx, resume_rx) = tokio::sync::oneshot::channel();
+        let dl_state = state.clone();
+        let worker = thread::spawn(move || {
+            block(dispatch(
+                dl_state,
+                "download_app_update".into(),
+                move |eng| {
+                    eng.network(async move {
+                        entered_tx.send(()).unwrap();
+                        let _ = resume_rx.await;
+                    });
+                    Ok(())
+                },
+            ))
+        });
+
+        entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+
+        // 下载进行中：重复下载、替换与回退均被 Running::start 拦截返回 JOB_RUNNING
+        for blocked_cmd in [
+            "download_app_update",
+            "apply_app_update",
+            "rollback_app_update",
+        ] {
+            let err = block(dispatch(state.clone(), blocked_cmd.into(), |_| Ok(()))).unwrap_err();
+            assert_eq!(err.error, "JOB_RUNNING", "cmd={blocked_cmd}");
+        }
+
+        // 只读状态与取消下载不进 Running::start，零阻塞穿透执行
+        assert!(block(dispatch(
+            state.clone(),
+            "get_app_update_status".into(),
+            |eng| eng.get_app_update_status()
+        ))
+        .is_ok());
+        assert!(
+            block(dispatch(
+                state.clone(),
+                "cancel_app_update_download".into(),
+                |eng| eng.cancel_app_update_download()
+            ))?
+            .ok
+        );
+
+        let _ = resume_tx.send(());
+        worker.join().unwrap()?;
+        Ok(())
+    }
+}

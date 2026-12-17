@@ -44,6 +44,7 @@ walkdir = "2"
 tempfile = "3"
 lzxd = "0.2.7"
 png = "0.18"
+sha2 = "0.11.3"
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.56"

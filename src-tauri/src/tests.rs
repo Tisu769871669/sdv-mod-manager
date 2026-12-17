@@ -768,19 +768,26 @@ fn contract_registration() {
         "NEXUS_VALIDATION_FAILED",
         "UNSUPPORTED_PLATFORM",
         "NOT_IMPLEMENTED",
+        "APP_UPDATE_RATE_LIMITED",
+        "APP_UPDATE_DIR_NOT_WRITABLE",
+        "APP_UPDATE_DIGEST_MISSING",
+        "APP_UPDATE_CHECKSUM_MISMATCH",
+        "APP_UPDATE_CANCELLED",
+        "APP_UPDATE_NOT_AVAILABLE",
+        "APP_UPDATE_BACKUP_MISSING",
     ] {
         assert!(spec.contains(code), "{code}");
     }
     assert_eq!(
         handlers.split(',').filter(|s| !s.trim().is_empty()).count(),
-        115
+        123
     );
     let registered: HashSet<_> = handlers
         .split(',')
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .collect();
-    assert_eq!(registered.len(), 115);
+    assert_eq!(registered.len(), 123);
     for name in [
         "sync_suite_summaries",
         "translate_suite_summaries",
@@ -816,6 +823,14 @@ fn contract_registration() {
         "launch_for_save",
         "resolve_save_profile_mismatch",
         "get_localization_overview",
+        "get_app_update_status",
+        "check_app_update",
+        "download_app_update",
+        "cancel_app_update_download",
+        "apply_app_update",
+        "rollback_app_update",
+        "skip_app_update_version",
+        "restart_app",
     ] {
         assert_eq!(
             handlers.split(',').filter(|x| x.trim() == name).count(),

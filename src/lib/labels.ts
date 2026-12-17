@@ -175,6 +175,7 @@ export const EVENT_LABEL: Record<AppEventType, string> = {
   smapi_launch_update: "游戏启动",
   game_status_changed: "游戏状态",
   npc_looks_updated: "角色换装",
+  app_update_progress: "管家更新",
 };
 
 export const ERROR_HINT: Record<string, string> = {
@@ -194,6 +195,13 @@ export const ERROR_HINT: Record<string, string> = {
   INTERNAL_ERROR: "软件内部出了点问题，重试一下；还不行请到「设置」里打开数据文件夹反馈。",
   IPC_ERROR: "软件内部通信失败，重启软件试试。",
   NOT_DESKTOP: "请在桌面版里打开本软件。",
+  APP_UPDATE_RATE_LIMITED: "GitHub 访问太频繁暂时受限，稍后再试，或直接打开下载页手动下载。",
+  APP_UPDATE_DIR_NOT_WRITABLE: "管家所在的文件夹没有写入权限，请把管家文件夹移到普通盘符目录，或打开下载页手动下载。",
+  APP_UPDATE_DIGEST_MISSING: "发布包缺少校验信息，为安全起见请打开下载页手动查看。",
+  APP_UPDATE_CHECKSUM_MISMATCH: "下载的安装包校验未通过，已自动删除损坏文件，请重新下载或打开下载页。",
+  APP_UPDATE_CANCELLED: "已取消下载新版管家。",
+  APP_UPDATE_NOT_AVAILABLE: "当前已经是最新版本的管家。",
+  APP_UPDATE_BACKUP_MISSING: "找不到上一版程序或升级前的数据备份，为保护数据已取消回退。",
 };
 
 /** SMAPI 官方兼容状态（smapi.io 兼容列表，以 SMAPI 源码 ModCompatibilityStatus 为准） */

@@ -1,0 +1,197 @@
+# 星露谷模组管家（SDV Mod Manager）持续集成门禁工作流
+# 覆盖前端类型检查、生产打包、Playwright E2E 冒烟测试、Rust 格式/Clippy/单元测试与 C# 内置模组条件测试
+
+name: CI
+
+on:
+  push:
+    branches:
+      - '**'
+  pull_request:
+  workflow_dispatch:
+
+# 顶层最小只读权限
+permissions:
+  contents: read
+
+# 同分支/PR 并发控制：非主分支（refs/heads/main）重复推送时自动取消在途旧任务，主分支保留完整构建
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+defaults:
+  run:
+    shell: pwsh
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  verify:
+    name: Windows 全栈质量门禁
+    runs-on: windows-latest
+    steps:
+      - name: 检出仓库源码
+        uses: actions/checkout@v4
+
+      - name: 配置 Node.js 24 与 npm 缓存
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+
+      - name: 配置 Rust 稳定版工具链（含 rustfmt 与 clippy）
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: 挂载 Rust 编译缓存（src-tauri -> target）
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "src-tauri -> target"
+
+      # ── 前端与 E2E 门禁步骤 ──
+      - name: 安装前端锁定依赖（npm ci）
+        run: |
+          Write-Host "正在安装前端锁定依赖（npm ci）..."
+          npm ci
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: 前端 TypeScript 类型检查
+        run: |
+          Write-Host "正在执行前端类型检查（npm run typecheck）..."
+          npm run typecheck
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: 构建前端生产产物并校验 dist/index.html
+        run: |
+          Write-Host "正在构建前端生产资源（npm run build）..."
+          npm run build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path -LiteralPath "dist/index.html" -PathType Leaf)) {
+            Write-Host "::error::前端构建完成后未找到 dist/index.html，不满足 scripts/build-portable.ps1 与 Tauri frontendDist (../dist) 编译前提！"
+            exit 1
+          }
+          $indexBytes = (Get-Item -LiteralPath "dist/index.html").Length
+          Write-Host "前端生产产物校验通过: dist/index.html ($indexBytes 字节)"
+
+      - name: 自动定位 Runner 预装 Chrome 浏览器路径
+        run: |
+          # 按要求依次探测常见安装位置、$env:CHROMEWEBDRIVER 同级目录与 PATH 中的 chrome.exe
+          $candidates = [System.Collections.Generic.List[string]]::new()
+          $candidates.Add("C:\Program Files\Google\Chrome\Application\chrome.exe")
+          $candidates.Add("C:\Program Files (x86)\Google\Chrome\Application\chrome.exe")
+          if (-not [string]::IsNullOrWhiteSpace($env:CHROMEWEBDRIVER)) {
+            $candidates.Add((Join-Path $env:CHROMEWEBDRIVER "chrome.exe"))
+            $driverParent = Split-Path -Parent $env:CHROMEWEBDRIVER
+            if (-not [string]::IsNullOrWhiteSpace($driverParent)) {
+              $candidates.Add((Join-Path $driverParent "chrome.exe"))
+              $candidates.Add((Join-Path $driverParent "chrome-win64\chrome.exe"))
+            }
+          }
+          $chromeCmd = Get-Command chrome.exe -ErrorAction SilentlyContinue
+          if ($null -ne $chromeCmd -and -not [string]::IsNullOrWhiteSpace($chromeCmd.Source)) {
+            $candidates.Add($chromeCmd.Source)
+          }
+
+          $chromePath = $null
+          foreach ($candidate in $candidates) {
+            if (-not [string]::IsNullOrWhiteSpace($candidate) -and (Test-Path -LiteralPath $candidate -PathType Leaf)) {
+              $chromePath = (Resolve-Path -LiteralPath $candidate).Path
+              break
+            }
+          }
+
+          if ([string]::IsNullOrWhiteSpace($chromePath)) {
+            Write-Host "::error::未能在 Runner 上定位到预装的 Chrome 浏览器（chrome.exe），无法执行 E2E 冒烟测试。"
+            exit 1
+          }
+
+          Write-Host "已定位 Chrome 浏览器可执行文件: $chromePath"
+          "CHROME_PATH=$chromePath" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: 运行前端 E2E 冒烟测试（npm run e2e:smoke）
+        run: |
+          Write-Host "正在使用 CHROME_PATH=$($env:CHROME_PATH) 执行前端 E2E 冒烟测试..."
+          npm run e2e:smoke
+          $smokeExit = $LASTEXITCODE
+          if ($smokeExit -ne 0) {
+            Write-Host "::error::前端 E2E 冒烟测试失败（退出码: $smokeExit）"
+            if (Test-Path -LiteralPath "tests/e2e/last-smoke.json" -PathType Leaf) {
+              Write-Host "==== E2E 冒烟测试失败摘要（tests/e2e/last-smoke.json）===="
+              try {
+                $report = Get-Content -LiteralPath "tests/e2e/last-smoke.json" -Raw -Encoding UTF8 | ConvertFrom-Json
+                $allResults = @($report.results)
+                $failedResults = @($allResults | Where-Object { -not $_.ok })
+                $pageErrors = @($report.errors)
+                Write-Host ("执行时间: {0} | 检查点总数: {1} | 失败数: {2} | 页面异常数: {3}" -f $report.at, $allResults.Count, $failedResults.Count, $pageErrors.Count)
+                foreach ($item in $failedResults) {
+                  Write-Host ("  ✘ [{0}] {1} -> {2}" -f $item.ids, $item.desc, $item.error)
+                }
+                foreach ($err in $pageErrors) {
+                  Write-Host ("  [页面异常] {0}" -f $err)
+                }
+              } catch {
+                Write-Host "解析 tests/e2e/last-smoke.json 失败，输出原始文件内容："
+                Get-Content -LiteralPath "tests/e2e/last-smoke.json" -Encoding UTF8 | Write-Host
+              }
+            }
+            exit $smokeExit
+          }
+
+      # ── Rust 门禁步骤 ──
+      - name: Rust 代码格式检查（cargo fmt）
+        run: |
+          Write-Host "正在检查 Rust 源码格式（cargo fmt --check）..."
+          cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Rust 静态质量门禁（cargo clippy -D warnings）
+        run: |
+          Write-Host "正在执行 Rust Clippy 全目标零警告检查..."
+          cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Rust 后端单元测试（cargo test --locked）
+        run: |
+          Write-Host "正在运行 Rust 后端全量单元测试（锁定 Cargo.lock）..."
+          cargo test --manifest-path src-tauri/Cargo.toml --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      # ── C# 内置模组条件测试步骤 ──
+      - name: C# 内置模组单元测试（smapi-mod/NpcLook.Tests）
+        run: |
+          # SdvModManager.NpcLook.Tests 引用了依赖 Pathoschild.Stardew.ModBuildConfig (4.4.0) 的主模组工程，
+          # MSBuild 构建期必须读取游戏目录下的 Stardew Valley.dll 与 StardewModdingAPI.dll；
+          # 开源仓库严禁提交游戏本体 DLL，因此动态探测游戏目录后按条件执行或输出跳过说明。
+          $gameCandidates = @(
+            $env:STARDEW_GAME_PATH,
+            "C:\Program Files (x86)\Steam\steamapps\common\Stardew Valley",
+            "C:\Program Files\Steam\steamapps\common\Stardew Valley",
+            "D:\Steam\steamapps\common\Stardew Valley",
+            "D:\SteamLibrary\steamapps\common\Stardew Valley",
+            "E:\SteamLibrary\steamapps\common\Stardew Valley"
+          )
+
+          $gamePath = $null
+          foreach ($candidate in $gameCandidates) {
+            if ([string]::IsNullOrWhiteSpace($candidate)) { continue }
+            try {
+              $gameDll = [System.IO.Path]::Combine($candidate, "Stardew Valley.dll")
+              $smapiDll = [System.IO.Path]::Combine($candidate, "StardewModdingAPI.dll")
+              if ([System.IO.File]::Exists($gameDll) -and [System.IO.File]::Exists($smapiDll)) {
+                $gamePath = [System.IO.Path]::GetFullPath($candidate)
+                break
+              }
+            } catch {
+              continue
+            }
+          }
+
+          if (-not [string]::IsNullOrWhiteSpace($gamePath)) {
+            Write-Host "已检测到包含星露谷本体与 SMAPI 的游戏目录: $gamePath，开始执行 C# 单元测试..."
+            dotnet test smapi-mod/NpcLook.sln -p:GamePath="$gamePath"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } else {
+            Write-Host "::notice::跳过 C# 内置模组测试（smapi-mod/NpcLook.sln）：当前 Runner 未安装星露谷游戏本体与 SMAPI（缺少 Stardew Valley.dll 与 StardewModdingAPI.dll，开源仓库不提交游戏本体 DLL；自托管 Runner 可配置 STARDEW_GAME_PATH 环境变量自动启用此测试）。"
+          }

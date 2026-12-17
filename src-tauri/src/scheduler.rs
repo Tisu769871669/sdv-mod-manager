@@ -29,7 +29,7 @@ fn every_ipc_command_has_an_explicit_scheduling_policy() -> AppResult<()> {
         .filter_map(|line| line.split_once('(').map(|(name, _)| name.trim()))
         .collect();
     assert_eq!(registered, commands);
-    assert_eq!(commands.len(), 115);
+    assert_eq!(commands.len(), 123);
     for name in commands {
         let read_only = matches!(
             name,
@@ -73,6 +73,7 @@ fn every_ipc_command_has_an_explicit_scheduling_policy() -> AppResult<()> {
                 | "get_npc_look_summary"
                 | "get_npc_look_candidates"
                 | "get_localization_overview"
+                | "get_app_update_status"
         );
         // These local operations only read Mods and serialize other effects under the engine lock.
         let local = matches!(
@@ -97,6 +98,9 @@ fn every_ipc_command_has_an_explicit_scheduling_policy() -> AppResult<()> {
                 | "reset_npc_look_choices"
                 | "apply_npc_look_set_to_all"
                 | "resolve_save_profile_mismatch"
+                | "cancel_app_update_download"
+                | "skip_app_update_version"
+                | "restart_app"
         );
         let tracked = Running::start(&state, name.into())?.is_some();
         assert_ne!(
@@ -137,10 +141,12 @@ impl Engine {
         db.0.execute_batch("PRAGMA synchronous=FULL;")?;
         Ok(Self {
             #[cfg(test)]
-            events: Arc::default(),
+            events: guard.events.clone(),
             #[cfg(test)]
-            full_events: Arc::default(),
+            full_events: guard.full_events.clone(),
             game_running: guard.game_running,
+            exe_path: guard.exe_path.clone(),
+            app_update_ctl: guard.app_update_ctl.clone(),
             root: guard.root.clone(),
             db,
             cfg: guard.cfg.clone(),
@@ -214,6 +220,8 @@ fn network_job(name: &str) -> bool {
                 | "translate_compat_summaries"
                 | "install_missing_deps"
                 | "apply_updates_batch"
+                | "check_app_update"
+                | "download_app_update"
         )
 }
 fn changes_mods(name: &str) -> bool {
@@ -281,6 +289,14 @@ fn conflicts(a: &str, b: &str) -> bool {
             )
         || a == "translate_suite_summaries" && b == "save_suite_summary_zh"
         || a == "download_auto_github" && b == "set_suite_defer"
+        || matches!(a, "apply_app_update" | "rollback_app_update")
+            && (matches!(
+                b,
+                "download_app_update"
+                    | "apply_app_update"
+                    | "rollback_app_update"
+                    | "update_settings"
+            ) || changes_mods(b))
 }
 pub(super) struct Running {
     state: AppState,
@@ -304,6 +320,8 @@ impl Running {
                     | "save_suite_summary_zh"
                     | "set_suite_defer"
                     | "mark_staging_pairings_up_to_date"
+                    | "apply_app_update"
+                    | "rollback_app_update"
             );
         if !track {
             return Ok(None);

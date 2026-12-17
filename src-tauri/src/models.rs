@@ -1376,6 +1376,9 @@ pub struct SettingsPublic {
     /// 收到 N 网 nxm:// 下载后，能确定的常规更新/汉化是否自动安装（默认关闭）
     #[serde(default)]
     pub auto_install_nxm_ready: bool,
+    /// 启动时是否自动检查管家新版本（默认开启；关闭后启动不再自动检查，手动检查照常可用）
+    #[serde(default = "default_true")]
+    pub auto_check_app_update: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1400,6 +1403,8 @@ pub struct UpdateSettingsRequest {
     pub default_new_mod_category: Option<String>,
     /// 收到 N 网 nxm:// 下载后自动安装确定项开关
     pub auto_install_nxm_ready: Option<bool>,
+    /// 启动时自动检查管家新版本开关（默认 true）
+    pub auto_check_app_update: Option<bool>,
 }
 
 fn default_group_icon() -> String {
@@ -3076,4 +3081,159 @@ pub struct LocalizationOverviewResponse {
     pub hint_zh: String,
     /// 按 1..=8 顺序固定返回的 8 个分类分组
     pub groups: Vec<LocalizationOverviewGroup>,
+}
+
+// ── S. V1.6 管家自更新（App Self-Update） ─────────────────────────────────
+
+/// S 节：GitHub Releases `/latest` 解析出的最新版本完整信息
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppUpdateReleaseInfo {
+    /// 规范化语义版本号（剥离前导 `v`/`V`，如 `"1.6.0"`）
+    pub version: String,
+    /// GitHub Release 原始 Tag 名（如 `"v1.6.0"`）
+    pub tag_name: String,
+    /// GitHub Release 标题
+    pub name: String,
+    /// ISO-8601 UTC 发布时间
+    pub published_at: Option<String>,
+    /// 更新说明 Markdown 正文（Release `body`）
+    pub body: String,
+    /// 该版本 GitHub Release 页面地址
+    pub html_url: String,
+    /// 单文件便携版资源文件名（如 `"SDV-Mod-Manager.exe"`）
+    pub asset_name: String,
+    /// 可执行文件字节大小
+    pub asset_size: u64,
+    /// 资源直接下载地址（`browser_download_url`）
+    pub download_url: String,
+    /// GitHub API 返回的原始摘要字段（如 `"sha256:3e15be02..."`）
+    pub digest: String,
+    /// 剥离 `sha256:` 前缀后的 64 位小写十六进制 SHA-256 摘要
+    pub sha256: String,
+}
+
+/// S 节：`get_app_update_status` / `check_app_update` / `skip_app_update_version` 统一返回的管家自更新状态快照
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AppUpdateStatus {
+    /// 当前正在运行的管家版本号（`CARGO_PKG_VERSION`）
+    pub current_version: String,
+    /// 远端最新版本按语义化版本比较是否高于 `current_version`
+    pub has_update: bool,
+    /// 远端最新版本是否已被玩家标记为「跳过这个版本」
+    pub is_skipped: bool,
+    /// 是否应在启动/底部状态条主动提醒玩家（`has_update && !is_skipped && !pending_restart`）
+    pub should_prompt: bool,
+    /// 玩家当前跳过的版本号
+    pub skipped_version: Option<String>,
+    /// 上次成功联网检查的 ISO-8601 UTC 时间
+    pub last_checked_at: Option<String>,
+    /// 本次结果是否直接来自本地 6 小时节流缓存（未发起网络请求）
+    pub from_cache: bool,
+    /// 远端最新 Release 详情（从未成功检查过时为 `None`）
+    pub latest: Option<AppUpdateReleaseInfo>,
+    /// 当前是否正在后台流式下载新版 exe
+    pub downloading: bool,
+    /// 本地已下载并通过 SHA-256 校验、随时可替换的新版版本号
+    pub downloaded_version: Option<String>,
+    /// 已校验就绪的新版临时文件绝对路径
+    pub downloaded_path: Option<String>,
+    /// 是否已完成 exe 替换或版本回退、等待重启管家生效
+    pub pending_restart: bool,
+    /// 重启后将生效的目标版本号
+    pub pending_restart_version: Option<String>,
+    /// 待重启原因：`"upgrade"` | `"rollback"`
+    pub restart_reason: Option<String>,
+    /// `.exe.old` 与 `data/app_update_backup/manager.db` 是否同时存在且可安全回到上一版
+    pub can_rollback: bool,
+    /// 可回退的上一版版本号（从 `backup_meta.json` 读取）
+    pub rollback_version: Option<String>,
+    /// 升级前备份创建的 ISO-8601 UTC 时间
+    pub rollback_backed_up_at: Option<String>,
+    /// 当前便携版目标 `SDV-Mod-Manager.exe` 绝对路径
+    pub exe_path: String,
+    /// `exe` 所在目录当前是否具备写入与改名权限
+    pub exe_dir_writable: bool,
+    /// 星露谷或 SMAPI 当前是否正在运行（运行中禁止替换或回退）
+    pub game_running: bool,
+    /// 官方 GitHub Releases 下载页地址（异常兜底「打开下载页」使用）
+    pub releases_page_url: String,
+}
+
+/// S 节：`check_app_update` 请求参数
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CheckAppUpdateRequest {
+    /// `false`（默认）：启动自动检查，受 `auto_check_app_update` 开关与 6 小时缓存控制；`true`：手动检查，立即联网请求 GitHub
+    #[serde(default)]
+    pub force: bool,
+}
+
+/// S 节：`download_app_update` 请求参数
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DownloadAppUpdateRequest {
+    /// 可选限定期望下载的目标版本号；省略时下载当前检测到的最新版本
+    #[serde(default)]
+    pub version: Option<String>,
+}
+
+/// S 节：`download_app_update` 响应
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AppUpdateDownloadResult {
+    /// 下载并通过 SHA-256 校验的版本号
+    pub version: String,
+    /// 位于 exe 同目录、已通过校验的待替换文件路径
+    pub temp_path: String,
+    /// 实际文件字节数
+    pub size_bytes: u64,
+    /// 校验通过的 64 位小写 SHA-256 摘要
+    pub sha256: String,
+    /// 若磁盘上已有同版本且 SHA-256 一致的待替换包则为 `true`
+    pub reused_existing: bool,
+    /// 给玩家看的大白话结果提示
+    pub message: String,
+    /// 更新后的全量自更新状态
+    pub status: AppUpdateStatus,
+}
+
+/// S 节：`apply_app_update` 响应
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AppUpdateApplyResult {
+    /// 替换前的运行版本号
+    pub previous_version: String,
+    /// 已替换到原名的新版版本号
+    pub target_version: String,
+    /// 新版 `SDV-Mod-Manager.exe` 绝对路径
+    pub exe_path: String,
+    /// 改名保留的旧版 `SDV-Mod-Manager.exe.old` 绝对路径
+    pub old_exe_path: String,
+    /// `data/app_update_backup` 备份目录绝对路径
+    pub backup_dir: String,
+    /// 给玩家看的大白话提示（「重启管家完成更新」）
+    pub message: String,
+    /// 更新后的全量自更新状态（`pending_restart: true`, `can_rollback: true`）
+    pub status: AppUpdateStatus,
+}
+
+/// S 节：`rollback_app_update` 响应
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AppUpdateRollbackResult {
+    /// 换回的上一版版本号
+    pub restored_version: Option<String>,
+    /// 换回后的 `SDV-Mod-Manager.exe` 绝对路径
+    pub exe_path: String,
+    /// `data/manager.db` 是否已从升级前快照完整还原
+    pub restored_db: bool,
+    /// `data/settings.json` 是否已从升级前备份还原
+    pub restored_settings: bool,
+    /// 给玩家看的大白话提示
+    pub message: String,
+    /// 更新后的全量自更新状态（`pending_restart: true`, `restart_reason: "rollback"`）
+    pub status: AppUpdateStatus,
+}
+
+/// S 节：`skip_app_update_version` 请求参数
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SkipAppUpdateRequest {
+    /// 要跳过的版本号（如 `Some("1.6.0")`）；传 `None` 或空串取消跳过记录
+    #[serde(default)]
+    pub version: Option<String>,
 }
