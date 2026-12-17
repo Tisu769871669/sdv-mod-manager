@@ -19,6 +19,8 @@ mod v15;
 mod v15_launch;
 #[path = "v15_save_tests.rs"]
 mod v15_save;
+#[path = "v16_boot_tests.rs"]
+mod v16_boot;
 use std::io::Write;
 type Result = AppResult<()>;
 pub(super) fn sandbox() -> AppResult<(tempfile::TempDir, Engine)> {
@@ -773,14 +775,14 @@ fn contract_registration() {
     }
     assert_eq!(
         handlers.split(',').filter(|s| !s.trim().is_empty()).count(),
-        115
+        120
     );
     let registered: HashSet<_> = handlers
         .split(',')
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .collect();
-    assert_eq!(registered.len(), 115);
+    assert_eq!(registered.len(), 120);
     for name in [
         "sync_suite_summaries",
         "translate_suite_summaries",
@@ -816,6 +818,11 @@ fn contract_registration() {
         "launch_for_save",
         "resolve_save_profile_mismatch",
         "get_localization_overview",
+        "list_boot_runs",
+        "get_boot_run_detail",
+        "preview_boot_optimizations",
+        "apply_boot_optimization",
+        "revert_boot_optimization",
     ] {
         assert_eq!(
             handlers.split(',').filter(|x| x.trim() == name).count(),

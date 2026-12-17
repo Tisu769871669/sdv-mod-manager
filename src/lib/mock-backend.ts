@@ -172,6 +172,21 @@ import type {
   ApplyNpcLookSetToAllResult,
   SetNpcLookChoiceRequest,
   SetNpcLookChoiceResult,
+  ListBootRunsRequest,
+  BootRunListResponse,
+  BootRunDetailRequest,
+  BootRunDetailResponse,
+  BootTimingBreakdown,
+  BootStageTiming,
+  BootModTimingAttribution,
+  BootHealthAdvisory,
+  BootRunSummary,
+  BootRunDiff,
+  BootOptimizationItemPreview,
+  BootOptimizationPreviewResponse,
+  ApplyBootOptimizationRequest,
+  RevertBootOptimizationRequest,
+  BootOptimizationActionResult,
 } from "./ipc-types";
 import {
   buildFillerSuites,
@@ -4371,7 +4386,274 @@ Object.assign(handlers, mockBisect(bisectHost), {
     }
     return r;
   },
+  // Q. V1.6 启动加速与耗时体检（最小演示数据与有状态开关）
+  list_boot_runs: (p?: ListBootRunsRequest): BootRunListResponse => {
+    const limit = Math.min(Math.max(p?.limit ?? 50, 1), 50);
+    const filtered = p?.profile_id
+      ? mockV16Boot.runs.filter((r) => r.profile_id === p.profile_id)
+      : mockV16Boot.runs;
+    const runs = filtered.slice(0, limit);
+    const completed = mockV16Boot.runs.filter((r) => r.status === "completed" && r.total_to_title_ms != null);
+    const totals = completed.map((r) => r.total_to_title_ms!).sort((a, b) => a - b);
+    return {
+      runs,
+      total_recorded: mockV16Boot.runs.length,
+      retention_limit: 50,
+      log_snapshot_retention_limit: 20,
+      latest_completed: completed[0] ?? null,
+      latest_diff: mockV16Boot.latestDiff,
+      fastest_total_ms: totals[0] ?? null,
+      median_total_ms: totals.length ? totals[Math.floor(totals.length / 2)] : null,
+    };
+  },
+  get_boot_run_detail: (p?: BootRunDetailRequest): BootRunDetailResponse => {
+    const target = p?.run_id
+      ? (mockV16Boot.runs.find((r) => r.run_id === p.run_id) ?? fail("NOT_FOUND", `找不到启动记录：${p.run_id}`))
+      : (mockV16Boot.runs[0] ?? null);
+    return {
+      run: target,
+      log_path: p?.log_path ?? (target ? `boot_logs/${target.run_id}.txt` : "SMAPI-latest.txt"),
+      breakdown: mockV16Boot.breakdown,
+      diff: target?.run_id === mockV16Boot.runs[0]?.run_id ? mockV16Boot.latestDiff : null,
+    };
+  },
+  preview_boot_optimizations: (): BootOptimizationPreviewResponse => ({
+    items: [mockV16Boot.musicOpt],
+    advisories: mockV16Boot.breakdown.advisories,
+  }),
+  apply_boot_optimization: (p: ApplyBootOptimizationRequest): BootOptimizationActionResult => {
+    if (p.optimization_id !== "music_stream_vorbis") fail("NOT_FOUND", `未知优化项：${p.optimization_id}`);
+    if (!p.dry_run && st().gameRunning) fail("GAME_RUNNING", "游戏运行中，无法写入优化内容包");
+    if (p.dry_run) {
+      return {
+        optimization_id: p.optimization_id,
+        action: "dry_run",
+        dry_run: true,
+        job_id: null,
+        trash_id: null,
+        patched_mod_count: mockV16Boot.musicOpt.eligible_mod_count,
+        patched_track_count: mockV16Boot.musicOpt.eligible_track_count,
+        patched_ogg_bytes: mockV16Boot.musicOpt.eligible_ogg_bytes,
+        message: "预览生成「[管家] 音乐边播边读」（覆盖 6 个音乐内容包、52 首 Music 长音轨）",
+        item: mockV16Boot.musicOpt,
+      };
+    }
+    const prev = mockV16Boot.musicOpt.status;
+    mockV16Boot.musicOpt.status = "applied";
+    const action = prev === "disabled" ? "enabled" : prev === "applied" ? "noop" : "applied";
+    const jobId = action === "noop" ? null : `job_boot_opt_${Date.now()}`;
+    if (jobId) {
+      st().jobs.unshift({
+        job_id: jobId,
+        job_type: action === "enabled" ? "toggle" : "install",
+        summary: "启用启动加速：[管家] 音乐边播边读",
+        affected_count: 1,
+        status: "completed",
+        can_rollback: true,
+        duration_ms: 18,
+        created_at: iso(),
+        details_json: null,
+      });
+    }
+    return {
+      optimization_id: p.optimization_id,
+      action,
+      dry_run: false,
+      job_id: jobId,
+      trash_id: null,
+      patched_mod_count: mockV16Boot.musicOpt.eligible_mod_count,
+      patched_track_count: mockV16Boot.musicOpt.eligible_track_count,
+      patched_ogg_bytes: mockV16Boot.musicOpt.eligible_ogg_bytes,
+      message: "已生成并启用「[管家] 音乐边播边读」，下次启动游戏时生效（可随时撤销）",
+      item: mockV16Boot.musicOpt,
+    };
+  },
+  revert_boot_optimization: (p: RevertBootOptimizationRequest): BootOptimizationActionResult => {
+    if (p.optimization_id !== "music_stream_vorbis") fail("NOT_FOUND", `未知优化项：${p.optimization_id}`);
+    if (!p.dry_run && st().gameRunning) fail("GAME_RUNNING", "游戏运行中，无法撤销优化内容包");
+    const mode = p.mode ?? "trash";
+    if (mode !== "trash" && mode !== "disable") fail("INVALID_INPUT", "不支持的撤销模式");
+    if (p.dry_run) {
+      return {
+        optimization_id: p.optimization_id,
+        action: "dry_run",
+        dry_run: true,
+        job_id: null,
+        trash_id: null,
+        patched_mod_count: mockV16Boot.musicOpt.eligible_mod_count,
+        patched_track_count: mockV16Boot.musicOpt.eligible_track_count,
+        patched_ogg_bytes: mockV16Boot.musicOpt.eligible_ogg_bytes,
+        message: mode === "disable" ? "预览停用「[管家] 音乐边播边读」" : "预览将「[管家] 音乐边播边读」移入回收站",
+        item: mockV16Boot.musicOpt,
+      };
+    }
+    mockV16Boot.musicOpt.status = mode === "disable" ? "disabled" : "not_applied";
+    const jobId = `job_boot_rev_${Date.now()}`;
+    const trashId = mode === "trash" ? `trash_boot_${Date.now()}` : null;
+    st().jobs.unshift({
+      job_id: jobId,
+      job_type: mode === "disable" ? "toggle" : "uninstall",
+      summary: mode === "disable" ? "停用启动加速：[管家] 音乐边播边读" : "移入回收站：[管家] 音乐边播边读",
+      affected_count: 1,
+      status: "completed",
+      can_rollback: true,
+      duration_ms: 12,
+      created_at: iso(),
+      details_json: null,
+    });
+    return {
+      optimization_id: p.optimization_id,
+      action: mode === "disable" ? "disabled" : "trashed",
+      dry_run: false,
+      job_id: jobId,
+      trash_id: trashId,
+      patched_mod_count: mockV16Boot.musicOpt.eligible_mod_count,
+      patched_track_count: mockV16Boot.musicOpt.eligible_track_count,
+      patched_ogg_bytes: mockV16Boot.musicOpt.eligible_ogg_bytes,
+      message: mode === "disable" ? "已停用「[管家] 音乐边播边读」" : "已将「[管家] 音乐边播边读」移入回收站",
+      item: mockV16Boot.musicOpt,
+    };
+  },
 });
+
+// ─────────────── V1.6 Q 节最小演示状态（按 450 模组实测日志量级构造） ───────────────
+
+const mockBootStages: BootStageTiming[] = [
+  { stage_key: "smapi_init", order: 1, title_zh: "SMAPI 与游戏底层启动", duration_ms: 3000, share_pct: 3.8, start_offset_ms: 0, end_offset_ms: 3000, start_line: 1, end_line: 8, explain_zh: "启动 .NET 运行时、游戏底层引擎与安全扫描", internal_elapsed_ms: 404 },
+  { stage_key: "mod_metadata_scan", order: 2, title_zh: "扫描模组清单与依赖排序", duration_ms: 3000, share_pct: 3.8, start_offset_ms: 3000, end_offset_ms: 6000, start_line: 8, end_line: 44, explain_zh: "遍历 Mods 目录全部文件夹、读取 manifest.json 并计算拓扑加载顺序", internal_elapsed_ms: null },
+  { stage_key: "dll_load_and_entry", order: 3, title_zh: "加载 C# 模组与初始化", duration_ms: 14000, share_pct: 17.9, start_offset_ms: 6000, end_offset_ms: 20000, start_line: 44, end_line: 2225, explain_zh: "加载并兼容改写 175 个 C# 功能模组、登记 273 个内容包并执行 Entry 初始化（整段归属全体 C# 模组）", internal_elapsed_ms: null },
+  { stage_key: "game_load_content", order: 4, title_zh: "游戏核心资源初始化", duration_ms: 2000, share_pct: 2.6, start_offset_ms: 20000, end_offset_ms: 22000, start_line: 2225, end_line: 2385, explain_zh: "初始化游戏图形窗口、基础字体与声库（游戏内部总耗时 17.5 秒，前段与模组加载并发重叠）", internal_elapsed_ms: 17453 },
+  { stage_key: "game_launched_event", order: 5, title_zh: "框架启动钩子（FS / AT 等）", duration_ms: 6000, share_pct: 7.7, start_offset_ms: 22000, end_offset_ms: 28000, start_line: 2385, end_line: 4530, explain_zh: "Fashion Sense、Alternative Textures、Better Crafting 等框架加载附加素材与注册配置菜单", internal_elapsed_ms: null },
+  { stage_key: "cp_first_tick_parse", order: 6, title_zh: "内容补丁首帧解析", duration_ms: 15000, share_pct: 19.2, start_offset_ms: 28000, end_offset_ms: 43000, start_line: 4530, end_line: 4596, explain_zh: "内容补丁（Content Patcher）首帧集中解析全部内容包与动态条件（共 273 个内容包联合求值，不归咎于单个包）", internal_elapsed_ms: null },
+  { stage_key: "first_tick_asset_propagation", order: 7, title_zh: "首帧资源与音频生效", duration_ms: 17000, share_pct: 21.8, start_offset_ms: 43000, end_offset_ms: 60000, start_line: 4596, end_line: 6020, explain_zh: "首帧应用核心数据、人物贴图与 25 个音频包的改动", internal_elapsed_ms: null },
+  { stage_key: "locale_switch_propagation", order: 8, title_zh: "中文界面与大贴图就绪", duration_ms: 18000, share_pct: 23.1, start_offset_ms: 60000, end_offset_ms: 78000, start_line: 6020, end_line: 6961, explain_zh: "切换到中文界面后重新加载本地化文本与界面大贴图（含「DBB's Victorian Gothic UI」、「猫露谷物语Cat Valley UI」叠加合成界面精灵表）", internal_elapsed_ms: null },
+];
+
+const mockSlowMods: BootModTimingAttribution[] = [
+  { mod_name: "DBB's Victorian Gothic UI", matched_suite_key: null, display_name: "DBB's Victorian Gothic UI", category: "[1]美化包", duration_ms: 13000, hit_count: 4, stage_key: "locale_switch_propagation", evidence_kind: "smapi_asset_edit", confidence: "high", target_assets: ["LooseSprites/Cursors"], line_numbers: [4858, 6310, 6321, 6332], summary_zh: "4 次加载或合成 LooseSprites/Cursors，累计约 13 秒" },
+  { mod_name: "猫露谷物语Cat Valley UI", matched_suite_key: null, display_name: "猫露谷物语Cat Valley UI", category: "[1]未分类", duration_ms: 8000, hit_count: 4, stage_key: "locale_switch_propagation", evidence_kind: "smapi_asset_edit", confidence: "high", target_assets: ["LooseSprites/Cursors"], line_numbers: [4856, 6308, 6319, 6330], summary_zh: "4 次加载或合成 LooseSprites/Cursors，累计约 8 秒" },
+];
+
+const mockAdvisories: BootHealthAdvisory[] = [
+  { advisory_id: "duplicate_ui_themes", severity: "recommend", title_zh: "同时开启了多套界面美化包，重复合成超大界面贴图", detail_zh: "本次启动期间「DBB's Victorian Gothic UI」（约 13s）、「猫露谷物语Cat Valley UI」（约 8s）同时反复编辑了界面总贴图 LooseSprites/Cursors，合计耗时约 21 秒。", estimated_saving_zh: "在「界面美化」单选组里只留一套，预计可省下约 8 秒", action_kind: "open_exclusive_group", action_target: "ui_themes", related_suite_keys: [] },
+  { advisory_id: "integrated_gpu_detected", severity: "info", title_zh: "游戏当前运行在核显（集成显卡）上", detail_zh: "SMAPI 日志显示当前渲染显卡为「Intel(R) RaptorLake-S Mobile Graphics Controller」。若电脑配有独立显卡，在 Windows 图形设置中把 StardewModdingAPI.exe 设为「高性能」可加快高清贴图上传。", estimated_saving_zh: null, action_kind: "system_graphics_guide", action_target: null, related_suite_keys: [] },
+];
+
+const mockV16Boot: {
+  breakdown: BootTimingBreakdown;
+  runs: BootRunSummary[];
+  latestDiff: BootRunDiff;
+  musicOpt: BootOptimizationItemPreview;
+} = {
+  breakdown: {
+    timing_source: "live_watch",
+    precision_ms: 500,
+    reached_title_ready: true,
+    title_ready_anchor: "locale_set",
+    title_ready_line: 6961,
+    process_spawn_ms: 320,
+    mods_ready_ms: 20220,
+    total_to_title_ms: 78800,
+    gpu_name: "Intel(R) RaptorLake-S Mobile Graphics Controller",
+    is_integrated_gpu: true,
+    stages: mockBootStages,
+    slow_mods: mockSlowMods,
+    advisories: mockAdvisories,
+  },
+  runs: [
+    {
+      run_id: "boot_20261217_1053",
+      launched_at: "2026-12-17T02:53:10Z",
+      ready_at: "2026-12-17T02:54:29Z",
+      status: "completed",
+      profile_id: "prof_full",
+      profile_name: "SVE 全扩展主档",
+      target_save_folder: null,
+      game_version: "1.6.15",
+      smapi_version: "4.5.2",
+      enabled_suite_count: 389,
+      enabled_component_count: 448,
+      loaded_mod_count: 175,
+      content_pack_count: 273,
+      mods_fingerprint: "8c24f9b103e7d64a",
+      timing_source: "live_watch",
+      mods_ready_ms: 20220,
+      total_to_title_ms: 78800,
+      delta_vs_prev_ms: -38700,
+      diff_summary_zh: "比上次快了 39 秒，期间启用了「[管家] 音乐边播边读」",
+      top_stages: [mockBootStages[7], mockBootStages[6], mockBootStages[5]],
+      top_slow_mods: mockSlowMods,
+      applied_optimizations: ["music_stream_vorbis"],
+      has_log_snapshot: true,
+    },
+    {
+      run_id: "boot_20261217_1050",
+      launched_at: "2026-12-17T02:50:38Z",
+      ready_at: "2026-12-17T02:52:35Z",
+      status: "completed",
+      profile_id: "prof_full",
+      profile_name: "SVE 全扩展主档",
+      target_save_folder: null,
+      game_version: "1.6.15",
+      smapi_version: "4.5.2",
+      enabled_suite_count: 389,
+      enabled_component_count: 447,
+      loaded_mod_count: 175,
+      content_pack_count: 272,
+      mods_fingerprint: "4a18d209f7c11e52",
+      timing_source: "live_watch",
+      mods_ready_ms: 46330,
+      total_to_title_ms: 117500,
+      delta_vs_prev_ms: null,
+      diff_summary_zh: null,
+      top_stages: [mockBootStages[2], mockBootStages[6], mockBootStages[7]],
+      top_slow_mods: mockSlowMods,
+      applied_optimizations: [],
+      has_log_snapshot: true,
+    },
+  ],
+  latestDiff: {
+    previous_run_id: "boot_20261217_1050",
+    previous_launched_at: "2026-12-17T02:50:38Z",
+    previous_profile_name: "SVE 全扩展主档",
+    previous_total_ms: 117500,
+    delta_ms: -38700,
+    fingerprint_changed: true,
+    installed: [],
+    uninstalled: [],
+    updated: [],
+    enabled: [],
+    disabled: [],
+    optimization_changes: ["启用了「[管家] 音乐边播边读」"],
+    summary_zh: "比上次快了 39 秒，期间启用了「[管家] 音乐边播边读」",
+  },
+  musicOpt: {
+    optimization_id: "music_stream_vorbis",
+    title_zh: "[管家] 音乐边播边读",
+    builtin_unique_id: "SdvModManager.MusicStream",
+    target_rel_path: "[管家] 音乐边播边读",
+    status: "not_applied",
+    zero_gameplay_impact: true,
+    what_it_does_zh: "自动把大型音乐包里未开启流式读取的 Music 类长 OGG 曲目设为边播边读（StreamedVorbis: true），免除启动时一次性把整首歌解压进内存。",
+    safety_boundaries_zh: [
+      "只处理 Category 为 Music 且体积 ≥ 128 KB 的无动态条件长 OGG 音轨",
+      "绝不改音量、循环与分类，绝不触碰 Sound 音效与 .wav 文件",
+      "生成、停用与移入回收站全部走管家事务，可随时一键撤销",
+    ],
+    eligible_mod_count: 6,
+    eligible_track_count: 52,
+    eligible_ogg_bytes: 63166464,
+    already_streamed_track_count: 103,
+    untouched_sound_or_wav_count: 147,
+    external_accelerator_detected: null,
+    expected_benefit_zh: "原版音频管线下预计可省下数十秒启动解压等待及超 1 GB 内存占用；已装多线程音频加速模组时仍可显著降低内存峰值。",
+    notes_zh: [],
+    affected_mods: [
+      { suite_key: "nexus:7286", unique_id: "Rafseazz.RSVCP", display_name: "Ridgeside Village", category: "[1]里村", eligible_music_track_count: 37, eligible_ogg_bytes: 33072128, already_streamed_count: 0, untouched_sound_count: 0, untouched_ambient_count: 0, sample_cue_ids: ["SincereSteps", "FallInRidgeside", "AlissaConcert", "JunePiano", "WinterMountain"] },
+      { suite_key: null, unique_id: "Kana.WeatherWonders", display_name: "Weather Wonders", category: "[1]大型拓展", eligible_music_track_count: 5, eligible_ogg_bytes: 19209912, already_streamed_count: 0, untouched_sound_count: 4, untouched_ambient_count: 5, sample_cue_ids: ["Kana.WeatherWonders_BlueMoonMusic", "Kana.WeatherWonders_HeatwaveMusic", "Kana.WeatherWonders_BloodMoonMusic"] },
+    ],
+  },
+};
 
 // ─────────────────────────── entry ───────────────────────────
 

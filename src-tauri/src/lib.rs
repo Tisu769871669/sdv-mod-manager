@@ -18,6 +18,7 @@ macro_rules! re {
     }};
 }
 mod bisect;
+mod boot_perf;
 mod catalog;
 mod changelog;
 mod compat;
@@ -272,6 +273,7 @@ impl Engine {
             "save_backups",
             "thumbnails",
             "backups/configs",
+            "boot_logs",
         ] {
             fs::create_dir_all(checked(&root, sub)?)?
         }
@@ -529,6 +531,11 @@ apply_npc_look_set_to_all(payload:ApplyNpcLookSetToAllRequest)->ApplyNpcLookSetT
 launch_for_save(payload:LaunchForSaveRequest)->LaunchForSaveResponse;
 resolve_save_profile_mismatch(payload:ResolveSaveProfileMismatchRequest)->SimpleOk;
 get_localization_overview()->LocalizationOverviewResponse;
+list_boot_runs(payload:ListBootRunsRequest)->BootRunListResponse;
+get_boot_run_detail(payload:BootRunDetailRequest)->BootRunDetailResponse;
+preview_boot_optimizations()->BootOptimizationPreviewResponse;
+apply_boot_optimization(payload:ApplyBootOptimizationRequest)->BootOptimizationActionResult;
+revert_boot_optimization(payload:RevertBootOptimizationRequest)->BootOptimizationActionResult;
 }
 fn receive(app: &tauri::AppHandle, args: Vec<String>) {
     if let Some(w) = app.get_webview_window("main") {
@@ -686,7 +693,12 @@ pub fn run() {
             apply_npc_look_set_to_all,
             launch_for_save,
             resolve_save_profile_mismatch,
-            get_localization_overview
+            get_localization_overview,
+            list_boot_runs,
+            get_boot_run_detail,
+            preview_boot_optimizations,
+            apply_boot_optimization,
+            revert_boot_optimization
         ])
         .run(tauri::generate_context!())
         .expect("无法启动 SDV Mod Manager")

@@ -556,6 +556,9 @@ pub struct SmapiLogReport {
     /// V1.3: 规则库归并后的问题清单（同一问题多次出现合并计数）
     #[serde(default)]
     pub issues: Vec<SmapiLogIssue>,
+    /// V1.6 Q 节：从启动到标题画面真正就绪的阶段耗时拆分与慢模组高置信度归因
+    #[serde(default)]
+    pub boot_timing: Option<BootTimingBreakdown>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -3067,4 +3070,393 @@ pub struct LocalizationOverviewResponse {
     pub hint_zh: String,
     /// 按 1..=8 顺序固定返回的 8 个分类分组
     pub groups: Vec<LocalizationOverviewGroup>,
+}
+
+// ── Q. V1.6 启动加速与耗时体检（Boot Performance & Load Optimizations） ────────
+
+/// V1.6 Q 节：启动过程中的单个阶段耗时拆分条目
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct BootStageTiming {
+    /// 固定 8 阶段键：`smapi_init` | `mod_metadata_scan` | `dll_load_and_entry` | `game_load_content` | `game_launched_event` | `cp_first_tick_parse` | `first_tick_asset_propagation` | `locale_switch_propagation`
+    pub stage_key: String,
+    /// 固定展示序号 1..=8
+    pub order: u32,
+    /// 面向玩家的中文阶段名称
+    pub title_zh: String,
+    /// 该阶段墙钟耗时（毫秒）
+    pub duration_ms: u64,
+    /// 占总启动耗时的百分比（0.0..=100.0，保留 1 位小数）
+    pub share_pct: f64,
+    /// 距离启动基准的起始毫秒偏移
+    pub start_offset_ms: u64,
+    /// 距离启动基准的结束毫秒偏移
+    pub end_offset_ms: u64,
+    /// 依据的起始日志行号
+    #[serde(default)]
+    pub start_line: Option<u64>,
+    /// 依据的结束日志行号
+    #[serde(default)]
+    pub end_line: Option<u64>,
+    /// 面向玩家的大白话说明（含无法归咎于单模组时的群体归因描述）
+    pub explain_zh: String,
+    /// 阶段内部若包含游戏自报 Stopwatch（如 `Instance_LoadContent`），单独附上毫秒数供核对，不与并发阶段重复相加
+    #[serde(default)]
+    pub internal_elapsed_ms: Option<u64>,
+}
+
+/// V1.6 Q 节：高置信度可归因到具体模组或内容包的启动耗时条目（低置信度不入此表）
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct BootModTimingAttribution {
+    /// 日志中打印的模组或内容包名称
+    pub mod_name: String,
+    /// 匹配到的本地模组套件 `suite_key`
+    #[serde(default)]
+    pub matched_suite_key: Option<String>,
+    /// 匹配到的本地套件显示名
+    #[serde(default)]
+    pub display_name: Option<String>,
+    /// 本地所属中文分类目录
+    #[serde(default)]
+    pub category: Option<String>,
+    /// 归因累计或自报耗时（毫秒）
+    pub duration_ms: u64,
+    /// 命中次数（例如同一界面包在首帧和中文语言切换时共合成 4 次大贴图）
+    pub hit_count: u64,
+    /// 主要发生所在的启动阶段键
+    pub stage_key: String,
+    /// 归因依据类别：`self_reported`（模组自报 Stopwatch）| `smapi_asset_edit`（SMAPI 资源编辑完成时间戳差）| `exclusive_log_block`（框架连续独占日志块）
+    pub evidence_kind: String,
+    /// 归因置信度：仅输出 `exact` 或 `high`
+    pub confidence: String,
+    /// 涉及的目标资源名样例（最多 5 个）
+    #[serde(default)]
+    pub target_assets: Vec<String>,
+    /// 依据的日志行号样例（最多 10 个）
+    #[serde(default)]
+    pub line_numbers: Vec<u64>,
+    /// 面向玩家的一句话说明
+    pub summary_zh: String,
+}
+
+/// V1.6 Q 节：只读启动体检发现的运行环境或配置优化提示
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct BootHealthAdvisory {
+    /// 规则编号：`unstreamed_music_ogg` | `duplicate_ui_themes` | `integrated_gpu_detected` | `verbose_debug_logging` | `speedy_audio_file_lock_race` | `stardropium_sinz_cache_conflict`
+    pub advisory_id: String,
+    /// 严重度/提示级别：`recommend` | `info` | `warning`
+    pub severity: String,
+    /// 面向玩家的标题
+    pub title_zh: String,
+    /// 面向玩家的详细白话原因
+    pub detail_zh: String,
+    /// 预计收益说明
+    #[serde(default)]
+    pub estimated_saving_zh: Option<String>,
+    /// 前端可提供的快捷动作类型：`apply_boot_optimization` | `open_exclusive_group` | `open_mod_config` | `system_graphics_guide` | `none`
+    pub action_kind: String,
+    /// 快捷动作参数（如 `"music_stream_vorbis"`、`"ui_themes"` 或 `suite_key`）
+    #[serde(default)]
+    pub action_target: Option<String>,
+    /// 关联的模组套件列表
+    #[serde(default)]
+    pub related_suite_keys: Vec<String>,
+}
+
+/// V1.6 Q 节：单份 SMAPI 日志的完整启动耗时剖析结果
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct BootTimingBreakdown {
+    /// 计时来源：`live_watch`（管家实时启动亚秒级采样）| `log_seconds`（离线日志整秒解析）
+    pub timing_source: String,
+    /// 时间戳精度毫秒（实时追踪为 500，离线整秒日志为 1000）
+    pub precision_ms: u64,
+    /// 日志是否已到达标题画面真正就绪锚点
+    pub reached_title_ready: bool,
+    /// 命中的标题就绪锚点类型：`locale_set` | `first_tick_propagated` | `window_client_size` | `console_help_fallback`
+    #[serde(default)]
+    pub title_ready_anchor: Option<String>,
+    /// 标题就绪锚点所在日志行号
+    #[serde(default)]
+    pub title_ready_line: Option<u64>,
+    /// 进程冷启动到首行日志落盘毫秒数（仅管家实时启动时填充）
+    #[serde(default)]
+    pub process_spawn_ms: Option<u64>,
+    /// 到 `Mods loaded and ready!` 的毫秒数（传统 DLL 加载完成点）
+    #[serde(default)]
+    pub mods_ready_ms: Option<u64>,
+    /// 从启动到标题画面真正就绪的总毫秒数
+    #[serde(default)]
+    pub total_to_title_ms: Option<u64>,
+    /// 日志中识别到的运行显卡名称（`Running on GPU: ...`）
+    #[serde(default)]
+    pub gpu_name: Option<String>,
+    /// 是否检测为集成显卡（核显）
+    #[serde(default)]
+    pub is_integrated_gpu: bool,
+    /// 按顺序拆分的 8 个启动阶段
+    #[serde(default)]
+    pub stages: Vec<BootStageTiming>,
+    /// 高置信度慢模组归因列表（按耗时降序，最多 20 项）
+    #[serde(default)]
+    pub slow_mods: Vec<BootModTimingAttribution>,
+    /// 基于日志识别到的体检提示
+    #[serde(default)]
+    pub advisories: Vec<BootHealthAdvisory>,
+}
+
+/// V1.6 Q 节：两次启动之间的单个模组变动项
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct BootModChangeItem {
+    /// 变动类型：`installed` | `uninstalled` | `updated` | `enabled` | `disabled`
+    pub change_kind: String,
+    pub suite_key: String,
+    pub display_name: String,
+    pub category: String,
+    #[serde(default)]
+    pub old_version: Option<String>,
+    #[serde(default)]
+    pub new_version: Option<String>,
+}
+
+/// V1.6 Q 节：某次启动与对比基准（默认上一次已完成启动）的耗时及模组增删改启停差异
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct BootRunDiff {
+    pub previous_run_id: String,
+    pub previous_launched_at: String,
+    #[serde(default)]
+    pub previous_profile_name: Option<String>,
+    #[serde(default)]
+    pub previous_total_ms: Option<u64>,
+    /// 本次总耗时减去对比基准总耗时（正数代表变慢，负数代表变快）
+    #[serde(default)]
+    pub delta_ms: Option<i64>,
+    /// 实际生效模组集合指纹是否发生变化
+    pub fingerprint_changed: bool,
+    #[serde(default)]
+    pub installed: Vec<BootModChangeItem>,
+    #[serde(default)]
+    pub uninstalled: Vec<BootModChangeItem>,
+    #[serde(default)]
+    pub updated: Vec<BootModChangeItem>,
+    #[serde(default)]
+    pub enabled: Vec<BootModChangeItem>,
+    #[serde(default)]
+    pub disabled: Vec<BootModChangeItem>,
+    /// 期间管家加载优化项的开关变化说明
+    #[serde(default)]
+    pub optimization_changes: Vec<String>,
+    /// 给玩家看的一句话结论（如「这次慢了 41 秒，可能是新装的『星洛谷音乐包 V1.1』等 2 个模组」）
+    pub summary_zh: String,
+}
+
+/// V1.6 Q 节：单次从管家启动游戏的耗时历史摘要（存于 SQLite `boot_runs` 表，最多保留 50 条）
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct BootRunSummary {
+    pub run_id: String,
+    pub launched_at: String,
+    #[serde(default)]
+    pub ready_at: Option<String>,
+    /// `completed` | `aborted` | `crashed`
+    pub status: String,
+    #[serde(default)]
+    pub profile_id: Option<String>,
+    #[serde(default)]
+    pub profile_name: Option<String>,
+    #[serde(default)]
+    pub target_save_folder: Option<String>,
+    #[serde(default)]
+    pub game_version: Option<String>,
+    #[serde(default)]
+    pub smapi_version: Option<String>,
+    /// 实际启用的用户套件数（不含随父目录停用项与内置组件）
+    pub enabled_suite_count: u64,
+    /// 实际被 SMAPI 加载的组件总数
+    pub enabled_component_count: u64,
+    pub loaded_mod_count: u64,
+    pub content_pack_count: u64,
+    /// 启用组件集合（含版本号与相对路径）的 SHA-256 短指纹（16 位十六进制）
+    pub mods_fingerprint: String,
+    /// `live_watch` | `log_seconds`
+    pub timing_source: String,
+    #[serde(default)]
+    pub mods_ready_ms: Option<u64>,
+    #[serde(default)]
+    pub total_to_title_ms: Option<u64>,
+    #[serde(default)]
+    pub delta_vs_prev_ms: Option<i64>,
+    #[serde(default)]
+    pub diff_summary_zh: Option<String>,
+    /// 最慢的前 3 个阶段摘要
+    #[serde(default)]
+    pub top_stages: Vec<BootStageTiming>,
+    /// 最慢的前 3 个高置信度模组摘要
+    #[serde(default)]
+    pub top_slow_mods: Vec<BootModTimingAttribution>,
+    /// 本次启动时已启用的管家优化项 ID 列表（如 `["music_stream_vorbis"]`）
+    #[serde(default)]
+    pub applied_optimizations: Vec<String>,
+    /// `./data/boot_logs/<run_id>.txt` 日志快照是否仍在保留期内（最近 20 份）
+    #[serde(default)]
+    pub has_log_snapshot: bool,
+}
+
+/// V1.6 Q 节：`list_boot_runs` 请求参数
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ListBootRunsRequest {
+    /// 返回条数上限（默认 50，最大 50）
+    #[serde(default)]
+    pub limit: Option<u32>,
+    /// 可选按玩法方案 ID 筛选
+    #[serde(default)]
+    pub profile_id: Option<String>,
+}
+
+/// V1.6 Q 节：`list_boot_runs` 响应
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct BootRunListResponse {
+    pub runs: Vec<BootRunSummary>,
+    pub total_recorded: u64,
+    /// 结构化记录保留条数上限（固定 50）
+    pub retention_limit: u32,
+    /// 原始启动日志快照保留份数上限（固定 20）
+    pub log_snapshot_retention_limit: u32,
+    #[serde(default)]
+    pub latest_completed: Option<BootRunSummary>,
+    #[serde(default)]
+    pub latest_diff: Option<BootRunDiff>,
+    #[serde(default)]
+    pub fastest_total_ms: Option<u64>,
+    #[serde(default)]
+    pub median_total_ms: Option<u64>,
+}
+
+/// V1.6 Q 节：`get_boot_run_detail` 请求参数
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct BootRunDetailRequest {
+    /// 指定启动记录 ID；与 `log_path` 均为空时默认取最新启动记录，无记录则回退解析 `SMAPI-latest.txt`
+    #[serde(default)]
+    pub run_id: Option<String>,
+    /// 直接只读剖析指定 SMAPI 日志文件（文件名或路径）
+    #[serde(default)]
+    pub log_path: Option<String>,
+    /// 可选指定与哪一条历史启动记录做差异对比；省略时默认对比紧邻的上一次已完成启动
+    #[serde(default)]
+    pub compare_with_run_id: Option<String>,
+}
+
+/// V1.6 Q 节：`get_boot_run_detail` 响应
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct BootRunDetailResponse {
+    #[serde(default)]
+    pub run: Option<BootRunSummary>,
+    #[serde(default)]
+    pub log_path: Option<String>,
+    pub breakdown: BootTimingBreakdown,
+    #[serde(default)]
+    pub diff: Option<BootRunDiff>,
+}
+
+/// V1.6 Q 节：音乐边播边读优化扫描命中的单个内容包预览明细
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct MusicStreamModPreview {
+    #[serde(default)]
+    pub suite_key: Option<String>,
+    pub unique_id: String,
+    pub display_name: String,
+    pub category: String,
+    /// 符合条件（`Category == "Music"`、全 `.ogg`、原始未开启流式、体积 >= 128 KiB、无动态配置条件）的长音轨数
+    pub eligible_music_track_count: u64,
+    /// 符合条件的长音轨关联 OGG 总字节数
+    pub eligible_ogg_bytes: u64,
+    /// 该包内原本就已开启 `StreamedVorbis: true` 的曲目数
+    pub already_streamed_count: u64,
+    /// 该包内保持不动、绝不触碰的 `Sound` 音效数
+    pub untouched_sound_count: u64,
+    /// 该包内保持不动的 `Ambient` 环境音数
+    pub untouched_ambient_count: u64,
+    /// 代表性曲目字典键样例（最多 5 项）
+    #[serde(default)]
+    pub sample_cue_ids: Vec<String>,
+}
+
+/// V1.6 Q 节：单项零玩法影响加载优化的当前状态与预览
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct BootOptimizationItemPreview {
+    /// 优化项固定标识：如 `"music_stream_vorbis"`
+    pub optimization_id: String,
+    /// 面向玩家的名称：如 `"[管家] 音乐边播边读"`
+    pub title_zh: String,
+    /// 对应内置组件 UniqueID：如 `"SdvModManager.MusicStream"`
+    pub builtin_unique_id: String,
+    /// 在 `Mods/` 下的相对安装路径：如 `"[管家] 音乐边播边读"`
+    pub target_rel_path: String,
+    /// 当前状态：`not_applied` | `applied` | `outdated` | `disabled` | `not_needed`
+    pub status: String,
+    /// 是否承诺零玩法与画面/听感影响
+    pub zero_gameplay_impact: bool,
+    /// 大白话作用原理说明
+    pub what_it_does_zh: String,
+    /// 安全边界承诺列表
+    #[serde(default)]
+    pub safety_boundaries_zh: Vec<String>,
+    pub eligible_mod_count: u64,
+    pub eligible_track_count: u64,
+    pub eligible_ogg_bytes: u64,
+    pub already_streamed_track_count: u64,
+    pub untouched_sound_or_wav_count: u64,
+    /// 若检测到本机已启用同类加速模组（如 `SinZational Speedy Solutions` 或手工流式包）时记录其名称
+    #[serde(default)]
+    pub external_accelerator_detected: Option<String>,
+    /// 如实的预期收益说明
+    pub expected_benefit_zh: String,
+    /// 补充提醒说明
+    #[serde(default)]
+    pub notes_zh: Vec<String>,
+    /// 命中的音乐内容包明细
+    #[serde(default)]
+    pub affected_mods: Vec<MusicStreamModPreview>,
+}
+
+/// V1.6 Q 节：`preview_boot_optimizations` 响应
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct BootOptimizationPreviewResponse {
+    pub items: Vec<BootOptimizationItemPreview>,
+    #[serde(default)]
+    pub advisories: Vec<BootHealthAdvisory>,
+}
+
+/// V1.6 Q 节：`apply_boot_optimization` 请求参数
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ApplyBootOptimizationRequest {
+    pub optimization_id: String,
+    #[serde(default)]
+    pub dry_run: bool,
+}
+
+/// V1.6 Q 节：`revert_boot_optimization` 请求参数
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct RevertBootOptimizationRequest {
+    pub optimization_id: String,
+    /// `"trash"`（默认，软卸载移入回收站并记 `uninstall` 事务）| `"disable"`（`.` 前缀原地停用并记 `toggle` 事务）
+    #[serde(default)]
+    pub mode: Option<String>,
+    #[serde(default)]
+    pub dry_run: bool,
+}
+
+/// V1.6 Q 节：`apply_boot_optimization` / `revert_boot_optimization` 执行结果
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct BootOptimizationActionResult {
+    pub optimization_id: String,
+    /// `applied` | `updated` | `enabled` | `disabled` | `trashed` | `noop` | `dry_run`
+    pub action: String,
+    pub dry_run: bool,
+    #[serde(default)]
+    pub job_id: Option<String>,
+    #[serde(default)]
+    pub trash_id: Option<String>,
+    pub patched_mod_count: u64,
+    pub patched_track_count: u64,
+    pub patched_ogg_bytes: u64,
+    pub message: String,
+    pub item: BootOptimizationItemPreview,
 }

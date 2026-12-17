@@ -534,6 +534,8 @@ export interface SmapiLogReport {
   load_times_top: SmapiLoadTiming[];
   /** V1.3: 规则库归并后的问题清单（同一问题多次出现合并计数） */
   issues: SmapiLogIssue[];
+  /** V1.6 Q 节：从启动到标题画面真正就绪的 8 阶段耗时拆分与慢模组高置信度归因 */
+  boot_timing?: BootTimingBreakdown | null;
 }
 
 export type LogFixKind =
@@ -2602,4 +2604,283 @@ export interface LocalizationOverviewResponse {
   total_pairings: number;
   hint_zh: string;
   groups: LocalizationOverviewGroup[];
+}
+
+// ── Q. V1.6 启动加速与耗时体检（Boot Performance & Load Optimizations） ────────
+
+export type BootStageKey =
+  | "smapi_init"
+  | "mod_metadata_scan"
+  | "dll_load_and_entry"
+  | "game_load_content"
+  | "game_launched_event"
+  | "cp_first_tick_parse"
+  | "first_tick_asset_propagation"
+  | "locale_switch_propagation";
+
+export interface BootStageTiming {
+  stage_key: BootStageKey | string;
+  /** 固定展示序号 1..8 */
+  order: number;
+  title_zh: string;
+  duration_ms: number;
+  share_pct: number;
+  start_offset_ms: number;
+  end_offset_ms: number;
+  start_line: number | null;
+  end_line: number | null;
+  explain_zh: string;
+  /** 阶段内部游戏自报 Stopwatch 毫秒数（仅供核对，不与并发阶段重复累加） */
+  internal_elapsed_ms: number | null;
+}
+
+export type BootEvidenceKind =
+  | "self_reported"
+  | "smapi_asset_edit"
+  | "exclusive_log_block";
+
+export interface BootModTimingAttribution {
+  mod_name: string;
+  matched_suite_key: string | null;
+  display_name: string | null;
+  category: string | null;
+  duration_ms: number;
+  hit_count: number;
+  stage_key: BootStageKey | string;
+  evidence_kind: BootEvidenceKind | string;
+  confidence: "exact" | "high" | string;
+  target_assets: string[];
+  line_numbers: number[];
+  summary_zh: string;
+}
+
+export type BootAdvisorySeverity = "recommend" | "info" | "warning";
+
+export type BootAdvisoryActionKind =
+  | "apply_boot_optimization"
+  | "open_exclusive_group"
+  | "open_mod_config"
+  | "system_graphics_guide"
+  | "none";
+
+export interface BootHealthAdvisory {
+  advisory_id: string;
+  severity: BootAdvisorySeverity | string;
+  title_zh: string;
+  detail_zh: string;
+  estimated_saving_zh: string | null;
+  action_kind: BootAdvisoryActionKind | string;
+  action_target: string | null;
+  related_suite_keys: string[];
+}
+
+export interface BootTimingBreakdown {
+  timing_source: "live_watch" | "log_seconds" | string;
+  precision_ms: number;
+  reached_title_ready: boolean;
+  title_ready_anchor:
+    | "locale_set"
+    | "first_tick_propagated"
+    | "window_client_size"
+    | "console_help_fallback"
+    | string
+    | null;
+  title_ready_line: number | null;
+  process_spawn_ms: number | null;
+  mods_ready_ms: number | null;
+  total_to_title_ms: number | null;
+  gpu_name: string | null;
+  is_integrated_gpu: boolean;
+  stages: BootStageTiming[];
+  slow_mods: BootModTimingAttribution[];
+  advisories: BootHealthAdvisory[];
+}
+
+export type BootModChangeKind =
+  | "installed"
+  | "uninstalled"
+  | "updated"
+  | "enabled"
+  | "disabled";
+
+export interface BootModChangeItem {
+  change_kind: BootModChangeKind | string;
+  suite_key: string;
+  display_name: string;
+  category: string;
+  old_version: string | null;
+  new_version: string | null;
+}
+
+export interface BootRunDiff {
+  previous_run_id: string;
+  previous_launched_at: string;
+  previous_profile_name: string | null;
+  previous_total_ms: number | null;
+  /** 本次总耗时减去对比基准总耗时（正数为变慢，负数为变快） */
+  delta_ms: number | null;
+  fingerprint_changed: boolean;
+  installed: BootModChangeItem[];
+  uninstalled: BootModChangeItem[];
+  updated: BootModChangeItem[];
+  enabled: BootModChangeItem[];
+  disabled: BootModChangeItem[];
+  optimization_changes: string[];
+  summary_zh: string;
+}
+
+export type BootRunStatus = "completed" | "aborted" | "crashed";
+
+export interface BootRunSummary {
+  run_id: string;
+  launched_at: string;
+  ready_at: string | null;
+  status: BootRunStatus | string;
+  profile_id: string | null;
+  profile_name: string | null;
+  target_save_folder: string | null;
+  game_version: string | null;
+  smapi_version: string | null;
+  enabled_suite_count: number;
+  enabled_component_count: number;
+  loaded_mod_count: number;
+  content_pack_count: number;
+  mods_fingerprint: string;
+  timing_source: "live_watch" | "log_seconds" | string;
+  mods_ready_ms: number | null;
+  total_to_title_ms: number | null;
+  delta_vs_prev_ms: number | null;
+  diff_summary_zh: string | null;
+  top_stages: BootStageTiming[];
+  top_slow_mods: BootModTimingAttribution[];
+  applied_optimizations: string[];
+  has_log_snapshot: boolean;
+}
+
+export interface ListBootRunsRequest {
+  limit?: number | null;
+  profile_id?: string | null;
+}
+
+export interface BootRunListResponse {
+  runs: BootRunSummary[];
+  total_recorded: number;
+  retention_limit: number;
+  log_snapshot_retention_limit: number;
+  latest_completed: BootRunSummary | null;
+  latest_diff: BootRunDiff | null;
+  fastest_total_ms: number | null;
+  median_total_ms: number | null;
+}
+
+export interface BootRunDetailRequest {
+  run_id?: string | null;
+  log_path?: string | null;
+  compare_with_run_id?: string | null;
+}
+
+export interface BootRunDetailResponse {
+  run: BootRunSummary | null;
+  log_path: string | null;
+  breakdown: BootTimingBreakdown;
+  diff: BootRunDiff | null;
+}
+
+export interface MusicStreamModPreview {
+  suite_key: string | null;
+  unique_id: string;
+  display_name: string;
+  category: string;
+  eligible_music_track_count: number;
+  eligible_ogg_bytes: number;
+  already_streamed_count: number;
+  untouched_sound_count: number;
+  untouched_ambient_count: number;
+  sample_cue_ids: string[];
+}
+
+export type BootOptimizationStatus =
+  | "not_applied"
+  | "applied"
+  | "outdated"
+  | "disabled"
+  | "not_needed";
+
+export interface BootOptimizationItemPreview {
+  optimization_id: string;
+  title_zh: string;
+  builtin_unique_id: string;
+  target_rel_path: string;
+  status: BootOptimizationStatus | string;
+  zero_gameplay_impact: boolean;
+  what_it_does_zh: string;
+  safety_boundaries_zh: string[];
+  eligible_mod_count: number;
+  eligible_track_count: number;
+  eligible_ogg_bytes: number;
+  already_streamed_track_count: number;
+  untouched_sound_or_wav_count: number;
+  external_accelerator_detected: string | null;
+  expected_benefit_zh: string;
+  notes_zh: string[];
+  affected_mods: MusicStreamModPreview[];
+}
+
+export interface BootOptimizationPreviewResponse {
+  items: BootOptimizationItemPreview[];
+  advisories: BootHealthAdvisory[];
+}
+
+export interface ApplyBootOptimizationRequest {
+  optimization_id: string;
+  dry_run?: boolean;
+}
+
+export interface RevertBootOptimizationRequest {
+  optimization_id: string;
+  mode?: "trash" | "disable" | null;
+  dry_run?: boolean;
+}
+
+export interface BootOptimizationActionResult {
+  optimization_id: string;
+  action:
+    | "applied"
+    | "updated"
+    | "enabled"
+    | "disabled"
+    | "trashed"
+    | "noop"
+    | "dry_run"
+    | string;
+  dry_run: boolean;
+  job_id: string | null;
+  trash_id: string | null;
+  patched_mod_count: number;
+  patched_track_count: number;
+  patched_ogg_bytes: number;
+  message: string;
+  item: BootOptimizationItemPreview;
+}
+
+/** `smapi_launch_update` 实时事件 `data` 载荷结构（V1.6 向后兼容扩展） */
+export interface SmapiLaunchUpdateData {
+  mods: number;
+  packs: number;
+  errors: number;
+  warnings: number;
+  load_ms: number | null;
+  phase: "loading" | "ready" | "exited";
+  /** V1.6 Q 节新增：当前所处的细分启动阶段键 */
+  sub_phase?: BootStageKey | "title_ready" | string | null;
+  /** V1.6 Q 节新增：面向玩家的实时加载阶段大白话说明 */
+  sub_phase_zh?: string | null;
+  /** V1.6 Q 节新增：自点击启动起算的实时已耗时毫秒数 */
+  elapsed_ms?: number | null;
+  /** V1.6 Q 节新增：到达 `Mods loaded and ready!` 的毫秒数 */
+  mods_ready_ms?: number | null;
+  /** V1.6 Q 节新增：真正到达标题画面就绪锚点的总毫秒数 */
+  title_ready_ms?: number | null;
+  /** V1.6 Q 节新增：本次启动写入 `boot_runs` 后的记录 ID */
+  boot_run_id?: string | null;
 }

@@ -44,11 +44,11 @@ impl AppError {
         Self::new("INVALID_INPUT", message)
     }
 
-    /// V1.5 第一阶段契约占位：命令已注册类型签名，待第二阶段填入完整实现
+    /// 第一阶段契约占位：命令已注册强类型签名，待第二阶段填入完整实现
     pub fn not_implemented(command: &str) -> Self {
         Self::new(
             "NOT_IMPLEMENTED",
-            format!("命令 {command} 处于 V1.5 契约占位阶段，尚未实现"),
+            format!("命令 {command} 处于契约占位阶段，尚未实现"),
         )
     }
 

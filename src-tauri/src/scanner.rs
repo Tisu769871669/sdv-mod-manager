@@ -91,7 +91,9 @@ fn source<'a>(c: &'a ModComponent, kind: &str) -> Option<&'a str> {
         .map(|(_, s)| s.trim())
 }
 pub fn is_builtin_uid(uid: &str) -> bool {
-    uid.trim().eq_ignore_ascii_case("SdvModManager.NpcLook")
+    let u = uid.trim();
+    u.eq_ignore_ascii_case("SdvModManager.NpcLook")
+        || u.eq_ignore_ascii_case("SdvModManager.MusicStream")
 }
 pub fn standalone(c: &ModComponent) -> bool {
     if c.is_builtin {
