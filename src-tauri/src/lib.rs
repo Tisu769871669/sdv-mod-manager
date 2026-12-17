@@ -18,6 +18,7 @@ macro_rules! re {
     }};
 }
 mod bisect;
+mod boot_opt;
 mod boot_perf;
 mod catalog;
 mod changelog;

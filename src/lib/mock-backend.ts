@@ -2075,6 +2075,44 @@ const handlers: Record<string, Handler> = {
     const state = st();
     if (!p.dry_run) guardGame();
     const comps = resolveTargets(state, p.target_type, p.targets);
+    // V1.6 Q 节演示联调：支持直接通过 suggested_action 停用/恢复演示态的 SinZational Speedy Solutions（不改既有演示套件总数）
+    if (comps.length === 0 && p.target_type === "suite" && p.targets.length === 1 && p.targets[0] === "nexus:37301") {
+      const changed = mockV16Boot.sinzEnabled !== p.enable;
+      const renamed = changed
+        ? [{
+            from: p.enable ? "[1]功能性/.SinZational Speedy Solutions" : "[1]功能性/SinZational Speedy Solutions",
+            to: p.enable ? "[1]功能性/SinZational Speedy Solutions" : "[1]功能性/.SinZational Speedy Solutions",
+          }]
+        : [];
+      let job_id: string | null = null;
+      if (!p.dry_run && changed) {
+        const prev = mockV16Boot.sinzEnabled;
+        mockV16Boot.sinzEnabled = p.enable;
+        job_id = recordJob(
+          {
+            job_type: "toggle",
+            summary: `${p.enable ? "启用" : "禁用"} 1 个组件：SinZational Speedy Solutions`,
+            affected_count: 1,
+            can_rollback: true,
+            duration_ms: 16,
+            details_json: JSON.stringify({ renamed }),
+          },
+          () => {
+            mockV16Boot.sinzEnabled = prev;
+          },
+        );
+      }
+      return {
+        job_id,
+        changed_count: changed ? 1 : 0,
+        skipped_count: changed ? 0 : 1,
+        affected_dependents: [],
+        renamed_paths: renamed,
+        npc_look_cleaned_choices: [],
+        save_content_risks: [],
+        parent_disabled_warning: null,
+      };
+    }
     if (comps.length === 0) fail("NOT_FOUND", "未找到要切换的目标 Mod");
     const affected = p.enable ? [] : computeImpact(state, comps);
     // V1.5 F1：停用前的存档内容风险（下游会连带失效，不管选不选一起停用都算）
@@ -2451,10 +2489,38 @@ const handlers: Record<string, Handler> = {
     const quickExit = typeof localStorage !== "undefined" && localStorage.getItem("sdv.mock.quickExit") === "1";
     const quick = mockBisectActive() || forcedCrash || quickExit;
     void (async () => {
-      const steps = 6;
+      const stages: Array<{ sub_phase: string; sub_phase_zh: string; elapsed_ms: number }> = [
+        { sub_phase: "mod_metadata_scan", sub_phase_zh: "正在扫描模组清单与依赖顺序...", elapsed_ms: 3500 },
+        { sub_phase: "dll_load_and_entry", sub_phase_zh: `正在初始化 ${total} 个模组...`, elapsed_ms: 20200 },
+        { sub_phase: "game_launched_event", sub_phase_zh: "正在执行框架启动钩子（FS / AT 等）...", elapsed_ms: 28000 },
+        { sub_phase: "cp_first_tick_parse", sub_phase_zh: "内容补丁正在解析 273 个内容包...", elapsed_ms: 43000 },
+        { sub_phase: "locale_switch_propagation", sub_phase_zh: "正在切换中文界面与合成大贴图...", elapsed_ms: 68000 },
+        { sub_phase: "title_ready", sub_phase_zh: "游戏已到标题画面", elapsed_ms: 78800 },
+      ];
+      const steps = stages.length;
       for (let i = 1; i <= steps; i++) {
         await sleep(quick ? 200 : 650);
-        emit("smapi_launch_update", Math.round((total * i) / steps), total, i < steps ? `SMAPI 正在加载 Mod（${Math.round((total * i) / steps)}/${total}）…` : "SMAPI 加载完成：6 个红字报错，8 个黄字警告", null, { phase: i < steps ? "loading" : "ready", errors: 6, warnings: 8 });
+        const stg = stages[i - 1];
+        const isReady = i === steps;
+        emit(
+          "smapi_launch_update",
+          Math.round((total * i) / steps),
+          total,
+          isReady ? "游戏已到标题画面：6 个红字报错，8 个黄字警告" : stg.sub_phase_zh,
+          null,
+          {
+            phase: isReady ? "ready" : "loading",
+            errors: 6,
+            warnings: 8,
+            load_ms: isReady ? stg.elapsed_ms : i >= 2 ? 20200 : null,
+            sub_phase: stg.sub_phase,
+            sub_phase_zh: stg.sub_phase_zh,
+            elapsed_ms: stg.elapsed_ms,
+            mods_ready_ms: i >= 2 ? 20200 : null,
+            title_ready_ms: isReady ? stg.elapsed_ms : null,
+            boot_run_id: isReady ? mockV16Boot.runs[0]?.run_id ?? null : null,
+          },
+        );
       }
       await sleep(quick ? 900 : 22000);
       state.gameRunning = false;
@@ -4386,43 +4452,51 @@ Object.assign(handlers, mockBisect(bisectHost), {
     }
     return r;
   },
-  // Q. V1.6 启动加速与耗时体检（最小演示数据与有状态开关）
+  // Q. V1.6 启动加速与耗时体检（与第二阶段真实后端 1:1 对齐的演示数据与有状态开关）
   list_boot_runs: (p?: ListBootRunsRequest): BootRunListResponse => {
     const limit = Math.min(Math.max(p?.limit ?? 50, 1), 50);
     const filtered = p?.profile_id
       ? mockV16Boot.runs.filter((r) => r.profile_id === p.profile_id)
       : mockV16Boot.runs;
     const runs = filtered.slice(0, limit);
-    const completed = mockV16Boot.runs.filter((r) => r.status === "completed" && r.total_to_title_ms != null);
+    const completed = filtered.filter((r) => r.status === "completed" && r.total_to_title_ms != null);
     const totals = completed.map((r) => r.total_to_title_ms!).sort((a, b) => a - b);
+    const median =
+      totals.length === 0
+        ? null
+        : totals.length % 2 === 1
+          ? totals[Math.floor(totals.length / 2)]
+          : Math.floor((totals[totals.length / 2 - 1] + totals[totals.length / 2]) / 2);
     return {
-      runs,
+      runs: clone(runs),
       total_recorded: mockV16Boot.runs.length,
       retention_limit: 50,
       log_snapshot_retention_limit: 20,
-      latest_completed: completed[0] ?? null,
-      latest_diff: mockV16Boot.latestDiff,
+      latest_completed: completed[0] ? clone(completed[0]) : null,
+      latest_diff: completed.length >= 2 ? clone(mockV16Boot.latestDiff) : null,
       fastest_total_ms: totals[0] ?? null,
-      median_total_ms: totals.length ? totals[Math.floor(totals.length / 2)] : null,
+      median_total_ms: median,
     };
   },
   get_boot_run_detail: (p?: BootRunDetailRequest): BootRunDetailResponse => {
     const target = p?.run_id
       ? (mockV16Boot.runs.find((r) => r.run_id === p.run_id) ?? fail("NOT_FOUND", `找不到启动记录：${p.run_id}`))
       : (mockV16Boot.runs[0] ?? null);
+    const breakdown = clone(mockV16Boot.breakdown);
+    breakdown.advisories = buildMockBootAdvisories(true);
     return {
-      run: target,
+      run: target ? clone(target) : null,
       log_path: p?.log_path ?? (target ? `boot_logs/${target.run_id}.txt` : "SMAPI-latest.txt"),
-      breakdown: mockV16Boot.breakdown,
-      diff: target?.run_id === mockV16Boot.runs[0]?.run_id ? mockV16Boot.latestDiff : null,
+      breakdown,
+      diff: target?.run_id === mockV16Boot.runs[0]?.run_id ? clone(mockV16Boot.latestDiff) : null,
     };
   },
   preview_boot_optimizations: (): BootOptimizationPreviewResponse => ({
-    items: [mockV16Boot.musicOpt],
-    advisories: mockV16Boot.breakdown.advisories,
+    items: [clone(mockV16Boot.musicOpt)],
+    advisories: buildMockBootAdvisories(false),
   }),
   apply_boot_optimization: (p: ApplyBootOptimizationRequest): BootOptimizationActionResult => {
-    if (p.optimization_id !== "music_stream_vorbis") fail("NOT_FOUND", `未知优化项：${p.optimization_id}`);
+    if (p.optimization_id !== "music_stream_vorbis") fail("NOT_FOUND", `未知的启动优化项：${p.optimization_id}`);
     if (!p.dry_run && st().gameRunning) fail("GAME_RUNNING", "游戏运行中，无法写入优化内容包");
     if (p.dry_run) {
       return {
@@ -4434,27 +4508,29 @@ Object.assign(handlers, mockBisect(bisectHost), {
         patched_mod_count: mockV16Boot.musicOpt.eligible_mod_count,
         patched_track_count: mockV16Boot.musicOpt.eligible_track_count,
         patched_ogg_bytes: mockV16Boot.musicOpt.eligible_ogg_bytes,
-        message: "预览生成「[管家] 音乐边播边读」（覆盖 6 个音乐内容包、52 首 Music 长音轨）",
-        item: mockV16Boot.musicOpt,
+        message: "预览生成「[管家] 音乐边播边读」（覆盖 6 个音乐包、52 首 Music 长音轨）",
+        item: clone(mockV16Boot.musicOpt),
       };
     }
     const prev = mockV16Boot.musicOpt.status;
     mockV16Boot.musicOpt.status = "applied";
-    const action = prev === "disabled" ? "enabled" : prev === "applied" ? "noop" : "applied";
-    const jobId = action === "noop" ? null : `job_boot_opt_${Date.now()}`;
-    if (jobId) {
-      st().jobs.unshift({
-        job_id: jobId,
-        job_type: action === "enabled" ? "toggle" : "install",
-        summary: "启用启动加速：[管家] 音乐边播边读",
-        affected_count: 1,
-        status: "completed",
-        can_rollback: true,
-        duration_ms: 18,
-        created_at: iso(),
-        details_json: null,
-      });
-    }
+    const action = prev === "disabled" ? "enabled" : prev === "outdated" ? "updated" : prev === "applied" ? "noop" : "applied";
+    const jobId =
+      action === "noop"
+        ? null
+        : recordJob(
+            {
+              job_type: "install",
+              summary: "应用启动加速：[管家] 音乐边播边读（1 项）",
+              affected_count: 1,
+              can_rollback: true,
+              duration_ms: 18,
+              details_json: null,
+            },
+            () => {
+              mockV16Boot.musicOpt.status = prev;
+            },
+          );
     return {
       optimization_id: p.optimization_id,
       action,
@@ -4464,12 +4540,12 @@ Object.assign(handlers, mockBisect(bisectHost), {
       patched_mod_count: mockV16Boot.musicOpt.eligible_mod_count,
       patched_track_count: mockV16Boot.musicOpt.eligible_track_count,
       patched_ogg_bytes: mockV16Boot.musicOpt.eligible_ogg_bytes,
-      message: "已生成并启用「[管家] 音乐边播边读」，下次启动游戏时生效（可随时撤销）",
-      item: mockV16Boot.musicOpt,
+      message: "已生成并启用「[管家] 音乐边播边读」（覆盖 6 个音乐包、52 首 Music 长音轨），下次启动游戏生效（可随时在后悔药撤销）",
+      item: clone(mockV16Boot.musicOpt),
     };
   },
   revert_boot_optimization: (p: RevertBootOptimizationRequest): BootOptimizationActionResult => {
-    if (p.optimization_id !== "music_stream_vorbis") fail("NOT_FOUND", `未知优化项：${p.optimization_id}`);
+    if (p.optimization_id !== "music_stream_vorbis") fail("NOT_FOUND", `未知的启动优化项：${p.optimization_id}`);
     if (!p.dry_run && st().gameRunning) fail("GAME_RUNNING", "游戏运行中，无法撤销优化内容包");
     const mode = p.mode ?? "trash";
     if (mode !== "trash" && mode !== "disable") fail("INVALID_INPUT", "不支持的撤销模式");
@@ -4483,24 +4559,29 @@ Object.assign(handlers, mockBisect(bisectHost), {
         patched_mod_count: mockV16Boot.musicOpt.eligible_mod_count,
         patched_track_count: mockV16Boot.musicOpt.eligible_track_count,
         patched_ogg_bytes: mockV16Boot.musicOpt.eligible_ogg_bytes,
-        message: mode === "disable" ? "预览停用「[管家] 音乐边播边读」" : "预览将「[管家] 音乐边播边读」移入回收站",
-        item: mockV16Boot.musicOpt,
+        message:
+          mode === "disable"
+            ? "预览原地停用「[管家] 音乐边播边读」（仅处理管家自己的包，不会自动重新启用其他手工包）"
+            : "预览将「[管家] 音乐边播边读」软卸载移入回收站（仅处理管家自己的包，不会自动重新启用其他手工包）",
+        item: clone(mockV16Boot.musicOpt),
       };
     }
+    const prev = mockV16Boot.musicOpt.status;
     mockV16Boot.musicOpt.status = mode === "disable" ? "disabled" : "not_applied";
-    const jobId = `job_boot_rev_${Date.now()}`;
     const trashId = mode === "trash" ? `trash_boot_${Date.now()}` : null;
-    st().jobs.unshift({
-      job_id: jobId,
-      job_type: mode === "disable" ? "toggle" : "uninstall",
-      summary: mode === "disable" ? "停用启动加速：[管家] 音乐边播边读" : "移入回收站：[管家] 音乐边播边读",
-      affected_count: 1,
-      status: "completed",
-      can_rollback: true,
-      duration_ms: 12,
-      created_at: iso(),
-      details_json: null,
-    });
+    const jobId = recordJob(
+      {
+        job_type: mode === "disable" ? "toggle" : "uninstall",
+        summary: mode === "disable" ? "停用启动加速：[管家] 音乐边播边读" : "移入回收站：[管家] 音乐边播边读",
+        affected_count: 1,
+        can_rollback: true,
+        duration_ms: 12,
+        details_json: null,
+      },
+      () => {
+        mockV16Boot.musicOpt.status = prev;
+      },
+    );
     return {
       optimization_id: p.optimization_id,
       action: mode === "disable" ? "disabled" : "trashed",
@@ -4510,8 +4591,11 @@ Object.assign(handlers, mockBisect(bisectHost), {
       patched_mod_count: mockV16Boot.musicOpt.eligible_mod_count,
       patched_track_count: mockV16Boot.musicOpt.eligible_track_count,
       patched_ogg_bytes: mockV16Boot.musicOpt.eligible_ogg_bytes,
-      message: mode === "disable" ? "已停用「[管家] 音乐边播边读」" : "已将「[管家] 音乐边播边读」移入回收站",
-      item: mockV16Boot.musicOpt,
+      message:
+        mode === "disable"
+          ? "已停用「[管家] 音乐边播边读」（仅处理管家自己的包，不会自动重新启用其他手工包）"
+          : "已将「[管家] 音乐边播边读」移入回收站（仅处理管家自己的包，不会自动重新启用其他手工包）",
+      item: clone(mockV16Boot.musicOpt),
     };
   },
 });
@@ -4535,16 +4619,69 @@ const mockSlowMods: BootModTimingAttribution[] = [
 ];
 
 const mockAdvisories: BootHealthAdvisory[] = [
-  { advisory_id: "duplicate_ui_themes", severity: "recommend", title_zh: "同时开启了多套界面美化包，重复合成超大界面贴图", detail_zh: "本次启动期间「DBB's Victorian Gothic UI」（约 13s）、「猫露谷物语Cat Valley UI」（约 8s）同时反复编辑了界面总贴图 LooseSprites/Cursors，合计耗时约 21 秒。", estimated_saving_zh: "在「界面美化」单选组里只留一套，预计可省下约 8 秒", action_kind: "open_exclusive_group", action_target: "ui_themes", related_suite_keys: [] },
-  { advisory_id: "integrated_gpu_detected", severity: "info", title_zh: "游戏当前运行在核显（集成显卡）上", detail_zh: "SMAPI 日志显示当前渲染显卡为「Intel(R) RaptorLake-S Mobile Graphics Controller」。若电脑配有独立显卡，在 Windows 图形设置中把 StardewModdingAPI.exe 设为「高性能」可加快高清贴图上传。", estimated_saving_zh: null, action_kind: "system_graphics_guide", action_target: null, related_suite_keys: [] },
+  {
+    advisory_id: "duplicate_ui_themes",
+    severity: "recommend",
+    title_zh: "同时开启了多套界面美化包，重复合成超大界面贴图",
+    detail_zh: "本次启动期间「DBB's Victorian Gothic UI」（约 13s）、「猫露谷物语Cat Valley UI」（约 8s）同时反复编辑了界面总贴图 LooseSprites/Cursors，合计耗时约 21 秒。",
+    estimated_saving_zh: "在「界面美化」单选组里只留一套，预计可省下约 8 秒",
+    action_kind: "open_exclusive_group",
+    action_target: "ui_themes",
+    related_suite_keys: [],
+    suggested_action: null,
+  },
+  {
+    advisory_id: "integrated_gpu_detected",
+    severity: "info",
+    title_zh: "游戏当前运行在核显（集成显卡）上",
+    detail_zh: "SMAPI 日志显示当前渲染显卡为「Intel(R) RaptorLake-S Mobile Graphics Controller」。若电脑配有独立显卡，在 Windows 图形设置中把 StardewModdingAPI.exe 设为「高性能」可加快高清贴图上传。",
+    estimated_saving_zh: null,
+    action_kind: "system_graphics_guide",
+    action_target: null,
+    related_suite_keys: [],
+    suggested_action: null,
+  },
 ];
 
+function buildMockBootAdvisories(includeHistoricalConflict: boolean): BootHealthAdvisory[] {
+  const list = clone(mockAdvisories);
+  const bothEnabled = mockV16Boot.sinzEnabled && mockV16Boot.stardropiumEnabled;
+  if (bothEnabled || includeHistoricalConflict) {
+    list.unshift({
+      advisory_id: "stardropium_sinz_cache_conflict",
+      severity: "recommend",
+      title_zh: "Stardropium 与 SinZational Speedy Solutions 发生图片缓存避让冲突",
+      detail_zh: "日志显示 Stardropium 检测到 SinZational Speedy Solutions 后主动关闭了自己的图片缓存（Delegating ModContentManager image cache），而 SinZ 默认关闭 EnableImageCache，导致界面大贴图在阶段 8 连续 3 轮无缓存重算（本阶段耗时约 18 秒）。建议停用 SinZational Speedy Solutions，改由 Stardropium 接管缓存并配合管家的「[管家] 音乐边播边读」加速。",
+      estimated_saving_zh: "停用冲突的 SinZational Speedy Solutions 后，实测阶段 8 可省下约 14~18 秒",
+      action_kind: bothEnabled ? "toggle_mods" : "open_mod_config",
+      action_target: "nexus:37301",
+      related_suite_keys: ["nexus:37301", "nexus:52803"],
+      suggested_action: bothEnabled
+        ? {
+            kind: "toggle_mods",
+            target_type: "suite",
+            suite_key: "nexus:37301",
+            display_name: "SinZational Speedy Solutions",
+            enable: false,
+            currently_enabled: true,
+            consequence_zh: "停用 SinZational Speedy Solutions 后，改由 Stardropium 接管贴图缓存并配合「[管家] 音乐边播边读」，实测可省下约 14~18 秒启动时间，同时修好它的多线程音频竞争导致的丢音效报错；但它另外开启的游戏内切地图加速（EnableSlowGameLocationLoaderBypass）这部分尚未做长玩实测。停用走管家事务，可随时在「后悔药」里一键还原。",
+          }
+        : null,
+    });
+  }
+  return list;
+}
+
 const mockV16Boot: {
+  sinzEnabled: boolean;
+  stardropiumEnabled: boolean;
   breakdown: BootTimingBreakdown;
   runs: BootRunSummary[];
   latestDiff: BootRunDiff;
   musicOpt: BootOptimizationItemPreview;
 } = {
+  sinzEnabled: true,
+  stardropiumEnabled: true,
   breakdown: {
     timing_source: "live_watch",
     precision_ms: 500,
@@ -4642,9 +4779,9 @@ const mockV16Boot: {
     ],
     eligible_mod_count: 6,
     eligible_track_count: 52,
-    eligible_ogg_bytes: 63166464,
-    already_streamed_track_count: 103,
-    untouched_sound_or_wav_count: 147,
+    eligible_ogg_bytes: 63163481,
+    already_streamed_track_count: 92,
+    untouched_sound_or_wav_count: 148,
     external_accelerator_detected: null,
     expected_benefit_zh: "原版音频管线下预计可省下数十秒启动解压等待及超 1 GB 内存占用；已装多线程音频加速模组时仍可显著降低内存峰值。",
     notes_zh: [],

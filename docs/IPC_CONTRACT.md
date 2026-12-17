@@ -830,7 +830,7 @@ export interface StagingPortraiturePack {
 | `apply_boot_optimization` | `ApplyBootOptimizationRequest` | `BootOptimizationActionResult` | 生成（或按当前模组库重新生成更新）并启用指定加载加速项（支持 `dry_run`；游戏运行中拒绝 `GAME_RUNNING`；走管家现有安装/启用事务写入 `jobs` + `undo` 并返回 `job_id`，支持 `rollback_job` 后悔药一键撤销） |
 | `revert_boot_optimization` | `RevertBootOptimizationRequest` | `BootOptimizationActionResult` | 撤销或停用指定加载加速项：`mode="trash"`（默认）软卸载移入 `./data/trash/<trash_id>/` 并记 `uninstall` 事务（可在回收站一键还原或永久清空）；`mode="disable"` 通过 `.` 前缀原地停用并记 `toggle` 事务；支持 `dry_run`，游戏运行中拒绝 `GAME_RUNNING` |
 
-*(第一阶段契约落地期间，上述 5 个新增命令在后端暂返回错误码 `NOT_IMPLEMENTED`，前端 Mock 后端提供最小演示数据保证 E2E 绿灯；同时 `SmapiLogReport.boot_timing` 与只读剖析器 `boot_perf::analyze_smapi_boot_log` 已在第一阶段落地并通过真实 450 模组日志验证。)*
+*(第二阶段后端完整实现已落地：上述 5 个命令、`SmapiLogReport.boot_timing`、增量启动实时追踪与 `boot_runs`/`boot_logs` 持久化均已正式生效，前端 Mock 后端与之 1:1 保持结构与行为一致。)*
 
 ---
 
@@ -855,7 +855,10 @@ export interface StagingPortraiturePack {
    - `self_reported`（`confidence: "exact"`）：框架自报 `Stopwatch`（如 `Alternative Textures` 的 `[<包名>] finished loading in X.XX seconds`），收录累计 $\ge 500\text{ ms}$ 的条目。
    - `smapi_asset_edit`（`confidence: "high"`）：SMAPI 在某模组或 CP 内容包完成 `edited` / `loaded asset` 返回后打印的时间戳与紧邻前一条资源加载链记录之差；为过滤 `HH:mm:ss` 跨秒截断噪声，仅收录**单次 $\ge 2000\text{ ms}$** 或**同次启动多次累计 $\ge 3000\text{ ms}$** 的条目（如多套 UI 包 4 次合成 `LooseSprites/Cursors`）；若前一行是 `edited Data/AudioChanges` 而当前行是其他资源，则跳过归因以防把音频同步解压停顿冤枉给下一个贴图包。
    - `exclusive_log_block`（`confidence: "high"`）：`GameLaunched` 阶段如 `Fashion Sense` 连续按包加载块且单包跨度 $\ge 2000\text{ ms}$。
-   - **只读体检建议规则（`BootHealthAdvisory.advisory_id`）**：内置 `unstreamed_music_ogg`、`duplicate_ui_themes`、`integrated_gpu_detected`、`speedy_audio_file_lock_race`、`stardropium_sinz_cache_conflict`（`Stardropium` 避让 `SinZ` 图片缓存而后者未开缓存导致阶段 8 重算暴涨），第二阶段可扩展 `verbose_debug_logging`。
+   - **只读体检建议规则（`BootHealthAdvisory.advisory_id`）**：内置 `unstreamed_music_ogg`、`duplicate_ui_themes`、`integrated_gpu_detected`、`speedy_audio_file_lock_race`、`stardropium_sinz_cache_conflict`（`Stardropium` 避让 `SinZ` 图片缓存而后者未开缓存导致阶段 8 重算暴涨）。
+   - **结构化建议操作（`BootHealthAdvisory.suggested_action?: BootAdvisorySuggestedAction | null`）**：
+     - 当命中 `stardropium_sinz_cache_conflict` 且**本地模组库中 `SinZational Speedy Solutions` 与 `Stardropium` 两者均处于实际启用态**时，`action_kind` 为 `"toggle_mods"`，`action_target` 为 `SinZ` 的 `suite_key`，并在 `suggested_action` 中返回前端调用既有 `toggle_mods` 所需的全部字段：`{ kind: "toggle_mods", target_type: "suite", suite_key, display_name, enable: false, currently_enabled: true, consequence_zh }`（其中 `consequence_zh` 用大白话说明预计省下约 14~18 秒、修好并发音频丢音效、其附带的游戏内切地图加速未做长玩实测，以及可经后悔药撤销）。
+     - 若 `SinZ` 或 `Stardropium` 任一方已停用或缺失，`stardropium_sinz_cache_conflict` 在历史日志剖析中仍可正常展示，但 `suggested_action` 必为 `null`。后端**不新增**停用 `SinZ` 的专用命令，亦**绝不修改**任何第三方模组的 `config.json`。
 
 4. **向后兼容扩展字段**：
    - `SmapiLogReport`（`parse_smapi_log` 返回值）：新增 `boot_timing?: BootTimingBreakdown | null`（Rust 侧 `#[serde(default)]`）。
@@ -871,8 +874,14 @@ export interface StagingPortraiturePack {
      - `sub_phase_zh`: 面向玩家的实时人话提示（如 `"内容补丁正在解析 273 个内容包..."`、`"正在切换中文界面与合成贴图..."`）；
      - `elapsed_ms`: 自点击启动起算的实时已耗时毫秒数；
      - `mods_ready_ms`: 到达 `Mods loaded and ready!` 的毫秒数；
-     - `title_ready_ms`: 真正到达标题画面就绪锚点时的总毫秒数（第二阶段将 `phase: "ready"` 的触发点从 `Mods loaded and ready!` 延后校准至标题画面真正就绪锚点，避免管家提前显示 100% 而游戏仍在黑屏转圈）；
+     - `title_ready_ms`: 真正到达标题画面就绪锚点时的总毫秒数；`phase: "ready"` 已正式校准至标题画面真正就绪锚点（附 600 秒安全上限与极简环境 `Type 'help' for help` 后静默 5 秒兜底，且采用增量字节追加追踪，避免加载期间每 500 ms 整份重解析日志抢占 CPU）；
      - `boot_run_id`: 写入启动历史后的 `run_id`。
+   - **启动记录状态（`BootRunSummary.status`）**：
+     - `"completed"`：已到达标题画面就绪锚点；
+     - `"exited_before_title"`：到达标题画面前正常退出或关闭窗口；
+     - `"crashed"`：到达标题画面前发生闪退（与现有 `last_game_exit` 闪退判定及闪退排查完全独立、互不干扰）；
+     - `"timeout"`：达到 600 秒安全上限仍未命中标题画面锚点而停止实时追踪；
+     - `"aborted"`：兼容旧值保留。
 
 2. **持久化位置、保留策略与前后模组差异对比（`./data/`）**：
    - **结构化记录表**：存于便携数据库 `./data/manager.db` 的 `boot_runs` 表（主键 `run_id`，JSON 载荷含 `BootRunSummary` 及当次全库套件轻量快照 `{ suite_key, display_name, category, installed_version, effective_enabled }[]`），**按 `launched_at` 最多保留最近 `50` 条**，超出自动淘汰最旧记录。
@@ -889,9 +898,13 @@ export interface StagingPortraiturePack {
      - 仅挑选 **`Category == "Music"`（忽略大小写）**、关联音频文件**全部为 `.ogg`**、原始 `StreamedVorbis` 为 `false` 或缺省、且关联 OGG 总大小 **$\ge 128\text{ KiB}$（`131,072` 字节）** 的长音轨；
      - **绝不触碰** `Sound` 音效、`Footsteps`、`Ambient` 环境音及 `.wav` 文件；**绝不修改**音量、循环（`Looped`）、分类或文件路径；
      - 生成 `Action: "EditData", Target: "Data/AudioChanges", Priority: "Late", When: { "HasMod": "<源包 UniqueID>" }, Fields: { "<字典键>": { "StreamedVorbis": true } }`。
-   - 事务与回收站闭环：`apply_boot_optimization` 走原子安装/启用事务（写 `backups/` + `jobs` + `undo`，支持 `rollback_job` 撤销）；`revert_boot_optimization` 默认 `mode="trash"` 软卸载移入 `./data/trash/<trash_id>/`（支持 `restore_trash` 还原与 `purge_trash` 清空），或 `mode="disable"` 原地加 `.` 前缀停用。
+   - 事务、旧手工包接管与回收站闭环：
+     - 扫描当前模组库时若检测到旧版手工包 `Tisu.StreamedVorbisMusicOptimizer` 处于启用状态，`preview_boot_optimizations` 在 `notes_zh` 明确提示「检测到旧版手工包，启用后由管家接管」；
+     - `apply_boot_optimization` 在**同一个安装事务**里生成/更新并启用 `Mods/[管家] 音乐边播边读`，同时将已启用的旧手工包原地加 `.` 前缀停用（不移入回收站），写入 `backups/` + `jobs` + `undo` 返回 `job_id`，通过 `rollback_job` 后悔药撤销时两者一并原子还原；
+     - 模组库增删改启停导致当前已生成的 `content.json` 与最新扫描结果不一致时，`preview_boot_optimizations` 返回 `status: "outdated"` 提示刷新；
+     - `revert_boot_optimization` 仅处理管家自己的 `[管家] 音乐边播边读` 包（默认 `mode="trash"` 软卸载移入 `./data/trash/<trash_id>/` 并记 `uninstall` 事务；`mode="disable"` 原地加 `.` 前缀停用并记 `toggle` 事务），**绝不自动重新启用旧手工包**，并在返回 `message` 中明确说明。
 
-2. **错误码**：`GAME_RUNNING`（应用或撤销优化时游戏正在运行）、`NOT_FOUND`（指定的 `run_id` / `log_path` / `optimization_id` 不存在）、`INVALID_INPUT`（参数非法）、`JOB_RUNNING`、`IO_ERROR`、`DB_ERROR`、`NOT_IMPLEMENTED`（第一阶段契约占位）。
+2. **错误码**：`GAME_RUNNING`（应用或撤销优化时游戏正在运行）、`NOT_FOUND`（指定的 `run_id` / `log_path` / `optimization_id` 不存在）、`INVALID_INPUT`（参数非法）、`JOB_RUNNING`、`IO_ERROR`、`DB_ERROR`。
 
 3. **示例 JSON**：
 
@@ -1021,9 +1034,9 @@ export interface StagingPortraiturePack {
          ],
          "eligible_mod_count": 6,
          "eligible_track_count": 52,
-         "eligible_ogg_bytes": 63166464,
-         "already_streamed_track_count": 103,
-         "untouched_sound_or_wav_count": 147,
+         "eligible_ogg_bytes": 63163481,
+         "already_streamed_track_count": 92,
+         "untouched_sound_or_wav_count": 148,
          "external_accelerator_detected": null,
          "expected_benefit_zh": "原版音频管线下预计可省下数十秒启动解压等待及超 1 GB 内存占用；已装多线程音频加速模组时仍可显著降低内存峰值。",
          "notes_zh": [],
@@ -1052,7 +1065,27 @@ export interface StagingPortraiturePack {
          "estimated_saving_zh": "在「界面美化」单选组里只留一套，预计可省下约 8 秒",
          "action_kind": "open_exclusive_group",
          "action_target": "ui_themes",
-         "related_suite_keys": ["nexus:35996", "nexus:39379"]
+         "related_suite_keys": ["nexus:35996", "nexus:39379"],
+         "suggested_action": null
+       },
+       {
+         "advisory_id": "stardropium_sinz_cache_conflict",
+         "severity": "recommend",
+         "title_zh": "Stardropium 与 SinZational Speedy Solutions 发生图片缓存避让冲突",
+         "detail_zh": "同时启用了 Stardropium 与 SinZational Speedy Solutions，Stardropium 会主动关闭图片缓存，而 SinZ 默认未开启 EnableImageCache，导致界面大贴图无缓存重复合成。",
+         "estimated_saving_zh": "停用冲突的 SinZational Speedy Solutions 后，实测阶段 8 可省下约 14~18 秒",
+         "action_kind": "toggle_mods",
+         "action_target": "nexus:37301",
+         "related_suite_keys": ["nexus:37301", "nexus:52803"],
+         "suggested_action": {
+           "kind": "toggle_mods",
+           "target_type": "suite",
+           "suite_key": "nexus:37301",
+           "display_name": "SinZational Speedy Solutions",
+           "enable": false,
+           "currently_enabled": true,
+           "consequence_zh": "停用 SinZational Speedy Solutions 后，改由 Stardropium 接管贴图缓存并配合「[管家] 音乐边播边读」，实测可省下约 14~18 秒启动时间，同时修好它的多线程音频竞争导致的丢音效报错；但它另外开启的游戏内切地图加速（EnableSlowGameLocationLoaderBypass）这部分尚未做长玩实测。停用走管家事务，可随时在「后悔药」里一键还原。"
+         }
        }
      ]
    }

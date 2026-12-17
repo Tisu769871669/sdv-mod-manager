@@ -2660,8 +2660,20 @@ export type BootAdvisoryActionKind =
   | "apply_boot_optimization"
   | "open_exclusive_group"
   | "open_mod_config"
+  | "toggle_mods"
   | "system_graphics_guide"
   | "none";
+
+export interface BootAdvisorySuggestedAction {
+  /** 建议调用的既有命令类型（不新增专用命令） */
+  kind: "toggle_mods" | string;
+  target_type: "suite" | string;
+  suite_key: string;
+  display_name: string;
+  enable: boolean;
+  currently_enabled: boolean;
+  consequence_zh: string;
+}
 
 export interface BootHealthAdvisory {
   advisory_id: string;
@@ -2672,6 +2684,7 @@ export interface BootHealthAdvisory {
   action_kind: BootAdvisoryActionKind | string;
   action_target: string | null;
   related_suite_keys: string[];
+  suggested_action?: BootAdvisorySuggestedAction | null;
 }
 
 export interface BootTimingBreakdown {
@@ -2729,7 +2742,12 @@ export interface BootRunDiff {
   summary_zh: string;
 }
 
-export type BootRunStatus = "completed" | "aborted" | "crashed";
+export type BootRunStatus =
+  | "completed"
+  | "exited_before_title"
+  | "crashed"
+  | "timeout"
+  | "aborted";
 
 export interface BootRunSummary {
   run_id: string;

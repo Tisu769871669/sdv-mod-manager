@@ -723,8 +723,8 @@ await flow("V1.5 F3 首页开始游戏旁的下拉：列出最近的存档", asy
   await page.getByTestId("home-play-saves").click();
   const menu = page.getByRole("menu", { name: "最近的存档" });
   await menu.waitFor();
-  if ((await menu.getByRole("menuitem").count()) < 3) throw new Error("下拉应列出最近的存档");
   await menu.getByRole("menuitem", { name: /溪谷农场/ }).waitFor();
+  if ((await menu.getByRole("menuitem").count()) < 3) throw new Error("下拉应列出最近的存档");
   await page.keyboard.press("Escape");
 });
 

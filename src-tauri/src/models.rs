@@ -3138,6 +3138,25 @@ pub struct BootModTimingAttribution {
     pub summary_zh: String,
 }
 
+/// V1.6 Q 节：体检建议附带的结构化建议操作（前端确认后复用既有 IPC 如 `toggle_mods`，后端不新增专用命令）
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct BootAdvisorySuggestedAction {
+    /// 建议调用的既有命令类型：`"toggle_mods"`
+    pub kind: String,
+    /// 传给 `toggle_mods` 的 `target_type`（固定 `"suite"`）
+    pub target_type: String,
+    /// 目标套件 `suite_key`（如 `"nexus:37301"`）
+    pub suite_key: String,
+    /// 目标套件显示名（如 `"SinZational Speedy Solutions"`）
+    pub display_name: String,
+    /// 建议设置的启用状态（停用为 `false`）
+    pub enable: bool,
+    /// 目标套件当前是否处于实际启用状态
+    pub currently_enabled: bool,
+    /// 面向玩家的大白话后果说明（预计节省秒数、修复丢音效、未实测边界与可撤销说明）
+    pub consequence_zh: String,
+}
+
 /// V1.6 Q 节：只读启动体检发现的运行环境或配置优化提示
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct BootHealthAdvisory {
@@ -3152,7 +3171,7 @@ pub struct BootHealthAdvisory {
     /// 预计收益说明
     #[serde(default)]
     pub estimated_saving_zh: Option<String>,
-    /// 前端可提供的快捷动作类型：`apply_boot_optimization` | `open_exclusive_group` | `open_mod_config` | `system_graphics_guide` | `none`
+    /// 前端可提供的快捷动作类型：`apply_boot_optimization` | `open_exclusive_group` | `open_mod_config` | `toggle_mods` | `system_graphics_guide` | `none`
     pub action_kind: String,
     /// 快捷动作参数（如 `"music_stream_vorbis"`、`"ui_themes"` 或 `suite_key`）
     #[serde(default)]
@@ -3160,6 +3179,9 @@ pub struct BootHealthAdvisory {
     /// 关联的模组套件列表
     #[serde(default)]
     pub related_suite_keys: Vec<String>,
+    /// 可选结构化建议操作（如缓存冲突且双方均启用时，携带前端调用 `toggle_mods` 所需的全部字段与后果说明）
+    #[serde(default)]
+    pub suggested_action: Option<BootAdvisorySuggestedAction>,
 }
 
 /// V1.6 Q 节：单份 SMAPI 日志的完整启动耗时剖析结果
@@ -3255,7 +3277,7 @@ pub struct BootRunSummary {
     pub launched_at: String,
     #[serde(default)]
     pub ready_at: Option<String>,
-    /// `completed` | `aborted` | `crashed`
+    /// `completed` | `exited_before_title` | `crashed` | `timeout` | `aborted`
     pub status: String,
     #[serde(default)]
     pub profile_id: Option<String>,
