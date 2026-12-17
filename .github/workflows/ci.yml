@@ -176,11 +176,15 @@ jobs:
           $gamePath = $null
           foreach ($candidate in $gameCandidates) {
             if ([string]::IsNullOrWhiteSpace($candidate)) { continue }
-            $gameDll = Join-Path $candidate "Stardew Valley.dll"
-            $smapiDll = Join-Path $candidate "StardewModdingAPI.dll"
-            if ((Test-Path -LiteralPath $gameDll -PathType Leaf) -and (Test-Path -LiteralPath $smapiDll -PathType Leaf)) {
-              $gamePath = (Resolve-Path -LiteralPath $candidate).Path
-              break
+            try {
+              $gameDll = [System.IO.Path]::Combine($candidate, "Stardew Valley.dll")
+              $smapiDll = [System.IO.Path]::Combine($candidate, "StardewModdingAPI.dll")
+              if ([System.IO.File]::Exists($gameDll) -and [System.IO.File]::Exists($smapiDll)) {
+                $gamePath = [System.IO.Path]::GetFullPath($candidate)
+                break
+              }
+            } catch {
+              continue
             }
           }
 
