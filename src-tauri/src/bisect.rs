@@ -510,9 +510,10 @@ impl Engine {
     pub(crate) fn bisect_in_progress(&self) -> bool {
         matches!(self.db.get::<serde_json::Value>("bisect", KEY), Ok(Some(_)))
     }
-    /// 每轮切换后让 looks.json 跟上当前启用的模组（不清理选择）；失败不影响排查。
+    /// 每轮切换后让 looks.json 与 save-guard.json（含 bisectActive=true）跟上当前状态；失败不影响排查。
     fn sync_npc_looks_during_bisect(&mut self) {
         let _ = self.sync_npc_looks_if_installed();
+        let _ = self.sync_save_guard_after_mutation();
     }
     /// 本轮每个组件应有的启用状态（规范路径 → 是否启用）
     fn round_targets(s: &Session) -> HashMap<String, bool> {
@@ -789,6 +790,7 @@ impl Engine {
         // 排查结束：按恢复后的启用状态重新生成 looks.json，这时才清理真正失效的外观选择
         // （例如保持停用的嫌疑模组上的选择），并照常发 npc_looks_updated 通知界面。
         let _ = self.sync_npc_looks_if_installed();
+        let _ = self.sync_save_guard_after_mutation();
         Ok(BisectFinishResult {
             restored_count: n as _,
             kept_disabled: kept,

@@ -1161,6 +1161,7 @@ impl Engine {
             )
         })?;
         report.npc_look_cleaned_choices = self.sync_npc_looks_if_installed().unwrap_or_default();
+        let _ = self.sync_save_guard_after_mutation();
         self.emit(
             "install_progress",
             &job,

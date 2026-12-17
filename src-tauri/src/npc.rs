@@ -4399,6 +4399,43 @@ impl Engine {
         out
     }
 
+    /// 供 `save_guard` 反查索引使用：返回全库模组新增角色的 `(内部角色 ID, 来源 suite_key)` 列表（优先复用已建图鉴缓存，零额外扫描开销）。
+    pub(crate) fn collect_custom_npc_ids_by_suite(
+        &self,
+        suites: &[ModSuite],
+    ) -> Vec<(String, String)> {
+        if suites.is_empty() {
+            return Vec::new();
+        }
+        let mods_root = self.mods();
+        let fp = compute_fingerprint(&self.cfg.public.game_dir, mods_root, suites);
+        let cards: Vec<NpcSummaryCard> = if let Some(cached) =
+            self.npc_cache.as_ref().filter(|c| c.fingerprint == fp)
+        {
+            cached.cards.clone()
+        } else if let Ok(Some(persisted)) = self.db.get::<NpcCache>("meta", "npc_gallery_cache_v1")
+        {
+            if persisted.fingerprint == fp {
+                persisted.cards
+            } else {
+                build_npc_cache(Path::new(""), mods_root, suites, String::new()).cards
+            }
+        } else {
+            build_npc_cache(Path::new(""), mods_root, suites, String::new()).cards
+        };
+
+        cards
+            .into_iter()
+            .filter_map(|card| {
+                if card.source == "mod" {
+                    card.source_suite_key.map(|sk| (card.id, sk))
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+
     pub(crate) fn ensure_npc_cache(&mut self) -> AppResult<(Arc<NpcCache>, bool)> {
         let suites = self.lib()?.suites.clone();
         let game_dir_str = self.cfg.public.game_dir.clone();

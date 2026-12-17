@@ -60,7 +60,7 @@ impl Engine {
             self.capture()?
         };
         states.extend(overrides);
-        self.store_profile(
+        let saved = self.store_profile(
             ModProfile {
                 id: id(),
                 name: p.name,
@@ -71,7 +71,9 @@ impl Engine {
                 ..Default::default()
             },
             states,
-        )
+        )?;
+        let _ = self.sync_save_guard_after_mutation();
+        Ok(saved)
     }
     pub fn update_profile(&mut self, p: UpdateProfileRequest) -> AppResult<ModProfile> {
         let mut m: ModProfile = self.db.need("profiles", &p.profile_id)?;
@@ -92,16 +94,20 @@ impl Engine {
         } else {
             self.db.need("profile_states", &p.profile_id)?
         };
-        self.store_profile(m, states)
+        let saved = self.store_profile(m, states)?;
+        let _ = self.sync_save_guard_after_mutation();
+        Ok(saved)
     }
-    pub fn delete_profile(&self, p: ProfileIdPayload) -> AppResult<SimpleOk> {
-        self.db.transaction(|| {
+    pub fn delete_profile(&mut self, p: ProfileIdPayload) -> AppResult<SimpleOk> {
+        let res = self.db.transaction(|| {
             if self.active()?.as_ref() == Some(&p.profile_id) {
                 self.db.del("meta", "active")?;
             }
             self.db.del("profile_states", &p.profile_id)?;
             self.db.del("profiles", &p.profile_id)
-        })
+        })?;
+        let _ = self.sync_save_guard_after_mutation();
+        Ok(res)
     }
     pub fn switch_profile(&mut self, p: SwitchProfileRequest) -> AppResult<ProfileSwitchReport> {
         if !p.dry_run {
@@ -154,6 +160,7 @@ impl Engine {
         if !p.dry_run {
             self.clear_mismatch_if_resolved(&p.profile_id)?;
             r.npc_look_cleaned_choices = self.sync_npc_looks_if_installed().unwrap_or_default();
+            let _ = self.sync_save_guard_after_mutation();
             self.emit(
                 "profile_switched",
                 r.job_id.as_deref().unwrap_or_default(),
@@ -176,7 +183,7 @@ impl Engine {
             .filter(|x| p.save_folder.as_ref().is_none_or(|f| *f == x.save_folder))
             .collect())
     }
-    fn save_path(&self, name: &str) -> AppResult<PathBuf> {
+    pub(crate) fn save_path(&self, name: &str) -> AppResult<PathBuf> {
         checked(Path::new(&self.cfg.public.saves_dir), leaf(name)?)
     }
     pub fn list_saves(&self) -> AppResult<Vec<SaveGameInfo>> {
@@ -372,6 +379,12 @@ impl Engine {
             }
         }
 
+        // V1.6 R：启动游戏前排空后台扫描并增量更新 save-guard.json，不与 SMAPI 抢占启动资源；
+        // 同时捕获本次启动的纯 C# 兜底模组与已识别模组快照供退出后方案 A 落库。
+        let _ = self.sync_save_guard_before_launch();
+        let sg_launch_ctx = self.capture_launch_save_guard_context();
+        let cfg_public_for_exit = self.cfg.public.clone();
+
         let app = self.app.clone();
         #[cfg(test)]
         let test_events = (self.events.clone(), self.full_events.clone());
@@ -480,8 +493,8 @@ impl Engine {
             // 确保前端收到退出事件回调 get_health / get_overview 时 game_running 必定为 false
             ops::wait_until_stopped(Some(pid), std::time::Duration::from_millis(1500)).await;
 
-            // V1.4 + V1.5 F3：判定退出类型、流式解析本次读过的存档并记录可能的方案绑定不一致提醒
-            let verdict = crash::record_exit_with_saves(
+            // V1.4 + V1.5 F3 + V1.6 R：判定退出类型、流式解析本次读过的存档、记录不一致提醒与方案 A 历史快照
+            let verdict = crash::record_exit_with_saves_and_context(
                 &root,
                 &logs,
                 saves_dir.is_dir().then_some(saves_dir.as_path()),
@@ -489,7 +502,20 @@ impl Engine {
                 exit_code,
                 launched,
                 started.elapsed().as_secs(),
+                Some(&sg_launch_ctx),
             );
+
+            // 游戏退出后静默增量同步 save-guard.json（自动纳入同一次游戏内新建或玩过变新的存档）
+            let (exit_root, exit_logs, exit_cfg, exit_app) = (
+                root.clone(),
+                logs.clone(),
+                cfg_public_for_exit.clone(),
+                app.clone(),
+            );
+            let _ = tokio::task::spawn_blocking(move || {
+                save_guard::refresh_after_game_exit(exit_root, exit_logs, exit_cfg, exit_app);
+            })
+            .await;
 
             let exit_payload = Some(json!({"game_running":false,"running":false,"exit":verdict}));
             let reset_payload = Some(json!({
@@ -641,6 +667,7 @@ impl Engine {
                     self.db.del("meta", crash::MISMATCH_META_KEY)?;
                     Ok(())
                 })?;
+                let _ = self.sync_save_guard_after_mutation();
                 ok()
             }
             _ => Err(AppError::invalid(

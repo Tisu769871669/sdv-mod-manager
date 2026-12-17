@@ -4416,17 +4416,17 @@ fn look_memo_key(game_dir: &Path, cache_dir: Option<&Path>) -> String {
 
 // ─────────────────────── 内置模组定位、事务安装/更新/停用与 IPC 入口 ───────────────────────
 
-struct BuiltinInstallInfo {
-    dir: PathBuf,
-    rel_path: String,
-    enabled: bool,
-    installed_version: String,
-    comp: Option<ModComponent>,
+pub(crate) struct BuiltinInstallInfo {
+    pub(crate) dir: PathBuf,
+    pub(crate) rel_path: String,
+    pub(crate) enabled: bool,
+    pub(crate) installed_version: String,
+    pub(crate) comp: Option<ModComponent>,
 }
 
 impl Engine {
     /// 定位已安装的内置模组目录（兼容顶层默认路径、用户移动分类后的路径以及 `.` 停用态）
-    fn find_builtin_mod(&mut self) -> AppResult<Option<BuiltinInstallInfo>> {
+    pub(crate) fn find_builtin_mod(&mut self) -> AppResult<Option<BuiltinInstallInfo>> {
         if !self.mods().is_dir() {
             return Ok(None);
         }
@@ -4660,11 +4660,12 @@ impl Engine {
             // 备份旧目录供后悔药完整撤销
             let zip = backup_dir.join("0.zip");
             staging::zip_tree(&dst, &zip)?;
-            // 保留 config.json、choices.json、托管高清 preset 表与 cache/
+            // 保留 config.json、choices.json、托管高清 preset 表、save-guard.json 与 cache/
             for keep_file in [
                 "config.json",
                 "choices.json",
                 portraiture_hd::MANAGED_HD_PRESETS_FILE,
+                save_guard::SAVE_GUARD_FILE_NAME,
             ] {
                 let src_f = dst.join(keep_file);
                 if long_path(&src_f).is_file() {
@@ -4752,7 +4753,7 @@ impl Engine {
                 (
                     Some(job),
                     "installed".to_owned(),
-                    format!("已安装内置模组「模组管家·NPC 外观选择」v{bundled}"),
+                    format!("已安装内置模组「模组管家·换装与存档保护」v{bundled}"),
                 )
             }
             Some(bi) => {
@@ -4770,7 +4771,7 @@ impl Engine {
                     (
                         job,
                         "enabled".to_owned(),
-                        "已启用内置模组「模组管家·NPC 外观选择」".to_owned(),
+                        "已启用内置模组「模组管家·换装与存档保护」".to_owned(),
                     )
                 } else if bi.enabled && needs_update {
                     let job = self.install_or_update_builtin_files(&bi.rel_path)?;
@@ -4778,7 +4779,7 @@ impl Engine {
                         Some(job),
                         "updated".to_owned(),
                         format!(
-                            "已将内置模组从 v{} 更新到 v{bundled}（已保留配置、外观选择与缓存）",
+                            "已将内置模组从 v{} 更新到 v{bundled}（已保留配置、外观选择、存档保护清单与缓存）",
                             bi.installed_version
                         ),
                     )
@@ -4798,19 +4799,20 @@ impl Engine {
                     (
                         Some(job),
                         "updated_and_enabled".to_owned(),
-                        format!("已启用并更新内置模组至 v{bundled}（已保留配置、外观选择与缓存）"),
+                        format!("已启用并更新内置模组至 v{bundled}（已保留配置、外观选择、存档保护清单与缓存）"),
                     )
                 } else {
                     (
                         None,
                         "already_ready".to_owned(),
-                        format!("内置模组已是最新启用态（v{bundled}），已刷新外观列表"),
+                        format!("内置模组已是最新启用态（v{bundled}），已刷新外观列表与存档保护"),
                     )
                 }
             }
         };
 
         let cleaned = self.sync_npc_looks_if_installed()?;
+        let _ = self.sync_save_guard_after_mutation();
         let status = self.get_npc_look_status()?;
         Ok(NpcLookModActionResult {
             job_id,

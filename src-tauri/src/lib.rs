@@ -45,6 +45,7 @@ mod preview;
 mod profiles;
 mod recovery;
 mod save_content;
+mod save_guard;
 mod scanner;
 mod scheduler;
 use scheduler::{dispatch, AppState};
@@ -324,18 +325,6 @@ impl Engine {
     }
     fn detect_game_paths(&self) -> AppResult<DetectedPaths> {
         Ok(config::detect())
-    }
-    /// V1.6 R 第一阶段契约占位：读取进存档保护整体就绪状态与全部存档保护摘要
-    fn get_save_guard_status(&self) -> AppResult<SaveGuardStatusResponse> {
-        Err(AppError::not_implemented("get_save_guard_status"))
-    }
-    /// V1.6 R 第一阶段契约占位：读取或重新扫描指定存档用到的存档内容模组明细
-    fn inspect_save_mods(&self, _p: InspectSaveModsRequest) -> AppResult<SaveModsDetailResponse> {
-        Err(AppError::not_implemented("inspect_save_mods"))
-    }
-    /// V1.6 R 第一阶段契约占位：增量或全量同步内置模组目录下的 `save-guard.json`
-    fn sync_save_guard(&mut self, _p: SyncSaveGuardRequest) -> AppResult<SyncSaveGuardResult> {
-        Err(AppError::not_implemented("sync_save_guard"))
     }
     fn emit(
         &self,

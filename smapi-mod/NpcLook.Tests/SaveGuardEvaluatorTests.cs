@@ -185,9 +185,14 @@ public sealed class SaveGuardEvaluatorTests
         Assert.True(res.ShouldPrompt);
         Assert.False(res.HasMissingMods);
         Assert.True(res.HasProfileMismatch);
+        Assert.True(res.IsProfileMismatchOnly);
         Assert.Equal("SVE 大型扩展档", res.BoundProfileNamesDisplay);
         Assert.Equal("轻量美化方案", res.ActiveProfileNameDisplay);
-        Assert.Contains("方案不一致", string.Join("\n", res.BuildDialogSummaryLines()));
+        string summary = string.Join("\n", res.BuildDialogSummaryLines());
+        Assert.Contains("方案不一致", summary);
+        Assert.Contains("都已加载", summary);
+        Assert.DoesNotContain("缺失的内容可能会永久消失", summary);
+        Assert.Contains("提醒", res.BuildDialogTitle());
         Assert.Contains("轻量美化方案", res.BuildPreSleepHudMessage());
     }
 

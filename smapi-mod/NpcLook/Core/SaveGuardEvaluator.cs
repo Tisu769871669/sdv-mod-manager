@@ -84,6 +84,9 @@ public sealed class SaveGuardCheckResult
     /// <summary>存档已绑定玩法方案，且管家当前激活方案与绑定方案不一致。</summary>
     public bool HasProfileMismatch { get; init; }
 
+    /// <summary>仅玩法方案不一致、存档用到的模组均已加载（较轻提醒，不按缺模组高危警告处理）。</summary>
+    public bool IsProfileMismatchOnly => HasProfileMismatch && !HasMissingMods;
+
     /// <summary>未触发弹窗时的跳过原因标识（仅供日志与单测诊断）。</summary>
     public string? SkipReason { get; init; }
 
@@ -117,7 +120,7 @@ public sealed class SaveGuardCheckResult
         }
         if (HasProfileMismatch)
         {
-            return "进存档保护：当前玩法方案与这个存档绑定的不一致";
+            return "进存档提醒：当前玩法方案与这个存档绑定的不一致";
         }
         return "进存档保护：状态正常";
     }
@@ -138,9 +141,14 @@ public sealed class SaveGuardCheckResult
         if (HasMissingMods)
         {
             lines.Add($"• 缺少存档模组：检测到 {MissingMods.Count} 个往「{farmLabel}」里加过内容的模组现在没有加载（详见下方清单）。");
+            lines.Add("• 现在存档文件还没有被改动！点「返回标题画面（不存档）」可安全退出；如果继续玩并睡觉存档，缺失的内容可能会永久消失。");
+        }
+        else if (HasProfileMismatch)
+        {
+            lines.Add("• 该存档用到的存档内容模组目前都已加载，但当前可能启用了额外模组或不同配置。");
+            lines.Add("• 现在存档文件还没有被改动；你可以先点「返回标题画面（不存档）」回管家切回绑定方案，或点「我知道了，继续玩」。");
         }
 
-        lines.Add("• 现在存档文件还没有被改动！点「返回标题画面（不存档）」可安全退出；如果继续玩并睡觉存档，缺失的内容可能会永久消失。");
         return lines;
     }
 

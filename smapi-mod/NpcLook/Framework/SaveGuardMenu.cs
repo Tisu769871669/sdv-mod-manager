@@ -193,10 +193,17 @@ public sealed class SaveGuardMenu : IClickableMenu
         int innerWidth = width - 56;
         int cursorY = yPositionOnScreen + 24;
 
-        // 3. 顶部警示标题栏
+        // 3. 顶部标题栏（缺模组用深红警示色，仅方案不一致时改用温和琥珀色较轻提醒）
+        bool lightReminder = _result.IsProfileMismatchOnly;
         var headerRect = new Rectangle(innerX, cursorY, innerWidth, 54);
-        b.Draw(Game1.staminaRect, headerRect, new Color(168, 56, 38) * 0.16f);
-        b.Draw(Game1.staminaRect, new Rectangle(headerRect.X, headerRect.Y, 6, headerRect.Height), new Color(184, 58, 36));
+        b.Draw(
+            Game1.staminaRect,
+            headerRect,
+            (lightReminder ? new Color(224, 158, 42) : new Color(168, 56, 38)) * 0.16f);
+        b.Draw(
+            Game1.staminaRect,
+            new Rectangle(headerRect.X, headerRect.Y, 6, headerRect.Height),
+            lightReminder ? new Color(204, 132, 24) : new Color(184, 58, 36));
 
         string title = _result.BuildDialogTitle();
         Vector2 titleSize = Game1.dialogueFont.MeasureString(title);
@@ -206,7 +213,7 @@ public sealed class SaveGuardMenu : IClickableMenu
             title,
             Game1.dialogueFont,
             new Vector2(headerRect.X + 18, headerRect.Y + (headerRect.Height - titleSize.Y * titleScale) / 2f),
-            new Color(128, 30, 20),
+            lightReminder ? new Color(118, 66, 14) : new Color(128, 30, 20),
             scale: titleScale);
 
         // 4. 可滚动正文视口（含方案对比横幅 + 每个缺失模组卡片）
@@ -215,7 +222,9 @@ public sealed class SaveGuardMenu : IClickableMenu
         // 5. 底部安心提示与双操作按钮
         string safeTip = NormalizeForGameFont(
             Game1.smallFont,
-            "提示：此时尚未写盘存档；点击「返回标题画面（不存档）」不会修改你的存档文件。");
+            lightReminder
+                ? "提示：此时尚未写盘存档；你也可以先返回标题画面，回管家切回绑定方案。"
+                : "提示：此时尚未写盘存档；点击「返回标题画面（不存档）」不会修改你的存档文件。");
         Vector2 tipSize = Game1.smallFont.MeasureString(safeTip);
         int tipY = ReturnToTitleButton.bounds.Y - (int)tipSize.Y - 12;
         b.Draw(Game1.staminaRect, new Rectangle(innerX, tipY - 6, innerWidth, 2), new Color(160, 122, 84) * 0.35f);
@@ -248,8 +257,10 @@ public sealed class SaveGuardMenu : IClickableMenu
         int vpW = Math.Max(800, Game1.uiViewport.Width);
         int vpH = Math.Max(600, Game1.uiViewport.Height);
 
-        width = Math.Clamp(vpW - 96, 680, 960);
-        height = Math.Clamp(vpH - 80, 480, 680);
+        width = Math.Clamp(vpW - 96, 680, _result.IsProfileMismatchOnly ? 860 : 960);
+        height = _result.IsProfileMismatchOnly
+            ? Math.Clamp(vpH - 180, 360, 440)
+            : Math.Clamp(vpH - 80, 480, 680);
         xPositionOnScreen = (vpW - width) / 2;
         yPositionOnScreen = (vpH - height) / 2;
 
