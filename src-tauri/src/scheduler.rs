@@ -29,7 +29,7 @@ fn every_ipc_command_has_an_explicit_scheduling_policy() -> AppResult<()> {
         .filter_map(|line| line.split_once('(').map(|(name, _)| name.trim()))
         .collect();
     assert_eq!(registered, commands);
-    assert_eq!(commands.len(), 115);
+    assert_eq!(commands.len(), 118);
     for name in commands {
         let read_only = matches!(
             name,
@@ -73,6 +73,8 @@ fn every_ipc_command_has_an_explicit_scheduling_policy() -> AppResult<()> {
                 | "get_npc_look_summary"
                 | "get_npc_look_candidates"
                 | "get_localization_overview"
+                | "get_save_guard_status"
+                | "inspect_save_mods"
         );
         // These local operations only read Mods and serialize other effects under the engine lock.
         let local = matches!(
@@ -97,6 +99,7 @@ fn every_ipc_command_has_an_explicit_scheduling_policy() -> AppResult<()> {
                 | "reset_npc_look_choices"
                 | "apply_npc_look_set_to_all"
                 | "resolve_save_profile_mismatch"
+                | "sync_save_guard"
         );
         let tracked = Running::start(&state, name.into())?.is_some();
         assert_ne!(

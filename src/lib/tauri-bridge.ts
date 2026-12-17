@@ -162,6 +162,11 @@ import type {
   LaunchForSaveResponse,
   ResolveSaveProfileMismatchRequest,
   LocalizationOverviewResponse,
+  InspectSaveModsRequest,
+  SyncSaveGuardRequest,
+  SaveModsDetailResponse,
+  SaveGuardStatusResponse,
+  SyncSaveGuardResult,
 } from "./ipc-types";
 
 export function isTauriRuntime(): boolean {
@@ -505,4 +510,11 @@ export const api = {
     invokeCommand<SimpleOk>("resolve_save_profile_mismatch", payload),
   getLocalizationOverview: () =>
     invokeCommand<LocalizationOverviewResponse>("get_localization_overview"),
+  // R. V1.6 进存档时的保护
+  getSaveGuardStatus: () =>
+    invokeCommand<SaveGuardStatusResponse>("get_save_guard_status"),
+  inspectSaveMods: (payload: InspectSaveModsRequest) =>
+    invokeCommand<SaveModsDetailResponse>("inspect_save_mods", payload),
+  syncSaveGuard: (payload: SyncSaveGuardRequest = {}) =>
+    invokeCommand<SyncSaveGuardResult>("sync_save_guard", payload),
 };

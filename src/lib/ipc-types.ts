@@ -63,7 +63,8 @@ export type AppEventType =
   | "profile_switched"
   | "smapi_launch_update"
   | "game_status_changed"
-  | "npc_looks_updated";
+  | "npc_looks_updated"
+  | "save_guard_updated";
 
 export interface AppEvent {
   event_type: AppEventType;
@@ -2602,4 +2603,117 @@ export interface LocalizationOverviewResponse {
   total_pairings: number;
   hint_zh: string;
   groups: LocalizationOverviewGroup[];
+}
+
+// ── R. V1.6 进存档时的保护：存档模组识别、期望文件同步与游戏内读档拦截 ───────────
+
+export type SaveModDetectionSource = "save_scan" | "manager_history" | "both";
+
+export type SaveGuardSaveStatusKind =
+  | "ok"
+  | "missing_mods"
+  | "profile_mismatch"
+  | "both"
+  | "unscanned";
+
+export interface InspectSaveModsRequest {
+  save_folder: string;
+  /** 为 true 时忽略缓存强制重新扫描该存档 XML 与附属文件 */
+  force_rescan?: boolean;
+}
+
+export interface SyncSaveGuardRequest {
+  /** 为 true 时强制重新扫描全部存档，否则仅增量扫描主存档 mtime 变新的存档 */
+  force_rescan?: boolean;
+}
+
+export interface SaveUsedModItem {
+  suite_key: string;
+  display_name: string;
+  category: string;
+  /** 读档时必须在 Helper.ModRegistry.IsLoaded 中全部加载的组件 UniqueID 列表 */
+  required_unique_ids: string[];
+  /** 本地 Mods/ 中是否仍装有该模组 */
+  installed: boolean;
+  /** required_unique_ids 对应组件在当前 Mods/ 下是否全部处于实际启用可加载态 */
+  currently_enabled: boolean;
+  /** 是否因外层父模组或目录停用而连带停用 */
+  parent_disabled: boolean;
+  /** 识别来源：save_scan | manager_history | both */
+  source: SaveModDetectionSource | string;
+  /** 该模组会往存档里新增的内容分类摘要 */
+  save_content: SaveContentEntry[];
+  /** 本存档内实际扫描命中的证据短句 */
+  save_evidence_zh: string | null;
+  /** 缺少该模组进档并睡觉存档的大白话后果说明 */
+  consequence_zh: string;
+}
+
+export interface SaveModsDetailResponse {
+  save_folder: string;
+  farm_name: string;
+  farmer_name: string;
+  save_size_bytes: number;
+  bound_profile_ids: string[];
+  bound_profile_names: string[];
+  active_profile_id: string | null;
+  active_profile_name: string | null;
+  /** 该存档已绑定方案且当前激活方案不在绑定列表中时为 true */
+  profile_mismatch: boolean;
+  from_cache: boolean;
+  scan_duration_ms: number;
+  scanned_at: string;
+  missing_mod_count: number;
+  uninstalled_mod_count: number;
+  used_mods: SaveUsedModItem[];
+}
+
+export interface SaveGuardSaveSummary {
+  save_folder: string;
+  farm_name: string;
+  farmer_name: string;
+  bound_profile_ids: string[];
+  bound_profile_names: string[];
+  profile_mismatch: boolean;
+  used_mod_count: number;
+  missing_mod_count: number;
+  uninstalled_mod_count: number;
+  /** 最多前 5 个当前缺失模组的显示名 */
+  missing_mod_names: string[];
+  status_kind: SaveGuardSaveStatusKind | string;
+  status_zh: string;
+  last_scanned_at: string | null;
+}
+
+export interface SaveGuardStatusResponse {
+  builtin_installed: boolean;
+  builtin_enabled: boolean;
+  builtin_version: string | null;
+  bundled_version: string;
+  /** 已装内置模组版本 >= 1.2.0 且处于启用态时为 true */
+  builtin_supports_save_guard: boolean;
+  update_available: boolean;
+  builtin_rel_path: string | null;
+  expectation_file_exists: boolean;
+  expectation_generated_at: string | null;
+  expectation_file_path: string | null;
+  active_profile_id: string | null;
+  active_profile_name: string | null;
+  bisect_active: boolean;
+  /** 内置模组支持存档保护且已启用、save-guard.json 已生成时为 true */
+  guard_ready: boolean;
+  hint_zh: string;
+  saves: SaveGuardSaveSummary[];
+}
+
+export interface SyncSaveGuardResult {
+  synced: boolean;
+  wrote_file: boolean;
+  expectation_file_path: string | null;
+  generated_at: string;
+  total_saves: number;
+  rescanned_saves: number;
+  cached_saves: number;
+  scan_duration_ms: number;
+  message: string;
 }

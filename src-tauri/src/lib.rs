@@ -325,6 +325,18 @@ impl Engine {
     fn detect_game_paths(&self) -> AppResult<DetectedPaths> {
         Ok(config::detect())
     }
+    /// V1.6 R 第一阶段契约占位：读取进存档保护整体就绪状态与全部存档保护摘要
+    fn get_save_guard_status(&self) -> AppResult<SaveGuardStatusResponse> {
+        Err(AppError::not_implemented("get_save_guard_status"))
+    }
+    /// V1.6 R 第一阶段契约占位：读取或重新扫描指定存档用到的存档内容模组明细
+    fn inspect_save_mods(&self, _p: InspectSaveModsRequest) -> AppResult<SaveModsDetailResponse> {
+        Err(AppError::not_implemented("inspect_save_mods"))
+    }
+    /// V1.6 R 第一阶段契约占位：增量或全量同步内置模组目录下的 `save-guard.json`
+    fn sync_save_guard(&mut self, _p: SyncSaveGuardRequest) -> AppResult<SyncSaveGuardResult> {
+        Err(AppError::not_implemented("sync_save_guard"))
+    }
     fn emit(
         &self,
         kind: &str,
@@ -529,6 +541,9 @@ apply_npc_look_set_to_all(payload:ApplyNpcLookSetToAllRequest)->ApplyNpcLookSetT
 launch_for_save(payload:LaunchForSaveRequest)->LaunchForSaveResponse;
 resolve_save_profile_mismatch(payload:ResolveSaveProfileMismatchRequest)->SimpleOk;
 get_localization_overview()->LocalizationOverviewResponse;
+get_save_guard_status()->SaveGuardStatusResponse;
+inspect_save_mods(payload:InspectSaveModsRequest)->SaveModsDetailResponse;
+sync_save_guard(payload:SyncSaveGuardRequest)->SyncSaveGuardResult;
 }
 fn receive(app: &tauri::AppHandle, args: Vec<String>) {
     if let Some(w) = app.get_webview_window("main") {
@@ -686,7 +701,10 @@ pub fn run() {
             apply_npc_look_set_to_all,
             launch_for_save,
             resolve_save_profile_mismatch,
-            get_localization_overview
+            get_localization_overview,
+            get_save_guard_status,
+            inspect_save_mods,
+            sync_save_guard
         ])
         .run(tauri::generate_context!())
         .expect("无法启动 SDV Mod Manager")

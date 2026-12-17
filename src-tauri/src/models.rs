@@ -3068,3 +3068,128 @@ pub struct LocalizationOverviewResponse {
     /// 按 1..=8 顺序固定返回的 8 个分类分组
     pub groups: Vec<LocalizationOverviewGroup>,
 }
+
+// ── R. V1.6 进存档时的保护：存档模组识别、期望文件同步与游戏内读档拦截 ───────────
+
+/// V1.6 R：`inspect_save_mods` 读取或重扫单个存档用到的存档内容模组请求
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct InspectSaveModsRequest {
+    pub save_folder: String,
+    /// 为 true 时忽略缓存强制重新扫描该存档 XML 与附属文件
+    #[serde(default)]
+    pub force_rescan: bool,
+}
+
+/// V1.6 R：`sync_save_guard` 增量或全量同步内置模组 `save-guard.json` 期望文件请求
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SyncSaveGuardRequest {
+    /// 为 true 时强制重新扫描全部存档，否则仅增量扫描主存档 mtime 变新的存档
+    #[serde(default)]
+    pub force_rescan: bool,
+}
+
+/// V1.6 R：单个存档识别出用到的「会往存档里加东西」的模组明细项
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SaveUsedModItem {
+    pub suite_key: String,
+    pub display_name: String,
+    pub category: String,
+    /// 读档时必须在 `Helper.ModRegistry.IsLoaded` 中全部加载的组件 UniqueID 列表
+    pub required_unique_ids: Vec<String>,
+    /// 本地 `Mods/` 中是否仍装有该模组
+    pub installed: bool,
+    /// `required_unique_ids` 对应组件在当前 `Mods/` 下是否全部处于实际启用可加载态
+    pub currently_enabled: bool,
+    /// 是否因外层父模组或目录停用而连带停用
+    #[serde(default)]
+    pub parent_disabled: bool,
+    /// 识别来源：`"save_scan"` | `"manager_history"` | `"both"`
+    pub source: String,
+    /// 该模组会往存档里新增的内容分类摘要
+    pub save_content: Vec<SaveContentEntry>,
+    /// 本存档内实际扫描命中的证据短句（如「存档中含 58 处地点、14 位角色、3 座建筑」）
+    pub save_evidence_zh: Option<String>,
+    /// 缺少该模组进档并睡觉存档的大白话后果说明
+    pub consequence_zh: String,
+}
+
+/// V1.6 R：`inspect_save_mods` 响应
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SaveModsDetailResponse {
+    pub save_folder: String,
+    pub farm_name: String,
+    pub farmer_name: String,
+    pub save_size_bytes: u64,
+    pub bound_profile_ids: Vec<String>,
+    pub bound_profile_names: Vec<String>,
+    pub active_profile_id: Option<String>,
+    pub active_profile_name: Option<String>,
+    /// 该存档已绑定方案且当前激活方案不在绑定列表中时为 true
+    pub profile_mismatch: bool,
+    pub from_cache: bool,
+    pub scan_duration_ms: u64,
+    pub scanned_at: String,
+    pub missing_mod_count: u64,
+    pub uninstalled_mod_count: u64,
+    pub used_mods: Vec<SaveUsedModItem>,
+}
+
+/// V1.6 R：`get_save_guard_status` 中单个存档的保护摘要
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SaveGuardSaveSummary {
+    pub save_folder: String,
+    pub farm_name: String,
+    pub farmer_name: String,
+    pub bound_profile_ids: Vec<String>,
+    pub bound_profile_names: Vec<String>,
+    pub profile_mismatch: bool,
+    pub used_mod_count: u64,
+    pub missing_mod_count: u64,
+    pub uninstalled_mod_count: u64,
+    /// 最多前 5 个当前缺失模组的显示名，供列表卡片直接预览
+    pub missing_mod_names: Vec<String>,
+    /// `"ok"` | `"missing_mods"` | `"profile_mismatch"` | `"both"` | `"unscanned"`
+    pub status_kind: String,
+    /// 面向玩家的一句话中文状态摘要
+    pub status_zh: String,
+    pub last_scanned_at: Option<String>,
+}
+
+/// V1.6 R：`get_save_guard_status` 顶层响应
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SaveGuardStatusResponse {
+    pub builtin_installed: bool,
+    pub builtin_enabled: bool,
+    pub builtin_version: Option<String>,
+    pub bundled_version: String,
+    /// 已装内置模组版本 >= 1.2.0 且处于启用态时为 true
+    pub builtin_supports_save_guard: bool,
+    pub update_available: bool,
+    pub builtin_rel_path: Option<String>,
+    pub expectation_file_exists: bool,
+    pub expectation_generated_at: Option<String>,
+    pub expectation_file_path: Option<String>,
+    pub active_profile_id: Option<String>,
+    pub active_profile_name: Option<String>,
+    pub bisect_active: bool,
+    /// 内置模组支持存档保护且已启用、`save-guard.json` 已生成时为 true
+    pub guard_ready: bool,
+    pub hint_zh: String,
+    pub saves: Vec<SaveGuardSaveSummary>,
+}
+
+/// V1.6 R：`sync_save_guard` 响应
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SyncSaveGuardResult {
+    /// 内置模组已安装且 `save-guard.json` 已落盘时为 true
+    pub synced: bool,
+    /// 本次同步内容发生变化并实际改写磁盘文件时为 true
+    pub wrote_file: bool,
+    pub expectation_file_path: Option<String>,
+    pub generated_at: String,
+    pub total_saves: u64,
+    pub rescanned_saves: u64,
+    pub cached_saves: u64,
+    pub scan_duration_ms: u64,
+    pub message: String,
+}

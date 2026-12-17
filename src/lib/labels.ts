@@ -175,6 +175,7 @@ export const EVENT_LABEL: Record<AppEventType, string> = {
   smapi_launch_update: "游戏启动",
   game_status_changed: "游戏状态",
   npc_looks_updated: "角色换装",
+  save_guard_updated: "进存档保护",
 };
 
 export const ERROR_HINT: Record<string, string> = {
