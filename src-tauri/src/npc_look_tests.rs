@@ -2980,3 +2980,669 @@ fn phaseb_sandbox_stage_and_install_driver() -> AppResult<()> {
     fs::write(&out_report, serde_json::to_vec_pretty(&summary_json)?)?;
     Ok(())
 }
+
+/// V1.6 小尾巴：与 C# `PortraitureHdTests.LookCycleHelper_CycleLinkedSet_V16SharedParityMatrix`
+/// 使用完全同一组例子，逐条验证整套换（`kind == "both"`）在「有/无普通立绘 × 同套件 0/1/多高清 × 当前高清态（跟随/指定高清/不用高清）」以及默认与无高清角色下的结果完全一致。
+#[test]
+fn v16_linked_set_hd_parity_with_look_cycle_helper() {
+    let mk_opt = |id: &str, name: &str| LookOption {
+        id: id.into(),
+        name: name.into(),
+        partial: false,
+        notes: Vec::new(),
+        variants: Vec::new(),
+    };
+    let mk_hd = |id: &str, suite_key: Option<&str>, kind: &str| HdLookOption {
+        id: id.into(),
+        folder: if kind == "vanilla" {
+            "Vanilla".into()
+        } else {
+            id.into()
+        },
+        name: id.into(),
+        source_kind: kind.into(),
+        source_unique_id: (kind == "content_pack").then(|| id.into()),
+        suite_key: suite_key.map(str::to_owned),
+        rel_path: None,
+        requires_portraiture_plus: false,
+        notes: Vec::new(),
+        variants: Vec::new(),
+        thumbnail: None,
+    };
+
+    // 与 C# V16 共享对照测试完全一致的 Abigail 条目（9 个候选套覆盖全部组合）
+    let abigail = LooksNpcEntry {
+        display_name: "阿比盖尔".into(),
+        portraiture_managed: true,
+        portrait: LooksSlot {
+            default_option_id: "suite:one_hd_both".into(),
+            options: vec![
+                mk_opt("suite:one_hd_both", "双全含唯一高清"),
+                mk_opt("suite:one_hd_portrait_only", "仅立绘含唯一高清"),
+                mk_opt("suite:zero_hd_both", "双全无高清"),
+                mk_opt("suite:zero_hd_portrait_only", "仅立绘无高清"),
+                mk_opt("suite:multi_hd_both", "双全多高清"),
+                mk_opt("suite:multi_hd_portrait_only", "仅立绘多高清"),
+            ],
+        },
+        sprite: LooksSlot {
+            default_option_id: "suite:one_hd_both".into(),
+            options: vec![
+                mk_opt("suite:one_hd_both", "双全含唯一高清"),
+                mk_opt("suite:zero_hd_both", "双全无高清"),
+                mk_opt("suite:multi_hd_both", "双全多高清"),
+                mk_opt("suite:one_hd_sprite_only", "仅行走图含唯一高清"),
+                mk_opt("suite:zero_hd_sprite_only", "仅行走图无高清"),
+                mk_opt("suite:multi_hd_sprite_only", "仅行走图多高清"),
+            ],
+        },
+        hd: HdLooksSlot {
+            options: vec![
+                mk_hd("vanilla", None, "vanilla"),
+                mk_hd("OneHdPack", Some("suite:one_hd_both"), "content_pack"),
+                mk_hd(
+                    "OneHdPortraitPack",
+                    Some("suite:one_hd_portrait_only"),
+                    "content_pack",
+                ),
+                mk_hd(
+                    "OneHdSpritePack",
+                    Some("suite:one_hd_sprite_only"),
+                    "content_pack",
+                ),
+                mk_hd("MultiHdA", Some("suite:multi_hd_both"), "content_pack"),
+                mk_hd("MultiHdB", Some("suite:multi_hd_both"), "content_pack"),
+                mk_hd(
+                    "MultiHdP1",
+                    Some("suite:multi_hd_portrait_only"),
+                    "content_pack",
+                ),
+                mk_hd(
+                    "MultiHdP2",
+                    Some("suite:multi_hd_portrait_only"),
+                    "content_pack",
+                ),
+                mk_hd(
+                    "MultiHdS1",
+                    Some("suite:multi_hd_sprite_only"),
+                    "content_pack",
+                ),
+                mk_hd(
+                    "MultiHdS2",
+                    Some("suite:multi_hd_sprite_only"),
+                    "content_pack",
+                ),
+                mk_hd("ExtraHd", None, "direct_folder"),
+            ],
+            warnings: Vec::new(),
+        },
+    };
+
+    // 预期表：(target_set, expected_portrait, expected_sprite, expected_hd, auto_disable_when_not_vanilla)
+    type ParityCase<'a> = (
+        Option<&'a str>,
+        Option<&'a str>,
+        Option<&'a str>,
+        Option<&'a str>,
+        bool,
+    );
+    let cases: &[ParityCase<'_>] = &[
+        (None, None, None, None, false),
+        (
+            Some("suite:one_hd_both"),
+            Some("suite:one_hd_both"),
+            Some("suite:one_hd_both"),
+            Some("OneHdPack"),
+            false,
+        ),
+        (
+            Some("suite:one_hd_portrait_only"),
+            Some("suite:one_hd_portrait_only"),
+            None,
+            Some("OneHdPortraitPack"),
+            false,
+        ),
+        (
+            Some("suite:zero_hd_both"),
+            Some("suite:zero_hd_both"),
+            Some("suite:zero_hd_both"),
+            Some("vanilla"),
+            true,
+        ),
+        (
+            Some("suite:zero_hd_portrait_only"),
+            Some("suite:zero_hd_portrait_only"),
+            None,
+            Some("vanilla"),
+            true,
+        ),
+        (
+            Some("suite:multi_hd_both"),
+            Some("suite:multi_hd_both"),
+            Some("suite:multi_hd_both"),
+            Some("vanilla"),
+            true,
+        ),
+        (
+            Some("suite:multi_hd_portrait_only"),
+            Some("suite:multi_hd_portrait_only"),
+            None,
+            Some("vanilla"),
+            true,
+        ),
+        (
+            Some("suite:one_hd_sprite_only"),
+            None,
+            Some("suite:one_hd_sprite_only"),
+            Some("OneHdSpritePack"),
+            false,
+        ),
+        (
+            Some("suite:zero_hd_sprite_only"),
+            None,
+            Some("suite:zero_hd_sprite_only"),
+            None,
+            false,
+        ),
+        (
+            Some("suite:multi_hd_sprite_only"),
+            None,
+            Some("suite:multi_hd_sprite_only"),
+            None,
+            false,
+        ),
+    ];
+
+    for initial_hd in [None, Some("ExtraHd"), Some("vanilla")] {
+        for &(target, exp_p, exp_s, exp_hd, expect_auto_disable) in cases {
+            let has_p =
+                target.is_some_and(|id| abigail.portrait.options.iter().any(|o| o.id == id));
+            let has_s = target.is_some_and(|id| abigail.sprite.options.iter().any(|o| o.id == id));
+            let got_p = target.filter(|_| has_p);
+            let got_s = target.filter(|_| has_s);
+            let decision = compute_linked_set_hd(&abigail, target, has_p, initial_hd);
+
+            assert_eq!(
+                (got_p, got_s, decision.next_hd.as_deref()),
+                (exp_p, exp_s, exp_hd),
+                "target={target:?}, initial_hd={initial_hd:?} 结果应与 C# LookCycleHelper 完全一致"
+            );
+            assert_eq!(decision.previous_hd_id.as_deref(), initial_hd);
+            let expected_flag = expect_auto_disable && initial_hd != Some("vanilla");
+            assert_eq!(
+                decision.hd_auto_disabled, expected_flag,
+                "target={target:?}, initial_hd={initial_hd:?} hd_auto_disabled 不匹配"
+            );
+        }
+    }
+
+    // 无高清立绘的角色（hd.options 为空）：无论初始 hd 是什么，整套换保持原样不动
+    let linus_no_hd = LooksNpcEntry {
+        display_name: "莱纳斯".into(),
+        portraiture_managed: false,
+        portrait: LooksSlot {
+            default_option_id: "suite:both".into(),
+            options: vec![
+                mk_opt("suite:both", "双全"),
+                mk_opt("suite:p_only", "仅立绘"),
+            ],
+        },
+        sprite: LooksSlot {
+            default_option_id: "suite:both".into(),
+            options: vec![
+                mk_opt("suite:both", "双全"),
+                mk_opt("suite:s_only", "仅行走图"),
+            ],
+        },
+        hd: HdLooksSlot::default(),
+    };
+    for initial_hd in [None, Some("ExtraHd"), Some("vanilla")] {
+        for (target, has_p) in [
+            (None, false),
+            (Some("suite:both"), true),
+            (Some("suite:p_only"), true),
+            (Some("suite:s_only"), false),
+        ] {
+            let d = compute_linked_set_hd(&linus_no_hd, target, has_p, initial_hd);
+            assert_eq!(d.next_hd.as_deref(), initial_hd);
+            assert!(!d.applied_hd);
+            assert!(!d.hd_auto_disabled);
+        }
+    }
+}
+
+/// V1.6 小尾巴端到端测试：单角色整套换、改回高清、分开选不受影响、全员换成与离线镜像到 `Portraiture/config.json`。
+#[test]
+fn v16_linked_set_hd_end_to_end_single_bulk_and_offline_mirror() -> AppResult<()> {
+    let (_tmp, mut e) = sandbox()?;
+
+    // 1. 安装 Portraiture 本体（含直放高清文件夹 ExtraHd，以及玩家按 O 键手设的 Olivia -> ExtraHd）
+    let port_dir = e.mods().join("Portraiture");
+    write_test_file(
+        port_dir.join("manifest.json"),
+        json!({
+            "Name": "Portraiture",
+            "Author": "Platonymous",
+            "Version": "1.12.1",
+            "UniqueID": "Platonymous.Portraiture",
+            "EntryDll": "Portraiture.dll"
+        })
+        .to_string(),
+    )?;
+    write_test_file(port_dir.join("Portraiture.dll"), b"FAKE_DLL")?;
+    write_test_file(
+        port_dir.join("config.json"),
+        json!({
+            "active": "ExtraHd",
+            "presets": {
+                "Presets": [
+                    { "Character": "Olivia", "Portraits": "ExtraHd" }
+                ]
+            }
+        })
+        .to_string(),
+    )?;
+    for npc in ["Abigail", "Haley"] {
+        write_test_file(
+            port_dir.join(format!("Portraits/ExtraHd/{npc}.png")),
+            sample_png(256, 384, 20)?,
+        )?;
+    }
+
+    // 2. 套件 1（nexus:1001）：Abigail 有普通立绘+行走图+1个同套高清；Haley 有普通立绘+行走图但无同套高清；Linus 无任何高清但有这套普通立绘+行走图
+    let s1_cp = e.mods().join("SuiteOne/CP");
+    write_test_file(
+        s1_cp.join("manifest.json"),
+        json!({
+            "Name": "Suite One CP",
+            "Author": "Tester",
+            "Version": "1.0.0",
+            "UniqueID": "Test.SuiteOne.CP",
+            "UpdateKeys": ["Nexus:1001"],
+            "ContentPackFor": { "UniqueID": "Pathoschild.ContentPatcher" }
+        })
+        .to_string(),
+    )?;
+    write_test_file(
+        s1_cp.join("content.json"),
+        json!({
+            "Format": "2.0.0",
+            "Changes": [
+                { "Action": "EditImage", "Target": "Portraits/Abigail", "FromFile": "assets/Abigail_P.png" },
+                { "Action": "EditImage", "Target": "Characters/Abigail", "FromFile": "assets/Abigail_S.png" },
+                { "Action": "EditImage", "Target": "Portraits/Haley", "FromFile": "assets/Haley_P.png" },
+                { "Action": "EditImage", "Target": "Characters/Haley", "FromFile": "assets/Haley_S.png" },
+                { "Action": "EditImage", "Target": "Portraits/Linus", "FromFile": "assets/Linus_P.png" },
+                { "Action": "EditImage", "Target": "Characters/Linus", "FromFile": "assets/Linus_S.png" }
+            ]
+        })
+        .to_string(),
+    )?;
+    for f in [
+        "Abigail_P.png",
+        "Abigail_S.png",
+        "Haley_P.png",
+        "Haley_S.png",
+        "Linus_P.png",
+        "Linus_S.png",
+    ] {
+        let (w, h) = if f.ends_with("_P.png") {
+            (128, 192)
+        } else {
+            (64, 128)
+        };
+        write_test_file(s1_cp.join("assets").join(f), sample_png(w, h, 40)?)?;
+    }
+    let s1_hd = e.mods().join("SuiteOne/HD");
+    write_test_file(
+        s1_hd.join("manifest.json"),
+        json!({
+            "Name": "Suite One HD",
+            "Author": "Tester",
+            "Version": "1.0.0",
+            "UniqueID": "Test.SuiteOne.HD",
+            "UpdateKeys": ["Nexus:1001"],
+            "ContentPackFor": { "UniqueID": "Platonymous.Portraiture" }
+        })
+        .to_string(),
+    )?;
+    write_test_file(s1_hd.join("Abigail.png"), sample_png(256, 384, 50)?)?;
+
+    // 3. 套件 2（nexus:2002）：Abigail / Haley / Linus 普通立绘（无行走图），同套件 0 个高清
+    let s2_cp = e.mods().join("SuiteTwo");
+    write_test_file(
+        s2_cp.join("manifest.json"),
+        json!({
+            "Name": "Suite Two Portrait Only",
+            "Author": "Tester",
+            "Version": "1.0.0",
+            "UniqueID": "Test.SuiteTwo.CP",
+            "UpdateKeys": ["Nexus:2002"],
+            "ContentPackFor": { "UniqueID": "Pathoschild.ContentPatcher" }
+        })
+        .to_string(),
+    )?;
+    write_test_file(
+        s2_cp.join("content.json"),
+        json!({
+            "Format": "2.0.0",
+            "Changes": [
+                { "Action": "EditImage", "Target": "Portraits/Abigail", "FromFile": "assets/Abigail_P.png" },
+                { "Action": "EditImage", "Target": "Portraits/Haley", "FromFile": "assets/Haley_P.png" },
+                { "Action": "EditImage", "Target": "Portraits/Linus", "FromFile": "assets/Linus_P.png" }
+            ]
+        })
+        .to_string(),
+    )?;
+    for f in ["Abigail_P.png", "Haley_P.png", "Linus_P.png"] {
+        write_test_file(s2_cp.join("assets").join(f), sample_png(128, 192, 70)?)?;
+    }
+
+    // 4. 套件 3（nexus:3003）：Abigail 普通立绘+行走图，但同套件带 2 个高清内容包（不唯一 -> 整套换自动改 vanilla）
+    let s3_cp = e.mods().join("SuiteThree/CP");
+    write_test_file(
+        s3_cp.join("manifest.json"),
+        json!({
+            "Name": "Suite Three Multi HD",
+            "Author": "Tester",
+            "Version": "1.0.0",
+            "UniqueID": "Test.SuiteThree.CP",
+            "UpdateKeys": ["Nexus:3003"],
+            "ContentPackFor": { "UniqueID": "Pathoschild.ContentPatcher" }
+        })
+        .to_string(),
+    )?;
+    write_test_file(
+        s3_cp.join("content.json"),
+        json!({
+            "Format": "2.0.0",
+            "Changes": [
+                { "Action": "EditImage", "Target": "Portraits/Abigail", "FromFile": "assets/Abigail_P.png" },
+                { "Action": "EditImage", "Target": "Characters/Abigail", "FromFile": "assets/Abigail_S.png" }
+            ]
+        })
+        .to_string(),
+    )?;
+    write_test_file(
+        s3_cp.join("assets/Abigail_P.png"),
+        sample_png(128, 192, 90)?,
+    )?;
+    write_test_file(s3_cp.join("assets/Abigail_S.png"), sample_png(64, 128, 90)?)?;
+    for suffix in ["HDA", "HDB"] {
+        let hd_dir = e.mods().join(format!("SuiteThree/{suffix}"));
+        write_test_file(
+            hd_dir.join("manifest.json"),
+            json!({
+                "Name": format!("Suite Three {suffix}"),
+                "Author": "Tester",
+                "Version": "1.0.0",
+                "UniqueID": format!("Test.SuiteThree.{suffix}"),
+                "UpdateKeys": ["Nexus:3003"],
+                "ContentPackFor": { "UniqueID": "Platonymous.Portraiture" }
+            })
+            .to_string(),
+        )?;
+        write_test_file(hd_dir.join("Abigail.png"), sample_png(256, 384, 95)?)?;
+    }
+
+    // 5. 套件 4（nexus:4004）：Abigail 仅行走图、无同套高清；Haley 仅行走图、有 1 个同套高清
+    let s4_cp = e.mods().join("SuiteFour/CP");
+    write_test_file(
+        s4_cp.join("manifest.json"),
+        json!({
+            "Name": "Suite Four Sprite Only",
+            "Author": "Tester",
+            "Version": "1.0.0",
+            "UniqueID": "Test.SuiteFour.CP",
+            "UpdateKeys": ["Nexus:4004"],
+            "ContentPackFor": { "UniqueID": "Pathoschild.ContentPatcher" }
+        })
+        .to_string(),
+    )?;
+    write_test_file(
+        s4_cp.join("content.json"),
+        json!({
+            "Format": "2.0.0",
+            "Changes": [
+                { "Action": "EditImage", "Target": "Characters/Abigail", "FromFile": "assets/Abigail_S.png" },
+                { "Action": "EditImage", "Target": "Characters/Haley", "FromFile": "assets/Haley_S.png" }
+            ]
+        })
+        .to_string(),
+    )?;
+    write_test_file(
+        s4_cp.join("assets/Abigail_S.png"),
+        sample_png(64, 128, 110)?,
+    )?;
+    write_test_file(s4_cp.join("assets/Haley_S.png"), sample_png(64, 128, 115)?)?;
+    let s4_hd = e.mods().join("SuiteFour/HD");
+    write_test_file(
+        s4_hd.join("manifest.json"),
+        json!({
+            "Name": "Suite Four Haley HD",
+            "Author": "Tester",
+            "Version": "1.0.0",
+            "UniqueID": "Test.SuiteFour.HD",
+            "UpdateKeys": ["Nexus:4004"],
+            "ContentPackFor": { "UniqueID": "Platonymous.Portraiture" }
+        })
+        .to_string(),
+    )?;
+    write_test_file(s4_hd.join("Haley.png"), sample_png(256, 384, 120)?)?;
+
+    e.install_npc_look_mod()?;
+
+    let read_presets = |port_dir: &Path| -> AppResult<BTreeMap<String, String>> {
+        let v = jsonc::read(port_dir.join("config.json"))?;
+        let mut map = BTreeMap::new();
+        if let Some(arr) = v["presets"]["Presets"].as_array() {
+            for item in arr {
+                if let (Some(c), Some(p)) = (item["Character"].as_str(), item["Portraits"].as_str())
+                {
+                    map.insert(c.to_owned(), p.to_owned());
+                }
+            }
+        }
+        Ok(map)
+    };
+
+    // A. 当前跟随 Portraiture（hd=None），整套换到 0 高清普通立绘套 nexus:2002 -> 自动改 vanilla 且 hd_auto_disabled=true, previous_hd_id=None
+    let r_follow_to_zero = e.set_npc_look_choice(SetNpcLookChoiceRequest {
+        npc_id: "Abigail".into(),
+        kind: "both".into(),
+        option_id: Some("nexus:2002".into()),
+    })?;
+    assert_eq!(
+        r_follow_to_zero.selected_portrait_id.as_deref(),
+        Some("nexus:2002")
+    );
+    assert_eq!(r_follow_to_zero.selected_sprite_id, None);
+    assert_eq!(r_follow_to_zero.selected_hd_id.as_deref(), Some("vanilla"));
+    assert!(r_follow_to_zero.applied_hd);
+    assert!(r_follow_to_zero.hd_auto_disabled);
+    assert_eq!(r_follow_to_zero.previous_hd_id, None);
+    assert!(!r_follow_to_zero.hd_occluding_portrait);
+    assert_eq!(
+        read_presets(&port_dir)?.get("Abigail").map(String::as_str),
+        Some("Vanilla")
+    );
+    assert_eq!(
+        read_presets(&port_dir)?.get("Olivia").map(String::as_str),
+        Some("ExtraHd")
+    );
+
+    // B. 此时已经是 vanilla，再整套换到多高清套 nexus:3003 -> 仍为 vanilla，但 hd_auto_disabled 应为 false（本来就不用高清）
+    let r_vanilla_to_multi = e.set_npc_look_choice(SetNpcLookChoiceRequest {
+        npc_id: "Abigail".into(),
+        kind: "both".into(),
+        option_id: Some("nexus:3003".into()),
+    })?;
+    assert_eq!(
+        r_vanilla_to_multi.selected_hd_id.as_deref(),
+        Some("vanilla")
+    );
+    assert!(!r_vanilla_to_multi.hd_auto_disabled);
+    assert_eq!(
+        r_vanilla_to_multi.previous_hd_id.as_deref(),
+        Some("vanilla")
+    );
+
+    // C. 整套换到同套件唯一高清 nexus:1001 -> 自动联动到 Test.SuiteOne.HD
+    let r_unique = e.set_npc_look_choice(SetNpcLookChoiceRequest {
+        npc_id: "Abigail".into(),
+        kind: "both".into(),
+        option_id: Some("nexus:1001".into()),
+    })?;
+    assert_eq!(r_unique.selected_portrait_id.as_deref(), Some("nexus:1001"));
+    assert_eq!(r_unique.selected_sprite_id.as_deref(), Some("nexus:1001"));
+    assert_eq!(r_unique.selected_hd_id.as_deref(), Some("Test.SuiteOne.HD"));
+    assert!(r_unique.applied_hd);
+    assert!(!r_unique.hd_auto_disabled);
+    assert!(!r_unique.hd_occluding_portrait);
+    assert_eq!(
+        read_presets(&port_dir)?.get("Abigail").map(String::as_str),
+        Some("Test.SuiteOne.HD")
+    );
+
+    // D. 当前是某套高清（Test.SuiteOne.HD），整套换到多高清套 nexus:3003 -> 自动改 vanilla，previous_hd_id=Some("Test.SuiteOne.HD")
+    let r_hd_to_multi = e.set_npc_look_choice(SetNpcLookChoiceRequest {
+        npc_id: "Abigail".into(),
+        kind: "both".into(),
+        option_id: Some("nexus:3003".into()),
+    })?;
+    assert_eq!(r_hd_to_multi.selected_hd_id.as_deref(), Some("vanilla"));
+    assert!(r_hd_to_multi.hd_auto_disabled);
+    assert_eq!(
+        r_hd_to_multi.previous_hd_id.as_deref(),
+        Some("Test.SuiteOne.HD")
+    );
+    assert!(!r_hd_to_multi.hd_occluding_portrait);
+
+    // 模拟前端点「改回高清」：按 previous_hd_id 精准改回 Test.SuiteOne.HD
+    let r_revert = e.set_npc_look_choice(SetNpcLookChoiceRequest {
+        npc_id: "Abigail".into(),
+        kind: "hd".into(),
+        option_id: r_hd_to_multi.previous_hd_id.clone(),
+    })?;
+    assert_eq!(r_revert.selected_hd_id.as_deref(), Some("Test.SuiteOne.HD"));
+
+    // E. 分开选模式（kind = "portrait"）不受影响：高清保持 Test.SuiteOne.HD，hd_occluding_portrait=true，hd_auto_disabled=false
+    let r_split = e.set_npc_look_choice(SetNpcLookChoiceRequest {
+        npc_id: "Abigail".into(),
+        kind: "portrait".into(),
+        option_id: Some("nexus:2002".into()),
+    })?;
+    assert_eq!(r_split.selected_portrait_id.as_deref(), Some("nexus:2002"));
+    assert_eq!(r_split.selected_hd_id.as_deref(), Some("Test.SuiteOne.HD"));
+    assert!(!r_split.applied_hd);
+    assert!(!r_split.hd_auto_disabled);
+    assert!(r_split.hd_occluding_portrait);
+
+    // F. 整套换到仅行走图、无同套高清（Abigail -> nexus:4004）-> 立绘与高清均回归 None（跟随 Portraiture）并清理离线托管
+    let r_sprite_only = e.set_npc_look_choice(SetNpcLookChoiceRequest {
+        npc_id: "Abigail".into(),
+        kind: "both".into(),
+        option_id: Some("nexus:4004".into()),
+    })?;
+    assert_eq!(r_sprite_only.selected_portrait_id, None);
+    assert_eq!(
+        r_sprite_only.selected_sprite_id.as_deref(),
+        Some("nexus:4004")
+    );
+    assert_eq!(r_sprite_only.selected_hd_id, None);
+    assert!(r_sprite_only.applied_hd);
+    assert!(!r_sprite_only.hd_auto_disabled);
+    assert!(!read_presets(&port_dir)?.contains_key("Abigail"));
+
+    // G. 仅行走图但同套件有唯一高清（Haley -> nexus:4004）-> 行走图 nexus:4004，高清联动 Test.SuiteFour.HD
+    let r_haley_s4 = e.set_npc_look_choice(SetNpcLookChoiceRequest {
+        npc_id: "Haley".into(),
+        kind: "both".into(),
+        option_id: Some("nexus:4004".into()),
+    })?;
+    assert_eq!(r_haley_s4.selected_portrait_id, None);
+    assert_eq!(r_haley_s4.selected_sprite_id.as_deref(), Some("nexus:4004"));
+    assert_eq!(
+        r_haley_s4.selected_hd_id.as_deref(),
+        Some("Test.SuiteFour.HD")
+    );
+    assert!(r_haley_s4.applied_hd);
+    assert!(!r_haley_s4.hd_auto_disabled);
+
+    // H. 整套换回「默认」（Haley -> None）-> 立绘、行走图、高清全部回归 None 并清理离线托管
+    let r_haley_def = e.set_npc_look_choice(SetNpcLookChoiceRequest {
+        npc_id: "Haley".into(),
+        kind: "both".into(),
+        option_id: None,
+    })?;
+    assert_eq!(r_haley_def.selected_portrait_id, None);
+    assert_eq!(r_haley_def.selected_sprite_id, None);
+    assert_eq!(r_haley_def.selected_hd_id, None);
+    assert!(r_haley_def.applied_hd);
+    assert!(!read_presets(&port_dir)?.contains_key("Haley"));
+
+    // I. 全员换成 nexus:1001（kind = "both"）：
+    //    - Abigail：同套唯一高清 -> Test.SuiteOne.HD（不算 auto_disabled）
+    //    - Haley：有普通立绘、0 个同套高清、原本 hd=None -> 自动改 vanilla（auto_disabled +1）
+    //    - Linus：无任何高清候选 -> hd 保持 None（不算 auto_disabled）
+    let bulk1 = e.apply_npc_look_set_to_all(ApplyNpcLookSetToAllRequest {
+        set_id: "nexus:1001".into(),
+        kind: Some("both".into()),
+    })?;
+    assert_eq!(bulk1.applied_count, 3);
+    assert_eq!(bulk1.hd_auto_disabled_count, 1);
+    let c1 = read_choices(&mut e)?;
+    assert_eq!(c1.npcs["Abigail"].hd.as_deref(), Some("Test.SuiteOne.HD"));
+    assert_eq!(c1.npcs["Haley"].hd.as_deref(), Some("vanilla"));
+    assert_eq!(c1.npcs["Linus"].hd, None);
+    let p_bulk1 = read_presets(&port_dir)?;
+    assert_eq!(
+        p_bulk1.get("Abigail").map(String::as_str),
+        Some("Test.SuiteOne.HD")
+    );
+    assert_eq!(p_bulk1.get("Haley").map(String::as_str), Some("Vanilla"));
+    assert_eq!(p_bulk1.get("Olivia").map(String::as_str), Some("ExtraHd"));
+
+    // J. 全员换成 nexus:2002（仅立绘，0 同套高清）：
+    //    - Abigail：原本 Test.SuiteOne.HD -> 自动改 vanilla（auto_disabled +1）
+    //    - Haley：原本已经是 vanilla -> 仍为 vanilla（不重复计入 auto_disabled）
+    //    - Linus：无高清候选 -> hd 保持 None
+    let bulk2 = e.apply_npc_look_set_to_all(ApplyNpcLookSetToAllRequest {
+        set_id: "nexus:2002".into(),
+        kind: Some("both".into()),
+    })?;
+    assert_eq!(bulk2.applied_count, 3);
+    assert_eq!(bulk2.hd_auto_disabled_count, 1);
+    let c2 = read_choices(&mut e)?;
+    assert_eq!(c2.npcs["Abigail"].hd.as_deref(), Some("vanilla"));
+    assert_eq!(c2.npcs["Haley"].hd.as_deref(), Some("vanilla"));
+    assert_eq!(c2.npcs["Linus"].hd, None);
+    let p_bulk2 = read_presets(&port_dir)?;
+    assert_eq!(p_bulk2.get("Abigail").map(String::as_str), Some("Vanilla"));
+    assert_eq!(p_bulk2.get("Haley").map(String::as_str), Some("Vanilla"));
+
+    // K. 全员换成 nexus:4004（仅行走图：Abigail 0 同套高清 -> hd 回归 None；Haley 1 同套高清 -> Test.SuiteFour.HD；Linus 无此套跳过）
+    let bulk3 = e.apply_npc_look_set_to_all(ApplyNpcLookSetToAllRequest {
+        set_id: "nexus:4004".into(),
+        kind: Some("both".into()),
+    })?;
+    assert_eq!(bulk3.applied_count, 2);
+    assert_eq!(bulk3.skipped_count, 1);
+    assert_eq!(bulk3.hd_auto_disabled_count, 0);
+    let c3 = read_choices(&mut e)?;
+    assert_eq!(c3.npcs["Abigail"].portrait, None);
+    assert_eq!(c3.npcs["Abigail"].sprite.as_deref(), Some("nexus:4004"));
+    assert_eq!(c3.npcs["Abigail"].hd, None);
+    assert_eq!(c3.npcs["Haley"].portrait, None);
+    assert_eq!(c3.npcs["Haley"].sprite.as_deref(), Some("nexus:4004"));
+    assert_eq!(c3.npcs["Haley"].hd.as_deref(), Some("Test.SuiteFour.HD"));
+    let p_bulk3 = read_presets(&port_dir)?;
+    assert!(!p_bulk3.contains_key("Abigail"));
+    assert_eq!(
+        p_bulk3.get("Haley").map(String::as_str),
+        Some("Test.SuiteFour.HD")
+    );
+    assert_eq!(p_bulk3.get("Olivia").map(String::as_str), Some("ExtraHd"));
+
+    Ok(())
+}

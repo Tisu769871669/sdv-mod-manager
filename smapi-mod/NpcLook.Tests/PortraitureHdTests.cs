@@ -292,6 +292,148 @@ public sealed class PortraitureHdTests : IDisposable
     }
 
     [Fact]
+    public void LookCycleHelper_CycleLinkedSet_V16SharedParityMatrix()
+    {
+        // 与 Rust `v16_linked_set_hd_parity_with_look_cycle_helper` 使用完全同一组例子，验证整套换全部组合逐条一致
+        var abigail = new NpcLookEntry
+        {
+            DisplayName = "阿比盖尔",
+            PortraitureManaged = true,
+            Portrait = new LookSlotData
+            {
+                DefaultOptionId = "suite:one_hd_both",
+                Options = new List<LookOption>
+                {
+                    new() { Id = "suite:one_hd_both", Name = "双全含唯一高清" },
+                    new() { Id = "suite:one_hd_portrait_only", Name = "仅立绘含唯一高清" },
+                    new() { Id = "suite:zero_hd_both", Name = "双全无高清" },
+                    new() { Id = "suite:zero_hd_portrait_only", Name = "仅立绘无高清" },
+                    new() { Id = "suite:multi_hd_both", Name = "双全多高清" },
+                    new() { Id = "suite:multi_hd_portrait_only", Name = "仅立绘多高清" }
+                }
+            },
+            Sprite = new LookSlotData
+            {
+                DefaultOptionId = "suite:one_hd_both",
+                Options = new List<LookOption>
+                {
+                    new() { Id = "suite:one_hd_both", Name = "双全含唯一高清" },
+                    new() { Id = "suite:zero_hd_both", Name = "双全无高清" },
+                    new() { Id = "suite:multi_hd_both", Name = "双全多高清" },
+                    new() { Id = "suite:one_hd_sprite_only", Name = "仅行走图含唯一高清" },
+                    new() { Id = "suite:zero_hd_sprite_only", Name = "仅行走图无高清" },
+                    new() { Id = "suite:multi_hd_sprite_only", Name = "仅行走图多高清" }
+                }
+            },
+            Hd = new HdLookSlotData
+            {
+                Options = new List<HdLookOption>
+                {
+                    new() { Id = "vanilla", Folder = "Vanilla", Name = "不用高清", SourceKind = "vanilla" },
+                    new() { Id = "OneHdPack", Folder = "OneHdPack", Name = "OneHdPack", SourceKind = "content_pack", SuiteKey = "suite:one_hd_both" },
+                    new() { Id = "OneHdPortraitPack", Folder = "OneHdPortraitPack", Name = "OneHdPortraitPack", SourceKind = "content_pack", SuiteKey = "suite:one_hd_portrait_only" },
+                    new() { Id = "OneHdSpritePack", Folder = "OneHdSpritePack", Name = "OneHdSpritePack", SourceKind = "content_pack", SuiteKey = "suite:one_hd_sprite_only" },
+                    new() { Id = "MultiHdA", Folder = "MultiHdA", Name = "MultiHdA", SourceKind = "content_pack", SuiteKey = "suite:multi_hd_both" },
+                    new() { Id = "MultiHdB", Folder = "MultiHdB", Name = "MultiHdB", SourceKind = "content_pack", SuiteKey = "suite:multi_hd_both" },
+                    new() { Id = "MultiHdP1", Folder = "MultiHdP1", Name = "MultiHdP1", SourceKind = "content_pack", SuiteKey = "suite:multi_hd_portrait_only" },
+                    new() { Id = "MultiHdP2", Folder = "MultiHdP2", Name = "MultiHdP2", SourceKind = "content_pack", SuiteKey = "suite:multi_hd_portrait_only" },
+                    new() { Id = "MultiHdS1", Folder = "MultiHdS1", Name = "MultiHdS1", SourceKind = "content_pack", SuiteKey = "suite:multi_hd_sprite_only" },
+                    new() { Id = "MultiHdS2", Folder = "MultiHdS2", Name = "MultiHdS2", SourceKind = "content_pack", SuiteKey = "suite:multi_hd_sprite_only" },
+                    new() { Id = "ExtraHd", Folder = "ExtraHd", Name = "ExtraHd", SourceKind = "direct_folder" }
+                }
+            }
+        };
+
+        // 按 BuildCandidateSets 顺序从默认起连续 F6，依次走过 9 个普通候选套（与 Rust 测试预期表 1:1 一致）
+        (string? Portrait, string? Sprite, string? Hd)[] expectedNormalSteps =
+        {
+            ("suite:one_hd_both", "suite:one_hd_both", "OneHdPack"),
+            ("suite:one_hd_portrait_only", null, "OneHdPortraitPack"),
+            ("suite:zero_hd_both", "suite:zero_hd_both", "vanilla"),
+            ("suite:zero_hd_portrait_only", null, "vanilla"),
+            ("suite:multi_hd_both", "suite:multi_hd_both", "vanilla"),
+            ("suite:multi_hd_portrait_only", null, "vanilla"),
+            (null, "suite:one_hd_sprite_only", "OneHdSpritePack"),
+            (null, "suite:zero_hd_sprite_only", null),
+            (null, "suite:multi_hd_sprite_only", null)
+        };
+
+        NpcChoice? cur = null;
+        foreach (var exp in expectedNormalSteps)
+        {
+            LookCycleResult step = LookCycleHelper.CycleLinkedSet("Abigail", abigail, cur);
+            Assert.True(step.Changed);
+            Assert.Equal(exp.Portrait, step.PortraitOptionId);
+            Assert.Equal(exp.Sprite, step.SpriteOptionId);
+            Assert.Equal(exp.Hd, step.HdOptionId);
+            cur = new NpcChoice
+            {
+                Portrait = step.PortraitOptionId,
+                Sprite = step.SpriteOptionId,
+                Hd = step.HdOptionId
+            };
+        }
+
+        // 从最后一个独立高清档位（ExtraHd）按 F6 回到默认：portrait/sprite/hd 全为 null（跟随 Portraiture）
+        LookCycleResult backToDefault = LookCycleHelper.CycleLinkedSet(
+            "Abigail",
+            abigail,
+            new NpcChoice { Portrait = null, Sprite = "suite:multi_hd_sprite_only", Hd = "ExtraHd" });
+        Assert.Null(backToDefault.PortraitOptionId);
+        Assert.Null(backToDefault.SpriteOptionId);
+        Assert.Null(backToDefault.HdOptionId);
+
+        // 无高清立绘的角色（Linus）：无论初始 hd 为何，整套换原样保留 hd
+        var linusNoHd = new NpcLookEntry
+        {
+            DisplayName = "莱纳斯",
+            PortraitureManaged = false,
+            Portrait = new LookSlotData
+            {
+                DefaultOptionId = "suite:both",
+                Options = new List<LookOption>
+                {
+                    new() { Id = "suite:both", Name = "双全" },
+                    new() { Id = "suite:p_only", Name = "仅立绘" }
+                }
+            },
+            Sprite = new LookSlotData
+            {
+                DefaultOptionId = "suite:both",
+                Options = new List<LookOption>
+                {
+                    new() { Id = "suite:both", Name = "双全" },
+                    new() { Id = "suite:s_only", Name = "仅行走图" }
+                }
+            }
+        };
+
+        foreach (string? initialHd in new string?[] { null, "ExtraHd", "vanilla" })
+        {
+            LookCycleResult s1 = LookCycleHelper.CycleLinkedSet("Linus", linusNoHd, new NpcChoice { Hd = initialHd });
+            Assert.Equal(("suite:both", "suite:both", initialHd), (s1.PortraitOptionId, s1.SpriteOptionId, s1.HdOptionId));
+
+            LookCycleResult s2 = LookCycleHelper.CycleLinkedSet(
+                "Linus",
+                linusNoHd,
+                new NpcChoice { Portrait = s1.PortraitOptionId, Sprite = s1.SpriteOptionId, Hd = s1.HdOptionId });
+            Assert.Equal(("suite:p_only", (string?)null, initialHd), (s2.PortraitOptionId, s2.SpriteOptionId, s2.HdOptionId));
+
+            LookCycleResult s3 = LookCycleHelper.CycleLinkedSet(
+                "Linus",
+                linusNoHd,
+                new NpcChoice { Portrait = s2.PortraitOptionId, Sprite = s2.SpriteOptionId, Hd = s2.HdOptionId });
+            Assert.Equal(((string?)null, "suite:s_only", initialHd), (s3.PortraitOptionId, s3.SpriteOptionId, s3.HdOptionId));
+
+            LookCycleResult s4 = LookCycleHelper.CycleLinkedSet(
+                "Linus",
+                linusNoHd,
+                new NpcChoice { Portrait = s3.PortraitOptionId, Sprite = s3.SpriteOptionId, Hd = s3.HdOptionId });
+            Assert.Equal(((string?)null, (string?)null, initialHd), (s4.PortraitOptionId, s4.SpriteOptionId, s4.HdOptionId));
+        }
+    }
+
+    [Fact]
     public void JsonFileStore_SupportsVersion2AndPreservesHdAndExtensionData()
     {
         const string v2ChoicesJson = """

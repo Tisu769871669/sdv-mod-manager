@@ -542,11 +542,52 @@ fn f3_save_profile_mismatch_lifecycle_and_resolution() -> Result {
 fn f3_launch_for_save_covers_unbound_multiple_risk_and_version_confirm() -> Result {
     let (_t, mut e) = sandbox()?;
     install_stub_smapi_exe(&mut e)?;
-    add(&e, "ContentMod", "")?;
+    // 用真实的 Content Patcher 物品新增模组走 save_content.rs 完整识别链路（不依赖任何测试注入钩子）
+    file(
+        e.mods().join("分类/ContentMod/manifest.json"),
+        json!({
+            "Name": "ContentMod",
+            "Author": "TestAuthor",
+            "Version": "1.0.0",
+            "UniqueID": "ContentMod",
+            "ContentPackFor": {
+                "UniqueID": "Pathoschild.ContentPatcher"
+            }
+        })
+        .to_string(),
+    )?;
+    file(
+        e.mods().join("分类/ContentMod/content.json"),
+        json!({
+            "Format": "2.0.0",
+            "Changes": [
+                {
+                    "Action": "EditData",
+                    "Target": "Data/Objects",
+                    "Entries": {
+                        "{{ModId}}_Berry1": { "Name": "Berry1", "DisplayName": "星露测试果一" },
+                        "{{ModId}}_Berry2": { "Name": "Berry2", "DisplayName": "星露测试果二" },
+                        "{{ModId}}_Berry3": { "Name": "Berry3", "DisplayName": "星露测试果三" },
+                        "{{ModId}}_Berry4": { "Name": "Berry4", "DisplayName": "星露测试果四" },
+                        "{{ModId}}_Berry5": { "Name": "Berry5", "DisplayName": "星露测试果五" }
+                    }
+                }
+            ]
+        })
+        .to_string(),
+    )?;
     add(&e, "CosmeticMod", "")?;
     write_mock_save(&e, "太阳_413137557", "太阳", "阿太阳")?;
     write_mock_save(&e, "猫咪_415343088", "猫咪", "小猫")?;
     write_mock_save(&e, "新档_100001", "清晨农场", "农夫")?;
+
+    // 先核对真实识别结果：ContentMod 被识别为会往存档加 5 种物品，CosmeticMod 无存档风险
+    let content_suite = e.suite("uid:ContentMod")?;
+    assert!(content_suite.adds_to_save);
+    assert_eq!(content_suite.save_content.len(), 1);
+    assert_eq!(content_suite.save_content[0].category, "items");
+    assert_eq!(content_suite.save_content[0].count, 5);
+    assert!(!e.suite("uid:CosmeticMod")?.adds_to_save);
 
     // 方案 Full：两个模组全开，绑定「猫咪」
     let prof_full = e.create_profile(CreateProfileRequest {
@@ -631,17 +672,7 @@ fn f3_launch_for_save_covers_unbound_multiple_risk_and_version_confirm() -> Resu
         "NOT_FOUND"
     );
 
-    // 3. 模拟 F1 存档风险：从 Full 切到 Lite1 会停用 ContentMod -> needs_save_risk_confirm
-    e.test_save_risk_suites.insert(
-        "uid:ContentMod".into(),
-        vec![SaveContentEntry {
-            category: "items".into(),
-            label_zh: "物品".into(),
-            count: 5,
-            summary_zh: "新增 5 种物品".into(),
-            examples: vec![],
-        }],
-    );
+    // 3. 真实 F1 存档风险：从 Full 切到 Lite1 会停用新增 5 种物品的 ContentMod -> needs_save_risk_confirm
     let res_risk = e.launch_for_save(LaunchForSaveRequest {
         save_folder: "太阳_413137557".into(),
         chosen_profile_id: Some(prof_lite1.id.clone()),
@@ -650,6 +681,14 @@ fn f3_launch_for_save_covers_unbound_multiple_risk_and_version_confirm() -> Resu
     assert_eq!(res_risk.status, "needs_save_risk_confirm");
     let sr = res_risk.switch_report.expect("应返回切换预览报告");
     assert_eq!(sr.save_content_risks.len(), 1);
+    assert_eq!(sr.save_content_risks[0].suite_key, "uid:ContentMod");
+    assert_eq!(sr.save_content_risks[0].reason_kind, "direct");
+    assert_eq!(sr.save_content_risks[0].save_content[0].category, "items");
+    assert_eq!(sr.save_content_risks[0].save_content[0].count, 5);
+    assert_eq!(
+        sr.save_content_risks[0].save_content[0].summary_zh,
+        "新增 5 种物品"
+    );
     assert_eq!(
         sr.active_bound_save_folder.as_deref(),
         Some("猫咪_415343088")

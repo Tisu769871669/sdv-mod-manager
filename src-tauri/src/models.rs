@@ -2810,9 +2810,15 @@ pub struct SetNpcLookChoiceResult {
     #[serde(default)]
     pub applied_hd: bool,
     pub portraiture_managed: bool,
-    /// V1.5：修改了普通立绘但当前角色存在优先显示的 Portraiture 高清立绘（且未选 `"vanilla"`）时为 `true`，供前端顺手提示
+    /// V1.5 / V1.6：分开选模式修改了普通立绘（未联动修改 `hd`），但当前角色存在优先显示的 Portraiture 高清立绘（且未选 `"vanilla"`）时为 `true`，供前端顺手提示
     #[serde(default)]
     pub hd_occluding_portrait: bool,
+    /// V1.6：整套换（`kind == "both"`）切到有普通立绘且同套件无唯一对应高清的套时，后端自动把原本非 `"vanilla"` 的高清选择改成了 `"vanilla"`（不用高清）时为 `true`，供前端提示并提供「改回高清」
+    #[serde(default)]
+    pub hd_auto_disabled: bool,
+    /// V1.6：本次调用修改前该角色的 `hd` 选择（`None` = 跟随 Portraiture，`Some("vanilla")` = 不用高清，其余为高清文件夹名）；当 `hd_auto_disabled == true` 时用于「改回高清」精准还原
+    #[serde(default)]
+    pub previous_hd_id: Option<String>,
     pub message: String,
 }
 
@@ -2849,6 +2855,9 @@ pub struct ApplyNpcLookSetToAllResult {
     pub changed_count: u64,
     /// 没有这一套、保持不变的 NPC 数
     pub skipped_count: u64,
+    /// V1.6：整套换（`kind == "both"`）时高清立绘被自动从非 `"vanilla"` 改为 `"vanilla"`（不用高清）的 NPC 数
+    #[serde(default)]
+    pub hd_auto_disabled_count: u64,
     pub applied_npc_ids: Vec<String>,
     pub message: String,
 }

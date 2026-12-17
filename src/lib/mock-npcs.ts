@@ -1556,6 +1556,35 @@ export function mockHdSuiteFolders(npcId: string, suiteKey: string): string[] {
     .filter((x) => x.suite_key === suiteKey)
     .map((x) => x.id);
 }
+export function mockNormalizeHdId(raw: string | null | undefined): string | null {
+  const t = raw?.trim();
+  if (!t) return null;
+  return t.toLowerCase() === "vanilla" ? "vanilla" : t;
+}
+/** V1.6：与 Rust compute_linked_set_hd 及游戏内 F6（LookCycleHelper.CycleLinkedSet）完全一致的整套换高清联动计算 */
+export function mockComputeLinkedSetHd(
+  npcId: string,
+  targetSetId: string | null,
+  hasPortrait: boolean,
+  currentHd: string | null | undefined,
+): { nextHd: string | null; appliedHd: boolean; hdAutoDisabled: boolean; previousHdId: string | null } {
+  const previousHdId = mockNormalizeHdId(currentHd);
+  const live = liveHdSeeds(npcId);
+  if (live.length === 0) {
+    return { nextHd: previousHdId, appliedHd: false, hdAutoDisabled: false, previousHdId };
+  }
+  if (targetSetId === null) {
+    return { nextHd: null, appliedHd: previousHdId !== null, hdAutoDisabled: false, previousHdId };
+  }
+  const sameSuite = live.filter((x) => x.suite_key === targetSetId);
+  if (sameSuite.length === 1) {
+    return { nextHd: sameSuite[0].id, appliedHd: true, hdAutoDisabled: false, previousHdId };
+  }
+  if (hasPortrait) {
+    return { nextHd: "vanilla", appliedHd: true, hdAutoDisabled: previousHdId !== "vanilla", previousHdId };
+  }
+  return { nextHd: null, appliedHd: previousHdId !== null, hdAutoDisabled: false, previousHdId };
+}
 export function mockHdOptionName(npcId: string, id: string): string {
   return id === "vanilla" ? "不用高清（显示普通立绘）" : (liveHdSeeds(npcId).find((x) => x.id === id)?.name ?? id);
 }
@@ -1608,6 +1637,7 @@ export function mockApplyLookSetToAll(look: MockNpcLookState, setId: string, kin
   const applied: string[] = [];
   let changed = 0;
   let skipped = 0;
+  let hdAutoDisabledCount = 0;
   for (const seed of liveSeeds()) {
     if (kind === "hd") {
       // V1.5 P.3：「vanilla」= 所有有高清选项的角色都改成不用高清；文件夹名 = 含这个文件夹的角色都换成它
@@ -1632,23 +1662,24 @@ export function mockApplyLookSetToAll(look: MockNpcLookState, setId: string, kin
       continue;
     }
     setName ??= (p ?? sp)!.name;
-    const before = look.choices.get(seed.npc_id) ?? { portrait: null, sprite: null };
+    const before = look.choices.get(seed.npc_id) ?? { portrait: null, sprite: null, hd: null };
     const after = { ...before };
     if (kind === "portrait") after.portrait = setId;
     else if (kind === "sprite") after.sprite = setId;
     else {
       after.portrait = wantP ? setId : null;
       after.sprite = wantS ? setId : null;
-      // 同一套件刚好提供唯一一个高清文件夹 → 高清一起换（契约 P.3）
-      const paired = mockHdSuiteFolders(seed.npc_id, setId);
-      if (paired.length === 1) after.hd = paired[0];
+      // V1.6：与单个 NPC 整套换及游戏内 F6（LookCycleHelper）完全一致
+      const hdDecision = mockComputeLinkedSetHd(seed.npc_id, setId, wantP, before.hd);
+      after.hd = hdDecision.nextHd;
+      if (hdDecision.hdAutoDisabled) hdAutoDisabledCount++;
     }
     if (after.portrait !== before.portrait || after.sprite !== before.sprite || (after.hd ?? null) !== (before.hd ?? null)) changed++;
     if (!isCustom(after)) look.choices.delete(seed.npc_id);
     else look.choices.set(seed.npc_id, after);
     applied.push(seed.npc_id);
   }
-  return { setName, applied, changed, skipped };
+  return { setName, applied, changed, skipped, hdAutoDisabledCount };
 }
 
 function mockSetsForSeed(seed: MockNpcLookSeed): NpcLookSetSummary[] {
