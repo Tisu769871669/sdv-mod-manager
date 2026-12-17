@@ -7,6 +7,7 @@ import { DropOverlay } from "./components/DropOverlay";
 import { ModDetailDrawer } from "./components/ModDetailDrawer";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { CrashDialog } from "./components/CrashDialog";
+import { AppUpdateWatcher } from "./components/AppUpdate";
 import { HotkeyDirectoryModal } from "./components/HotkeyDirectoryModal";
 import { Shell } from "./next/Shell";
 import { PageSkeleton } from "./components/ui";
@@ -54,6 +55,7 @@ function Root() {
       <HotkeyDirectoryModal open={ui.hotkeys} onClose={() => setUi({ hotkeys: false })} />
       <Onboarding />
       <CrashDialog />
+      <AppUpdateWatcher />
     </>
   );
 }

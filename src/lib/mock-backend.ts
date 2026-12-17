@@ -412,6 +412,10 @@ interface MockAppUpdateState {
   rollbackSettingsSnap: SettingsPublic | null;
   exeDirWritable: boolean;
   errorMode: "none" | "network_error" | "rate_limited" | "checksum_mismatch" | "digest_missing";
+  /** 仅 Mock：每一段下载进度的间隔（e2e 取消下载 / 截图进度条时调慢） */
+  downloadStepMs: number;
+  /** 仅 Mock：前端调过的 check_app_update（e2e 用来确认前端从不发 force=false 的自动检查） */
+  checkCalls: { force: boolean }[];
 }
 
 interface ChangelogCache {
@@ -783,44 +787,7 @@ function createState(): State {
       cleanedChoices: [],
     },
     v15: { versionChange: null, mismatch: null, nextLoadedSave: null },
-    appUpdate: {
-      currentVersion: "1.5.0",
-      remoteRelease: {
-        version: "1.6.0",
-        tag_name: "v1.6.0",
-        name: "v1.6.0",
-        published_at: now(45),
-        body: [
-          "1.6 主打启动提速、进存档保护与管家自更新：以后有新版本直接在管家里一键下载替换，不用再去网页手动搬文件。",
-          "",
-          "### Added",
-          "- **管家自更新**：自动或手动检查 GitHub 最新正式版，下载完成自动校验 SHA-256，备份便携数据库后原地替换，支持随时一键回到上一版。",
-          "- **启动加速与耗时体检**：优化冷启动与增量扫描耗时。",
-          "- **进存档保护**：加载存档前进一步核查模组变更风险。",
-        ].join("\n"),
-        html_url: "https://github.com/Tisu769871669/sdv-mod-manager/releases/tag/v1.6.0",
-        asset_name: "SDV-Mod-Manager.exe",
-        asset_size: 35_618_816,
-        download_url: "https://github.com/Tisu769871669/sdv-mod-manager/releases/download/v1.6.0/SDV-Mod-Manager.exe",
-        digest: "sha256:3e15be02567e66ff5daad3a11babb5f03313d329313c65f221fe4a2ac2258168",
-        sha256: "3e15be02567e66ff5daad3a11babb5f03313d329313c65f221fe4a2ac2258168",
-      },
-      skippedVersion: null,
-      lastCheckedAt: now(30),
-      downloading: false,
-      cancelRequested: false,
-      downloadedVersion: null,
-      downloadedPath: null,
-      pendingRestart: false,
-      pendingRestartVersion: null,
-      restartReason: null,
-      canRollback: false,
-      rollbackVersion: null,
-      rollbackBackedUpAt: null,
-      rollbackSettingsSnap: null,
-      exeDirWritable: true,
-      errorMode: "none",
-    },
+    appUpdate: initialAppUpdate(),
   };
 
   // V1.2：中文功能简介（预置机翻 / 手动 / 原版中文；原生中文 Mod 自动识别为 manifest_cn）
@@ -4465,6 +4432,7 @@ Object.assign(handlers, mockBisect(bisectHost), {
     const u = state.appUpdate;
     const RELEASES_URL = "https://github.com/Tisu769871669/sdv-mod-manager/releases";
     const SIX_HOURS_MS = 6 * 3600 * 1000;
+    u.checkCalls.push({ force: !!p?.force });
     if (!p?.force) {
       // 关闭「启动时自动检查管家更新」开关时，非强制自动检查直接返回本地状态，不模拟联网与推送提醒
       if (!state.settings.auto_check_app_update) {
@@ -4536,7 +4504,7 @@ Object.assign(handlers, mockBisect(bisectHost), {
     try {
       const steps = 5;
       for (let i = 1; i <= steps; i++) {
-        await sleep(90);
+        await sleep(u.downloadStepMs);
         if (u.cancelRequested) {
           emit("app_update_progress", 0, total, "已取消下载新版管家", jobId, {
             phase: "cancelled",
@@ -4720,6 +4688,8 @@ Object.assign(handlers, mockBisect(bisectHost), {
     u.restartReason = null;
     return { ok: true, message: "浏览器预览模式：已模拟重启并切换到目标版本" };
   },
+  /** 仅 Mock：e2e 读取前端调过的 check_app_update 记录 */
+  mock_v16_app_update_calls: () => ({ checks: clone(st().appUpdate.checkCalls) }),
   /** 仅 Mock：演示与前端 e2e 切换自更新测试场景 */
   mock_v16_app_update: (p: {
     error_mode?: MockAppUpdateState["errorMode"];
@@ -4727,8 +4697,18 @@ Object.assign(handlers, mockBisect(bisectHost), {
     remote_version?: string | null;
     can_rollback?: boolean;
     rollback_version?: string | null;
+    /** 仅 Mock：把自更新状态整个复位到刚打开时（layout 场景之间用） */
+    reset?: boolean;
+    /** 仅 Mock：模拟游戏开着 / 已退出（同时推送 game_status_changed） */
+    game_running?: boolean;
+    download_step_ms?: number;
   }): AppUpdateStatus => {
     const state = st();
+    if (p.reset) {
+      state.appUpdate = initialAppUpdate();
+      // 和后端启动检查一样推一条「发现新版」，让界面刷新状态
+      emit("app_update_progress", 0, 0, "发现管家新版本 v1.6.0", null, { phase: "available", version: "1.6.0" });
+    }
     const u = state.appUpdate;
     if (p.error_mode !== undefined) u.errorMode = p.error_mode;
     if (p.exe_dir_writable !== undefined) u.exeDirWritable = p.exe_dir_writable;
@@ -4742,9 +4722,58 @@ Object.assign(handlers, mockBisect(bisectHost), {
     }
     if (p.can_rollback !== undefined) u.canRollback = p.can_rollback;
     if (p.rollback_version !== undefined) u.rollbackVersion = p.rollback_version;
+    if (p.download_step_ms !== undefined) u.downloadStepMs = p.download_step_ms;
+    if (p.game_running !== undefined && p.game_running !== state.gameRunning) {
+      state.gameRunning = p.game_running;
+      emit("game_status_changed", 1, 1, p.game_running ? "StardewModdingAPI.exe 已启动" : "游戏已退出", null, { running: p.game_running });
+    }
     return buildMockAppUpdateStatus(state, true);
   },
 });
+
+/** V1.6 S 节：自更新 mock 的初始状态（mock_v16_app_update({ reset: true }) 也用它复位） */
+function initialAppUpdate(): MockAppUpdateState {
+  return {
+    currentVersion: "1.5.0",
+    remoteRelease: {
+      version: "1.6.0",
+      tag_name: "v1.6.0",
+      name: "v1.6.0",
+      published_at: iso(45),
+      body: [
+        "1.6 主打启动提速、进存档保护与管家自更新：以后有新版本直接在管家里一键下载替换，不用再去网页手动搬文件。",
+        "",
+        "### Added",
+        "- **管家自更新**：自动或手动检查 GitHub 最新正式版，下载完成自动校验 SHA-256，备份便携数据库后原地替换，支持随时一键回到上一版。",
+        "- **启动加速与耗时体检**：优化冷启动与增量扫描耗时。",
+        "- **进存档保护**：加载存档前进一步核查模组变更风险。",
+      ].join("\n"),
+      html_url: "https://github.com/Tisu769871669/sdv-mod-manager/releases/tag/v1.6.0",
+      asset_name: "SDV-Mod-Manager.exe",
+      asset_size: 35_618_816,
+      download_url: "https://github.com/Tisu769871669/sdv-mod-manager/releases/download/v1.6.0/SDV-Mod-Manager.exe",
+      digest: "sha256:3e15be02567e66ff5daad3a11babb5f03313d329313c65f221fe4a2ac2258168",
+      sha256: "3e15be02567e66ff5daad3a11babb5f03313d329313c65f221fe4a2ac2258168",
+    },
+    skippedVersion: null,
+    lastCheckedAt: iso(30),
+    downloading: false,
+    cancelRequested: false,
+    downloadedVersion: null,
+    downloadedPath: null,
+    pendingRestart: false,
+    pendingRestartVersion: null,
+    restartReason: null,
+    canRollback: false,
+    rollbackVersion: null,
+    rollbackBackedUpAt: null,
+    rollbackSettingsSnap: null,
+    exeDirWritable: true,
+    errorMode: "none",
+    downloadStepMs: 90,
+    checkCalls: [],
+  };
+}
 
 function buildMockAppUpdateStatus(state: State, fromCache: boolean): AppUpdateStatus {
   const u = state.appUpdate;

@@ -2,6 +2,7 @@ import { setAppearance, useAppearance, type ModePref, type SeasonPref } from "..
 import { useEffect, useState, type ReactNode } from "react";
 import {
   BookText,
+  CircleArrowUp,
   Check,
   Bot,
   Crown,
@@ -29,6 +30,7 @@ import { I18N_STRATEGY } from "../lib/labels";
 import { useToast } from "../components/overlays";
 import { avatarStore } from "../components/ModAvatar";
 import { engineStatusText, useSummaryBatch } from "../components/SummaryTools";
+import { AppUpdateCard } from "../components/AppUpdate";
 import { Badge, Button, ErrorState, Field, Input, LoadingBlock, Segmented, Select, Switch, ViewHeader } from "../components/ui";
 
 type SecretKey = "nexus_api_key" | "github_token" | "llm_api_key";
@@ -361,6 +363,11 @@ export default function SettingsPage() {
                 </Button>
               </div>
             </div>
+          </Section>
+
+          {/* V1.6 S 节：关于管家与版本更新 */}
+          <Section icon={<CircleArrowUp className="size-4" />} title="关于管家与版本更新">
+            <AppUpdateCard />
           </Section>
         </div>
       </div>

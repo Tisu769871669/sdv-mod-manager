@@ -3,6 +3,7 @@ import { CircleCheck, Gamepad2, LoaderCircle } from "lucide-react";
 import { useApp } from "../lib/app-context";
 import { useNow } from "../lib/hooks";
 import { cx, formatBeijingClock, formatMs, formatNumber } from "../lib/format";
+import { AppUpdatePill } from "../components/AppUpdate";
 
 export function StatusStrip() {
   const { tasks, lastEvent, overview, lastScanMs, gameRunning, launch, isNative } = useApp();
@@ -46,6 +47,7 @@ export function StatusStrip() {
         {running.length > 3 && <span className="num">+{running.length - 3}</span>}
       </div>
       <div className="flex shrink-0 items-center gap-4">
+        <AppUpdatePill />
         {gameRunning && launch.phase !== "exited" && (
           <span className="flex items-center gap-1 font-medium text-accent-ink">
             <Gamepad2 className="size-3.5" />

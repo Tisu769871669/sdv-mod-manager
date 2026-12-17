@@ -836,6 +836,82 @@ const scenes = [
     await p.getByText("模组简介").first().scrollIntoViewIfNeeded();
     await settle(p);
   }],
+  // ── V1.6 S 节：管家自更新（每个场景结束都把自更新 mock 复位） ──
+  ["S·更新说明弹窗", async (p) => {
+    await nav(p, "首页");
+    await p.getByTestId("app-update-pill").click();
+    await p.getByTestId("app-update-notes").waitFor();
+  }],
+  ["S·下载进度", async (p) => {
+    await mockCall(p, "mock_v16_app_update", { download_step_ms: 2500 });
+    await nav(p, "首页");
+    await p.getByTestId("app-update-pill").click();
+    await p.getByTestId("app-update-download").click();
+    await p.getByTestId("app-update-progress").getByText(/正在下载新版 [1-9]/).waitFor();
+  }, async (p) => {
+    await mockCall(p, "cancel_app_update_download");
+    await p.waitForFunction(() => !document.querySelector("[data-testid=app-update-pill]")?.textContent?.includes("正在下载"), null, { timeout: 8000 });
+    await mockCall(p, "mock_v16_app_update", { reset: true });
+  }],
+  ["S·校验失败", async (p) => {
+    await mockCall(p, "mock_v16_app_update", { error_mode: "checksum_mismatch", download_step_ms: 20 });
+    await nav(p, "首页");
+    await p.getByTestId("app-update-pill").click();
+    await p.getByTestId("app-update-download").click();
+    await p.getByTestId("app-update-error").waitFor();
+  }, async (p) => {
+    await mockCall(p, "mock_v16_app_update", { reset: true });
+  }],
+  ["S·下载完成·游戏运行中", async (p) => {
+    await mockCall(p, "mock_v16_app_update", { download_step_ms: 20 });
+    await nav(p, "首页");
+    await p.getByTestId("app-update-pill").click();
+    await p.getByTestId("app-update-download").click();
+    await p.getByTestId("app-update-ready").waitFor();
+    await mockCall(p, "mock_v16_app_update", { game_running: true });
+    await p.getByTestId("app-update-game-running").first().waitFor();
+  }, async (p) => {
+    await mockCall(p, "mock_v16_app_update", { game_running: false, reset: true });
+  }],
+  ["S·设置卡片·发现新版·不可写·连不上", async (p) => {
+    await mockCall(p, "mock_v16_app_update", { exe_dir_writable: false, error_mode: "network_error" });
+    await nav(p, "设置");
+    const card = p.getByTestId("app-update-card");
+    await card.scrollIntoViewIfNeeded();
+    await card.getByTestId("app-update-check").click();
+    await card.getByTestId("app-update-error").waitFor();
+    await card.getByTestId("app-update-readonly").waitFor();
+  }, async (p) => {
+    await mockCall(p, "mock_v16_app_update", { reset: true });
+  }],
+  ["S·设置卡片·待重启·回退·游戏运行中", async (p) => {
+    await mockCall(p, "mock_v16_app_update", { download_step_ms: 20 });
+    await mockCall(p, "download_app_update", { version: "1.6.0" });
+    await mockCall(p, "apply_app_update");
+    await mockCall(p, "mock_v16_app_update", { game_running: true });
+    await nav(p, "设置");
+    const card = p.getByTestId("app-update-card");
+    await card.scrollIntoViewIfNeeded();
+    await card.getByTestId("app-update-pending").waitFor();
+    await card.getByTestId("app-rollback").getByTestId("app-update-game-running").waitFor();
+  }, async (p) => {
+    await mockCall(p, "mock_v16_app_update", { game_running: false, reset: true });
+  }],
+  ["S·设置卡片·已是最新·回到上一版确认框", async (p) => {
+    await mockCall(p, "mock_v16_app_update", { download_step_ms: 20 });
+    await mockCall(p, "download_app_update", { version: "1.6.0" });
+    await mockCall(p, "apply_app_update");
+    await mockCall(p, "restart_app");
+    await nav(p, "设置");
+    const card = p.getByTestId("app-update-card");
+    await card.scrollIntoViewIfNeeded();
+    await card.getByTestId("app-update-check").click();
+    await card.getByTestId("app-update-latest").waitFor();
+    await card.getByTestId("app-rollback-btn").click();
+    await p.getByTestId("app-rollback-confirm").waitFor();
+  }, async (p) => {
+    await mockCall(p, "mock_v16_app_update", { reset: true });
+  }],
   ["按键速查弹窗", async (p) => {
     await p.keyboard.press("Control+k");
     await p.getByRole("combobox", { name: "搜索模组或功能" }).fill("按键");

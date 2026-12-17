@@ -987,6 +987,251 @@ await flow("V1.5 暂存区 Portraiture 立绘包：写清装到哪 / 认出哪�
 });
 
 
+// ── V1.6 S 节：管家自更新（独立页面，从全新 mock 状态开始） ──
+{
+  const uctx = await browser.newContext({ viewport: { width: 1000, height: 720 }, deviceScaleFactor: 1.25, locale: "zh-CN", timezoneId: "Asia/Shanghai" });
+  await uctx.addInitScript(() => localStorage.setItem("sdv.onboarded.v1", "x"));
+  const up = await uctx.newPage();
+  up.setDefaultTimeout(12000);
+  up.on("pageerror", (e) => errors.push(e.message));
+  const uCall = (cmd, payload) =>
+    up.evaluate(
+      async ([c, p]) => {
+        const { mockInvoke } = await import("/src/lib/mock-backend.ts");
+        return mockInvoke(c, p);
+      },
+      [cmd, payload ?? {}],
+    );
+  const UPD_FIELDS =
+    /\b(should_prompt|has_update|is_skipped|skipped_version|auto_check_app_update|pending_restart\w*|restart_reason|exe_dir_writable|exe_path|downloaded_\w+|downloading|can_rollback|rollback_\w+|releases_page_url|current_version|last_checked_at|asset_\w+|published_at|from_cache|html_url|tag_name|force|APP_UPDATE_\w+|GAME_RUNNING|NETWORK_ERROR|JOB_RUNNING|null|undefined|NaN)\b/;
+  const noUpdFields = async (scope, where) => {
+    const text = await scope.innerText();
+    const m = text.match(UPD_FIELDS);
+    if (m) throw new Error(`${where} 出现了内部字段名「${m[0]}」`);
+  };
+  const uToast = (re) => up.getByRole("status").filter({ hasText: re }).first().waitFor({ timeout: 10000 });
+  const uNav = async (label) => {
+    await up.getByRole("navigation", { name: "主导航" }).getByRole("button", { name: new RegExp(`^${label}`) }).first().click();
+    await up.locator("main").getByRole("heading", { level: 1 }).first().waitFor();
+  };
+  const card = up.getByTestId("app-update-card");
+  const toCard = async () => {
+    await uNav("设置");
+    await card.waitFor();
+    await card.scrollIntoViewIfNeeded();
+  };
+  const pill = up.getByTestId("app-update-pill");
+  const dlg = up.getByTestId("app-update-dialog");
+  const openDlg = async () => {
+    await pill.click();
+    await dlg.waitFor();
+  };
+  const closeDlg = async () => {
+    if (await up.getByRole("dialog").count()) {
+      await up.keyboard.press("Escape");
+      await up.getByRole("dialog").waitFor({ state: "detached" });
+    }
+  };
+  const version = async () => (await card.locator("p").first().innerText()).match(/v([\d.]+)/)?.[1];
+  await up.goto(url, { timeout: FIRST_LOAD_MS });
+  await up.locator("main").getByRole("heading", { level: 1 }).first().waitFor({ timeout: FIRST_LOAD_MS });
+
+  await flow("S 自更新：有新版只在底部状态条出胶囊，不弹窗；前端不自己发自动检查", async () => {
+    await pill.waitFor();
+    const t = await pill.innerText();
+    if (!/有新版本 v1\.6\.0/.test(t)) throw new Error(`胶囊文字不对：${t}`);
+    await up.waitForTimeout(600);
+    if (await up.getByRole("dialog").count()) throw new Error("有新版时不应主动弹窗");
+    const { checks } = await uCall("mock_v16_app_update_calls");
+    if (checks.length) throw new Error(`启动时前端不应调 check_app_update，实际调了 ${JSON.stringify(checks)}`);
+    // 跳过后的版本不出胶囊（should_prompt=false）
+    await uCall("skip_app_update_version", { version: "1.6.0" });
+    await toCard();
+    await card.getByText("你之前跳过了提醒").waitFor();
+    if (await pill.count()) throw new Error("跳过的版本不应在状态条出胶囊");
+    await uCall("skip_app_update_version", { version: null });
+  });
+
+  await flow("S 自更新：已是最新", async () => {
+    await uCall("mock_v16_app_update", { remote_version: "1.5.0" });
+    await toCard();
+    await card.getByTestId("app-update-check").click();
+    await uToast(/当前已是最新版本（v1\.5\.0）/);
+    await card.getByTestId("app-update-latest").waitFor();
+    const last = await card.getByTestId("app-update-last-checked").innerText();
+    if (!/上次检查：\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}（北京时间）/.test(last)) throw new Error(`上次检查时间不对：${last}`);
+    if (await pill.count()) throw new Error("已是最新时状态条不应有胶囊");
+    await noUpdFields(card, "设置页卡片（已是最新）");
+    await uCall("mock_v16_app_update", { remote_version: "1.6.0" });
+  });
+
+  await flow("S 自更新：有新版 → 更新说明 → 下载（可取消）→ 替换并重启", async () => {
+    await uCall("mock_v16_app_update", { download_step_ms: 700 });
+    await card.getByTestId("app-update-check").click();
+    await uToast(/发现新版本 v1\.6\.0/);
+    await card.getByTestId("app-update-found").waitFor();
+    await openDlg();
+    const head = await dlg.getByTestId("app-update-versions").innerText();
+    if (!/v1\.5\.0\s*\S?\s*v1\.6\.0/.test(head.replace(/\n/g, " "))) throw new Error(`版本箭头不对：${head}`);
+    await dlg.getByText(/发布于 \d{4}-\d{2}-\d{2}/).waitFor();
+    await dlg.getByText(/安装包约 3\d\.\d MB/).waitFor();
+    const notes = await dlg.getByTestId("app-update-notes").innerText();
+    if (/\*\*|###/.test(notes)) throw new Error("更新说明里不应露出 Markdown 标记");
+    if (!/新增/.test(notes) || !/管家自更新/.test(notes)) throw new Error(`更新说明没显示出来：${notes.slice(0, 80)}`);
+    for (const b of ["立即更新", "跳过这个版本", "以后再说"]) await up.getByRole("dialog").getByRole("button", { name: b }).waitFor();
+    await noUpdFields(up.getByRole("dialog"), "更新说明弹窗");
+    // 下载中可以取消：取消后回到「立即更新」，不报错
+    await dlg.page().getByTestId("app-update-download").click();
+    await dlg.getByTestId("app-update-progress").getByText(/正在下载新版 \d+%/).waitFor();
+    if (!/正在下载新版/.test(await pill.innerText())) throw new Error("下载时状态条胶囊应显示进度");
+    await dlg.getByTestId("app-update-cancel").click();
+    await up.getByTestId("app-update-download").waitFor({ timeout: 10000 });
+    if (await dlg.getByTestId("app-update-error").count()) throw new Error("取消下载不应显示红字错误");
+    // 再下一次：完成后显示「替换并重启」
+    await uCall("mock_v16_app_update", { download_step_ms: 60 });
+    await up.getByTestId("app-update-download").click();
+    await dlg.getByTestId("app-update-ready").waitFor();
+    const apply = up.getByTestId("app-update-apply");
+    if (!(await apply.isEnabled())) throw new Error("游戏没开时「替换并重启」应可点");
+    await noUpdFields(up.getByRole("dialog"), "下载完成的弹窗");
+    await apply.click();
+    await uToast(/管家已重启/);
+    await up.getByRole("dialog").waitFor({ state: "detached" });
+    if ((await version()) !== "1.6.0") throw new Error(`重启后版本应是 1.6.0，实际 ${await version()}`);
+    if (await pill.count()) throw new Error("更新完后状态条不应再有胶囊");
+  });
+
+  await flow("S 自更新：校验失败 → 大白话 + 重新下载 / 打开下载页", async () => {
+    await uCall("mock_v16_app_update", { remote_version: "1.7.0", error_mode: "checksum_mismatch" });
+    await card.getByTestId("app-update-check").click();
+    await pill.waitFor();
+    await openDlg();
+    await up.getByTestId("app-update-download").click();
+    const err = dlg.getByTestId("app-update-error");
+    await err.waitFor();
+    if ((await err.getAttribute("data-code")) !== "APP_UPDATE_CHECKSUM_MISMATCH") throw new Error("应是校验失败");
+    await err.getByText("下载的安装包不完整或已损坏").waitFor();
+    await err.getByText(/坏文件已经自动删掉了/).waitFor();
+    await err.getByRole("button", { name: "打开下载页手动下载" }).waitFor();
+    await noUpdFields(up.getByRole("dialog"), "校验失败提示");
+    await uCall("mock_v16_app_update", { error_mode: "none" });
+    await err.getByRole("button", { name: "重新下载" }).click();
+    await dlg.getByTestId("app-update-ready").waitFor();
+    if (await dlg.getByTestId("app-update-error").count()) throw new Error("重新下载成功后错误提示应消失");
+  });
+
+  await flow("S 自更新：游戏运行时替换和回退按钮禁用并说明原因", async () => {
+    await uCall("mock_v16_app_update", { game_running: true });
+    const apply = up.getByTestId("app-update-apply");
+    await dlg.getByTestId("app-update-game-running").getByText(/先退出游戏再替换/).waitFor();
+    await up.waitForFunction(() => document.querySelector("[data-testid=app-update-apply]")?.disabled === true);
+    await closeDlg();
+    const rb = card.getByTestId("app-rollback-btn");
+    await card.getByTestId("app-rollback").getByText("请先退出星露谷再回退管家版本").waitFor();
+    if (await rb.isEnabled()) throw new Error("游戏运行时「回到上一版」应禁用");
+    await uCall("mock_v16_app_update", { game_running: false });
+    await up.waitForFunction(() => document.querySelector("[data-testid=app-rollback-btn]")?.disabled === false);
+    await openDlg();
+    await up.waitForFunction(() => document.querySelector("[data-testid=app-update-apply]")?.disabled === false);
+    if (!(await apply.isEnabled())) throw new Error("退出游戏后「替换并重启」应自动亮起");
+    await closeDlg();
+  });
+
+  await flow("S 自更新：回到上一版确认框（大白话说明）→ 重启后生效", async () => {
+    const rb = card.getByTestId("app-rollback-btn");
+    if (!/回到上一版（v1\.5\.0）/.test(await rb.innerText())) throw new Error(`回退按钮应带上一版版本号：${await rb.innerText()}`);
+    await rb.click();
+    const box = up.getByTestId("app-rollback-confirm");
+    await box.getByText("升级后新增的后悔药记录和方案会回到升级前，Mods 和存档不受影响").waitFor();
+    await noUpdFields(up.getByRole("dialog"), "回到上一版确认框");
+    await up.getByRole("dialog").getByRole("button", { name: "取消" }).click();
+    await up.getByRole("dialog").waitFor({ state: "detached" });
+    if ((await version()) !== "1.6.0") throw new Error("取消后不应回退");
+    await rb.click();
+    await up.getByRole("dialog").getByRole("button", { name: "回到上一版" }).click();
+    const pending = card.getByTestId("app-update-pending");
+    await pending.getByText("已换回上一版（v1.5.0），重启管家后生效").waitFor();
+    if (!/重启管家后生效/.test(await pill.innerText())) throw new Error("待重启时状态条应提醒重启");
+    await noUpdFields(card, "设置页卡片（待重启）");
+    await pending.getByTestId("app-update-restart").click();
+    await uToast(/管家已重启/);
+    await card.getByTestId("app-update-pending").waitFor({ state: "detached" });
+    await card.getByText("模组管家 v1.5.0").waitFor();
+    if ((await version()) !== "1.5.0") throw new Error(`回退后版本应是 1.5.0，实际 ${await version()}`);
+  });
+
+  await flow("S 自更新：已替换未重启时显示「已替换，重启管家后生效」", async () => {
+    // 1.7.0 的安装包上一步已经下好：直接替换，模拟替换完还没重启
+    await uCall("apply_app_update");
+    const pending = card.getByTestId("app-update-pending");
+    await pending.getByText("已替换，重启管家后生效").waitFor();
+    await pending.getByText(/重启后用的就是 v1\.7\.0/).waitFor();
+    await pending.getByTestId("app-update-restart").click();
+    await pending.waitFor({ state: "detached" });
+    await card.getByText("模组管家 v1.7.0").waitFor();
+    if ((await version()) !== "1.7.0") throw new Error(`重启后版本应是 1.7.0，实际 ${await version()}`);
+  });
+
+  await flow("S 自更新：跳过这个版本", async () => {
+    await uCall("mock_v16_app_update", { remote_version: "1.8.0" });
+    await card.getByTestId("app-update-check").click();
+    await pill.waitFor();
+    await openDlg();
+    await up.getByTestId("app-update-skip").click();
+    await uToast(/已跳过 v1\.8\.0/);
+    await up.getByRole("dialog").waitFor({ state: "detached" });
+    await pill.waitFor({ state: "detached" });
+    // 设置页里仍然能看到并直接更新
+    await card.getByTestId("app-update-found").getByText("你之前跳过了提醒").waitFor();
+    await card.getByTestId("app-update-open").click();
+    await dlg.waitFor();
+    if (await up.getByTestId("app-update-skip").count()) throw new Error("已跳过的版本弹窗里不应再出现「跳过这个版本」");
+    await up.getByTestId("app-update-download").waitFor();
+    await closeDlg();
+    await up.reload();
+    await up.locator("main").getByRole("heading", { level: 1 }).first().waitFor();
+  });
+
+  await flow("S 自更新：关掉启动时自动检查（手动检查照常）", async () => {
+    await toCard();
+    const sw = card.getByRole("switch", { name: "启动时自动检查管家更新" });
+    if ((await sw.getAttribute("aria-checked")) !== "true") throw new Error("自动检查默认应开启");
+    await sw.click();
+    await uToast(/已关闭：启动时不再自动检查/);
+    if ((await uCall("get_settings")).auto_check_app_update !== false) throw new Error("开关没保存到设置");
+    await uNav("首页");
+    await toCard();
+    if ((await sw.getAttribute("aria-checked")) !== "false") throw new Error("回到设置页开关应保持关闭");
+    await card.getByTestId("app-update-check").click();
+    await uToast(/发现新版本 v1\.6\.0/);
+    const { checks } = await uCall("mock_v16_app_update_calls");
+    if (!checks.length || checks.some((c) => !c.force)) throw new Error(`前端只应发手动检查（force=true）：${JSON.stringify(checks)}`);
+    await noUpdFields(card, "设置页卡片");
+    await sw.click();
+    await uToast(/已打开：启动时自动检查管家更新/);
+  });
+
+  await flow("S 自更新：连不上 GitHub / 文件夹不可写的提示", async () => {
+    await uCall("mock_v16_app_update", { error_mode: "network_error" });
+    await card.getByTestId("app-update-check").click();
+    const err = card.getByTestId("app-update-error");
+    await err.getByText("连不上 GitHub").waitFor();
+    await err.getByRole("button", { name: "重试" }).waitFor();
+    await err.getByRole("button", { name: "打开下载页手动下载" }).waitFor();
+    await uCall("mock_v16_app_update", { error_mode: "none", exe_dir_writable: false });
+    await err.getByRole("button", { name: "重试" }).click();
+    await err.waitFor({ state: "detached" });
+    await card.getByTestId("app-update-readonly").getByText(/文件夹不能写入/).waitFor();
+    await openDlg();
+    if (await up.getByTestId("app-update-download").count()) throw new Error("文件夹不可写时不应给「立即更新」，应引导打开下载页");
+    await up.getByRole("dialog").getByRole("button", { name: "打开下载页" }).first().waitFor();
+    await noUpdFields(up.getByRole("dialog"), "不可写时的弹窗");
+    await closeDlg();
+  });
+
+  await uctx.close();
+}
+
 await flow("开始游戏", async () => {
   await nav("首页");
   await page.getByTestId("home-play").click();

@@ -187,7 +187,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
         ev.total > 0
           ? ev.current >= ev.total
           : ["staging_updated", "game_status_changed", "nxm_received", "profile_switched"].includes(ev.event_type);
-      if (ev.event_type !== "game_status_changed" && ev.event_type !== "smapi_launch_update") {
+      // 管家自更新的进度由底部状态条的新版本胶囊单独显示（src/components/AppUpdate.tsx），不进通用任务列表
+      if (ev.event_type !== "game_status_changed" && ev.event_type !== "smapi_launch_update" && ev.event_type !== "app_update_progress") {
         setTasks((ts) => {
           const rest = ts.filter((t) => t.key !== key);
           return [
