@@ -3262,6 +3262,7 @@ dependencies = [
  "jwalk",
  "lzxd",
  "png",
+ "quick-xml",
  "rayon",
  "regex",
  "reqwest",

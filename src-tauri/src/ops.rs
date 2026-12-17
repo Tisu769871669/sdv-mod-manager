@@ -300,7 +300,9 @@ impl Engine {
         };
         let job_id = self.perform(&pairs, p.dry_run, "toggle", None)?;
         let cleaned = if !p.dry_run && !pairs.is_empty() {
-            self.sync_npc_looks_if_installed().unwrap_or_default()
+            let c = self.sync_npc_looks_if_installed().unwrap_or_default();
+            let _ = self.sync_save_guard_after_mutation();
+            c
         } else {
             Vec::new()
         };
@@ -478,6 +480,7 @@ impl Engine {
         report.save_content_risks = save_content_risks;
         self.invalidate_library();
         report.npc_look_cleaned_choices = self.sync_npc_looks_if_installed().unwrap_or_default();
+        let _ = self.sync_save_guard_after_mutation();
         Ok(report)
     }
     pub fn list_trash(&self) -> AppResult<Vec<TrashEntry>> {
@@ -654,6 +657,7 @@ impl Engine {
         let mut report = result?;
         self.invalidate_library();
         report.npc_look_cleaned_choices = self.sync_npc_looks_if_installed().unwrap_or_default();
+        let _ = self.sync_save_guard_after_mutation();
         Ok(report)
     }
     pub fn open_path_in_explorer(&self, p: PathPayload) -> AppResult<SimpleOk> {

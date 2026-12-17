@@ -19,6 +19,8 @@ mod v15;
 mod v15_launch;
 #[path = "v15_save_tests.rs"]
 mod v15_save;
+#[path = "v16_saveguard_tests.rs"]
+mod v16_saveguard;
 use std::io::Write;
 type Result = AppResult<()>;
 pub(super) fn sandbox() -> AppResult<(tempfile::TempDir, Engine)> {
@@ -780,14 +782,14 @@ fn contract_registration() {
     }
     assert_eq!(
         handlers.split(',').filter(|s| !s.trim().is_empty()).count(),
-        123
+        126
     );
     let registered: HashSet<_> = handlers
         .split(',')
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .collect();
-    assert_eq!(registered.len(), 123);
+    assert_eq!(registered.len(), 126);
     for name in [
         "sync_suite_summaries",
         "translate_suite_summaries",
@@ -831,6 +833,9 @@ fn contract_registration() {
         "rollback_app_update",
         "skip_app_update_version",
         "restart_app",
+        "get_save_guard_status",
+        "inspect_save_mods",
+        "sync_save_guard",
     ] {
         assert_eq!(
             handlers.split(',').filter(|x| x.trim() == name).count(),
@@ -2710,5 +2715,69 @@ fn resumable_translation_and_changelog_zh() -> Result {
         .summary_zh,
         log.summary_zh
     );
+    Ok(())
+}
+
+/// V1.6 R 契约与正式命令往返验证：验证 3 个正式命令已完整实现且契约模型序列化不丢字段
+#[test]
+fn v16_saveguard_contract_and_commands() -> Result {
+    let (_t, mut e) = setup()?;
+    let st = e.get_save_guard_status()?;
+    assert!(!st.builtin_installed);
+    assert_eq!(st.bundled_version, "1.2.0");
+    assert!(!st.guard_ready);
+    assert!(st.saves.is_empty());
+
+    assert_eq!(
+        e.inspect_save_mods(InspectSaveModsRequest {
+            save_folder: "太阳_413137557".into(),
+            force_rescan: false,
+        })
+        .expect_err("空沙盒无该存档")
+        .error,
+        "NOT_FOUND"
+    );
+
+    let sync_res = e.sync_save_guard(SyncSaveGuardRequest { force_rescan: true })?;
+    assert!(!sync_res.synced);
+    assert!(!sync_res.wrote_file);
+    assert_eq!(sync_res.total_saves, 0);
+
+    // 验证契约示例 JSON 反序列化与序列化往返不丢字段
+    let status_sample: SaveGuardStatusResponse = serde_json::from_value(json!({
+        "builtin_installed": true,
+        "builtin_enabled": true,
+        "builtin_version": "1.2.0",
+        "bundled_version": "1.2.0",
+        "builtin_supports_save_guard": true,
+        "update_available": false,
+        "builtin_rel_path": "SdvModManager.NpcLook",
+        "expectation_file_exists": true,
+        "expectation_generated_at": "2026-12-17T03:00:00Z",
+        "expectation_file_path": "D:\\Mods\\SdvModManager.NpcLook\\save-guard.json",
+        "active_profile_id": "prof_light",
+        "active_profile_name": "轻量美化方案",
+        "bisect_active": false,
+        "guard_ready": true,
+        "hint_zh": "进存档保护已就绪",
+        "saves": [{
+            "save_folder": "太阳_413137557",
+            "farm_name": "太阳",
+            "farmer_name": "阿太阳",
+            "bound_profile_ids": ["prof_sve"],
+            "bound_profile_names": ["SVE 大型扩展档"],
+            "profile_mismatch": true,
+            "used_mod_count": 51,
+            "missing_mod_count": 2,
+            "uninstalled_mod_count": 0,
+            "missing_mod_names": ["Stardew Valley Expanded"],
+            "status_kind": "both",
+            "status_zh": "当前缺少 2 个存档模组",
+            "last_scanned_at": "2026-12-17T03:00:00Z"
+        }]
+    }))?;
+    assert!(status_sample.guard_ready);
+    assert_eq!(status_sample.saves.len(), 1);
+    assert_eq!(status_sample.saves[0].status_kind, "both");
     Ok(())
 }

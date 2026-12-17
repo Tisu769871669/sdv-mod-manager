@@ -169,6 +169,11 @@ import type {
   AppUpdateApplyResult,
   AppUpdateRollbackResult,
   SkipAppUpdateRequest,
+  InspectSaveModsRequest,
+  SyncSaveGuardRequest,
+  SaveModsDetailResponse,
+  SaveGuardStatusResponse,
+  SyncSaveGuardResult,
 } from "./ipc-types";
 
 export function isTauriRuntime(): boolean {
@@ -529,4 +534,11 @@ export const api = {
     invokeCommand<AppUpdateStatus>("skip_app_update_version", payload),
   restartApp: () =>
     invokeCommand<SimpleOk>("restart_app"),
+  // R. V1.6 进存档时的保护
+  getSaveGuardStatus: () =>
+    invokeCommand<SaveGuardStatusResponse>("get_save_guard_status"),
+  inspectSaveMods: (payload: InspectSaveModsRequest) =>
+    invokeCommand<SaveModsDetailResponse>("inspect_save_mods", payload),
+  syncSaveGuard: (payload: SyncSaveGuardRequest = {}) =>
+    invokeCommand<SyncSaveGuardResult>("sync_save_guard", payload),
 };

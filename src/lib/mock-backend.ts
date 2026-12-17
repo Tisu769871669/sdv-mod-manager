@@ -172,6 +172,13 @@ import type {
   ApplyNpcLookSetToAllResult,
   SetNpcLookChoiceRequest,
   SetNpcLookChoiceResult,
+  InspectSaveModsRequest,
+  SyncSaveGuardRequest,
+  SaveUsedModItem,
+  SaveModsDetailResponse,
+  SaveGuardSaveSummary,
+  SaveGuardStatusResponse,
+  SyncSaveGuardResult,
 } from "./ipc-types";
 import {
   buildFillerSuites,
@@ -777,8 +784,8 @@ function createState(): State {
     npcLook: {
       installed: true,
       enabled: true,
-      installedVersion: "1.1.0",
-      bundledVersion: "1.1.0",
+      installedVersion: "1.2.0",
+      bundledVersion: "1.2.0",
       looksGeneratedAt: now(5),
       choices: new Map([
         ["Abigail", { portrait: "nexus:21356", sprite: null }],
@@ -4388,6 +4395,166 @@ Object.assign(handlers, mockBisect(bisectHost), {
     await sleep(80);
     const state = st();
     return buildLocalizationOverview(state.suites, state.pairings.length, state.npcLook.installed ? 3 : 2, hash);
+  },
+  // ── V1.6 R：进存档时的保护（与真实后端 1.2.0 返回口径一致） ──
+  get_save_guard_status: (): SaveGuardStatusResponse => {
+    const state = st();
+    const look = mockGetNpcLookStatus(state.npcLook);
+    const active = state.profiles.find((x) => x.id === state.activeProfileId) ?? null;
+    const bisectActive = mockBisectActive();
+    const saveContentSuites = state.suites.filter((s) => s.adds_to_save).slice(0, 6);
+    const relPath = look.rel_path ?? "SdvModManager.NpcLook";
+    const expectationPath = look.installed ? `${state.settings.mods_dir}\\${relPath}\\save-guard.json` : null;
+    const scannedAt = iso(5);
+    const supportsSaveGuard =
+      look.installed &&
+      look.enabled &&
+      look.installed_version !== null &&
+      cmpVer(look.installed_version, "1.2.0") >= 0;
+    const saves: SaveGuardSaveSummary[] = state.saves.map((sv, idx) => {
+      const bound = state.profiles.filter((p) => p.bound_save_folder === sv.folder_name);
+      const profileMismatch = bound.length > 0 && (!active || !bound.some((b) => b.id === active.id));
+      const sampleSuites = idx === 0 ? saveContentSuites : saveContentSuites.slice(0, 3);
+      const missingNames = sampleSuites
+        .filter((s) => s.enabled_state !== "enabled" || s.parent_disabled)
+        .map((s) => s.display_name);
+      const missingCount = missingNames.length;
+      const statusKind =
+        missingCount > 0 && profileMismatch
+          ? "both"
+          : missingCount > 0
+            ? "missing_mods"
+            : profileMismatch
+              ? "profile_mismatch"
+              : "ok";
+      const statusZh =
+        statusKind === "both"
+          ? `当前缺少 ${missingCount} 个存档模组，且激活方案与绑定方案「${bound.map((b) => b.name).join(" / ")}」不一致`
+          : statusKind === "missing_mods"
+            ? `当前缺少 ${missingCount} 个该存档用到的模组`
+            : statusKind === "profile_mismatch"
+              ? `当前激活方案与绑定方案「${bound.map((b) => b.name).join(" / ")}」不一致`
+              : "模组与方案均就绪";
+      return {
+        save_folder: sv.folder_name,
+        farm_name: sv.farm_name,
+        farmer_name: sv.farmer_name,
+        bound_profile_ids: bound.map((b) => b.id),
+        bound_profile_names: bound.map((b) => b.name),
+        profile_mismatch: profileMismatch,
+        used_mod_count: sampleSuites.length,
+        missing_mod_count: missingCount,
+        uninstalled_mod_count: 0,
+        missing_mod_names: missingNames.slice(0, 5),
+        status_kind: statusKind,
+        status_zh: statusZh,
+        last_scanned_at: scannedAt,
+      };
+    });
+    const guardReady = supportsSaveGuard && look.installed;
+    const hintZh = !look.installed
+      ? "尚未安装管家内置模组「模组管家·换装与存档保护」，安装后即可开启进存档时的缺模组与错方案保护。"
+      : !look.enabled
+        ? "管家内置模组当前已停用，重新启用后即可恢复进存档保护。"
+        : !supportsSaveGuard
+          ? `当前内置模组为 v${look.installed_version ?? "?"}，更新至 v${look.bundled_version} 即可开启进存档时的缺模组与错方案保护。`
+          : bisectActive
+            ? "当前处于闪退排查期间，游戏内进存档保护弹窗已自动暂停，排查结束后恢复。"
+            : "进存档保护已就绪：读档时会自动核对存档用到的模组与绑定方案。";
+    return {
+      builtin_installed: look.installed,
+      builtin_enabled: look.enabled,
+      builtin_version: look.installed_version,
+      bundled_version: look.bundled_version,
+      builtin_supports_save_guard: supportsSaveGuard,
+      update_available: look.update_available,
+      builtin_rel_path: look.rel_path,
+      expectation_file_exists: look.installed,
+      expectation_generated_at: look.installed ? scannedAt : null,
+      expectation_file_path: expectationPath,
+      active_profile_id: active?.id ?? null,
+      active_profile_name: active?.name ?? null,
+      bisect_active: bisectActive,
+      guard_ready: guardReady,
+      hint_zh: hintZh,
+      saves,
+    };
+  },
+  inspect_save_mods: (p: InspectSaveModsRequest): SaveModsDetailResponse => {
+    const state = st();
+    if (!p.save_folder || /[\\/]/.test(p.save_folder) || p.save_folder.includes("..")) {
+      fail("PATH_TRAVERSAL", "禁止越界路径、设备名或链接");
+    }
+    const sv = state.saves.find((x) => x.folder_name === p.save_folder);
+    if (!sv) fail("NOT_FOUND", `找不到存档：${p.save_folder}`);
+    const active = state.profiles.find((x) => x.id === state.activeProfileId) ?? null;
+    const bound = state.profiles.filter((pr) => pr.bound_save_folder === sv.folder_name);
+    const profileMismatch = bound.length > 0 && (!active || !bound.some((b) => b.id === active.id));
+    const sampleSuites = state.suites.filter((s) => s.adds_to_save).slice(0, 6);
+    const usedMods: SaveUsedModItem[] = sampleSuites.map((s) => {
+      const enabled = s.enabled_state === "enabled" && !s.parent_disabled;
+      return {
+        suite_key: s.suite_key,
+        display_name: s.display_name,
+        category: s.category,
+        required_unique_ids: s.components.map((c) => c.unique_id),
+        installed: true,
+        currently_enabled: enabled,
+        parent_disabled: Boolean(s.parent_disabled),
+        source: "save_scan",
+        save_content: clone(s.save_content ?? []),
+        save_evidence_zh: (s.save_content ?? []).map((e) => e.summary_zh).join("；") || "存档中检测到该模组实体 ID",
+        consequence_zh: "缺少该模组时，存档里的自定义物品、建筑、角色或地图内容在睡觉存档后可能永久丢失",
+      };
+    });
+    usedMods.sort((a, b) => {
+      const rank = (m: SaveUsedModItem) => (!m.installed ? 0 : !m.currently_enabled ? 1 : 2);
+      return rank(a) - rank(b) || a.display_name.toLowerCase().localeCompare(b.display_name.toLowerCase());
+    });
+    const missingCount = usedMods.filter((m) => !m.currently_enabled).length;
+    return {
+      save_folder: sv.folder_name,
+      farm_name: sv.farm_name,
+      farmer_name: sv.farmer_name,
+      save_size_bytes: sv.size_bytes,
+      bound_profile_ids: bound.map((b) => b.id),
+      bound_profile_names: bound.map((b) => b.name),
+      active_profile_id: active?.id ?? null,
+      active_profile_name: active?.name ?? null,
+      profile_mismatch: profileMismatch,
+      from_cache: !p.force_rescan,
+      scan_duration_ms: p.force_rescan ? 48 : 1,
+      scanned_at: iso(),
+      missing_mod_count: missingCount,
+      uninstalled_mod_count: 0,
+      used_mods: usedMods,
+    };
+  },
+  sync_save_guard: (p: SyncSaveGuardRequest): SyncSaveGuardResult => {
+    const state = st();
+    const look = mockGetNpcLookStatus(state.npcLook);
+    const relPath = look.rel_path ?? "SdvModManager.NpcLook";
+    const total = state.saves.length;
+    const rescanned = p?.force_rescan ? total : 0;
+    const generatedAt = iso();
+    const message = !look.installed
+      ? `已扫描 ${total} 个存档，但尚未安装内置模组`
+      : rescanned > 0
+        ? `已扫描 ${rescanned} 个存档并更新进存档保护清单`
+        : `已同步 ${total} 个存档的进存档保护清单（全部命中缓存）`;
+    const res: SyncSaveGuardResult = {
+      synced: look.installed,
+      wrote_file: look.installed && Boolean(p?.force_rescan),
+      expectation_file_path: look.installed ? `${state.settings.mods_dir}\\${relPath}\\save-guard.json` : null,
+      generated_at: generatedAt,
+      total_saves: total,
+      rescanned_saves: rescanned,
+      cached_saves: total - rescanned,
+      scan_duration_ms: p?.force_rescan ? 85 : 2,
+      message,
+    };
+    emit("save_guard_updated", total, total, message, null, res);
+    return res;
   },
   /** 仅 Mock：演示 / e2e 用的 V1.5 场景开关 */
   mock_v15_scenario: (p: { version_change?: VersionScenario | null; mismatch?: boolean; loaded_save?: string | null }): SimpleOk => {

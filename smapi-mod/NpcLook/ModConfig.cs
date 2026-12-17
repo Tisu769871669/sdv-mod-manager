@@ -16,4 +16,10 @@ public sealed class ModConfig
     /// 为 true 时按候选套并集循环切换；为 false 时对话切立绘、平时切行走图。
     /// </summary>
     public bool LinkPortraitAndSprite { get; set; } = true;
+
+    /// <summary>
+    /// 是否启用进存档时的缺模组与玩法方案绑定一致性保护提醒（默认 true）。
+    /// 与角色换装逻辑相互独立，关闭后读档不再弹出存档保护提示框。
+    /// </summary>
+    public bool EnableSaveGuard { get; set; } = true;
 }

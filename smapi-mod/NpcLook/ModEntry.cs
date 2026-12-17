@@ -13,7 +13,7 @@ using StardewValley.Menus;
 namespace SdvModManager.NpcLook;
 
 /// <summary>
-/// 「模组管家·NPC 外观选择」内置 SMAPI 模组主入口。
+/// 「模组管家·换装与存档保护」内置 SMAPI 模组主入口。
 /// </summary>
 public sealed class ModEntry : Mod
 {
@@ -28,6 +28,7 @@ public sealed class ModEntry : Mod
     private ModConfig _config = new();
     private JsonFileStore _store = null!;
     private PortraitureBridge _portraitureBridge = null!;
+    private SaveGuardController _saveGuard = null!;
     private readonly VirtualAssetRegistry _registry = new();
 
     /// <summary>当贴图解码异常发生时标记在下一帧触发一次 Data/Characters 缓存重刷以跳过损坏变体。</summary>
@@ -60,6 +61,13 @@ public sealed class ModEntry : Mod
             helper.Events.GameLoop.UpdateTicked += OnUpdateTicked;
             helper.Events.Content.AssetRequested += OnAssetRequested;
             helper.Events.Input.ButtonsChanged += OnButtonsChanged;
+
+            // 独立挂载进存档保护控制器（异常与状态同换装模块完全隔离）
+            _saveGuard = new SaveGuardController(
+                helper,
+                Monitor,
+                isSaveGuardEnabled: () => _config.EnableSaveGuard);
+            _saveGuard.RegisterEventsAndCommands();
 
             RegisterConsoleCommands(helper);
         }
@@ -145,6 +153,17 @@ public sealed class ModEntry : Mod
                 setValue: value => _config.LinkPortraitAndSprite = value,
                 name: () => "立绘与行走图整套切换",
                 tooltip: () => "开启（默认）时，整套轮换普通外观与 Portraiture 高清立绘；关闭时，对话中轮换高清/不用高清（或普通立绘），平时对准 NPC 切行走图。");
+
+            gmcm.AddSectionTitle(
+                mod: ModManifest,
+                text: () => "进存档时的保护");
+
+            gmcm.AddBoolOption(
+                mod: ModManifest,
+                getValue: () => _config.EnableSaveGuard,
+                setValue: value => _config.EnableSaveGuard = value,
+                name: () => "读档时检查缺失模组与方案绑定",
+                tooltip: () => "开启（默认）时，读档瞬间若发现该存档用到的存档内容模组未加载或玩法方案不一致，会弹出中文提示框并提供不存档返回标题画面选项。");
         }
         catch (Exception ex)
         {

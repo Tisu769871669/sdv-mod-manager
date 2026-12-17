@@ -29,7 +29,7 @@ fn every_ipc_command_has_an_explicit_scheduling_policy() -> AppResult<()> {
         .filter_map(|line| line.split_once('(').map(|(name, _)| name.trim()))
         .collect();
     assert_eq!(registered, commands);
-    assert_eq!(commands.len(), 123);
+    assert_eq!(commands.len(), 126);
     for name in commands {
         let read_only = matches!(
             name,
@@ -74,6 +74,8 @@ fn every_ipc_command_has_an_explicit_scheduling_policy() -> AppResult<()> {
                 | "get_npc_look_candidates"
                 | "get_localization_overview"
                 | "get_app_update_status"
+                | "get_save_guard_status"
+                | "inspect_save_mods"
         );
         // These local operations only read Mods and serialize other effects under the engine lock.
         let local = matches!(
@@ -101,6 +103,7 @@ fn every_ipc_command_has_an_explicit_scheduling_policy() -> AppResult<()> {
                 | "cancel_app_update_download"
                 | "skip_app_update_version"
                 | "restart_app"
+                | "sync_save_guard"
         );
         let tracked = Running::start(&state, name.into())?.is_some();
         assert_ne!(
@@ -162,6 +165,8 @@ impl Engine {
             last_good_choices: guard.last_good_choices.clone(),
             last_npc_look_cleaned: guard.last_npc_look_cleaned.clone(),
             npc_look_memo: guard.npc_look_memo.clone(),
+            save_content_fp: guard.save_content_fp.clone(),
+            save_guard_index: guard.save_guard_index.clone(),
             session: Some(Session {
                 state,
                 guard: RefCell::new(Some(guard)),
@@ -383,6 +388,8 @@ pub(super) async fn dispatch<T: Send + 'static>(
                 shared.local_glossary = None;
                 shared.npc_cache = task.npc_cache;
                 shared.npc_look_memo = task.npc_look_memo;
+                shared.save_content_fp = task.save_content_fp;
+                shared.save_guard_index = task.save_guard_index;
                 shared.last_good_looks = task.last_good_looks;
                 shared.last_good_choices = task.last_good_choices;
                 shared.last_npc_look_cleaned = task.last_npc_look_cleaned;

@@ -21,7 +21,12 @@ static VANILLA_KEYS: LazyLock<HashMap<String, HashSet<String>>> = LazyLock::new(
         .collect()
 });
 
-const ITEM_TABLES: &[&str] = &[
+/// 供 `save_guard` 复用编译期内嵌原版数据表键清单。
+pub(crate) fn vanilla_keys() -> &'static HashMap<String, HashSet<String>> {
+    &VANILLA_KEYS
+}
+
+pub(crate) const ITEM_TABLES: &[&str] = &[
     "data/objects",
     "data/bigcraftables",
     "data/weapons",
@@ -38,14 +43,14 @@ const ITEM_TABLES: &[&str] = &[
     "data/additionalwallpaperflooring",
 ];
 
-const CROP_TABLES: &[&str] = &[
+pub(crate) const CROP_TABLES: &[&str] = &[
     "data/crops",
     "data/fruittrees",
     "data/wildtrees",
     "data/giantcrops",
 ];
 
-const JA_ITEM_DIRS: &[(&str, &str)] = &[
+pub(crate) const JA_ITEM_DIRS: &[(&str, &str)] = &[
     ("Objects", "object.json"),
     ("BigCraftables", "big-craftable.json"),
     ("Hats", "hat.json"),
@@ -56,7 +61,8 @@ const JA_ITEM_DIRS: &[(&str, &str)] = &[
     ("Fences", "fence.json"),
 ];
 
-const JA_CROP_DIRS: &[(&str, &str)] = &[("Crops", "crop.json"), ("FruitTrees", "tree.json")];
+pub(crate) const JA_CROP_DIRS: &[(&str, &str)] =
+    &[("Crops", "crop.json"), ("FruitTrees", "tree.json")];
 
 /// SQLite 持久化的存档新增内容扫描缓存（按与启停无关的内容指纹索引，避免切换模组时重复解析全库 JSON）。
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -66,7 +72,7 @@ struct SaveContentCache {
 }
 
 /// 纯 C# 模组静态兜底表：针对运行时通过代码动态写入建筑/地点/槽位、无法从 CP JSON 静态看出的高危模组，给出具体大白话后果。
-fn csharp_static_fallback(uid_lower: &str) -> Option<SaveContentEntry> {
+pub(crate) fn csharp_static_fallback(uid_lower: &str) -> Option<SaveContentEntry> {
     match uid_lower {
         "pathoschild.tractormod" => Some(SaveContentEntry {
             category: "buildings".into(),
@@ -422,7 +428,7 @@ fn file_mtime_size(dir: &Path, rel: &str) -> (u128, u64) {
 }
 
 /// 计算与组件启停状态（`.` 前缀）无关的内容指纹：仅切换模组开关或方案时 100% 命中缓存。
-fn compute_save_content_fingerprint(mods_root: &Path, suites: &[ModSuite]) -> String {
+pub(crate) fn compute_save_content_fingerprint(mods_root: &Path, suites: &[ModSuite]) -> String {
     let mut buf = format!("save_content_v1|{}|", txt(mods_root));
     for s in suites.iter().filter(|s| !s.is_builtin) {
         buf.push_str(&format!(
@@ -450,7 +456,7 @@ fn compute_save_content_fingerprint(mods_root: &Path, suites: &[ModSuite]) -> St
     buf
 }
 
-fn is_smapi_or_builtin(s: &ModSuite) -> bool {
+pub(crate) fn is_smapi_or_builtin(s: &ModSuite) -> bool {
     s.is_builtin
         || s.components
             .iter()
@@ -1071,6 +1077,7 @@ impl Engine {
             return Ok(());
         };
         let fp = compute_save_content_fingerprint(&mods_root, &lib.suites);
+        self.save_content_fp = Some(fp.clone());
 
         if let Ok(Some(cached)) = self
             .db

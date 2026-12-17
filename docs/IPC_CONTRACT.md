@@ -1,4 +1,4 @@
-# SDV Mod Manager — 前后端共享 Tauri v2 IPC 契约（同步至 V1.6 自更新线，共 123 个命令）
+# SDV Mod Manager — 前后端共享 Tauri v2 IPC 契约（同步至 V1.6：R 进存档保护 + S 管家自更新，共 126 个命令）
 
 本文档是 `src-tauri/`（Rust 后端）与 `src/`（React/TypeScript 前端）之间的**唯一契约真相源**。
 所有 TypeScript 类型定义在 `src/lib/ipc-types.ts`，Rust Serde 结构定义在 `src-tauri/src/models.rs`，两边必须 1:1 严格一致。
@@ -58,7 +58,7 @@
   }
   ```
 - **`event_type` 枚举**：
-  `"scan_progress" | "discover_progress" | "download_progress" | "staging_updated" | "install_progress" | "translate_progress" | "nxm_received" | "profile_switched" | "smapi_launch_update" | "game_status_changed" | "npc_looks_updated" | "app_update_progress"`
+  `"scan_progress" | "discover_progress" | "download_progress" | "staging_updated" | "install_progress" | "translate_progress" | "nxm_received" | "profile_switched" | "smapi_launch_update" | "game_status_changed" | "npc_looks_updated" | "save_guard_updated" | "app_update_progress"`
 
 - **`game_status_changed` 的 `data`**（V1.4 / V1.5）：启动时 `{ "game_running": true, "running": true, "pid": 1234 }`；退出时（含关闭 SMAPI 黑窗口 `0xC000013A`）后端确认进程已清理完毕后立即推送 `{ "game_running": false, "running": false, "exit": GameExitVerdict }`，`message` 为判断标题（如「游戏闪退了」「你关掉了游戏」），并紧随推送一条 `smapi_launch_update`（`current: 0, total: 0, data: { "phase": "exited" }`）使前端加载卡片与状态条立即复位。`smapi_launch_update` 的 `data.phase` 取值为 `"loading" | "ready" | "exited"`。
 
@@ -67,7 +67,7 @@
 
 ---
 
-## 3. 全量 Tauri Commands 清单（共 123 个：M0 59 + M0.1 12 + V1.1 9 + V1.2 5 + V1.3 4 + V1.2.3 更新流修复 4 + V1.3 NPC 图鉴 2 + V1.4 9 + NPC 外观选择 8 + V1.5 3 + V1.6 自更新 8）
+## 3. 全量 Tauri Commands 清单（共 126 个：M0 59 + M0.1 12 + V1.1 9 + V1.2 5 + V1.3 4 + V1.2.3 更新流修复 4 + V1.3 NPC 图鉴 2 + V1.4 9 + NPC 外观选择 8 + V1.5 3 + V1.6 进存档保护 3 + V1.6 自更新 8）
 
 ### A. 健康状态、总览与环境探测（4 个）
 | Command | Request (`payload`) | Response | 说明 |
@@ -832,6 +832,316 @@ export interface StagingPortraiturePack {
 
 ---
 
+### R. 进存档时的保护：存档模组识别、期望文件同步与游戏内读档拦截（V1.6，新增 3 个命令）
+
+本节定义模组管家与内置 SMAPI 模组 `SdvModManager.NpcLook`（v1.2.0 起扩展名称为「模组管家·换装与存档保护」，`UniqueID` 保持 `"SdvModManager.NpcLook"` 不变）联动实现的**进存档时保护**契约：管家在离线/后台扫描存档实际用到的「会往存档里加东西」的模组（方案 B 直接扫存档实体与 `save_content` 索引为主 + 方案 A 管家读档记录补充），结合各存档绑定的玩法方案写出 `Mods/SdvModManager.NpcLook/save-guard.json`；游戏内读档那一刻（`GameLoop.SaveLoaded`）通过 `Helper.ModRegistry.IsLoaded` 毫秒级核对，发现缺模组或错方案时立即弹出中文提示框（支持「返回标题画面（不存档）」或「我知道了，继续玩」+ 睡前 HUD 二次提醒）。
+
+| Command | Request (`payload`) | Response | 说明 |
+| :--- | :--- | :--- | :--- |
+| `get_save_guard_status` | *(无)* | `SaveGuardStatusResponse` | 查询进存档保护整体就绪状态（内置模组是否已装/已启用/版本是否 `>= 1.2.0`、`save-guard.json` 是否存在及生成时间、当前激活方案、是否处于二分排查期）以及全部存档的缺模组与方案绑定一致性摘要列表 |
+| `inspect_save_mods` | `InspectSaveModsRequest` | `SaveModsDetailResponse` | 读取或强制重新扫描（`force_rescan=true`）指定存档实际用到的「会往存档里加东西」的模组明细（含识别来源 `save_scan`/`manager_history`/`both`、存档内命中证据短句、当前是否启用、缺失后果大白话及方案绑定比对） |
+| `sync_save_guard` | `SyncSaveGuardRequest` | `SyncSaveGuardResult` | 增量（或 `force_rescan=true` 全量）扫描本地存档并将最新期望文件原子写入 `Mods/SdvModManager.NpcLook/save-guard.json`（内容除 `generatedAt` 外未变时不重复写盘），返回重扫存档数、缓存命中数与耗时 |
+
+*(第二阶段已在 Rust 后端 `src-tauri/src/save_guard.rs` 完整实现上述 3 个命令，并内嵌 Release 版 v1.2.0 内置模组。)*
+
+#### R.1 内置模组扩展约定与配置隔离
+
+- **复用现有内置模组 `SdvModManager.NpcLook`（版本升至 `1.2.0`）**：
+  - `UniqueID` 严格保持 `"SdvModManager.NpcLook"` 不变，无缝衔接老版本（v1.0.0 / v1.1.0）的一键更新与后悔药回滚事务，不在玩家 `Mods/` 目录新增第二个内置模组文件夹。
+  - `manifest.json` 的 `Name` 升级为 `"模组管家·换装与存档保护"`；管家更新内置模组时（`install_or_update_builtin_files`）一并保留 `config.json`、`choices.json`、`managed-hd-presets.json`、`save-guard.json` 与 `cache/`。
+  - 内置模组 `config.json` 新增独立开关 `EnableSaveGuard: boolean`（默认 `true`），与换装逻辑在 `ModEntry` 中异常边界完全隔离（换装或存档保护任一侧异常仅降级自身并记日志，互不影响）。
+
+#### R.2 `Mods/SdvModManager.NpcLook/save-guard.json` 数据交换契约（JSON `camelCase`）
+
+- **自动同步时机**：
+  1. **切换玩法方案 / 互斥组时**：`switch_profile`（`dry_run=false`）、`select_exclusive_option`、`create_playthrough_profile`；
+  2. **启停 / 安装 / 卸载 / 回滚模组时**：`toggle_mods`、`apply_staging`、`apply_updates_batch`、`uninstall_suites`、`restore_trash`、`rollback_job`、`rollback_jobs`、`bisect_start`、`bisect_finish`；
+  3. **存档与方案绑定变化时**：`create_profile`、`update_profile`、`delete_profile`、`resolve_save_profile_mismatch`（`rebind_to_played`）；
+  4. **启动游戏前**：`launch_game` 与 `launch_for_save` 在拉起 `StardewModdingAPI.exe` 前增量校验各存档主文件 `mtime`，仅对自上次扫描后变新的存档增量重扫，确保直接从 Steam 玩过后再用管家启动也始终最新；
+  5. **游戏退出后（方案 A 补充落库）**：`crash::record_exit_with_saves` 从日志读到 `Context: loaded save '<folder>'`（非 `bisect` 期间）时，将该存档当次加载的纯 C# 兜底类存档内容模组与已识别模组元数据记入管家历史表，防止后续卸载模组后丢失中文名与新增内容说明；
+  6. **内置模组安装/启用/更新完成或显式调用 `sync_save_guard` 时**。
+- **缓存策略**：每个存档的扫描结果按 `(主存档文件 mtime, 主存档文件字节数, spacecore-serialization.json mtime, 模组库 save_content 指纹)` 持久化缓存于 SQLite；日常切方案、开关模组时 100% 命中缓存，重写 `save-guard.json` 耗时 < 2 ms。
+- **`save-guard.json` 示例 JSON**：
+  ```json
+  {
+    "version": 1,
+    "generatedAt": "2026-12-17T03:00:00Z",
+    "bisectActive": false,
+    "activeProfileId": "prof_light",
+    "activeProfileName": "轻量美化方案",
+    "saves": {
+      "太阳_413137557": {
+        "saveFolder": "太阳_413137557",
+        "farmName": "太阳",
+        "farmerName": "阿太阳",
+        "boundProfileIds": ["prof_sve"],
+        "boundProfileNames": ["SVE 大型扩展档"],
+        "scannedSaveMtime": "2026-12-14T10:19:10Z",
+        "usedMods": [
+          {
+            "suiteKey": "nexus:3753",
+            "displayName": "Stardew Valley Expanded",
+            "requiredUniqueIds": [
+              "FlashShifter.StardewValleyExpandedCP",
+              "FlashShifter.SVECode"
+            ],
+            "categories": ["npcs", "items", "locations", "buildings", "crops"],
+            "summaryZh": "新增角色：索菲娅、奥利维亚 等 33 人；新增 409 种物品；新增地点 128 处；新增 3 种建筑",
+            "consequenceZh": "缺少该模组时，存档里的自定义物品会变成错误物品或消失，自定义建筑、角色与地图内容在睡觉存档后可能永久丢失",
+            "saveEvidenceZh": "存档中含 58 处地点、14 位角色、3 座建筑、42 种物品",
+            "source": "save_scan"
+          },
+          {
+            "suiteKey": "nexus:2885",
+            "displayName": "Wear More Rings",
+            "requiredUniqueIds": ["bcmpinc.WearMoreRings"],
+            "categories": ["other"],
+            "summaryZh": "多出来的戒指栏里戴着的戒指可能会消失或拿不下来",
+            "consequenceZh": "多出来的戒指栏里戴着的戒指可能会消失或拿不下来",
+            "saveEvidenceZh": "存档 modData 中检测到额外戒指栏数据",
+            "source": "both"
+          }
+        ]
+      }
+    }
+  }
+  ```
+
+#### R.3 游戏内读档检查与交互行为
+
+- **读档检查（`GameLoop.SaveLoaded`）**：
+  1. 若 `EnableSaveGuard == false` 或 `save-guard.json` 中 `bisectActive == true`，跳过拦截；
+  2. 按 `Constants.SaveFolderName` 在 `save-guard.json` 的 `saves` 中查找当前存档期望（大小写不敏感匹配兜底）；
+  3. **缺失模组判定**：遍历 `usedMods`，凡 `requiredUniqueIds` 为空（无历史 UID 的已卸载模组）或存在任意 `uid` 满足 `!Helper.ModRegistry.IsLoaded(uid)`（停用、已卸载、或因缺必需前置被 SMAPI 跳过加载），均列入本次缺失模组清单；对于方案 A / 历史快照记住过 `UniqueID` 的已卸载模组，管家保留其原 `requiredUniqueIds` 并在 `displayName` 标注「（已卸载）」（既在卸载态必然触发拦截，又在玩家外部重装后可自动识别已加载）；
+  4. **方案不一致判定**：若 `boundProfileIds` 非空，且 `activeProfileId` 为空或不在 `boundProfileIds` 中，记为方案不一致；
+  5. **完全正常时**：什么都不弹、零打扰；同一次游戏里新建、尚未扫描入 `save-guard.json` 的存档静默放行，退出游戏或下次打开管家时自动增量纳入；
+  6. **存在问题时**：立即打开中文提示框（`Game1.activeClickableMenu`）：
+     - **仅方案不一致且存档模组均已加载**：弹出较轻的紧凑琥珀色提醒框，说明绑定方案与当前激活方案差异，提示可先返回标题切方案或继续游玩；
+     - **缺少模组（或同时方案不一致）**：弹出醒目深红警示框，清楚列出方案对比以及每个缺失模组的中文显示名、原本往存档里加了什么（`summaryZh` / `saveEvidenceZh`）、如果继续玩并睡觉存档会怎样（`consequenceZh`）；
+     - 两个按钮：
+       - **「返回标题画面（不存档）」**：调用 `Game1.ExitToTitle()` 直接退回标题画面，**绝不触发 `SaveGame.Save()`**，磁盘存档文件字节与哈希 100% 原封不动；
+       - **「我知道了，继续玩」**：关闭弹窗，登记本次会话「睡前待提醒」状态。
+- **睡前二次 HUD 提醒**：
+  - 当玩家在弹窗中选过「我知道了，继续玩」后，在当天首次进入夜晚就寝时段（游戏时间到达 `22:00` 时，或触发 `GameLoop.Saving` 前，每个存档日最多提醒一次）通过 `Game1.addHUDMessage` 弹出醒目中文 HUD 提醒：「提醒：当前存档缺少 N 个模组（或方案不一致），今晚睡觉存档可能会让自定义内容永久消失！」
+
+#### R.4 新增 IPC 命令详情与示例 JSON
+
+1. **`get_save_guard_status`**：
+   - **参数**：无。
+   - **行为说明**：优先直接读取 SQLite 扫描缓存并实时核对当前模组启停与方案绑定；若存在尚未扫描或已过期的存档，对应条目返回 `status_kind: "unscanned"`，并在游戏未运行时于后台线程静默预扫，完成后推送 `"save_guard_updated"` 事件（绝不阻塞界面，也不与启动游戏抢资源）。若 `Saves/` 目录尚不存在则返回 `saves: []`。
+   - **错误码**：`NOT_FOUND`（`Mods/` 路径未配置）、`IO_ERROR`、`DB_ERROR`。
+   - **示例 JSON（`SaveGuardStatusResponse`）**：
+     ```json
+     {
+       "builtin_installed": true,
+       "builtin_enabled": true,
+       "builtin_version": "1.2.0",
+       "bundled_version": "1.2.0",
+       "builtin_supports_save_guard": true,
+       "update_available": false,
+       "builtin_rel_path": "SdvModManager.NpcLook",
+       "expectation_file_exists": true,
+       "expectation_generated_at": "2026-12-17T03:00:00Z",
+       "expectation_file_path": "D:\\Steam\\steamapps\\common\\Stardew Valley\\Mods\\SdvModManager.NpcLook\\save-guard.json",
+       "active_profile_id": "prof_light",
+       "active_profile_name": "轻量美化方案",
+       "bisect_active": false,
+       "guard_ready": true,
+       "hint_zh": "进存档保护已就绪：读档时会自动核对存档用到的模组与绑定方案。",
+       "saves": [
+         {
+           "save_folder": "太阳_413137557",
+           "farm_name": "太阳",
+           "farmer_name": "阿太阳",
+           "bound_profile_ids": ["prof_sve"],
+           "bound_profile_names": ["SVE 大型扩展档"],
+           "profile_mismatch": true,
+           "used_mod_count": 51,
+           "missing_mod_count": 2,
+           "uninstalled_mod_count": 0,
+           "missing_mod_names": ["Stardew Valley Expanded", "Juliet, Jessie and Lodging House"],
+           "status_kind": "both",
+           "status_zh": "当前缺少 2 个存档模组，且激活方案与绑定方案「SVE 大型扩展档」不一致",
+           "last_scanned_at": "2026-12-17T03:00:00Z"
+         }
+       ]
+     }
+     ```
+
+2. **`inspect_save_mods`**：
+   - **参数 `InspectSaveModsRequest`**：`{ "save_folder": "太阳_413137557", "force_rescan": false }`
+   - **字段说明**：`save_size_bytes` 为存档主 XML 文件字节大小；`used_mods` 按「已卸载 → 已停用 → 已启用」分组并组内按名称排序。
+   - **错误码**：`NOT_FOUND`（存档文件夹不存在）、`PATH_TRAVERSAL`（非法目录名）、`IO_ERROR`、`DB_ERROR`。
+   - **示例 JSON（`SaveModsDetailResponse`）**：
+     ```json
+     {
+       "save_folder": "太阳_413137557",
+       "farm_name": "太阳",
+       "farmer_name": "阿太阳",
+       "save_size_bytes": 55740599,
+       "bound_profile_ids": ["prof_sve"],
+       "bound_profile_names": ["SVE 大型扩展档"],
+       "active_profile_id": "prof_light",
+       "active_profile_name": "轻量美化方案",
+       "profile_mismatch": true,
+       "from_cache": true,
+       "scan_duration_ms": 1,
+       "scanned_at": "2026-12-17T03:00:00Z",
+       "missing_mod_count": 1,
+       "uninstalled_mod_count": 0,
+       "used_mods": [
+         {
+           "suite_key": "nexus:3753",
+           "display_name": "Stardew Valley Expanded",
+           "category": "[1]SVE",
+           "required_unique_ids": [
+             "FlashShifter.StardewValleyExpandedCP",
+             "FlashShifter.SVECode"
+           ],
+           "installed": true,
+           "currently_enabled": false,
+           "parent_disabled": false,
+           "source": "save_scan",
+           "save_content": [
+             {
+               "category": "locations",
+               "label_zh": "地点",
+               "count": 128,
+               "summary_zh": "新增地点 128 处",
+               "examples": ["山顶", "探险家山峰", "蓝月亮葡萄园"]
+             },
+             {
+               "category": "npcs",
+               "label_zh": "角色",
+               "count": 33,
+               "summary_zh": "新增角色：索菲娅、奥利维亚、安迪 等 33 人",
+               "examples": ["索菲娅", "奥利维亚", "安迪"]
+             }
+           ],
+           "save_evidence_zh": "存档中含 58 处地点、14 位角色、3 座建筑、42 种物品",
+           "consequence_zh": "缺少该模组时，存档里的自定义物品会变成错误物品或消失，自定义建筑、角色与地图内容在睡觉存档后可能永久丢失"
+         }
+       ]
+     }
+     ```
+
+3. **`sync_save_guard`**：
+   - **参数 `SyncSaveGuardRequest`**：`{ "force_rescan": false }`
+   - **错误码**：`IO_ERROR`、`DB_ERROR`。
+   - **示例 JSON（`SyncSaveGuardResult`）**：
+     ```json
+     {
+       "synced": true,
+       "wrote_file": true,
+       "expectation_file_path": "D:\\Steam\\steamapps\\common\\Stardew Valley\\Mods\\SdvModManager.NpcLook\\save-guard.json",
+       "generated_at": "2026-12-17T03:00:00Z",
+       "total_saves": 2,
+       "rescanned_saves": 2,
+       "cached_saves": 0,
+       "scan_duration_ms": 148,
+       "message": "已扫描 2 个存档并更新进存档保护清单"
+     }
+     ```
+
+```ts
+// R 节核心新增 TypeScript 类型摘要
+export type SaveModDetectionSource = "save_scan" | "manager_history" | "both";
+export type SaveGuardSaveStatusKind =
+  | "ok"
+  | "missing_mods"
+  | "profile_mismatch"
+  | "both"
+  | "unscanned";
+
+export interface InspectSaveModsRequest {
+  save_folder: string;
+  force_rescan?: boolean;
+}
+
+export interface SyncSaveGuardRequest {
+  force_rescan?: boolean;
+}
+
+export interface SaveUsedModItem {
+  suite_key: string;
+  display_name: string;
+  category: string;
+  required_unique_ids: string[];
+  installed: boolean;
+  currently_enabled: boolean;
+  parent_disabled: boolean;
+  source: SaveModDetectionSource | string;
+  save_content: SaveContentEntry[];
+  save_evidence_zh: string | null;
+  consequence_zh: string;
+}
+
+export interface SaveModsDetailResponse {
+  save_folder: string;
+  farm_name: string;
+  farmer_name: string;
+  save_size_bytes: number;
+  bound_profile_ids: string[];
+  bound_profile_names: string[];
+  active_profile_id: string | null;
+  active_profile_name: string | null;
+  profile_mismatch: boolean;
+  from_cache: boolean;
+  scan_duration_ms: number;
+  scanned_at: string;
+  missing_mod_count: number;
+  uninstalled_mod_count: number;
+  used_mods: SaveUsedModItem[];
+}
+
+export interface SaveGuardSaveSummary {
+  save_folder: string;
+  farm_name: string;
+  farmer_name: string;
+  bound_profile_ids: string[];
+  bound_profile_names: string[];
+  profile_mismatch: boolean;
+  used_mod_count: number;
+  missing_mod_count: number;
+  uninstalled_mod_count: number;
+  missing_mod_names: string[];
+  status_kind: SaveGuardSaveStatusKind | string;
+  status_zh: string;
+  last_scanned_at: string | null;
+}
+
+export interface SaveGuardStatusResponse {
+  builtin_installed: boolean;
+  builtin_enabled: boolean;
+  builtin_version: string | null;
+  bundled_version: string;
+  builtin_supports_save_guard: boolean;
+  update_available: boolean;
+  builtin_rel_path: string | null;
+  expectation_file_exists: boolean;
+  expectation_generated_at: string | null;
+  expectation_file_path: string | null;
+  active_profile_id: string | null;
+  active_profile_name: string | null;
+  bisect_active: boolean;
+  guard_ready: boolean;
+  hint_zh: string;
+  saves: SaveGuardSaveSummary[];
+}
+
+export interface SyncSaveGuardResult {
+  synced: boolean;
+  wrote_file: boolean;
+  expectation_file_path: string | null;
+  generated_at: string;
+  total_saves: number;
+  rescanned_saves: number;
+  cached_saves: number;
+  scan_duration_ms: number;
+  message: string;
+}
+```
+
 ### S. V1.6：管家自更新（8 个命令）
 
 便携版管家（`SDV-Mod-Manager.exe` 与 `data\` 同目录）支持自动/手动检查 GitHub Releases 最新正式版、流式下载单文件 exe 并校验 SHA-256、备份 `data\` 核心数据库与配置文件后原地改名替换、一键重启以及从 `.exe.old` 连同数据备份一键回到上一版。
@@ -1111,4 +1421,4 @@ export interface SkipAppUpdateRequest {
    - `applyAppUpdate()` 或 `rollbackAppUpdate()` 成功后（`status.pending_restart === true`），在弹窗及状态条固定显示醒目提示条：「重启管家完成更新（将切换至 v{status.pending_restart_version}）」，主按钮「立即重启管家」调用 `api.restartApp()`，旁配「稍后手动重启」。
    - 所有失败场景（连不上 GitHub、限流、目录只读、校验不一致）均直接展示后端返回的大白话 `error.message`，并在弹窗/Toast 旁固定附上「打开下载页」按钮（读取 `error.details?.releases_url ?? status.releases_page_url`）。
 
-*(总计 123 个注册命令，均在 `src/lib/ipc-types.ts`、`src/lib/tauri-bridge.ts`、`src-tauri/src/models.rs` 与 `src-tauri/src/lib.rs` 中 1:1 强类型对齐。)*
+*(总计 126 个注册命令，均在 `src/lib/ipc-types.ts`、`src/lib/tauri-bridge.ts`、`src-tauri/src/models.rs` 与 `src-tauri/src/lib.rs` 中 1:1 强类型对齐。)*

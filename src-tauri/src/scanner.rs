@@ -709,6 +709,7 @@ impl Engine {
         let job_id = id();
         self.refresh(p, &job_id)?;
         let cleaned = self.sync_npc_looks_if_installed().unwrap_or_default();
+        let _ = self.sync_save_guard_after_mutation();
         Ok(ScanResponse {
             job_id,
             scan_ms: self.lib()?.ms,

@@ -526,6 +526,7 @@ pub(super) fn record_exit(
 }
 
 /// V1.5 F3 扩展版退出记录：流式识别本次读取的存档（日志为主、`SaveGameInfo` 文件修改时间兜底）并核对绑定方案一致性
+#[allow(dead_code)]
 pub(super) fn record_exit_with_saves(
     root: &Path,
     logs: &Path,
@@ -534,6 +535,30 @@ pub(super) fn record_exit_with_saves(
     exit_code: Option<i64>,
     launched: std::time::SystemTime,
     run_secs: u64,
+) -> GameExitVerdict {
+    record_exit_with_saves_and_context(
+        root,
+        logs,
+        saves_dir,
+        pre_save_mtimes,
+        exit_code,
+        launched,
+        run_secs,
+        None,
+    )
+}
+
+/// V1.6 R 完整退出记录：在退出判定与方案不一致核对之后，同步落库方案 A 读档纯 C# 兜底模组与已识别模组快照。
+#[allow(clippy::too_many_arguments)]
+pub(super) fn record_exit_with_saves_and_context(
+    root: &Path,
+    logs: &Path,
+    saves_dir: Option<&Path>,
+    pre_save_mtimes: Option<&HashMap<String, std::time::SystemTime>>,
+    exit_code: Option<i64>,
+    launched: std::time::SystemTime,
+    run_secs: u64,
+    save_guard_ctx: Option<&save_guard::LaunchSaveGuardContext>,
 ) -> GameExitVerdict {
     let latest = logs.join("SMAPI-latest.txt");
     let crash = logs.join("SMAPI-crash.txt");
@@ -577,6 +602,9 @@ pub(super) fn record_exit_with_saves(
 
     let save_profile_mismatch =
         evaluate_and_record_mismatch(root, saves_dir, &loaded_save_folders, detected_via);
+
+    // V1.6 R 方案 A 补充：非二分排查期读到读档行时，记录当次加载的纯 C# 兜底模组及已识别模组中文名/内容快照
+    save_guard::record_exit_save_history(root, &loaded_save_folders, save_guard_ctx);
 
     let c = classify(&ExitSignals {
         exit_code,

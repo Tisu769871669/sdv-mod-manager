@@ -510,6 +510,7 @@ impl Engine {
         r.job_id = self.perform(&pairs, p.dry_run, "toggle", None)?;
         if !p.dry_run && !pairs.is_empty() {
             r.npc_look_cleaned_choices = self.sync_npc_looks_if_installed().unwrap_or_default();
+            let _ = self.sync_save_guard_after_mutation();
         }
         Ok(r)
     }

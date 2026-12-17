@@ -46,6 +46,7 @@ mod preview;
 mod profiles;
 mod recovery;
 mod save_content;
+mod save_guard;
 mod scanner;
 mod scheduler;
 use scheduler::{dispatch, AppState};
@@ -261,6 +262,10 @@ struct Engine {
     last_npc_look_cleaned: Vec<NpcLookCleanedChoice>,
     /// 角色换装：按当前模组库算好的外观候选（库失效或同步时清掉），避免图鉴汇总、详情、换装每次都重算
     npc_look_memo: Option<(String, Arc<npc_look::BuildLooksReport>)>,
+    /// V1.6 R：`save_content` 内容指纹内存缓存（随库一起失效，避免每次查档重复 stat 全库 485+ 组件）
+    save_content_fp: Option<String>,
+    /// V1.6 R：全库内容键反查索引内存缓存（按 `save_content_fp` 索引，多存档扫描共享一次建表）
+    save_guard_index: Option<(String, Arc<save_guard::SaveContentLookupIndex>)>,
 }
 impl Engine {
     fn open(root: PathBuf, cfg: config::Config, logs: PathBuf) -> AppResult<Self> {
@@ -299,6 +304,8 @@ impl Engine {
             last_good_choices: None,
             last_npc_look_cleaned: Vec::new(),
             npc_look_memo: None,
+            save_content_fp: None,
+            save_guard_index: None,
             #[cfg(test)]
             events: Arc::default(),
             #[cfg(test)]
@@ -319,6 +326,8 @@ impl Engine {
         self.local_glossary = None;
         self.npc_cache = None;
         self.npc_look_memo = None;
+        self.save_content_fp = None;
+        self.save_guard_index = None;
     }
     fn mods(&self) -> &Path {
         Path::new(&self.cfg.public.mods_dir)
@@ -541,6 +550,9 @@ apply_app_update()->AppUpdateApplyResult;
 rollback_app_update()->AppUpdateRollbackResult;
 skip_app_update_version(payload:SkipAppUpdateRequest)->AppUpdateStatus;
 restart_app()->SimpleOk;
+get_save_guard_status()->SaveGuardStatusResponse;
+inspect_save_mods(payload:InspectSaveModsRequest)->SaveModsDetailResponse;
+sync_save_guard(payload:SyncSaveGuardRequest)->SyncSaveGuardResult;
 }
 fn receive(app: &tauri::AppHandle, args: Vec<String>) {
     if let Some(w) = app.get_webview_window("main") {
@@ -721,7 +733,10 @@ pub fn run() {
             apply_app_update,
             rollback_app_update,
             skip_app_update_version,
-            restart_app
+            restart_app,
+            get_save_guard_status,
+            inspect_save_mods,
+            sync_save_guard
         ])
         .run(tauri::generate_context!())
         .expect("无法启动 SDV Mod Manager")
