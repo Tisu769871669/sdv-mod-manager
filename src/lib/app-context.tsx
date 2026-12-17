@@ -38,6 +38,14 @@ export interface LaunchState {
   total: number;
   errors: number;
   warnings: number;
+  /** V1.6 Q：当前加载到哪一步（后端给的大白话，如「内容补丁正在解析 273 个内容包…」） */
+  subPhaseZh?: string | null;
+  /** V1.6 Q：按后端 elapsed_ms 推出的「点开始游戏的时刻」（本机毫秒时间戳），用来显示已用秒数 */
+  startedAt?: number | null;
+  /** V1.6 Q：真正到标题画面用了多久（毫秒） */
+  titleReadyMs?: number | null;
+  /** V1.6 Q：这次启动写进启动历史的记录 ID */
+  bootRunId?: string | null;
 }
 
 interface AppCtx {
@@ -84,6 +92,8 @@ interface AppCtx {
   /** NPC 外观：选择或 looks.json 变了就 +1（npc_looks_updated 事件、在图鉴里换装后） */
   lookVersion: number;
   bumpLooks: () => void;
+  /** V1.6 R：进存档保护数据变了（收到 save_guard_updated）就 +1 */
+  guardVersion: number;
   /** 最近一次因为模组被停用 / 删除而失效、回退到默认的外观选择（关掉后为空） */
   lookCleaned: NpcLookCleanedChoice[];
   dismissLookCleaned: () => void;
@@ -119,6 +129,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [lastExit, setLastExit] = useState<GameExitVerdict | null>(null);
   const [crashNotice, setCrashNotice] = useState<GameExitVerdict | null>(null);
   const [lookVersion, setLookVersion] = useState(0);
+  const [guardVersion, setGuardVersion] = useState(0);
   const [lookCleaned, setLookCleaned] = useState<NpcLookCleanedChoice[]>([]);
   const bumpLooks = useCallback(() => setLookVersion((v) => v + 1), []);
   // 窄窗口（< 1200px）默认收起导航栏，给高密度列表让出空间
@@ -225,7 +236,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           setGameRunning(running);
           // V1.5 F5-1：一退出就把首页加载卡片复位（进度归零），不再残留「正在加载模组 100%」
           if (!running) setLaunchState({ phase: "exited", message: ev.message, current: 0, total: 0, errors: 0, warnings: 0 });
-          else setLaunchState((l) => (l.phase === "exited" || l.phase === "idle" ? { ...l, phase: "loading", current: 0, total: 0 } : l));
+          else setLaunchState((l) => (l.phase === "exited" || l.phase === "idle" ? { ...l, phase: "loading", current: 0, total: 0, subPhaseZh: null, startedAt: l.phase === "idle" ? (l.startedAt ?? Date.now()) : Date.now(), titleReadyMs: null, bootRunId: null } : l));
           // V1.5 F3：这次玩的存档绑定了别的方案 → 不在首页时弹一条提醒（首页有提醒条）
           if (!running && d.exit?.save_profile_mismatch && viewRef.current !== "overview") {
             const m = d.exit.save_profile_mismatch;
@@ -263,7 +274,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           break;
         }
         case "smapi_launch_update": {
-          const d = (ev.data ?? {}) as { phase?: string; errors?: number; warnings?: number };
+          const d = (ev.data ?? {}) as { phase?: string; errors?: number; warnings?: number; sub_phase_zh?: string | null; elapsed_ms?: number | null; title_ready_ms?: number | null; boot_run_id?: string | null };
           const phase = d.phase === "ready" ? "ready" : d.phase === "exited" ? "exited" : "loading";
           if (phase === "exited") {
             setGameRunning(false);
@@ -277,6 +288,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
             total: ev.total,
             errors: d.errors ?? l.errors,
             warnings: d.warnings ?? l.warnings,
+            subPhaseZh: d.sub_phase_zh ?? (phase === "loading" ? l.subPhaseZh : null),
+            startedAt: typeof d.elapsed_ms === "number" ? Date.now() - d.elapsed_ms : l.startedAt,
+            titleReadyMs: d.title_ready_ms ?? (phase === "ready" ? l.titleReadyMs : null),
+            bootRunId: d.boot_run_id ?? l.bootRunId ?? null,
           }));
           if (phase === "ready") toastRef.current.success("游戏已到标题画面", ev.message);
           break;
@@ -284,8 +299,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
         case "profile_switched":
           if (done) bumpRef.current();
           break;
+        case "save_guard_updated":
+          setGuardVersion((v) => v + 1);
+          break;
         case "npc_looks_updated": {
           setLookVersion((v) => v + 1);
+          setGuardVersion((v) => v + 1);
           const d = (ev.data && typeof ev.data === "object" ? ev.data : {}) as { cleaned_choices?: NpcLookCleanedChoice[] };
           const cleaned = Array.isArray(d.cleaned_choices) ? d.cleaned_choices : [];
           if (cleaned.length) {
@@ -379,10 +398,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
       dismissCrashNotice,
       lookVersion,
       bumpLooks,
+      guardVersion,
       lookCleaned,
       dismissLookCleaned,
     }),
-    [view, intent, navigate, health, overview, profiles, settings, coreError, refreshCore, version, bump, logVersion, refreshLogStats, drawerSuite, openSuite, drawerTabIntent, tasks, lastEvent, gameRunning, launch, setLaunch, lastScanMs, railCollapsed, lastExit, crashNotice, dismissCrashNotice, lookVersion, bumpLooks, lookCleaned, dismissLookCleaned],
+    [view, intent, navigate, health, overview, profiles, settings, coreError, refreshCore, version, bump, logVersion, refreshLogStats, drawerSuite, openSuite, drawerTabIntent, tasks, lastEvent, gameRunning, launch, setLaunch, lastScanMs, railCollapsed, lastExit, crashNotice, dismissCrashNotice, lookVersion, bumpLooks, guardVersion, lookCleaned, dismissLookCleaned],
   );
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;

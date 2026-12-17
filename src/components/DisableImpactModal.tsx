@@ -15,6 +15,8 @@ interface ToggleArgs {
   enable: boolean;
   /** 用于弹窗与提示的人类可读目标名 */
   label: string;
+  /** 成功提示里的补充说明（没有连带停用 / 跳过时显示） */
+  doneMessage?: string;
 }
 
 interface ImpactState {
@@ -92,7 +94,7 @@ export function ModActionsProvider({ children }: { children: ReactNode }) {
         toast.push({
           tone: "success",
           title: `${args.enable ? "已启用" : "已停用"}：${args.label}`,
-          message: cascade ? `连同依赖它的 ${res.affected_dependents.length} 个模组一起停用了` : res.skipped_count ? `${res.skipped_count} 个本来就是这个状态` : undefined,
+          message: cascade ? `连同依赖它的 ${res.affected_dependents.length} 个模组一起停用了` : res.skipped_count ? `${res.skipped_count} 个本来就是这个状态` : args.doneMessage,
           action: { label: "撤销", onClick: () => void undo() },
           duration: 7000,
         });

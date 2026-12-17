@@ -1232,11 +1232,240 @@ await flow("V1.5 暂存区 Portraiture 立绘包：写清装到哪 / 认出哪�
   await uctx.close();
 }
 
+// ── V1.6 R 节进存档保护 + Q 节启动体检（独立页面，从全新 mock 状态开始） ──
+{
+  const bctx = await browser.newContext({ viewport: { width: 1000, height: 720 }, deviceScaleFactor: 1.25, locale: "zh-CN", timezoneId: "Asia/Shanghai" });
+  await bctx.addInitScript(() => localStorage.setItem("sdv.onboarded.v1", "x"));
+  const bp = await bctx.newPage();
+  bp.setDefaultTimeout(12000);
+  bp.on("pageerror", (e) => errors.push(e.message));
+  const bCall = (cmd, payload) =>
+    bp.evaluate(
+      async ([c, p]) => {
+        const { mockInvoke } = await import("/src/lib/mock-backend.ts");
+        return mockInvoke(c, p);
+      },
+      [cmd, payload ?? {}],
+    );
+  // 新界面不应出现内部字段名：任何 snake_case 标识符、英文枚举值、null / undefined / NaN
+  const RQ_FIELDS = /\b([a-z]+_[a-z0-9_]+|null|undefined|NaN|not_applied|outdated|unscanned|missing_mods|profile_mismatch|save_scan|manager_history|toggle_mods|completed|crashed|timeout)\b/;
+  const noRqFields = async (scope, where) => {
+    const text = await scope.innerText();
+    const m = text.match(RQ_FIELDS);
+    if (m) throw new Error(`${where} 出现了内部字段名「${m[0]}」`);
+  };
+  const bToast = (re) => bp.getByRole("status").filter({ hasText: re }).first().waitFor({ timeout: 10000 });
+  const bNav = async (label) => {
+    await bp.getByRole("navigation", { name: "主导航" }).getByRole("button", { name: new RegExp(`^${label}`) }).first().click();
+    await bp.locator("main").getByRole("heading", { level: 1 }).first().waitFor();
+  };
+  const toSaves = async () => {
+    await bNav("首页");
+    await bNav("玩法方案");
+    await bp.locator("main").getByRole("tab", { name: /^存档与备份/ }).click();
+    await bp.getByTestId("save-guard-overview").waitFor();
+  };
+  const toBoot = async () => {
+    await bNav("首页");
+    await bNav("问题修复");
+    await bp.locator("main").getByRole("tab", { name: /^启动体检/ }).click();
+    await bp.getByTestId("boot-panel").waitFor();
+  };
+  await bp.goto(url, { timeout: FIRST_LOAD_MS });
+  await bp.locator("main").getByRole("heading", { level: 1 }).first().waitFor({ timeout: FIRST_LOAD_MS });
+
+  await flow("R 存档页：一句话说明 + 每个存档的保护状态", async () => {
+    await toSaves();
+    const ov = bp.getByTestId("save-guard-overview");
+    await ov.getByText("进存档时，如果它用到的模组没加载，游戏里会先提醒你别存档").waitFor();
+    await ov.getByText(/返回标题画面（不存档）/).waitFor();
+    const saves = (await bCall("list_saves")).length;
+    const lines = bp.getByTestId("save-guard-line");
+    await lines.first().waitFor();
+    if ((await lines.count()) !== saves) throw new Error(`每个存档都应有一行保护状态：${await lines.count()} / ${saves}`);
+    await lines.first().getByText(/这个存档用到 \d+ 个会往存档里加东西的模组/).waitFor();
+    const st = await bCall("get_save_guard_status");
+    const withMissing = st.saves.find((x) => x.missing_mod_count > 0);
+    if (withMissing) {
+      const line = bp.locator(`[data-testid=save-guard-line]`).filter({ has: bp.getByTestId("save-guard-missing") }).first();
+      const t = await line.getByTestId("save-guard-missing").innerText();
+      if (!new RegExp(`^缺 ${withMissing.missing_mod_count} 个：.+，进这个存档时会被拦下提醒$`).test(t.trim())) throw new Error(`缺模组的说法不对：${t}`);
+    }
+    if (st.saves.some((x) => x.profile_mismatch)) await bp.getByTestId("save-guard-mismatch").first().waitFor();
+    await noRqFields(bp.locator("main"), "存档页");
+  });
+
+  await flow("R 存档详情：逐个模组说明 + 重新检查这个存档", async () => {
+    await bp.getByTestId("save-guard-open").first().click();
+    const d = bp.getByTestId("save-guard-detail");
+    await d.locator("[data-used-mod]").first().waitFor();
+    await d.getByText(/加了什么：/).first().waitFor();
+    await d.getByText(/怎么认出来的：从存档里找到/).first().waitFor();
+    await d.getByText(/^上次检查：/).waitFor();
+    await noRqFields(bp.getByRole("dialog"), "存档详情");
+    await bp.getByTestId("save-guard-rescan").click();
+    await d.getByText(/^刚刚重新检查：/).waitFor();
+    await bp.getByRole("dialog").getByRole("button", { name: "知道了" }).click();
+    await bp.getByRole("dialog").waitFor({ state: "detached" });
+  });
+
+  await flow("R 还没检查的存档：显示还没检查，后台查完自动刷新", async () => {
+    await bCall("mock_v16_save_guard", { unscanned: true, scan_ms: 2500 });
+    await toSaves();
+    await bp.getByTestId("save-guard-line").first().getByText(/还没检查，管家正在后台检查/).waitFor();
+    await bp.getByTestId("save-guard-line").first().getByText(/这个存档用到 \d+ 个/).waitFor({ timeout: 10000 });
+  });
+
+  await flow("R 内置模组低于 1.2.0：明确提示 + 一键更新", async () => {
+    await bCall("mock_v16_save_guard", { builtin_version: "1.1.0" });
+    await toSaves();
+    const b = bp.getByTestId("save-guard-builtin");
+    await b.getByText("进存档保护需要内置模组 1.2.0").waitFor();
+    await b.getByText(/现在装的是 v1\.1\.0/).waitFor();
+    await b.getByRole("button", { name: "更新到 v1.2.0" }).click();
+    await bToast(/换装模组更新好了/);
+    await b.waitFor({ state: "detached" });
+    // 没装的时候给安装入口
+    await bCall("mock_v16_save_guard", { builtin_version: null });
+    await toSaves();
+    await bp.getByTestId("save-guard-builtin").getByRole("button", { name: "安装内置模组" }).waitFor();
+    await noRqFields(bp.getByTestId("save-guard-overview"), "保护状态卡");
+    await bp.getByTestId("save-guard-fix-builtin").click();
+    await bToast(/换装模组装好了/);
+    await bp.getByTestId("save-guard-builtin").waitFor({ state: "detached" });
+  });
+
+  await flow("R 闪退排查期间：说明进存档不弹提醒", async () => {
+    await bCall("mock_v16_save_guard", { bisect_active: true });
+    await toSaves();
+    await bp.getByTestId("save-guard-bisect").getByText(/排查期间进存档不弹提醒/).waitFor();
+    await bCall("mock_v16_save_guard", { bisect_active: null });
+  });
+
+  await flow("Q 启动体检：最近一次 + 和上次比 + 8 个阶段 + 慢模组 + 历史", async () => {
+    await toBoot();
+    const latest = bp.getByTestId("boot-latest");
+    if ((await latest.getByTestId("boot-latest-total").innerText()).trim() !== "78.8 秒") throw new Error("总耗时不对");
+    await latest.getByTestId("boot-latest-delta").getByText("比上次快 39 秒").waitFor();
+    await latest.getByTestId("boot-diff").waitFor();
+    const stages = bp.getByTestId("boot-stages").locator("[data-stage]");
+    await stages.nth(7).waitFor();
+    if ((await stages.count()) !== 8) throw new Error(`应有 8 个阶段，实际 ${await stages.count()}`);
+    const detail = await bCall("get_boot_run_detail", {});
+    const st8 = detail.breakdown.stages.find((s) => s.order === 8);
+    await bp.getByTestId("boot-stages").getByText(st8.explain_zh).waitFor();
+    const slowHigh = detail.breakdown.slow_mods.filter((m) => m.confidence === "high" || m.confidence === "exact").length;
+    const slowShown = await bp.getByTestId("boot-slow-mods").locator("li").count();
+    if (slowShown !== slowHigh) throw new Error(`慢模组只列高置信条目：${slowShown} / ${slowHigh}`);
+    const hist = bp.getByTestId("boot-history");
+    await hist.getByText(/最快 [\d.]+ 秒/).waitFor();
+    await hist.getByText(/一般 [\d.]+ 秒/).waitFor();
+    await hist.locator("[data-run]").first().click();
+    await bp.getByTestId("boot-run-detail").locator("[data-stage]").first().waitFor();
+    await noRqFields(bp.getByRole("dialog"), "某次启动详情");
+    await bp.getByRole("dialog").getByRole("button", { name: "知道了" }).click();
+    await noRqFields(bp.getByTestId("boot-panel"), "启动体检页");
+  });
+
+  await flow("Q 建议：核显只给指引、音频冲突说明、重复界面包跳到单选组", async () => {
+    const gpu = bp.locator("[data-advisory=integrated_gpu_detected]");
+    await gpu.getByTestId("gpu-guide").getByText(/StardewModdingAPI\.exe/).waitFor();
+    await gpu.getByText(/高性能/).first().waitFor();
+    await gpu.getByText(/提速幅度没实测/).waitFor();
+    if (await gpu.getByRole("button").count()) throw new Error("核显建议不能有改系统设置的按钮");
+    await bp.locator("[data-advisory=speedy_audio_file_lock_race]").getByText("影响：会偶尔丢音效，不影响存档。").waitFor();
+    await bp.getByTestId("ui-themes-open").click();
+    await bp.locator("[data-group-id=ui_themes]").waitFor();
+    if (!/ring-accent/.test((await bp.locator("[data-group-id=ui_themes]").getAttribute("class")) ?? "")) throw new Error("跳过去后应高亮界面美化单选组");
+  });
+
+  await flow("Q SinZ 缓存冲突：有停用按钮 → 确认框原样显示后果 → 停用后可撤销；没有建议操作时不给按钮", async () => {
+    await toBoot();
+    const card = bp.locator("[data-advisory=stardropium_sinz_cache_conflict]");
+    const prev = await bCall("preview_boot_optimizations");
+    const sa = prev.advisories.find((a) => a.advisory_id === "stardropium_sinz_cache_conflict").suggested_action;
+    await card.getByTestId("sinz-disable").click();
+    const box = bp.getByTestId("sinz-confirm");
+    await box.getByText(sa.consequence_zh, { exact: true }).waitFor();
+    await box.getByText(/能省：/).waitFor();
+    await box.getByText("会修好：偶尔丢音效的问题").waitFor();
+    await box.getByText(/切地图加速那部分没测过/).waitFor();
+    await bp.getByRole("dialog").getByRole("button", { name: "停用 SinZ" }).click();
+    await bToast(/已停用：SinZational Speedy Solutions/);
+    await bp.getByRole("status").filter({ hasText: /后悔药/ }).first().waitFor();
+    await card.waitFor();
+    await card.getByTestId("sinz-disable").waitFor({ state: "detached" });
+    const after = await bCall("preview_boot_optimizations");
+    if (after.advisories.some((a) => a.suggested_action)) throw new Error("停用后不应再有建议操作");
+    // 只开着 SinZ、Stardropium 关着：后端不给建议操作，前端也不给按钮
+    await bCall("mock_v16_boot", { sinz_enabled: true, stardropium_enabled: false });
+    await toBoot();
+    await bp.locator("[data-advisory=stardropium_sinz_cache_conflict]").waitFor();
+    if (await bp.getByTestId("sinz-disable").count()) throw new Error("没有建议操作时不应显示停用按钮");
+    await bCall("mock_v16_boot", { stardropium_enabled: true });
+  });
+
+  await flow("Q 音乐边播边读：一键开启（先预览）→ 撤销 → 过期刷新 → 旧手工包提示", async () => {
+    await toBoot();
+    const m = bp.getByTestId("boot-music");
+    await m.getByTestId("music-status").getByText("没开").waitFor();
+    await m.getByTestId("music-counts").getByText(/命中 \d+ 个音乐包、\d+ 首背景音乐，共 [\d.]+ MB/).waitFor();
+    await m.getByText(/不会动音效和环境音/).waitFor();
+    await m.getByTestId("music-apply").click();
+    await bp.getByTestId("music-confirm").getByText(/会处理 \d+ 个音乐包里的 \d+ 首背景音乐/).waitFor();
+    await bp.getByRole("dialog").getByRole("button", { name: "开启" }).click();
+    await bToast(/已开启音乐边播边读/);
+    await m.getByTestId("music-status").getByText("已开启").waitFor();
+    await m.getByTestId("music-revert").click();
+    await bp.getByRole("dialog").getByText(/移进回收站/).waitFor();
+    await bp.getByRole("dialog").getByRole("button", { name: "撤销" }).click();
+    await bToast(/已撤销音乐边播边读/);
+    await m.getByTestId("music-status").getByText("没开").waitFor();
+    const note = "检测到旧版手工包「Streamed Vorbis Music Optimizer」，启用后由管家接管";
+    await bCall("mock_v16_boot", { music_status: "outdated", notes_zh: [note] });
+    await toBoot();
+    await m.getByTestId("music-status").getByText(/需要刷新/).waitFor();
+    await m.getByTestId("music-note").getByText(note, { exact: true }).waitFor();
+    await m.getByTestId("music-refresh").click();
+    await bp.getByRole("dialog").getByRole("button", { name: "刷新" }).click();
+    await bToast(/已按现在的模组库刷新/);
+    await m.getByTestId("music-status").getByText("已开启").waitFor();
+    await noRqFields(m, "音乐边播边读卡片");
+  });
+
+  await flow("Q 游戏运行时：音乐开关和停用 SinZ 都禁用并说明原因", async () => {
+    await bCall("mock_v16_boot", { sinz_enabled: true });
+    await toBoot();
+    await bCall("mock_v16_app_update", { game_running: true });
+    const m = bp.getByTestId("boot-music");
+    await m.getByTestId("music-game-running").getByText("游戏开着时不能改，先退出游戏").waitFor();
+    if (await m.getByTestId("music-revert").isEnabled()) throw new Error("游戏运行时撤销应禁用");
+    if (await bp.getByTestId("sinz-disable").isEnabled()) throw new Error("游戏运行时停用 SinZ 应禁用");
+    await bCall("mock_v16_app_update", { game_running: false });
+    await bp.waitForFunction(() => document.querySelector("[data-testid=music-revert]")?.disabled === false);
+  });
+
+  await flow("Q 首页加载卡片：阶段文案 + 已用秒数 → 到标题画面后显示这次用时和比上次", async () => {
+    await bNav("首页");
+    await bp.getByTestId("home-play").click();
+    const state = bp.getByTestId("home-launch-state");
+    await bp.waitForFunction(() => /正在扫描模组清单|正在初始化|框架启动钩子|内容补丁正在解析|正在切换中文界面/.test(document.querySelector("[data-testid=home-launch-state]")?.textContent ?? ""), null, { timeout: 15000 });
+    await bp.getByTestId("home-launch-elapsed").getByText(/^已用 \d+ 秒$/).waitFor();
+    if (/\.\.\.$/.test(await state.innerText())) throw new Error("阶段文案结尾应是省略号「…」");
+    await bp.waitForFunction(() => document.querySelector("[data-testid=home-launch-state]")?.textContent === "游戏已到标题画面", null, { timeout: 15000 });
+    await bp.getByTestId("home-launch-took").getByText("这次用时 78.8 秒，比上次快 39 秒").waitFor();
+    await noRqFields(bp.locator("main section").first(), "首页加载卡片");
+  });
+
+  await bctx.close();
+}
+
 await flow("开始游戏", async () => {
   await nav("首页");
   await page.getByTestId("home-play").click();
   await toast(/游戏启动中/);
-  await page.getByText(/游戏已就绪|正在加载模组|正在启动游戏/).first().waitFor();
+  // V1.6 Q：加载中显示后端给的阶段文案，到标题画面才显示「游戏已到标题画面」
+  await page.waitForFunction(() => /正在|游戏已到标题画面/.test(document.querySelector("[data-testid=home-launch-state]")?.textContent ?? ""));
 });
 
 // ── 性能 ──

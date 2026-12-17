@@ -912,6 +912,75 @@ const scenes = [
   }, async (p) => {
     await mockCall(p, "mock_v16_app_update", { reset: true });
   }],
+  // ── V1.6 R 节：进存档保护 ──
+  ["R·存档与保护", async (p) => {
+    await nav(p, "玩法方案");
+    await tab(p, "存档与备份");
+    await p.getByTestId("save-guard-line").first().waitFor();
+  }],
+  ["R·存档与保护·内置模组低版本·排查中·还没检查", async (p) => {
+    await mockCall(p, "mock_v16_save_guard", { builtin_version: "1.1.0", bisect_active: true, unscanned: true, scan_ms: 120000 });
+    await nav(p, "首页");
+    await nav(p, "玩法方案");
+    await tab(p, "存档与备份");
+    await p.getByTestId("save-guard-builtin").waitFor();
+    await p.getByTestId("save-guard-bisect").waitFor();
+    await p.locator("[data-testid=save-guard-line][data-status=unscanned]").first().waitFor();
+  }, async (p) => {
+    await mockCall(p, "mock_v16_save_guard", { builtin_version: "1.2.0", bisect_active: null, unscanned: false, scan_ms: 1500 });
+  }],
+  ["R·存档详情", async (p) => {
+    await nav(p, "首页");
+    await nav(p, "玩法方案");
+    await tab(p, "存档与备份");
+    await p.getByTestId("save-guard-open").first().click();
+    await p.getByTestId("save-guard-detail").locator("[data-used-mod]").first().waitFor();
+  }],
+  // ── V1.6 Q 节：启动体检 ──
+  ["Q·启动体检", async (p) => {
+    await nav(p, "问题修复");
+    await tab(p, "启动体检");
+    await p.getByTestId("boot-stages").waitFor();
+    await p.getByTestId("boot-music").waitFor();
+  }],
+  ["Q·启动体检·停用 SinZ 确认框", async (p) => {
+    await nav(p, "问题修复");
+    await tab(p, "启动体检");
+    await p.getByTestId("sinz-disable").click();
+    await p.getByTestId("sinz-confirm").waitFor();
+  }],
+  ["Q·启动体检·音乐需刷新·旧手工包·游戏运行中", async (p) => {
+    await mockCall(p, "mock_v16_boot", { music_status: "outdated", notes_zh: ["检测到旧版手工包「Streamed Vorbis Music Optimizer」，启用后由管家接管"] });
+    await mockCall(p, "mock_v16_launch_state", { phase: "loading" });
+    await nav(p, "首页");
+    await nav(p, "问题修复");
+    await tab(p, "启动体检");
+    await p.getByTestId("music-note").waitFor();
+    await p.getByTestId("music-game-running").waitFor();
+  }, async (p) => {
+    await mockCall(p, "mock_v16_launch_state", { phase: "exited" });
+    await mockCall(p, "mock_v16_boot", { music_status: "not_applied", notes_zh: [] });
+  }],
+  ["Q·启动体检·某次启动详情", async (p) => {
+    await nav(p, "问题修复");
+    await tab(p, "启动体检");
+    await p.getByTestId("boot-history").locator("[data-run]").first().click();
+    await p.getByTestId("boot-run-detail").locator("[data-stage]").first().waitFor();
+  }],
+  ["Q·首页加载卡片·加载中", async (p) => {
+    await mockCall(p, "mock_v16_launch_state", { phase: "loading" });
+    await nav(p, "首页");
+    await p.getByTestId("home-launch-elapsed").waitFor();
+  }, async (p) => {
+    await mockCall(p, "mock_v16_launch_state", { phase: "exited" });
+  }],
+  ["Q·首页加载卡片·到标题画面", async (p) => {
+    await mockCall(p, "mock_v16_launch_state", { phase: "ready" });
+    await nav(p, "首页");
+    await p.getByTestId("home-launch-took").waitFor();
+  }, async (p) => {
+    await mockCall(p, "mock_v16_launch_state", { phase: "exited" });
+  }],
   ["按键速查弹窗", async (p) => {
     await p.keyboard.press("Control+k");
     await p.getByRole("combobox", { name: "搜索模组或功能" }).fill("按键");

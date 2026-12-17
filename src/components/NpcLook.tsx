@@ -22,7 +22,7 @@ export function useLookSummary(): AsyncState<NpcLookSummaryResponse> {
 }
 
 /** 安装 / 启用 / 更新 / 停用内置模组；装好、更新后给一个能撤销的提示 */
-function useLookModAction() {
+export function useLookModAction() {
   const { bump, bumpLooks } = useApp();
   const toast = useToast();
   const [busy, setBusy] = useState(false);

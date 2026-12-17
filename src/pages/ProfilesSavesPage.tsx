@@ -35,6 +35,7 @@ import { Modal, ModalIcon, useConfirm, useToast } from "../components/overlays";
 import { ProfileSwitchDialog } from "../components/ProfileSwitchDialog";
 import { ModAvatar } from "../components/ModAvatar";
 import { StyleCompareModal } from "../components/StyleCompareModal";
+import { SaveGuardDetail, SaveGuardLine, SaveGuardOverview, useSaveGuardStatus } from "../components/SaveGuard";
 import { useSaveSafety } from "../components/SaveSafety";
 import { Badge, Button, Checkbox, EmptyState, ErrorState, Field, IconButton, Input, LoadingBlock, ProgressBar, SearchBox, Segmented, Select, Spinner, ViewHeader } from "../components/ui";
 
@@ -46,6 +47,8 @@ export default function ProfilesSavesPage() {
   const { profiles, version } = useApp();
   const [tab, setTab] = useState<Tab>("profiles");
   const [wizard, setWizard] = useState(false);
+  // V1.6 Q：从启动体检「去界面美化单选组」跳过来时，滚到那一组并高亮
+  const [focusGroup, setFocusGroup] = useState<string | null>(null);
   const groups = useAsync(() => api.listExclusiveGroups(), [version]);
   const saves = useAsync(() => api.listSaves(), [version]);
   const suites = useAsync(() => api.listSuites({ sort: "name" }), [version]);
@@ -54,6 +57,7 @@ export default function ProfilesSavesPage() {
   useIntent("profiles", (i) => {
     if (i.tab === "wizard") setWizard(true);
     else if (i.tab === "profiles" || i.tab === "exclusive" || i.tab === "saves") setTab(i.tab);
+    setFocusGroup(i.tab === "exclusive" && i.search ? i.search : null);
   });
 
   const conflicts = (groups.data ?? []).filter((g) => g.conflict_suite_keys.length > 1).length;
@@ -81,7 +85,7 @@ export default function ProfilesSavesPage() {
       </ViewHeader>
       {tab === "profiles" && <ProfilesTab saves={saves.data ?? []} onWizard={() => setWizard(true)} />}
       {tab === "exclusive" && (
-        <ExclusiveTab groups={groups.data} error={groups.error} reload={groups.reload} suiteMap={suiteMap} allSuites={suites.data?.items ?? []} />
+        <ExclusiveTab groups={groups.data} error={groups.error} reload={groups.reload} suiteMap={suiteMap} allSuites={suites.data?.items ?? []} focusGroup={focusGroup} />
       )}
       {tab === "saves" && <SavesTab saves={saves.data} error={saves.error} reload={saves.reload} />}
       {wizard && <PlaythroughWizard onClose={() => setWizard(false)} groups={groups.data ?? []} saves={saves.data ?? []} suiteMap={suiteMap} />}
@@ -366,13 +370,20 @@ function ExclusiveTab({
   reload,
   suiteMap,
   allSuites,
+  focusGroup,
 }: {
+  focusGroup?: string | null;
   groups: ExclusiveGroup[] | undefined;
   error: unknown;
   reload: () => void;
   suiteMap: Map<string, ModSuite>;
   allSuites: ModSuite[];
 }) {
+  const loaded = !!groups;
+  useEffect(() => {
+    if (!focusGroup || !loaded) return;
+    document.querySelector(`[data-group-id="${CSS.escape(focusGroup)}"]`)?.scrollIntoView({ block: "start" });
+  }, [focusGroup, loaded]);
   const { bump, gameRunning } = useApp();
   const toast = useToast();
   const confirm = useConfirm();
@@ -429,7 +440,11 @@ function ExclusiveTab({
       <div className="space-y-4">
         {groups.length === 0 && <EmptyState icon={<MapIcon className="size-5" />} title="还没有多选一分组" />}
         {groups.map((g) => (
-          <section key={g.id} className="card overflow-hidden">
+          <section
+            key={g.id}
+            data-group-id={g.id}
+            className={cx("card overflow-hidden", g.id === focusGroup && "ring-2 ring-accent")}
+          >
             <div className="flex items-center gap-3 border-b border-sep px-5 py-3.5">
               <span className="flex size-8 items-center justify-center rounded-sm bg-fill-2 text-ink-2">{groupIcon(g.icon)}</span>
               <div className="min-w-0 flex-1">
@@ -1067,19 +1082,32 @@ function gameDate(days: number | null): string {
 
 function SavesTab({ saves, error, reload }: { saves: SaveGameInfo[] | undefined; error: unknown; reload: () => void }) {
   const { profiles } = useApp();
+  // V1.6 R：进存档保护的整体状态和每个存档的保护状态
+  const guard = useSaveGuardStatus();
+  const [detail, setDetail] = useState<SaveGameInfo | null>(null);
   if (error && !saves) return <ErrorState error={error} onRetry={reload} />;
   if (!saves) return <LoadingBlock rows={4} />;
-  if (saves.length === 0) return <EmptyState icon={<Archive className="size-5" />} title="没有检测到星露谷存档" description="请在设置中确认 Saves 目录" />;
   return (
     <div className="scroll-thin min-h-0 flex-1 space-y-4 overflow-y-auto px-8 pt-1 pb-8">
-      {saves.map((s) => (
-        <SaveCard key={s.folder_name} save={s} profiles={profiles} />
-      ))}
+      <SaveGuardOverview status={guard} />
+      {saves.length === 0 ? (
+        <EmptyState icon={<Archive className="size-5" />} title="没有检测到星露谷存档" description="请在设置中确认 Saves 目录" />
+      ) : (
+        saves.map((s) => (
+          <SaveCard
+            key={s.folder_name}
+            save={s}
+            profiles={profiles}
+            guard={<SaveGuardLine summary={guard.data?.saves.find((x) => x.save_folder === s.folder_name)} onOpen={() => setDetail(s)} />}
+          />
+        ))
+      )}
+      {detail && <SaveGuardDetail saveFolder={detail.folder_name} farmName={detail.farm_name} onClose={() => setDetail(null)} />}
     </div>
   );
 }
 
-function SaveCard({ save: s, profiles }: { save: SaveGameInfo; profiles: ModProfile[] }) {
+function SaveCard({ save: s, profiles, guard }: { save: SaveGameInfo; profiles: ModProfile[]; guard?: ReactNode }) {
   const { version, bump, gameRunning, launch } = useApp();
   const { startFromSave, launching, launchingSave } = useSaveSafety();
   const playing = gameRunning && launch.phase !== "exited";
@@ -1192,6 +1220,7 @@ function SaveCard({ save: s, profiles }: { save: SaveGameInfo; profiles: ModProf
           备份历史 <span className="num">{s.backup_count}</span>
         </Button>
       </div>
+      {guard}
       {open && (
         <div className="border-t border-sep">
           {!backups.data ? (

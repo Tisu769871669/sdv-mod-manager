@@ -1,7 +1,8 @@
 // V1.6 新界面截图（浏览器 + 开发环境 IPC mock）
 // 用法：SHOTS_DIR=shots/v16 node tests/e2e/v16-shots.mjs
 //   可选：CHROME_PATH；V16_SHOT_W / V16_SHOT_H / V16_SHOT_DSF（默认 1000×720 @1.25）；V16_SHOT_FONT=system（微软雅黑等系统字体）；V16_ONLY（只拍名字含该子串的）
-// 覆盖：S 节管家自更新——底部状态条胶囊、更新说明弹窗、下载进度、下载完成待替换、校验失败、重启后生效、设置页卡片（已是最新 / 发现新版 / 文件夹不可写 / 游戏运行时）、回到上一版确认框。
+// 覆盖：R 节进存档保护（存档页状态、详情、内置模组低版本、排查期间）；Q 节启动体检（最近一次、阶段、建议、SinZ 确认框、音乐边播边读、历史、首页加载卡片）；
+//      S 节管家自更新——底部状态条胶囊、更新说明弹窗、下载进度、下载完成待替换、校验失败、重启后生效、设置页卡片（已是最新 / 发现新版 / 文件夹不可写 / 游戏运行时）、回到上一版确认框。
 import { createServer } from "vite";
 import { chromium } from "playwright-core";
 import fs from "node:fs";
@@ -173,6 +174,83 @@ await run("检查失败", async () => {
   await page.getByTestId("app-update-check").click();
   await page.getByTestId("app-update-error").waitFor();
   await shot("S-设置卡片-连不上GitHub");
+});
+
+// ── R 节：进存档保护 ──
+const toTab = async (view, tabName) => {
+  await closeDialogs();
+  await nav("首页");
+  await nav(view);
+  await page.locator("main").getByRole("tab", { name: new RegExp(`^${tabName}`) }).first().click();
+};
+await run("R-存档与保护", async () => {
+  await open();
+  await toTab("玩法方案", "存档与备份");
+  await page.getByTestId("save-guard-line").first().waitFor();
+  await shot("R-存档页-保护说明与每个存档的状态");
+});
+await run("R-存档详情", async () => {
+  await page.getByTestId("save-guard-open").first().click();
+  await page.getByTestId("save-guard-detail").locator("[data-used-mod]").first().waitFor();
+  await shot("R-存档详情");
+});
+await run("R-内置模组低版本", async () => {
+  await mockCall("mock_v16_save_guard", { builtin_version: "1.1.0", unscanned: true, scan_ms: 120000 });
+  await toTab("玩法方案", "存档与备份");
+  await page.getByTestId("save-guard-builtin").waitFor();
+  await shot("R-存档页-内置模组低版本与还没检查");
+  await mockCall("mock_v16_save_guard", { builtin_version: "1.2.0", unscanned: false, bisect_active: true });
+  await toTab("玩法方案", "存档与备份");
+  await page.getByTestId("save-guard-bisect").waitFor();
+  await shot("R-存档页-闪退排查期间");
+  await mockCall("mock_v16_save_guard", { bisect_active: null });
+});
+
+// ── Q 节：启动体检 ──
+await run("Q-启动体检", async () => {
+  await toTab("问题修复", "启动体检");
+  await page.getByTestId("boot-latest").waitFor();
+  await shot("Q-启动体检-最近一次与和上次比");
+  await page.getByTestId("boot-stages").evaluate((el) => el.scrollIntoView({ block: "start" }));
+  await shot("Q-启动体检-8个阶段与慢模组");
+  await page.getByTestId("boot-advisories").evaluate((el) => el.scrollIntoView({ block: "start" }));
+  await shot("Q-启动体检-体检建议");
+});
+await run("Q-SinZ确认框", async () => {
+  await page.getByTestId("sinz-disable").click();
+  await page.getByTestId("sinz-confirm").waitFor();
+  await shot("Q-停用SinZ确认框");
+  await closeDialogs();
+});
+await run("Q-音乐边播边读", async () => {
+  await mockCall("mock_v16_boot", { music_status: "outdated", notes_zh: ["检测到旧版手工包「Streamed Vorbis Music Optimizer」，启用后由管家接管"] });
+  await toTab("问题修复", "启动体检");
+  await page.getByTestId("music-note").evaluate((el) => el.closest("section").scrollIntoView({ block: "start" }));
+  await shot("Q-音乐边播边读-需刷新与旧手工包");
+  await mockCall("mock_v16_boot", { music_status: "not_applied", notes_zh: [] });
+  await toTab("问题修复", "启动体检");
+  await page.getByTestId("music-apply").click();
+  await page.getByTestId("music-confirm").waitFor();
+  await shot("Q-音乐边播边读-开启前预览");
+  await closeDialogs();
+});
+await run("Q-历史详情", async () => {
+  await page.getByTestId("boot-history").evaluate((el) => el.scrollIntoView({ block: "start" }));
+  await shot("Q-启动历史");
+  await page.getByTestId("boot-history").locator("[data-run]").first().click();
+  await page.getByTestId("boot-run-detail").locator("[data-stage]").first().waitFor();
+  await shot("Q-某次启动详情");
+  await closeDialogs();
+});
+await run("Q-首页加载卡片", async () => {
+  await mockCall("mock_v16_launch_state", { phase: "loading" });
+  await nav("首页");
+  await page.getByTestId("home-launch-elapsed").waitFor();
+  await shot("Q-首页加载卡片-加载中");
+  await mockCall("mock_v16_launch_state", { phase: "ready" });
+  await page.getByTestId("home-launch-took").waitFor();
+  await shot("Q-首页加载卡片-到标题画面");
+  await mockCall("mock_v16_launch_state", { phase: "exited" });
 });
 
 if (errors.length) console.log("页面错误：", errors);

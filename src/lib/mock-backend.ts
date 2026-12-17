@@ -4482,7 +4482,7 @@ Object.assign(handlers, mockBisect(bisectHost), {
     const state = st();
     const look = mockGetNpcLookStatus(state.npcLook);
     const active = state.profiles.find((x) => x.id === state.activeProfileId) ?? null;
-    const bisectActive = mockBisectActive();
+    const bisectActive = mockSaveGuard.bisectOverride ?? mockBisectActive();
     const saveContentSuites = state.suites.filter((s) => s.adds_to_save).slice(0, 6);
     const relPath = look.rel_path ?? "SdvModManager.NpcLook";
     const expectationPath = look.installed ? `${state.settings.mods_dir}\\${relPath}\\save-guard.json` : null;
@@ -4516,6 +4516,23 @@ Object.assign(handlers, mockBisect(bisectHost), {
             : statusKind === "profile_mismatch"
               ? `当前激活方案与绑定方案「${bound.map((b) => b.name).join(" / ")}」不一致`
               : "模组与方案均就绪";
+      if (mockSaveGuard.unscanned) {
+        return {
+          save_folder: sv.folder_name,
+          farm_name: sv.farm_name,
+          farmer_name: sv.farmer_name,
+          bound_profile_ids: bound.map((b) => b.id),
+          bound_profile_names: bound.map((b) => b.name),
+          profile_mismatch: profileMismatch,
+          used_mod_count: 0,
+          missing_mod_count: 0,
+          uninstalled_mod_count: 0,
+          missing_mod_names: [],
+          status_kind: "unscanned",
+          status_zh: "尚未扫描该存档",
+          last_scanned_at: null,
+        };
+      }
       return {
         save_folder: sv.folder_name,
         farm_name: sv.farm_name,
@@ -4533,6 +4550,15 @@ Object.assign(handlers, mockBisect(bisectHost), {
       };
     });
     const guardReady = supportsSaveGuard && look.installed;
+    // 和后端一样：有没扫描过的存档且游戏没开时，后台静默预扫，扫完推 save_guard_updated
+    if (mockSaveGuard.unscanned && !state.gameRunning && !mockSaveGuard.scanning) {
+      mockSaveGuard.scanning = true;
+      void sleep(mockSaveGuard.scanMs).then(() => {
+        mockSaveGuard.scanning = false;
+        mockSaveGuard.unscanned = false;
+        emit("save_guard_updated", state.saves.length, state.saves.length, `已扫描 ${state.saves.length} 个存档`, null, null);
+      });
+    }
     const hintZh = !look.installed
       ? "尚未安装管家内置模组「模组管家·换装与存档保护」，安装后即可开启进存档时的缺模组与错方案保护。"
       : !look.enabled
@@ -4636,6 +4662,55 @@ Object.assign(handlers, mockBisect(bisectHost), {
     };
     emit("save_guard_updated", total, total, message, null, res);
     return res;
+  },
+  /** 仅 Mock：e2e / 演示切换进存档保护场景（内置模组版本、没扫描过的存档、闪退排查中） */
+  mock_v16_save_guard: (p: { builtin_version?: string | null; builtin_enabled?: boolean; unscanned?: boolean; scan_ms?: number; bisect_active?: boolean | null }): SimpleOk => {
+    const look = st().npcLook;
+    if (p.builtin_version !== undefined) {
+      look.installed = p.builtin_version !== null;
+      look.installedVersion = p.builtin_version;
+    }
+    if (p.builtin_enabled !== undefined) look.enabled = p.builtin_enabled;
+    if (p.unscanned !== undefined) mockSaveGuard.unscanned = p.unscanned;
+    if (p.scan_ms !== undefined) mockSaveGuard.scanMs = p.scan_ms;
+    if (p.bisect_active !== undefined) mockSaveGuard.bisectOverride = p.bisect_active;
+    return { ok: true, message: "ok" };
+  },
+  /** 仅 Mock：直接推一条启动进度（layout / 截图用，状态稳定不随时间走） */
+  mock_v16_launch_state: (p: { phase: "loading" | "ready" | "exited"; sub_phase_zh?: string; elapsed_ms?: number }): SimpleOk => {
+    const state = st();
+    if (p.phase === "exited") {
+      state.gameRunning = false;
+      emit("game_status_changed", 0, 1, "游戏已退出", null, { running: false, game_running: false });
+      emit("smapi_launch_update", 0, 0, "游戏已退出", null, { phase: "exited", mods: 0, packs: 0, errors: 0, warnings: 0 });
+      return { ok: true, message: "ok" };
+    }
+    if (!state.gameRunning) {
+      state.gameRunning = true;
+      emit("game_status_changed", 1, 1, "StardewModdingAPI.exe 已启动", null, { running: true, pid: 4242 });
+    }
+    const ready = p.phase === "ready";
+    const elapsed = p.elapsed_ms ?? (ready ? 78800 : 43000);
+    emit("smapi_launch_update", ready ? 8 : 5, 8, ready ? "游戏已到标题画面" : (p.sub_phase_zh ?? "内容补丁正在解析 273 个内容包..."), null, {
+      phase: p.phase,
+      errors: 6,
+      warnings: 8,
+      sub_phase: ready ? "title_ready" : "cp_first_tick_parse",
+      sub_phase_zh: ready ? "游戏已到标题画面" : (p.sub_phase_zh ?? "内容补丁正在解析 273 个内容包..."),
+      elapsed_ms: elapsed,
+      title_ready_ms: ready ? elapsed : null,
+      boot_run_id: ready ? (mockV16Boot.runs[0]?.run_id ?? null) : null,
+    });
+    return { ok: true, message: "ok" };
+  },
+  /** 仅 Mock：e2e / 演示切换启动体检场景（SinZ 启停、音乐包状态、旧手工包提示、音频冲突建议） */
+  mock_v16_boot: (p: { sinz_enabled?: boolean; stardropium_enabled?: boolean; music_status?: string; notes_zh?: string[]; audio_race?: boolean }): SimpleOk => {
+    if (p.sinz_enabled !== undefined) mockV16Boot.sinzEnabled = p.sinz_enabled;
+    if (p.stardropium_enabled !== undefined) mockV16Boot.stardropiumEnabled = p.stardropium_enabled;
+    if (p.music_status !== undefined) mockV16Boot.musicOpt.status = p.music_status;
+    if (p.notes_zh !== undefined) mockV16Boot.musicOpt.notes_zh = p.notes_zh;
+    if (p.audio_race !== undefined) mockV16Boot.audioRace = p.audio_race;
+    return { ok: true, message: "ok" };
   },
   /** 仅 Mock：演示 / e2e 用的 V1.5 场景开关 */
   mock_v15_scenario: (p: { version_change?: VersionScenario | null; mismatch?: boolean; loaded_save?: string | null }): SimpleOk => {
@@ -5125,6 +5200,14 @@ Object.assign(handlers, mockBisect(bisectHost), {
   },
 });
 
+/** 仅 Mock：进存档保护的演示场景状态 */
+const mockSaveGuard: { unscanned: boolean; scanning: boolean; scanMs: number; bisectOverride: boolean | null } = {
+  unscanned: false,
+  scanning: false,
+  scanMs: 1500,
+  bisectOverride: null,
+};
+
 /** V1.6 S 节：自更新 mock 的初始状态（mock_v16_app_update({ reset: true }) 也用它复位） */
 function initialAppUpdate(): MockAppUpdateState {
   return {
@@ -5269,12 +5352,27 @@ function buildMockBootAdvisories(includeHistoricalConflict: boolean): BootHealth
         : null,
     });
   }
+  if (mockV16Boot.audioRace && mockV16Boot.sinzEnabled) {
+    list.push({
+      advisory_id: "speedy_audio_file_lock_race",
+      severity: "warning",
+      title_zh: "SinZational Speedy Solutions 的多线程音频读取偶尔抢同一个文件",
+      detail_zh: "日志里有 2 次「The process cannot access the file … because it is being used by another process」，出在 SinZ 并发预读音乐文件时。表现是偶尔某首歌或音效没声音，不影响存档。",
+      estimated_saving_zh: null,
+      action_kind: "none",
+      action_target: null,
+      related_suite_keys: ["nexus:37301"],
+      suggested_action: null,
+    });
+  }
   return list;
 }
 
 const mockV16Boot: {
   sinzEnabled: boolean;
   stardropiumEnabled: boolean;
+  /** 仅 Mock：是否附带 SinZ 多线程音频读文件冲突（speedy_audio_file_lock_race）建议 */
+  audioRace: boolean;
   breakdown: BootTimingBreakdown;
   runs: BootRunSummary[];
   latestDiff: BootRunDiff;
@@ -5282,6 +5380,7 @@ const mockV16Boot: {
 } = {
   sinzEnabled: true,
   stardropiumEnabled: true,
+  audioRace: true,
   breakdown: {
     timing_source: "live_watch",
     precision_ms: 500,

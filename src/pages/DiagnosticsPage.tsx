@@ -16,11 +16,13 @@ import {
   RefreshCw,
   Stethoscope,
   TriangleAlert,
+  Timer,
 } from "lucide-react";
 import type { DependencyGraphResponse, DependencyIssue, DepGraphEdge, DepGraphNode, MissingDepItem, MissingDepsResponse, SmapiLogEntry, SmapiLogReport } from "../lib/ipc-types";
 import { requiredByText, sourceLabel, usePrereqInstaller } from "../components/PrereqInstaller";
 import { LogIssueList, ShareLogButton } from "../components/LogDoctor";
 import { BisectPanel } from "../components/BisectWizard";
+import { BootPerfPanel } from "../components/BootPerf";
 import { api, openExternalUrl } from "../lib/tauri-bridge";
 import { useApp, useIntent } from "../lib/app-context";
 import { useAsync } from "../lib/hooks";
@@ -30,7 +32,7 @@ import { useToast } from "../components/overlays";
 import { useModActions } from "../components/DisableImpactModal";
 import { Badge, Button, EmptyState, ErrorState, LoadingBlock, SearchBox, Segmented, Select, ViewHeader } from "../components/ui";
 
-type Tab = "deps" | "log" | "crash";
+type Tab = "deps" | "log" | "crash" | "boot";
 
 export default function DiagnosticsPage() {
   const { overview, version } = useApp();
@@ -39,7 +41,7 @@ export default function DiagnosticsPage() {
   const graph = useAsync(() => api.getDependencyGraph(), [version]);
 
   useIntent("diagnostics", (i) => {
-    if (i.tab === "log" || i.tab === "deps" || i.tab === "crash") setTab(i.tab);
+    if (i.tab === "log" || i.tab === "deps" || i.tab === "crash" || i.tab === "boot") setTab(i.tab);
     if (i.suiteKey) {
       setTab("deps");
       setFocus(`suite:${i.suiteKey}`);
@@ -65,6 +67,7 @@ export default function DiagnosticsPage() {
           items={[
             { value: "deps", label: "模组体检", icon: <Network className="size-3.5" />, count: graph.data?.issues.length, alert: errCount > 0 },
             { value: "log", label: "上次游戏的报错", icon: <FileText className="size-3.5" />, count: overview?.counts.smapi_error_count, alert: (overview?.counts.smapi_error_count ?? 0) > 0 },
+            { value: "boot", label: "启动体检", icon: <Timer className="size-3.5" /> },
             { value: "crash", label: !bisect.data ? "闪退排查" : bisect.data.status === "testing" ? `闪退排查 · 第 ${bisect.data.round_number} 轮` : "闪退排查 · 有结果了", icon: <Split className="size-3.5" />, alert: !!bisect.data },
           ]}
         />
@@ -79,6 +82,8 @@ export default function DiagnosticsPage() {
         )
       ) : tab === "log" ? (
         <LogTab />
+      ) : tab === "boot" ? (
+        <BootPerfPanel />
       ) : (
         <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-8 pb-8">
           <BisectPanel />

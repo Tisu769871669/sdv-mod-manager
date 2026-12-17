@@ -106,7 +106,7 @@ export function SaveSafetyProvider({ children }: { children: ReactNode }) {
       const req = { backup_bound_save: backupOn, extra_args: settings?.launch_args || null, acknowledge_version_change: false, backup_all_saves: false };
       try {
         for (;;) {
-          setLaunch({ phase: "starting", message: "正在启动游戏…", current: 0, total: enabled, errors: 0, warnings: 0 });
+          setLaunch({ phase: "starting", message: "正在启动游戏…", current: 0, total: enabled, errors: 0, warnings: 0, subPhaseZh: null, startedAt: Date.now(), titleReadyMs: null, bootRunId: null });
           const r = await api.launchGame(req);
           if (!r.launched && r.version_change) {
             setLaunch({ phase: "idle" });

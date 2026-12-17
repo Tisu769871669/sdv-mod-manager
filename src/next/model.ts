@@ -195,8 +195,10 @@ export function isPlaying(gameRunning: boolean, launch: Pick<LaunchState, "phase
 }
 
 /** 首页 / 顶栏卡片上的进度文字 */
-export function launchLabel(launch: Pick<LaunchState, "phase">, pct: number) {
-  return launch.phase === "ready" ? "游戏已就绪" : launch.phase === "starting" ? "正在启动游戏…" : launch.phase === "loading" ? `正在加载模组 ${pct}%` : "游戏正在运行";
+export function launchLabel(launch: Pick<LaunchState, "phase" | "subPhaseZh">, pct: number) {
+  // V1.6 Q：ready 现在等到真正出现标题画面才来；加载中优先显示后端给的「正在做什么」
+  if (launch.phase === "loading" && launch.subPhaseZh) return launch.subPhaseZh.replace(/\.{3}$|…$/, "…");
+  return launch.phase === "ready" ? "游戏已到标题画面" : launch.phase === "starting" ? "正在启动游戏…" : launch.phase === "loading" ? `正在加载模组 ${pct}%` : "游戏正在运行";
 }
 
 /** 开始游戏（含启动前备份存档；版本变化拦截、从存档启动在 SaveSafetyProvider 里） */

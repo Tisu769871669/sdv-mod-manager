@@ -8,6 +8,7 @@ import { useApp } from "../lib/app-context";
 import { cx, formatBytes, formatNumber, formatRelative } from "../lib/format";
 import { Popover, useToast } from "../components/overlays";
 import { MismatchBanner } from "../components/SaveSafety";
+import { BootReadyLine, LaunchElapsed } from "../components/BootPerf";
 import { useAsync } from "../lib/hooks";
 import { ModAvatar } from "../components/ModAvatar";
 import { Button, Menu, MenuItem, Num, Skeleton, Switch } from "../components/ui";
@@ -136,10 +137,19 @@ export default function HomePage() {
               <div className="flex h-12 min-w-[300px] items-center gap-4 rounded-full bg-surface px-5 shadow-card" role="status">
                 <span className={cx("size-2 rounded-full bg-accent", L.launch.phase !== "ready" && "animate-pulse")} />
                 <div className="min-w-0 flex-1">
-                  <p className="text-footnote font-medium text-ink" data-testid="home-launch-state">{launchLabel(L.launch, L.pct)}</p>
-                  <div className="mt-1.5 h-1 overflow-hidden rounded-full bg-fill-3" role="progressbar" aria-valuenow={L.launch.phase === "ready" ? 100 : L.pct} aria-valuemin={0} aria-valuemax={100} aria-label="加载进度">
-                    <div className="h-full rounded-full bg-accent transition-[width] duration-500" style={{ width: `${L.launch.phase === "ready" ? 100 : L.pct}%` }} />
+                  <div className="flex min-w-0 items-baseline gap-2">
+                    <p className="min-w-0 flex-1 truncate text-footnote font-medium text-ink" data-testid="home-launch-state" title={launchLabel(L.launch, L.pct)}>
+                      {launchLabel(L.launch, L.pct)}
+                    </p>
+                    {L.launch.phase !== "ready" && <LaunchElapsed launch={L.launch} />}
                   </div>
+                  {L.launch.phase === "ready" ? (
+                    <BootReadyLine launch={L.launch} />
+                  ) : (
+                    <div className="mt-1.5 h-1 overflow-hidden rounded-full bg-fill-3" role="progressbar" aria-valuenow={L.pct} aria-valuemin={0} aria-valuemax={100} aria-label="加载进度">
+                      <div className="h-full rounded-full bg-accent transition-[width] duration-500" style={{ width: `${L.pct}%` }} />
+                    </div>
+                  )}
                 </div>
                 {L.launch.phase === "ready" && L.launch.errors > 0 && (
                   <Button size="xs" variant="ghost" className="text-danger" onClick={() => navigate("diagnostics", { tab: "log" })}>
