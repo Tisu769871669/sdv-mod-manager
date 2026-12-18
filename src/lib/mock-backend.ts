@@ -434,7 +434,9 @@ interface MockAppUpdateState {
   rollbackBackedUpAt: string | null;
   rollbackSettingsSnap: SettingsPublic | null;
   exeDirWritable: boolean;
-  errorMode: "none" | "network_error" | "rate_limited" | "checksum_mismatch" | "digest_missing";
+  errorMode: "none" | "network_error" | "rate_limited" | "checksum_mismatch" | "digest_missing" | "file_locked" | "swap_broken" | "restart_failed";
+  /** 仅 Mock：强制「闪退排查进行中」（null = 看真实的排查状态） */
+  bisectOverride: boolean | null;
   /** 仅 Mock：每一段下载进度的间隔（e2e 取消下载 / 截图进度条时调慢） */
   downloadStepMs: number;
   /** 仅 Mock：前端调过的 check_app_update（e2e 用来确认前端从不发 force=false 的自动检查） */
@@ -2598,6 +2600,9 @@ const handlers: Record<string, Handler> = {
       emit("game_status_changed", 0, 0, lastExit.title_zh, null, { running: false, game_running: false, exit: lastExit });
       // V1.5 F5-1：退出时进度归零（current 0 / total 0）
       emit("smapi_launch_update", 0, 0, "游戏已退出，SMAPI-latest.txt 已更新", null, { phase: "exited" });
+      // V1.6 R：退出事件先发，save-guard 增量同步排在后面，做完再推 save_guard_updated
+      await sleep(300);
+      emit("save_guard_updated", state.saves.length, state.saves.length, "游戏退出后已同步进存档保护清单", null, null);
     })();
     return {
       launched: true, pid, backup_created: backup, backups_created: backupsAll,
@@ -4645,6 +4650,21 @@ Object.assign(handlers, mockBisect(bisectHost), {
     const total = state.saves.length;
     const rescanned = p?.force_rescan ? total : 0;
     const generatedAt = iso();
+    // 和后端一样：游戏运行期间不写盘，只记下待写，游戏退出后统一同步（deferred 不是失败）
+    if (state.gameRunning) {
+      return {
+        synced: false,
+        wrote_file: false,
+        deferred: true,
+        expectation_file_path: look.installed ? `${state.settings.mods_dir}\\${relPath}\\save-guard.json` : null,
+        generated_at: generatedAt,
+        total_saves: total,
+        rescanned_saves: 0,
+        cached_saves: 0,
+        scan_duration_ms: 0,
+        message: "游戏正在运行，进存档保护清单会在游戏退出后自动同步",
+      };
+    }
     const message = !look.installed
       ? `已扫描 ${total} 个存档，但尚未安装内置模组`
       : rescanned > 0
@@ -4653,6 +4673,7 @@ Object.assign(handlers, mockBisect(bisectHost), {
     const res: SyncSaveGuardResult = {
       synced: look.installed,
       wrote_file: look.installed && Boolean(p?.force_rescan),
+      deferred: false,
       expectation_file_path: look.installed ? `${state.settings.mods_dir}\\${relPath}\\save-guard.json` : null,
       generated_at: generatedAt,
       total_saves: total,
@@ -4678,12 +4699,31 @@ Object.assign(handlers, mockBisect(bisectHost), {
     return { ok: true, message: "ok" };
   },
   /** 仅 Mock：直接推一条启动进度（layout / 截图用，状态稳定不随时间走） */
-  mock_v16_launch_state: (p: { phase: "loading" | "ready" | "exited"; sub_phase_zh?: string; elapsed_ms?: number }): SimpleOk => {
+  mock_v16_launch_state: (p: { phase: "loading" | "ready" | "timeout" | "exited"; sub_phase_zh?: string; elapsed_ms?: number }): SimpleOk => {
     const state = st();
     if (p.phase === "exited") {
       state.gameRunning = false;
       emit("game_status_changed", 0, 1, "游戏已退出", null, { running: false, game_running: false });
       emit("smapi_launch_update", 0, 0, "游戏已退出", null, { phase: "exited", mods: 0, packs: 0, errors: 0, warnings: 0 });
+      // 和后端一样：退出事件先发，save-guard 增量同步排在后面，做完再推 save_guard_updated
+      void sleep(400).then(() => emit("save_guard_updated", state.saves.length, state.saves.length, "游戏退出后已同步进存档保护清单", null, null));
+      return { ok: true, message: "ok" };
+    }
+    if (p.phase === "timeout") {
+      if (!state.gameRunning) {
+        state.gameRunning = true;
+        emit("game_status_changed", 1, 1, "StardewModdingAPI.exe 已启动", null, { running: true, pid: 4242 });
+      }
+      emit("smapi_launch_update", 0, 8, "等了 10 分钟还没到标题画面，已停止计时", null, {
+        phase: "timeout",
+        errors: 0,
+        warnings: 0,
+        sub_phase: "timeout",
+        sub_phase_zh: "等了 10 分钟还没到标题画面，已停止计时",
+        elapsed_ms: 600000,
+        title_ready_ms: null,
+        boot_run_id: null,
+      });
       return { ok: true, message: "ok" };
     }
     if (!state.gameRunning) {
@@ -4937,6 +4977,28 @@ Object.assign(handlers, mockBisect(bisectHost), {
     if (!u.downloadedVersion) {
       fail("APP_UPDATE_NOT_AVAILABLE", "未找到已下载就绪的新版安装包，请先下载新版管家。");
     }
+    if (u.errorMode === "file_locked") {
+      fail("APP_UPDATE_FILE_LOCKED", "新版安装包正被杀毒软件或其他程序临时占用（已重试 5 次），当前管家没有改动。请稍后重试，或打开下载页手动更新。", {
+        exe_dir: exeDir,
+        releases_url: RELEASES_URL,
+      });
+    }
+    if (u.errorMode === "swap_broken") {
+      fail(
+        "APP_UPDATE_SWAP_BROKEN",
+        "替换管家程序时中途失败，自动把备份改回原名也失败了。请手动把「SDV-Mod-Manager.exe.old」改名为「SDV-Mod-Manager.exe」，再双击启动管家。",
+        {
+          from_filename: "SDV-Mod-Manager.exe.old",
+          to_filename: "SDV-Mod-Manager.exe",
+          from_path: oldExePath,
+          to_path: exePath,
+          exe_dir: exeDir,
+          swap_error: "拒绝访问。 (os error 5)",
+          heal_error: "另一个程序正在使用此文件，进程无法访问。 (os error 32)",
+          releases_url: RELEASES_URL,
+        },
+      );
+    }
     const targetVersion = u.downloadedVersion;
     const prevVersion = u.currentVersion;
     await sleep(100);
@@ -4971,6 +5033,9 @@ Object.assign(handlers, mockBisect(bisectHost), {
     if (state.gameRunning) {
       fail("GAME_RUNNING", "星露谷或 SMAPI 正在运行，请先退出游戏再回退管家版本。");
     }
+    if (u.bisectOverride ?? mockBisectActive()) {
+      fail("APP_UPDATE_ROLLBACK_BISECT_ACTIVE", "正在进行闪退排查，请先在「问题修复」页完成或取消排查，再回到上一版。");
+    }
     if (!u.canRollback) {
       fail("APP_UPDATE_BACKUP_MISSING", "找不到上一版程序（.exe.old）或升级前数据备份，为保护当前数据无法回退。");
     }
@@ -4992,6 +5057,7 @@ Object.assign(handlers, mockBisect(bisectHost), {
       exe_path: exePath,
       restored_db: true,
       restored_settings: hadSettings,
+      must_restart_immediately: true,
       message: `已换回上一版管家${restoredVersion ? `（v${restoredVersion}）` : ""}并还原升级前的数据，重启管家即可生效。`,
       status: buildMockAppUpdateStatus(state, true),
     };
@@ -5004,6 +5070,12 @@ Object.assign(handlers, mockBisect(bisectHost), {
   },
   restart_app: (): SimpleOk => {
     const u = st().appUpdate;
+    if (u.errorMode === "restart_failed") {
+      fail("APP_UPDATE_RESTART_FAILED", "没能重新打开管家（目标程序可能被杀毒软件拦截或隔离），当前管家没有退出。", {
+        exe_path: "E:\\Tools\\SDV-Mod-Manager\\SDV-Mod-Manager.exe",
+        releases_url: "https://github.com/Tisu769871669/sdv-mod-manager/releases",
+      });
+    }
     if (u.pendingRestart && u.pendingRestartVersion) {
       u.currentVersion = u.pendingRestartVersion;
     }
@@ -5018,6 +5090,8 @@ Object.assign(handlers, mockBisect(bisectHost), {
   mock_v16_app_update: (p: {
     error_mode?: MockAppUpdateState["errorMode"];
     exe_dir_writable?: boolean;
+    /** 强制「闪退排查进行中」；null = 看真实排查状态 */
+    bisect_active?: boolean | null;
     remote_version?: string | null;
     can_rollback?: boolean;
     rollback_version?: string | null;
@@ -5047,6 +5121,7 @@ Object.assign(handlers, mockBisect(bisectHost), {
     if (p.can_rollback !== undefined) u.canRollback = p.can_rollback;
     if (p.rollback_version !== undefined) u.rollbackVersion = p.rollback_version;
     if (p.download_step_ms !== undefined) u.downloadStepMs = p.download_step_ms;
+    if (p.bisect_active !== undefined) u.bisectOverride = p.bisect_active;
     if (p.game_running !== undefined && p.game_running !== state.gameRunning) {
       state.gameRunning = p.game_running;
       emit("game_status_changed", 1, 1, p.game_running ? "StardewModdingAPI.exe 已启动" : "游戏已退出", null, { running: p.game_running });
@@ -5259,6 +5334,7 @@ function initialAppUpdate(): MockAppUpdateState {
     errorMode: "none",
     downloadStepMs: 90,
     checkCalls: [],
+    bisectOverride: null,
   };
 }
 
@@ -5289,6 +5365,9 @@ function buildMockAppUpdateStatus(state: State, fromCache: boolean): AppUpdateSt
     exe_path: "E:\\Tools\\SDV-Mod-Manager\\SDV-Mod-Manager.exe",
     exe_dir_writable: u.exeDirWritable,
     game_running: state.gameRunning,
+    bisect_active: u.bisectOverride ?? mockBisectActive(),
+    // 回退后数据库已是旧版结构，只能立即重启（和后端一样：pending 且原因是回退）
+    must_restart_immediately: u.pendingRestart && u.restartReason === "rollback",
     releases_page_url: "https://github.com/Tisu769871669/sdv-mod-manager/releases",
   };
 }

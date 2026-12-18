@@ -2669,9 +2669,9 @@ export interface AppUpdateStatus {
   exe_dir_writable: boolean;
   game_running: boolean;
   /** 当前是否正处于闪退排查进行中（进行中禁止回退管家版本） */
-  bisect_active?: boolean;
+  bisect_active: boolean;
   /** 是否必须立即重启管家（回退数据库后旧版表结构已变更，不可允许「稍后手动重启」） */
-  must_restart_immediately?: boolean;
+  must_restart_immediately: boolean;
   releases_page_url: string;
 }
 
@@ -2711,7 +2711,7 @@ export interface AppUpdateRollbackResult {
   restored_db: boolean;
   restored_settings: boolean;
   /** 是否必须立即重启管家（回退成功后恒为 true，前端不可提供「稍后手动重启」） */
-  must_restart_immediately?: boolean;
+  must_restart_immediately: boolean;
   message: string;
   status: AppUpdateStatus;
 }
@@ -2826,7 +2826,7 @@ export interface SyncSaveGuardResult {
   synced: boolean;
   wrote_file: boolean;
   /** 游戏运行中跳过落盘、已登记待写标记并在游戏退出后统一同步时为 true */
-  deferred?: boolean;
+  deferred: boolean;
   expectation_file_path: string | null;
   generated_at: string;
   total_saves: number;

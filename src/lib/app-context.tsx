@@ -32,7 +32,8 @@ export interface ActiveTask {
 }
 
 export interface LaunchState {
-  phase: "idle" | "starting" | "loading" | "ready" | "exited";
+  /** V1.6 Q：timeout = 后端 600 秒还没等到标题画面，已停止计时（游戏可能还开着） */
+  phase: "idle" | "starting" | "loading" | "ready" | "timeout" | "exited";
   message: string;
   current: number;
   total: number;
@@ -275,7 +276,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         }
         case "smapi_launch_update": {
           const d = (ev.data ?? {}) as { phase?: string; errors?: number; warnings?: number; sub_phase_zh?: string | null; elapsed_ms?: number | null; title_ready_ms?: number | null; boot_run_id?: string | null };
-          const phase = d.phase === "ready" ? "ready" : d.phase === "exited" ? "exited" : "loading";
+          const phase = d.phase === "ready" ? "ready" : d.phase === "exited" ? "exited" : d.phase === "timeout" ? "timeout" : "loading";
           if (phase === "exited") {
             setGameRunning(false);
             setLaunchState((l) => ({ ...l, phase, message: ev.message, current: 0, total: 0 }));

@@ -48,10 +48,15 @@ export function StatusStrip() {
       </div>
       <div className="flex shrink-0 items-center gap-4">
         <AppUpdatePill />
-        {gameRunning && launch.phase !== "exited" && (
-          <span className="flex items-center gap-1 font-medium text-accent-ink">
+        {gameRunning && (
+          <span className="flex items-center gap-1 font-medium text-accent-ink" data-testid="status-game">
             <Gamepad2 className="size-3.5" />
-            {launch.phase === "ready" ? "游戏进行中（这时不能改模组）" : "游戏加载中"}
+            {/* 只有从管家点开始游戏、还没到标题画面时才算「加载中」；从 Steam 直接启动的（phase 停在 idle / exited）按「进行中」显示 */}
+            {launch.phase === "starting" || launch.phase === "loading"
+              ? "游戏加载中"
+              : launch.phase === "timeout"
+                ? "游戏还没到标题画面（已停止计时）"
+                : "游戏进行中（这时不能改模组）"}
           </span>
         )}
         {overview && (

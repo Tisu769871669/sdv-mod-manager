@@ -1108,9 +1108,9 @@ function SavesTab({ saves, error, reload }: { saves: SaveGameInfo[] | undefined;
 }
 
 function SaveCard({ save: s, profiles, guard }: { save: SaveGameInfo; profiles: ModProfile[]; guard?: ReactNode }) {
-  const { version, bump, gameRunning, launch } = useApp();
+  const { version, bump, gameRunning } = useApp();
   const { startFromSave, launching, launchingSave } = useSaveSafety();
-  const playing = gameRunning && launch.phase !== "exited";
+  const playing = gameRunning;
   const toast = useToast();
   const confirm = useConfirm();
   const [open, setOpen] = useState(false);

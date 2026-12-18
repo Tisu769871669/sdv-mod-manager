@@ -76,7 +76,8 @@ export function BootReadyLine({ launch }: { launch: LaunchState }) {
 export function BootPerfPanel() {
   const { version, launch } = useApp();
   // 新的一次启动记下来（到标题画面 / 退出）后重新读
-  const runKey = `${launch.phase === "ready" || launch.phase === "exited" ? launch.phase : "x"}:${launch.bootRunId ?? ""}`;
+  // 到标题画面 / 超时停止计时 / 退出，后端都会落一条启动记录
+  const runKey = `${launch.phase === "ready" || launch.phase === "timeout" || launch.phase === "exited" ? launch.phase : "x"}:${launch.bootRunId ?? ""}`;
   const runs = useAsync(() => api.listBootRuns({ limit: 50 }), [version, runKey]);
   const latest = runs.data?.latest_completed ?? runs.data?.runs[0] ?? null;
   const detail = useAsync(() => (latest ? api.getBootRunDetail({ run_id: latest.run_id }) : Promise.resolve(null)), [latest?.run_id, version]);
@@ -284,8 +285,8 @@ function SlowMods({ breakdown }: { breakdown: BootTimingBreakdown }) {
 /* ── 体检建议 ── */
 
 function AdvisoryCard({ a, onChanged }: { a: BootHealthAdvisory; onChanged: () => void }) {
-  const { navigate, gameRunning, launch } = useApp();
-  const playing = gameRunning && launch.phase !== "exited";
+  const { navigate, gameRunning } = useApp();
+  const playing = gameRunning;
   const confirm = useConfirm();
   const { toggle, pending } = useModActions();
   const icon =
@@ -373,8 +374,8 @@ const MUSIC_STATUS: Record<string, { label: string; tone: "success" | "warning" 
 };
 
 function MusicStreamCard({ item, onChanged }: { item: BootOptimizationItemPreview; onChanged: () => void }) {
-  const { gameRunning, launch, bump } = useApp();
-  const playing = gameRunning && launch.phase !== "exited";
+  const { gameRunning, bump } = useApp();
+  const playing = gameRunning;
   const toast = useToast();
   const confirm = useConfirm();
   const [busy, setBusy] = useState<"apply" | "revert" | null>(null);

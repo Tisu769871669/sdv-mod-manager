@@ -161,6 +161,7 @@ export function Modal({
   footer,
   width = "max-w-lg",
   tone = "default",
+  dismissible = true,
 }: {
   open: boolean;
   onClose: () => void;
@@ -171,9 +172,11 @@ export function Modal({
   footer?: ReactNode;
   width?: string;
   tone?: "default" | "danger" | "warning";
+  /** false：不显示右上角关闭按钮，Esc 和点背景都关不掉（只能点弹窗里的按钮，比如回退后必须立即重启） */
+  dismissible?: boolean;
 }) {
   const closeRef = useRef(onClose);
-  closeRef.current = onClose;
+  closeRef.current = dismissible ? onClose : () => {};
   const dialogRef = useRef<HTMLDivElement>(null);
   // 可访问性：打开时把焦点移入弹窗，Tab 在弹窗内循环，关闭后焦点回到触发按钮
   useEffect(() => {
@@ -231,7 +234,7 @@ export function Modal({
   if (!open) return null;
   return createPortal(
     <div className="fixed inset-0 z-[75] flex items-center justify-center p-6">
-      <div className="absolute inset-0 animate-fade-in bg-scrim" onClick={onClose} />
+      <div className="absolute inset-0 animate-fade-in bg-scrim" onClick={dismissible ? onClose : undefined} />
       <div
         role="dialog"
         aria-modal="true"
@@ -251,9 +254,11 @@ export function Modal({
               {subtitle && <p className="mt-0.5 text-footnote text-ink-3">{subtitle}</p>}
             </div>
           </div>
-          <button type="button" aria-label="关闭" onClick={onClose} className="grid size-7 place-items-center rounded-full bg-fill-2 text-ink-3 hover:bg-fill-3 hover:text-ink">
-            <X className="size-3.5" />
-          </button>
+          {dismissible && (
+            <button type="button" aria-label="关闭" onClick={onClose} className="grid size-7 place-items-center rounded-full bg-fill-2 text-ink-3 hover:bg-fill-3 hover:text-ink">
+              <X className="size-3.5" />
+            </button>
+          )}
         </div>
         <div className="scroll-thin flex-1 overflow-y-auto px-6 pt-2 pb-5">{children}</div>
         {footer && <div className="flex flex-wrap items-center justify-end gap-2 px-6 pt-2 pb-5">{footer}</div>}

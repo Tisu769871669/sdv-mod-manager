@@ -24,8 +24,8 @@ export function useSaveGuardStatus(): AsyncState<SaveGuardStatusResponse> {
 /* ══════════════════════════ 整体状态卡 ══════════════════════════ */
 
 export function SaveGuardOverview({ status }: { status: AsyncState<SaveGuardStatusResponse> }) {
-  const { gameRunning, launch, bump } = useApp();
-  const playing = gameRunning && launch.phase !== "exited";
+  const { gameRunning, bump } = useApp();
+  const playing = gameRunning;
   const toast = useToast();
   const look = useLookModAction();
   const [syncing, setSyncing] = useState(false);
@@ -35,7 +35,9 @@ export function SaveGuardOverview({ status }: { status: AsyncState<SaveGuardStat
     setSyncing(true);
     try {
       const r = await api.syncSaveGuard({ force_rescan: true });
-      toast.success("全部存档检查完了", `检查了 ${r.total_saves} 个存档`);
+      // 游戏开着时后端不写盘、只记下待办（deferred），这不是失败
+      if (r.deferred) toast.info("游戏正在运行，先不检查", "游戏退出后会自动检查。");
+      else toast.success("全部存档检查完了", `检查了 ${r.total_saves} 个存档`);
       status.reload();
     } catch (e) {
       toast.error("检查没成功", e);

@@ -188,16 +188,23 @@ export function prettyCategory(c: string) {
 
 /**
  * 游戏是否在跑（给首页卡片、顶栏、底栏用）。
- * V1.5 F5-1：收到「已退出」后立即算作没在跑，哪怕随后的刷新还读到了旧的进程状态，也不会残留「正在加载模组 100%」。
+ * 直接看 gameRunning：退出事件到达时 app-context 已把它置为 false（后端确认进程清理完才发退出事件）；
+ * 不能再用 launch.phase !== "exited" 兜底，否则同一会话里退出后又从 Steam 启动游戏会被误判成没在跑。
  */
 export function isPlaying(gameRunning: boolean, launch: Pick<LaunchState, "phase">) {
-  return (gameRunning && launch.phase !== "exited") || launch.phase === "starting";
+  return gameRunning || launch.phase === "starting";
+}
+
+/** 加载阶段（有进度条、在计时）：只有点了开始游戏后、到标题画面或超时之前才算 */
+export function isLoadingPhase(launch: Pick<LaunchState, "phase">) {
+  return launch.phase === "starting" || launch.phase === "loading";
 }
 
 /** 首页 / 顶栏卡片上的进度文字 */
 export function launchLabel(launch: Pick<LaunchState, "phase" | "subPhaseZh">, pct: number) {
   // V1.6 Q：ready 现在等到真正出现标题画面才来；加载中优先显示后端给的「正在做什么」
   if (launch.phase === "loading" && launch.subPhaseZh) return launch.subPhaseZh.replace(/\.{3}$|…$/, "…");
+  if (launch.phase === "timeout") return "超过 10 分钟还没到标题画面";
   return launch.phase === "ready" ? "游戏已到标题画面" : launch.phase === "starting" ? "正在启动游戏…" : launch.phase === "loading" ? `正在加载模组 ${pct}%` : "游戏正在运行";
 }
 
@@ -212,7 +219,7 @@ export function useLaunch() {
   const start = useCallback(() => startGame(backupOn), [startGame, backupOn]);
   const pct = launch.total > 0 ? Math.min(100, Math.round((launch.current / launch.total) * 100)) : 0;
   const playing = isPlaying(gameRunning, launch);
-  return { start, startFromSave, launching, launchingSave, backupOn, setBackupPref, enabled, launch, gameRunning: gameRunning && launch.phase !== "exited", playing, pct };
+  return { start, startFromSave, launching, launchingSave, backupOn, setBackupPref, enabled, launch, gameRunning, playing, pct };
 }
 
 /** 兼容状态筛选（资产库的「已损坏」「有修复版」快捷筛选） */

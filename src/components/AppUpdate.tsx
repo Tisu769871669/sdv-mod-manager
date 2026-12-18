@@ -12,18 +12,20 @@ import {
   CircleCheck,
   Download,
   ExternalLink,
+  FolderOpen,
   History,
   LoaderCircle,
   RefreshCw,
   RotateCcw,
   ShieldCheck,
+  Split,
   TriangleAlert,
   X,
 } from "lucide-react";
 import type { AppUpdateProgressPhase, AppUpdateStatus } from "../lib/ipc-types";
 import { api, IpcError, isTauriRuntime, openExternalUrl, subscribeAppEvents } from "../lib/tauri-bridge";
 import { useApp } from "../lib/app-context";
-import { formatBeijing, formatBeijingDate, formatBytes } from "../lib/format";
+import { cx, formatBeijing, formatBeijingDate, formatBytes } from "../lib/format";
 import { errorMessage } from "../lib/errors";
 import { Modal, ModalIcon, useConfirm, useToast } from "./overlays";
 import { Button, ProgressBar, Switch } from "./ui";
@@ -39,6 +41,8 @@ interface UpdateError {
   code: string | null;
   message: string;
   releasesUrl: string;
+  /** 后端 details 原样保留（如 SWAP_BROKEN 的 from_filename / to_filename / exe_dir，RESTART_FAILED 的 exe_path） */
+  details: Record<string, unknown> | null;
 }
 
 interface Progress {
@@ -91,17 +95,35 @@ function releasesUrlOf(err: unknown): string {
 }
 
 function fail(op: Op, err: unknown) {
-  patch({ error: { op, code: err instanceof IpcError ? err.code : null, message: errorMessage(err), releasesUrl: releasesUrlOf(err) } });
+  const d = err instanceof IpcError && err.details && typeof err.details === "object" ? (err.details as Record<string, unknown>) : null;
+  patch({ error: { op, code: err instanceof IpcError ? err.code : null, message: errorMessage(err), releasesUrl: releasesUrlOf(err), details: d } });
 }
 
+/** 回退成功后（数据库已回到旧版结构）只能立即重启，不能「稍后手动重启」 */
+export function mustRestartNow(s: AppUpdateStatus | null | undefined): boolean {
+  return !!s && s.pending_restart && (s.must_restart_immediately || s.restart_reason === "rollback");
+}
+
+const str = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v : null);
+/** 去掉文件名，留所在文件夹（Windows / Unix 路径都认） */
+const dirOf = (p: string) => p.replace(/[\\/][^\\/]*$/, "") || p;
+
 /* ══════════════════════════ 错误码 → 大白话 + 下一步 ══════════════════════════ */
+
+type RetryKind = "check" | "download" | "apply" | "restart" | "rollback";
 
 interface Explained {
   title: string;
   next: string;
-  retry?: "check" | "download";
+  retry?: RetryKind;
   retryLabel?: string;
   openPage: boolean;
+  /** 「打开所在文件夹」要打开的路径 */
+  openFolder?: string | null;
+  /** 给「去问题修复页」按钮 */
+  goBisect?: boolean;
+  /** 醒目红框 + 原样显示后端文案，且不能随手关掉 */
+  severe?: boolean;
 }
 
 export function explainUpdateError(e: UpdateError): Explained {
@@ -144,6 +166,40 @@ export function explainUpdateError(e: UpdateError): Explained {
       return { title: "星露谷正在运行", next: "先退出游戏，再来替换或回退管家。", openPage: false };
     case "JOB_RUNNING":
       return { title: "已经在下载了", next: "等这次下载完成就好，不用重复点。", openPage: false };
+    case "APP_UPDATE_FILE_LOCKED":
+      // 杀软扫描时的临时占用，不是目录不可写
+      return {
+        title: "文件被杀毒软件或其他程序临时占用，请稍后重试",
+        next: "一般等几秒再点「重试」就行；一直不行的话，打开下载页手动下载新版。",
+        retry: e.op === "rollback" ? "rollback" : e.op === "restart" ? "restart" : "apply",
+        retryLabel: "重试",
+        openPage: true,
+      };
+    case "APP_UPDATE_SWAP_BROKEN": {
+      const from = str(e.details?.from_filename) ?? "SDV-Mod-Manager.exe.old";
+      const to = str(e.details?.to_filename) ?? "SDV-Mod-Manager.exe";
+      const dir = str(e.details?.exe_dir);
+      return {
+        title: "程序文件没换完，需要你手动改一个文件名",
+        next: `打开管家所在的文件夹${dir ? `（${dir}）` : ""}，找到「${from}」，把它改名成「${to}」，然后双击「${to}」打开管家。改好之前不要删这个文件夹里的任何文件。`,
+        openPage: true,
+        openFolder: dir,
+        severe: true,
+      };
+    }
+    case "APP_UPDATE_ROLLBACK_BISECT_ACTIVE":
+      return { title: "正在进行闪退排查", next: "请先在「问题修复」页结束或取消排查，再回到上一版。", openPage: false, goBisect: true };
+    case "APP_UPDATE_RESTART_FAILED": {
+      const exe = str(e.details?.exe_path);
+      return {
+        title: "没能重新打开管家（可能被杀毒软件拦了），当前管家还开着",
+        next: `${exe ? `管家程序在：${exe}。` : ""}先看看杀毒软件的隔离区有没有拦下它；然后打开这个文件夹，双击 SDV-Mod-Manager.exe 手动启动。实在不行就打开下载页重新下载。`,
+        retry: "restart",
+        retryLabel: "再试一次",
+        openPage: true,
+        openFolder: exe ? dirOf(exe) : null,
+      };
+    }
     default:
       return { title: e.op === "check" ? "没查到新版本信息" : "这一步没成功", next: e.message, openPage: true };
   }
@@ -203,14 +259,16 @@ function useUpdateActions() {
     patch({ busy: "restart", error: null });
     try {
       const r = await api.restartApp();
-      // 桌面版到这里进程已经退出；浏览器预览只是模拟一下
+      // 桌面版：后端拉起新进程成功后才退出当前进程，正常不会走到这里之后太久；浏览器预览只是模拟一下
       if (!isTauriRuntime()) {
         await refreshAppUpdateStatus();
         patch({ open: false });
         toast.success("管家已重启（预览模式模拟）", r.message);
       }
     } catch (e) {
+      // 拉起失败（APP_UPDATE_RESTART_FAILED 等）：当前管家还开着，停掉转圈并给出手动启动指引
       fail("restart", e);
+      await refreshAppUpdateStatus();
     } finally {
       patch({ busy: null });
     }
@@ -254,8 +312,9 @@ function useUpdateActions() {
       confirmText: "回到上一版",
       message: (
         <div className="space-y-2" data-testid="app-rollback-confirm">
-          <p className="font-medium text-ink">升级后新增的后悔药记录和方案会回到升级前，Mods 和存档不受影响。</p>
-          <p>管家程序和设置也会换回升级前自动备份的那一份。换好后重启管家就生效。</p>
+          <p className="font-medium text-ink">管家的整个数据库和设置都会回到升级前那一刻，Mods 文件夹和存档本身不受影响。</p>
+          <p>升级之后新增或改动的这些都会回到升级前的样子：后悔药记录、玩法方案、回收站记录、存档备份记录、标签和笔记、汉化配对、多选一分组、API Key 和其他设置。</p>
+          <p>管家程序也会换回上一版。换好后需要立即重启管家。</p>
         </div>
       ),
     });
@@ -263,8 +322,8 @@ function useUpdateActions() {
     patch({ busy: "rollback", error: null });
     try {
       const r = await api.rollbackAppUpdate();
-      patch({ status: r.status });
-      toast.success(`已换回${r.restored_version ? ` v${r.restored_version}` : "上一版"}`, "重启管家后生效");
+      // 数据库已回到旧版结构，当前进程不能再继续用：直接弹出只能「立即重启管家」的弹窗
+      patch({ status: { ...r.status, must_restart_immediately: r.must_restart_immediately || r.status.must_restart_immediately }, open: true });
     } catch (e) {
       fail("rollback", e);
       await refreshAppUpdateStatus();
@@ -277,7 +336,22 @@ function useUpdateActions() {
     void openExternalUrl(u || state.status?.releases_page_url || RELEASES_PAGE);
   };
 
-  return { st, running, check, download, cancel, applyAndRestart, restart, skip, rollback, openPage };
+  const openFolder = (path: string) => {
+    api
+      .openPathInExplorer({ path })
+      .then((r) => !isTauriRuntime() && r.message && toast.info("资源管理器", r.message))
+      .catch((e) => toast.error("打不开文件夹", e));
+  };
+
+  const retry = (k: RetryKind) => {
+    if (k === "download") return download();
+    if (k === "apply") return applyAndRestart();
+    if (k === "restart") return restart();
+    if (k === "rollback") return rollback();
+    return check();
+  };
+
+  return { st, running, check, download, cancel, applyAndRestart, restart, skip, rollback, openPage, openFolder, retry };
 }
 
 /* ══════════════════════════ 启动时读状态 + 订阅事件 ══════════════════════════ */
@@ -338,7 +412,9 @@ function plain(s: string): string {
   return s
     .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
     .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
-    .replace(/<[^>]*>/g, "")
+    // 只去掉真正的 HTML 标签和注释；像「<包名>」这种中文尖括号文字要保留
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/<\/?[A-Za-z][A-Za-z0-9-]*(?:\s[^<>]*)?\/?>/g, "")
     .replace(/(\*\*|__)(.+?)\1/g, "$2")
     .replace(/`([^`]+)`/g, "$1")
     .trim();
@@ -388,32 +464,66 @@ export function ReleaseNotes({ text }: { text: string }) {
 
 /* ══════════════════════════ 小块：错误条 / 进度条 / 重启提示 ══════════════════════════ */
 
-function ErrorBox({ err, onRetry, onOpenPage, onClose }: { err: UpdateError; onRetry: (k: "check" | "download") => void; onOpenPage: (u: string) => void; onClose: () => void }) {
+interface ErrorActions {
+  onRetry: (k: RetryKind) => void;
+  onOpenPage: (u: string) => void;
+  onOpenFolder: (path: string) => void;
+  onGoBisect: () => void;
+  onClose: () => void;
+}
+
+function ErrorBox({ err, onRetry, onOpenPage, onOpenFolder, onGoBisect, onClose }: { err: UpdateError } & ErrorActions) {
   const x = explainUpdateError(err);
+  const hasActions = !!(x.retry || x.openPage || x.openFolder || x.goBisect);
   return (
-    <div role="alert" data-testid="app-update-error" data-code={err.code ?? ""} className="flex items-start gap-2.5 rounded-ctl bg-danger-soft px-3.5 py-3">
+    <div
+      role="alert"
+      data-testid="app-update-error"
+      data-code={err.code ?? ""}
+      className={cx("flex items-start gap-2.5 rounded-ctl bg-danger-soft px-3.5 py-3", x.severe && "ring-2 ring-danger")}
+    >
       <CircleAlert className="mt-0.5 size-4 shrink-0 text-danger" />
       <div className="min-w-0 flex-1">
         <p className="text-callout font-medium text-danger">{x.title}</p>
-        <p className="mt-0.5 text-footnote leading-relaxed text-ink-2">{x.next}</p>
-        {(x.retry || x.openPage) && (
+        {/* 严重错误（如程序文件没换完）原样显示后端的话，再给大白话的下一步 */}
+        {x.severe && err.message && (
+          <p className="mt-1 text-footnote leading-relaxed [overflow-wrap:anywhere] text-ink" data-testid="app-update-error-message">
+            {err.message}
+          </p>
+        )}
+        <p className="mt-0.5 text-footnote leading-relaxed [overflow-wrap:anywhere] text-ink-2" data-testid="app-update-error-next">
+          {x.next}
+        </p>
+        {hasActions && (
           <div className="mt-2 flex flex-wrap gap-2">
             {x.retry && (
               <Button size="sm" variant="secondary" icon={<RefreshCw className="size-3.5" />} onClick={() => onRetry(x.retry!)}>
                 {x.retryLabel}
               </Button>
             )}
+            {x.openFolder && (
+              <Button size="sm" variant="secondary" icon={<FolderOpen className="size-3.5" />} onClick={() => onOpenFolder(x.openFolder!)}>
+                打开所在文件夹
+              </Button>
+            )}
+            {x.goBisect && (
+              <Button size="sm" variant="secondary" icon={<Split className="size-3.5" />} onClick={onGoBisect}>
+                去问题修复页
+              </Button>
+            )}
             {x.openPage && (
               <Button size="sm" variant="secondary" icon={<ExternalLink className="size-3.5" />} onClick={() => onOpenPage(err.releasesUrl)}>
-                打开下载页手动下载
+                {x.severe ? "打开下载页" : "打开下载页手动下载"}
               </Button>
             )}
           </div>
         )}
       </div>
-      <button type="button" aria-label="关闭提示" className="grid size-6 shrink-0 place-items-center rounded-full text-ink-3 hover:bg-fill-2 hover:text-ink" onClick={onClose}>
-        <X className="size-3.5" />
-      </button>
+      {!x.severe && (
+        <button type="button" aria-label="关闭提示" className="grid size-6 shrink-0 place-items-center rounded-full text-ink-3 hover:bg-fill-2 hover:text-ink" onClick={onClose}>
+          <X className="size-3.5" />
+        </button>
+      )}
     </div>
   );
 }
@@ -447,21 +557,26 @@ function DownloadProgress({ p, onCancel }: { p: Progress; onCancel: () => void }
 function RestartNotice({ s, busy, onRestart, onLater }: { s: AppUpdateStatus; busy: Op | null; onRestart: () => void; onLater?: () => void }) {
   const ver = s.pending_restart_version ? `v${s.pending_restart_version}` : null;
   const rollback = s.restart_reason === "rollback";
+  const forced = mustRestartNow(s);
   return (
     <div className="flex flex-wrap items-center gap-3 rounded-ctl bg-accent-soft px-3.5 py-3" data-testid="app-update-pending">
       <CircleCheck className="size-4 shrink-0 text-accent-ink" />
       <div className="min-w-[200px] flex-1">
         <p className="text-callout font-medium text-ink">{rollback ? `已换回上一版${ver ? `（${ver}）` : ""}，重启管家后生效` : "已替换，重启管家后生效"}</p>
-        <p className="mt-0.5 text-footnote text-ink-2">{ver ? `重启后用的就是 ${ver}。` : "重启后就是新的版本。"}正在进行的事情会先保存好再重启。</p>
+        <p className="mt-0.5 text-footnote text-ink-2">
+          {forced
+            ? `数据已经回到升级前，现在这个管家不能再继续用了，需要立即重启${ver ? `（重启后是 ${ver}）` : ""}。`
+            : `${ver ? `重启后用的就是 ${ver}。` : "重启后就是新的版本。"}正在进行的事情会先保存好再重启。`}
+        </p>
       </div>
       <div className="flex shrink-0 flex-wrap gap-2">
-        {onLater && (
+        {onLater && !forced && (
           <Button size="sm" variant="ghost" onClick={onLater}>
             稍后手动重启
           </Button>
         )}
         <Button size="sm" variant="primary" icon={<RotateCcw className="size-3.5" />} loading={busy === "restart"} onClick={onRestart} data-testid="app-update-restart">
-          重启管家
+          立即重启管家
         </Button>
       </div>
     </div>
@@ -493,12 +608,31 @@ function NotWritableNote({ onOpenPage }: { onOpenPage: () => void }) {
 
 /* ══════════════════════════ 更新说明弹窗 ══════════════════════════ */
 
+function useErrorActions(a: ReturnType<typeof useUpdateActions>): ErrorActions {
+  const { navigate } = useApp();
+  return {
+    onRetry: (k) => void a.retry(k),
+    onOpenPage: (u) => a.openPage(u),
+    onOpenFolder: (p) => a.openFolder(p),
+    onGoBisect: () => {
+      if (!mustRestartNow(state.status)) patch({ open: false });
+      navigate("diagnostics", { tab: "crash" });
+    },
+    onClose: () => patch({ error: null }),
+  };
+}
+
 function AppUpdateDialog() {
   const a = useUpdateActions();
+  const errActions = useErrorActions(a);
   const { st, running } = a;
   const s = st.status;
-  const close = () => patch({ open: false });
-  if (!st.open || !s) return null;
+  const forced = mustRestartNow(s);
+  const close = () => {
+    if (!forced) patch({ open: false });
+  };
+  // 回退成功后数据库已是旧版结构：弹窗一直开着，只能点「立即重启管家」
+  if ((!st.open && !forced) || !s) return null;
   const latest = s.latest;
   const ready = !!latest && s.downloaded_version === latest.version;
   const downloading = st.busy === "download" || s.downloading;
@@ -558,13 +692,14 @@ function AppUpdateDialog() {
     <Modal
       open
       onClose={close}
+      dismissible={!forced}
       width="max-w-xl"
       icon={
         <ModalIcon>
           <CircleArrowUp className="size-4" />
         </ModalIcon>
       }
-      title={pending ? "重启管家完成更新" : canUpdate ? "管家有新版本" : "管家已是最新版本"}
+      title={forced ? "需要立即重启管家" : pending ? "重启管家完成更新" : canUpdate ? "管家有新版本" : "管家已是最新版本"}
       footer={footer}
     >
       <div className="space-y-3" data-testid="app-update-dialog">
@@ -581,16 +716,9 @@ function AppUpdateDialog() {
           </div>
         )}
 
-        {pending && <RestartNotice s={s} busy={st.busy} onRestart={a.restart} onLater={close} />}
+        {pending && <RestartNotice s={s} busy={st.busy} onRestart={a.restart} onLater={forced ? undefined : close} />}
 
-        {err && (
-          <ErrorBox
-            err={err}
-            onRetry={(k) => (k === "download" ? a.download() : a.check())}
-            onOpenPage={(u) => a.openPage(u)}
-            onClose={() => patch({ error: null })}
-          />
-        )}
+        {err && <ErrorBox err={err} {...errActions} />}
 
         {!pending && downloading && st.progress && <DownloadProgress p={st.progress} onCancel={a.cancel} />}
         {!pending && downloading && !st.progress && (
@@ -671,8 +799,9 @@ export function AppUpdatePill() {
 
 export function AppUpdateCard() {
   const a = useUpdateActions();
+  const errActions = useErrorActions(a);
   const { st, running } = a;
-  const { settings, setSettings } = useApp();
+  const { settings, setSettings, navigate } = useApp();
   const toast = useToast();
   const s = st.status;
   const [savingToggle, setSavingToggle] = useState(false);
@@ -747,14 +876,7 @@ export function AppUpdateCard() {
 
       {s?.pending_restart && <RestartNotice s={s} busy={st.busy} onRestart={a.restart} />}
       {line}
-      {err && (
-        <ErrorBox
-          err={err}
-          onRetry={(k) => (k === "download" ? a.download() : a.check())}
-          onOpenPage={(u) => a.openPage(u)}
-          onClose={() => patch({ error: null })}
-        />
-      )}
+      {err && <ErrorBox err={err} {...errActions} />}
       {s && !s.exe_dir_writable && <NotWritableNote onOpenPage={() => a.openPage()} />}
 
       <div className="flex items-center gap-3 rounded-ctl bg-fill px-3.5 py-2.5">
@@ -770,8 +892,25 @@ export function AppUpdateCard() {
           <div className="min-w-[200px] flex-1">
             <p className="text-footnote text-ink-2">新版用着不顺手？可以回到升级前的版本。</p>
             {running && <GameRunningNote>请先退出星露谷再回退管家版本。</GameRunningNote>}
+            {s.bisect_active && (
+              <p className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-footnote text-warning" data-testid="app-rollback-bisect">
+                <TriangleAlert className="size-3.5 shrink-0" />
+                <span className="min-w-0">正在进行闪退排查，先在「问题修复」页结束或取消排查，才能回到上一版。</span>
+                <Button size="xs" variant="link" onClick={() => navigate("diagnostics", { tab: "crash" })}>
+                  去问题修复页
+                </Button>
+              </p>
+            )}
           </div>
-          <Button size="sm" variant="secondary" icon={<History className="size-3.5" />} disabled={running || (!!st.busy && st.busy !== "rollback")} loading={st.busy === "rollback"} onClick={a.rollback} data-testid="app-rollback-btn">
+          <Button
+            size="sm"
+            variant="secondary"
+            icon={<History className="size-3.5" />}
+            disabled={running || s.bisect_active || (!!st.busy && st.busy !== "rollback")}
+            loading={st.busy === "rollback"}
+            onClick={a.rollback}
+            data-testid="app-rollback-btn"
+          >
             回到上一版{s.rollback_version ? `（v${s.rollback_version}）` : ""}
           </Button>
         </div>

@@ -369,8 +369,8 @@ function TopBar({ under }: { under: boolean }) {
       {view !== "overview" &&
         (running ? (
           <Button size="sm" variant="tinted" onClick={() => L.launch.errors > 0 && navigate("diagnostics", { tab: "log" })} className="rounded-full">
-            <span className={cx("size-1.5 rounded-full bg-accent", L.launch.phase !== "ready" && "animate-pulse")} />
-            {L.launch.phase === "ready" ? "游戏进行中" : L.launch.phase === "starting" ? "正在启动…" : L.launch.phase === "loading" ? `加载中 ${L.pct}%` : "游戏运行中"}
+            <span className={cx("size-1.5 rounded-full", L.launch.phase === "timeout" ? "bg-warning" : "bg-accent", (L.launch.phase === "starting" || L.launch.phase === "loading") && "animate-pulse")} />
+            {L.launch.phase === "ready" ? "游戏进行中" : L.launch.phase === "starting" ? "正在启动…" : L.launch.phase === "loading" ? `加载中 ${L.pct}%` : L.launch.phase === "timeout" ? "加载超时" : "游戏运行中"}
             {L.launch.phase === "ready" && L.launch.errors > 0 && <span className="num text-danger">{L.launch.errors} 处报错</span>}
           </Button>
         ) : (
