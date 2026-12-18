@@ -1,6 +1,6 @@
 # 星露谷模组管家 · SDV Mod Manager
 
-[![Version](https://img.shields.io/badge/version-1.5.0-2f6b4f)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.6.0-2f6b4f)](CHANGELOG.md)
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%2F%2011-0078d4)](#下载与安装)
 [![License: MIT](https://img.shields.io/badge/license-MIT-c98324)](LICENSE)
 
@@ -106,6 +106,30 @@
 - **互斥组**：农场地图、温室地图、UI 美化、人物立绘等同一时间只能用一个的模组，可以放进一个「互斥组」，在组里选一个就会自动停用其他（也可以全部停用回到原版）。管家能根据 Content Patcher 的改动自动建议分组。
 - **美化预览**：直接预览模组里的 PNG 素材（立绘会自动裁出头像），还能把同一组里的几个美化模组并排比一比再决定用哪个。
 
+### 启动加速与启动体检
+- **启动体检**：「问题修复 → 启动体检」记下每次从管家开始游戏到真正出现标题画面用了多久，和上次比快了还是慢了、两次之间装删改了哪些模组；拆成 8 个阶段的耗时条，并列出能确定拖慢启动的模组。最多保留最近 50 次记录。
+- **首页加载卡片说实话**：加载时显示现在在做哪一步、已经用了几秒；真正到了标题画面才显示「游戏已到标题画面」和「这次用时多少秒，比上次快 / 慢多少秒」。
+- **音乐边播边读**：一键把大型音乐包里的长背景音乐改成边播边读，启动时不用先把整首歌解压进内存；不动音效和环境音，随时可以撤销。在一套约 450 个模组的库上测了 2 次，到标题画面从约 82 秒降到约 57 秒，内存少用约 500 MB；模组少的话省得也少。
+- **体检建议**：发现 SinZational Speedy Solutions 和 Stardropium 的缓存冲突时，可以确认后一键停用 SinZ（「后悔药」里可撤销）；开了好几套界面美化时提醒你只留一套；游戏跑在核显上时告诉你怎么在 Windows 里设成高性能显卡（只给指引，不改系统设置）。
+
+<p align="center">
+  <img src="docs/screenshots/v16/boot-check.png" width="70%" alt="启动体检：最近一次启动用时、和上次比、8 个阶段耗时">
+</p>
+
+### 进存档保护
+- 进存档时，如果这个存档用到的「会往存档里加东西」的模组没加载（停用了、删了、换错了方案），游戏里会先弹出提醒，可以选「返回标题画面（不存档）」，存档文件一点不动；选继续玩的话，睡觉前还会再提醒一次。
+- 「玩法方案 → 存档与备份」里每个存档都写着用到几个这类模组、现在缺哪几个；点开能看到每个模组加了什么、开没开、缺了会怎样。
+- 靠内置模组「模组管家·换装与存档保护」1.2.0 在游戏里检查，存档页会提示你安装或更新；闪退排查期间不弹提醒。
+
+<p align="center">
+  <img src="docs/screenshots/v16/save-guard.png" width="70%" alt="存档与备份：每个存档用到哪些会往存档里加东西的模组">
+</p>
+
+### 管家自更新
+- 启动后自动检查有没有新版本（6 小时内最多一次，设置里可以关），有新版只在底部状态条提醒，不弹窗打断。
+- 看过更新说明后点「立即更新」：下载完自动核对 SHA-256，「替换并重启」前自动备份当前程序和 `data\` 里的数据库、设置。
+- 用着不顺手可以在「设置 → 关于管家与版本更新」里「回到上一版」（见[常见问题](#常见问题)）。
+
 ### 其他好用的小功能
 - **快捷键雷达**：从各模组的 `config.json` 里找出快捷键，汇总成一张速查表，并标出已启用模组之间抢同一个键的冲突。
 - **中文简介和翻译**：不用 API Key 就能批量拉取 N 网上的模组简介和封面，并翻成中文；搜索时可以用中文功能词找到英文模组。
@@ -121,7 +145,7 @@
 3. 给它单独建一个文件夹（例如 `D:\Tools\SDV-Mod-Manager\`），把 exe 放进去，双击运行即可，不需要安装。
    - 管家的所有数据（设置、数据库、备份、回收站、封面缓存等）都放在 **exe 旁边的 `data\` 文件夹**里。
    - 请不要放在 `C:\Program Files` 这类需要管理员权限才能写入的位置。
-   - **升级**：用新版 exe 替换旧的即可，`data\` 文件夹保留不动。**换电脑**：把 exe 和 `data\` 一起拷过去。
+   - **升级**：1.6 起可以在管家里一键更新（「设置 → 关于管家与版本更新」，有新版时底部状态条也会提醒）。**从 1.5 或更早版本升到 1.6 这一次要手动下载**：用新版 exe 替换旧的即可，`data\` 文件夹保留不动。**换电脑**：把 exe 和 `data\` 一起拷过去。
 
 **关于 WebView2**：管家的界面依赖微软的 WebView2 运行时（Edge 浏览器内核）。Windows 11 自带；Windows 10 一般已经随系统更新或 Edge 装好。单文件版本身不附带安装程序，如果双击后一直没有窗口弹出，请到微软官网安装 [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)（选「常青版 Evergreen」）后再试。
 
@@ -152,7 +176,7 @@
 
 ## 隐私与网络
 
-管家不收集任何统计数据，也不会自动检查自己的更新。大部分联网都发生在你主动操作时（检查更新、搜索、下载、翻译、分享日志）。下面是代码里会访问的全部网站：
+管家不收集任何统计数据。大部分联网都发生在你主动操作时（检查更新、搜索、下载、翻译、分享日志）；唯一的自动联网是检查管家自己的新版本：启动后会访问 `api.github.com/repos/Tisu769871669/sdv-mod-manager/releases/latest`，6 小时内最多一次，可以在「设置 → 关于管家与版本更新」里关掉；下载新版走 GitHub 的发布文件服务器。下面是代码里会访问的全部网站：
 
 | 网站 | 什么时候 | 做什么 |
 | :-- | :-- | :-- |
@@ -161,6 +185,7 @@
 | **N 网 API**（`api.nexusmods.com`） | 搜索、查文件、拉简介/封面/更新内容、找汉化、下载 | 公开查询不需要 Key；下载、校验账号、部分更新说明会带上你的 API Key |
 | **N 网的图片和下载服务器** | 拉封面、下载压缩包 | 地址由 N 网 API 返回 |
 | **GitHub**（`api.github.com`、`github.com` 及其下载服务器） | 检查和下载发布在 GitHub 上的模组、拉更新说明 | 可选填 GitHub Token 以提高查询次数上限 |
+| **GitHub**（`api.github.com/repos/Tisu769871669/sdv-mod-manager/releases/latest` 和 GitHub 的发布文件服务器） | 启动后自动检查管家新版本（6 小时内最多一次，可在设置里关）；你点「检查管家更新」「立即更新」时 | 查管家有没有新版本、下载新版 `SDV-Mod-Manager.exe`；匿名访问，**不带**你填的 GitHub Token，也不带任何账号信息 |
 | **MyMemory 翻译**（`api.mymemory.translated.net`） | 你点「翻译」且没有配置别的翻译服务时 | 免费机翻兜底，会发送要翻译的英文文本 |
 | **你自己配置的 AI 翻译服务**（OpenAI 兼容接口，如 DeepSeek） | 你点「翻译」时 | 发送要翻译的文本；地址和 Key 由你填写 |
 | **本机 Ollama**（默认 `http://127.0.0.1:11434`） | 你选用本机 AI 翻译时 | 只在你自己的电脑上 |
@@ -206,8 +231,8 @@
 **日志医生里什么都没有？**
 它读的是 SMAPI 写的日志（`%AppData%\StardewValley\ErrorLogs\SMAPI-latest.txt`）。先用 SMAPI 启动一次游戏再来看。
 
-**内置模组「模组管家·NPC 外观选择」是什么？装在哪里？**
-它是管家自带的一个小 SMAPI 模组，给角色换美化要靠它在游戏里换贴图。在「角色图鉴」顶部点「安装内置模组」后，它会装在 `Mods\SdvModManager.NpcLook` 文件夹里，随管家一起更新（有新版时图鉴顶部会出现「更新」按钮），不用去 N 网下载。
+**内置模组「模组管家·换装与存档保护」是什么？装在哪里？**
+它是管家自带的一个小 SMAPI 模组（1.6 以前叫「模组管家·NPC 外观选择」），给角色换美化要靠它在游戏里换贴图，进存档保护也靠它在读档时检查。在「角色图鉴」顶部点「安装内置模组」后，它会装在 `Mods\SdvModManager.NpcLook` 文件夹里，随管家一起更新（有新版时图鉴顶部会出现「更新」按钮），不用去 N 网下载。
 
 **给角色换美化会不会改我的存档？**
 不会。它只在游戏里换立绘和行走图的贴图，不碰存档，也不会启用或停用别的模组。你选了哪一套记在它自己文件夹里的 `choices.json`，删掉或停用这个模组，游戏就回到原来的样子。
@@ -216,13 +241,16 @@
 在「角色图鉴」顶部的状态条上点「停用」，选好的外观会保留，以后点「启用」就能接着用；想彻底撤掉，就在「后悔药」里撤销当初那次安装。
 
 **游戏里切换外观的快捷键（F6）怎么改？**
-装了 Generic Mod Config Menu（GMCM）的话，在游戏的模组设置里找「模组管家·NPC 外观选择」改；没装的话，改 `Mods\SdvModManager.NpcLook\config.json` 里的 `ToggleKey`。同一个地方的「立绘与行走图整套切换」（`LinkPortraitAndSprite`）关掉后，F6 会分开切立绘和行走图。
+装了 Generic Mod Config Menu（GMCM）的话，在游戏的模组设置里找「模组管家·换装与存档保护」改；没装的话，改 `Mods\SdvModManager.NpcLook\config.json` 里的 `ToggleKey`。同一个地方的「立绘与行走图整套切换」（`LinkPortraitAndSprite`）关掉后，F6 会分开切立绘和行走图。
 
 **不同存档用不同模组，开存档时会自动切吗？**
 从管家开始游戏时会：在「玩法方案 → 存档与备份」里点存档卡上的「用这个存档的方案开始游戏」，或者用首页「开始游戏」旁边的最近存档下拉，管家会先换成这个存档绑定的方案再启动。直接在游戏标题画面里换存档时，管家不会自动切；这时如果用错了方案，游戏退出后首页会提醒你，可以切回存档绑定的方案，或者改成绑定你这次用的方案。
 
 **汉化中心里那么多模组，都要登记汉化来源吗？**
 不用。只有装了外部汉化（另外下载、覆盖进模组里的中文）的模组才需要登记，就是「汉化中心 → 总览」里的第 3、4 类；登记后模组更新时管家能提醒你把汉化一起装上。第 4 类是还没登记的，可以点「自动识别汉化来源」一键找。其他几类（作者自带中文、本来就是中文、没有文字等）都不用管。
+
+**更新后想回到上一版？**
+在「设置 → 关于管家与版本更新」里点「回到上一版」。管家会把程序换回升级前那一版，同时把整个管家数据库和设置都还原到升级前那一刻：升级之后新增或改动的后悔药记录、玩法方案、回收站记录、存档备份记录、标签和笔记、汉化配对、多选一分组、API Key 和其他设置，都会回到升级前的样子。`Mods` 文件夹和游戏存档本身不受影响。游戏开着时、闪退排查进行中都不能回退；回退后重启管家生效。只有通过管家自更新升级上来的才能回退；手动替换 exe 升级的，可以去 [Release 页](https://github.com/Tisu769871669/sdv-mod-manager/releases) 下载旧版替换。
 
 **闪退排查会不会弄坏存档？**
 开始排查前，管家会自动给每个存档备份一份。排查时每轮只需要进游戏看一眼、不要存档也不要睡觉过夜；如果存档在排查期间被改过，向导会提醒你，并可以一键恢复到排查前的备份。
@@ -233,6 +261,7 @@
 
 每个版本的完整改动见 [CHANGELOG.md](CHANGELOG.md)。
 
+- **1.6.0**（2026-12-18）：启动体检（8 个阶段耗时、和上次比、慢模组）与「音乐边播边读」加速；进存档保护，缺模组时游戏里先提醒、可以不存档返回标题；管家自更新，可回到上一版；整套换高清立绘和游戏里按 F6 规则统一。
 - **1.5.0**（2026-12-17）：存档安全——停用会往存档里加东西的模组前、游戏或 SMAPI 更新后启动前先提醒，可以先备份存档；从存档启动，按存档绑定的方案切换模组；汉化中心新增「总览」；高清立绘（Portraiture）可以按角色选，还能认出纯图片的立绘包。
 - **1.4.0**（2026-12-16）：给每个角色单独选美化，装一个内置模组，游戏里按 F6 也能切；闪退识别和闪退排查，每轮停一半模组，逐轮缩小范围。
 - **1.3.1**（2026-12-16）：「会覆盖汉化」改为只在中文真的会丢时才拦，误拦大幅减少；角色图鉴新增「剧情/幕后角色」分组，并修复真 NPC 被误分进去的问题。
@@ -264,13 +293,13 @@
 ├── tests/
 │   ├── e2e/                # Playwright 脚本（flows / smoke / layout）
 │   └── fixtures/           # 脱敏的模组样本、录制的 smapi.io / N 网响应、SMAPI 日志样本
-├── smapi-mod/              # 管家自带的 SMAPI 模组「NPC 外观选择」（C#，编译好的 dll 打包在 src-tauri/resources/npc-look/）
+├── smapi-mod/              # 管家自带的 SMAPI 模组「换装与存档保护」（C#，编译好的 dll 打包在 src-tauri/resources/npc-look/）
 ├── scripts/build-portable.ps1  # Windows 单文件打包脚本
 └── docs/                   # 架构说明、IPC 契约、截图
 ```
 
 - 架构设计：[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
-- 前后端 IPC 契约（112 个命令）：[docs/IPC_CONTRACT.md](docs/IPC_CONTRACT.md)
+- 前后端 IPC 契约（131 个命令）：[docs/IPC_CONTRACT.md](docs/IPC_CONTRACT.md)
 
 ### 构建与测试
 ```bash
@@ -325,6 +354,9 @@ npm run e2e:layout     # 多分辨率 / 缩放 / 字体的布局回归
 - Tracks base mods and their separate Chinese translations as pairs, merges translation files instead of overwriting them, and warns before an update would wipe out Chinese text that was edited directly into a mod's files.
 - Shows SMAPI compatibility status from smapi.io, installs missing prerequisites, explains SMAPI log errors in plain language, and can share logs via smapi.io (only after explicit confirmation, with usernames hidden by default).
 - NPC gallery: one card per NPC with every mod that changes it, side-by-side portrait comparison and conflict hints.
-- All app data lives in a `data/` folder next to the exe. Network access is limited to smapi.io, Nexus Mods, GitHub and the translation service you choose; no telemetry.
+- Boot check: per-launch time to the title screen split into 8 stages, compared with the previous launch; optional streamed background music to cut load time and memory.
+- Save guard: when a save needs content mods that are not loaded, the bundled SMAPI mod warns in game and lets you return to title without saving.
+- Self-update: checks GitHub for new releases (at most once every 6 hours, can be turned off), verifies SHA-256, replaces itself, and can roll back to the previous version.
+- All app data lives in a `data/` folder next to the exe. Network access is limited to smapi.io, Nexus Mods, GitHub and the translation service you choose; the only automatic request is the self-update check against GitHub Releases; no telemetry.
 
 Downloads: [GitHub Releases](https://github.com/Tisu769871669/sdv-mod-manager/releases). License: [MIT](LICENSE). Not affiliated with ConcernedApe, Nexus Mods or SMAPI.
