@@ -652,7 +652,7 @@ pub fn build_music_stream_pack_json(scan: &MusicStreamScanResult) -> (Value, Val
         "Name": BUILTIN_MUSIC_STREAM_DIR,
         "Author": "SdvModManager",
         "Version": "1.0.0",
-        "Description": "由星露谷模组管家自动生成：将大型音乐包中未开启流式读取的 Music 类长 OGG 音轨设为边播边读（StreamedVorbis: true），零玩法与听感影响，可随时在管家内停用或撤销。",
+        "Description": "由星露谷模组管家自动生成：将大型音乐包中未开启流式读取的 Music 类长 OGG 音轨设为边播边读（StreamedVorbis: true），不改音质、音量和循环，不影响玩法，可随时在管家内停用或撤销。",
         "UniqueID": BUILTIN_MUSIC_STREAM_UID,
         "MinimumApiVersion": "4.0.0",
         "ContentPackFor": {
@@ -795,45 +795,45 @@ pub fn inspect_ogg_vorbis_header(path: &Path) -> AppResult<OggVorbisHeaderInfo> 
     })
 }
 
-/// 只读检查 `SinZational Speedy Solutions` 的 `config.json` 中是否显式开启了 `EnableImageCache: true`
-fn is_sinz_image_cache_explicitly_enabled(mods_root: &Path, sinz: &ModSuite) -> bool {
-    for c in &sinz.components {
-        if let Ok(dir) = checked_existing(mods_root, &c.rel_path) {
-            let cfg_file = dir.join("config.json");
-            if long_path(&cfg_file).is_file() {
-                if let Ok(v) = jsonc::read(&cfg_file) {
-                    if let Some(val) = ci_get(&v, "EnableImageCache") {
-                        if matches!(val, Value::Bool(true))
-                            || matches!(val, Value::String(s) if s.trim().eq_ignore_ascii_case("true"))
-                        {
-                            return true;
-                        }
-                    }
-                }
-            }
-        }
-    }
-    false
-}
-
 type SuiteCompRef<'a> = (&'a ModSuite, &'a ModComponent);
 
-/// 在已扫描套件中定位管家内置音乐优化包与旧版手工包
+/// 在已扫描套件中定位管家内置音乐优化包与旧版手工包；
+/// 存在多副本时优先选实际启用（`enabled && !parent_disabled`）的副本，其次非父级停用副本，按相对路径稳定排序。
 fn find_builtin_and_legacy(
     suites: &[ModSuite],
 ) -> (Option<SuiteCompRef<'_>>, Option<SuiteCompRef<'_>>) {
     let find_uid = |uid: &str| {
-        suites.iter().find_map(|s| {
-            s.components
-                .iter()
-                .find(|c| c.unique_id.eq_ignore_ascii_case(uid))
-                .map(|c| (s, c))
-        })
+        let mut matches: Vec<SuiteCompRef<'_>> = suites
+            .iter()
+            .flat_map(|s| s.components.iter().map(move |c| (s, c)))
+            .filter(|(_, c)| c.unique_id.eq_ignore_ascii_case(uid))
+            .collect();
+        matches.sort_by(|(_, a), (_, b)| {
+            let eff_a = boot_perf::is_component_effectively_enabled(a);
+            let eff_b = boot_perf::is_component_effectively_enabled(b);
+            eff_b
+                .cmp(&eff_a)
+                .then_with(|| a.parent_disabled.cmp(&b.parent_disabled))
+                .then_with(|| {
+                    a.rel_path
+                        .to_ascii_lowercase()
+                        .cmp(&b.rel_path.to_ascii_lowercase())
+                })
+        });
+        matches.into_iter().next()
     };
     (
         find_uid(BUILTIN_MUSIC_STREAM_UID),
         find_uid(LEGACY_MANUAL_OPTIMIZER_UID),
     )
+}
+
+/// 判断目录在磁盘上是否完全为空（读取失败保守返回 `false`）
+fn is_dir_empty(dir: &Path) -> bool {
+    let Ok(mut rd) = fs::read_dir(long_path(dir)) else {
+        return false;
+    };
+    rd.next().is_none()
 }
 
 /// 基于扫描结果与当前库状态构造 `BootOptimizationItemPreview`
@@ -995,9 +995,11 @@ fn collect_preview_advisories(
     if let (Some(sinz_s), Some(star_s)) = (sinz, stardropium) {
         if boot_perf::is_suite_effectively_enabled(sinz_s)
             && boot_perf::is_suite_effectively_enabled(star_s)
-            && !is_sinz_image_cache_explicitly_enabled(engine.mods(), sinz_s)
+            && !boot_perf::is_sinz_image_cache_explicitly_enabled(engine.mods(), sinz_s)
         {
-            if let Some(suggested) = boot_perf::build_sinz_disable_suggested_action(suites) {
+            if let Some(suggested) =
+                boot_perf::build_sinz_disable_suggested_action(Some(engine.mods()), suites)
+            {
                 seen_ids.insert("stardropium_sinz_cache_conflict".into());
                 advisories.push(BootHealthAdvisory {
                     advisory_id: "stardropium_sinz_cache_conflict".into(),
@@ -1006,7 +1008,7 @@ fn collect_preview_advisories(
                         .into(),
                     detail_zh: "同时启用了 Stardropium 与 SinZational Speedy Solutions：Stardropium 检测到 SinZ 后会主动关闭自己的图片缓存，而 SinZ 默认关闭 EnableImageCache，导致界面大贴图无缓存重复合成。不建议盲目开启 SinZ 图片缓存（易致内存暴涨），建议停用 SinZational Speedy Solutions，改由 Stardropium 接管缓存并配合管家的「[管家] 音乐边播边读」加速。".into(),
                     estimated_saving_zh: Some(
-                        "停用冲突的 SinZational Speedy Solutions 后，实测阶段 8 可省下约 14~18 秒"
+                        "停用冲突的 SinZational Speedy Solutions 后，阶段 8 沙盒实测可省下十几到二十多秒"
                             .into(),
                     ),
                     action_kind: "toggle_mods".into(),
@@ -1018,7 +1020,7 @@ fn collect_preview_advisories(
         }
     }
 
-    // 2. 合并最近一次启动记录或 SMAPI-latest.txt 的体检建议（并按当前实时模组库刷新建议操作门控）
+    // 2. 合并最近一次启动记录或 SMAPI-latest.txt 的体检建议（并按当前实时模组库与 SinZ 配置刷新建议操作门控）
     let mut log_advisories: Vec<BootHealthAdvisory> = boot_perf::load_sorted_boot_runs(&engine.db)
         .ok()
         .and_then(|runs| runs.into_iter().next())
@@ -1034,7 +1036,7 @@ fn collect_preview_advisories(
             Vec::new()
         });
 
-    boot_perf::refresh_advisory_actions(&mut log_advisories, suites);
+    boot_perf::refresh_advisory_actions(&mut log_advisories, suites, Some(engine.mods()));
     for adv in log_advisories {
         if adv.advisory_id == "unstreamed_music_ogg" && music_item.status == "applied" {
             continue;
@@ -1054,9 +1056,77 @@ fn collect_preview_advisories(
 // ─────────────── Q 节 B2 IPC 命令正式实现（preview / apply / revert） ───────────────
 
 impl Engine {
+    /// 预览、应用、撤销前先核对磁盘上音乐优化包与旧手工包目录及其 `manifest.json` 是否真实存在：
+    /// - 缓存与磁盘对不上时立即失效并重扫；
+    /// - 只剩一个空目录（无 `manifest.json` 且目录内无任何文件）时顺手清掉，防止后续写入报冲突。
+    fn ensure_boot_opt_disk_consistent(&mut self, allow_cleanup: bool) -> AppResult<Vec<ModSuite>> {
+        let suites = self.lib()?.suites.clone();
+        let mods_root = self.mods().to_owned();
+        if !long_path(&mods_root).is_dir() {
+            return Ok(suites);
+        }
+
+        let mut need_rescan = false;
+        let mut cached_rel_paths: HashSet<String> = HashSet::new();
+        for s in &suites {
+            for c in &s.components {
+                let norm = c.rel_path.replace('\\', "/").to_ascii_lowercase();
+                cached_rel_paths.insert(norm);
+                if c.unique_id.eq_ignore_ascii_case(BUILTIN_MUSIC_STREAM_UID)
+                    || c.unique_id
+                        .eq_ignore_ascii_case(LEGACY_MANUAL_OPTIMIZER_UID)
+                {
+                    let dir_ok = checked_existing(&mods_root, &c.rel_path).ok();
+                    let valid_on_disk = dir_ok.as_ref().is_some_and(|d| {
+                        long_path(d).is_dir() && long_path(&d.join("manifest.json")).is_file()
+                    });
+                    if !valid_on_disk {
+                        if let Some(d) = dir_ok {
+                            if allow_cleanup && long_path(&d).is_dir() && is_dir_empty(&d) {
+                                let _ = fs::remove_dir(long_path(&d));
+                            }
+                        }
+                        need_rescan = true;
+                    }
+                }
+            }
+        }
+
+        // 核对默认内置包路径（启用态与 `.` 停用态）：处理外部手动删空只留空目录或外部新增的情况
+        for default_rel in [
+            BUILTIN_MUSIC_STREAM_DIR.to_owned(),
+            format!(".{BUILTIN_MUSIC_STREAM_DIR}"),
+        ] {
+            let Ok(dir) = checked_existing(&mods_root, &default_rel) else {
+                continue;
+            };
+            if !long_path(&dir).is_dir() {
+                continue;
+            }
+            if is_dir_empty(&dir) {
+                if allow_cleanup {
+                    let _ = fs::remove_dir(long_path(&dir));
+                }
+                if cached_rel_paths.contains(&default_rel.to_ascii_lowercase()) {
+                    need_rescan = true;
+                }
+            } else if long_path(&dir.join("manifest.json")).is_file()
+                && !cached_rel_paths.contains(&default_rel.to_ascii_lowercase())
+            {
+                need_rescan = true;
+            }
+        }
+
+        if need_rescan {
+            self.invalidate_library();
+            return Ok(self.lib()?.suites.clone());
+        }
+        Ok(suites)
+    }
+
     /// Q.3 只读预览当前模组库可用的零玩法影响加载加速项（核心项 `[管家] 音乐边播边读`）
     pub fn preview_boot_optimizations(&mut self) -> AppResult<BootOptimizationPreviewResponse> {
-        let suites = self.lib()?.suites.clone();
+        let suites = self.ensure_boot_opt_disk_consistent(!(self.game_running)())?;
         let scan = scan_music_stream_candidates(self.mods(), &suites);
         let (_, expected_content) = build_music_stream_pack_json(&scan);
         let item = build_music_stream_item_preview(self.mods(), &suites, &scan, &expected_content);
@@ -1085,7 +1155,7 @@ impl Engine {
             self.guard()?;
         }
 
-        let suites = self.lib()?.suites.clone();
+        let suites = self.ensure_boot_opt_disk_consistent(!p.dry_run || !(self.game_running)())?;
         let scan = scan_music_stream_candidates(self.mods(), &suites);
         let (manifest_json, content_json) = build_music_stream_pack_json(&scan);
         let preview_before =
@@ -1185,7 +1255,7 @@ impl Engine {
         let job = id();
         let dst = checked_existing(self.mods(), &target_rel)?;
         let backup_dir = checked(&self.root, &format!("backups/{job}"))?;
-        fs::create_dir(&backup_dir)?;
+        let mut backup_dir_created = false;
         let tmp = LongTempDir::new_in(".sdv-mm-", self.mods())?;
         let staged = tmp.path().join("new0");
         fs::create_dir_all(&staged)?;
@@ -1205,52 +1275,67 @@ impl Engine {
             ..Default::default()
         };
 
-        let saved_backup = if let Some(ref cur_rel) = existing_enabled_rel {
-            let cur_dir = checked_existing(self.mods(), cur_rel)?;
-            let zip = backup_dir.join("0.zip");
-            staging::zip_tree(&cur_dir, &zip)?;
-            moves.push((cur_dir, tmp.path().join("old0")));
-            Some(zip)
-        } else if let Some(ref dis_rel) = existing_disabled_rel {
-            let dis_dir = checked_existing(self.mods(), dis_rel)?;
-            let zip = backup_dir.join("0.zip");
-            staging::zip_tree(&dis_dir, &zip)?;
-            moves.push((dis_dir.clone(), tmp.path().join("old_dis0")));
-            // 撤销时：prepare_restore 先把新包删掉并按 backup 还原到 dst，随后 u.moves 逆序将其移回 dis_dir
-            u.moves.push((dis_dir, dst.clone()));
-            Some(zip)
-        } else {
-            None
-        };
+        let prepare_res = (|| -> AppResult<bool> {
+            let saved_backup = if let Some(ref cur_rel) = existing_enabled_rel {
+                let cur_dir = checked_existing(self.mods(), cur_rel)?;
+                // 仅在真正需要写回滚备份压缩包时才建目录，避免新建或失败时遗留空 backups/<job> 目录
+                fs::create_dir_all(long_path(&backup_dir))?;
+                backup_dir_created = true;
+                let zip = backup_dir.join("0.zip");
+                staging::zip_tree(&cur_dir, &zip)?;
+                moves.push((cur_dir, tmp.path().join("old0")));
+                Some(zip)
+            } else if let Some(ref dis_rel) = existing_disabled_rel {
+                let dis_dir = checked_existing(self.mods(), dis_rel)?;
+                fs::create_dir_all(long_path(&backup_dir))?;
+                backup_dir_created = true;
+                let zip = backup_dir.join("0.zip");
+                staging::zip_tree(&dis_dir, &zip)?;
+                moves.push((dis_dir.clone(), tmp.path().join("old_dis0")));
+                // 撤销时：prepare_restore 先把新包删掉并按 backup 还原到 dst，随后 u.moves 逆序将其移回 dis_dir
+                u.moves.push((dis_dir, dst.clone()));
+                Some(zip)
+            } else {
+                None
+            };
 
-        moves.push((staged, dst.clone()));
-        u.install.push((target_rel.clone(), saved_backup));
-        u.installed_ids.insert(
-            target_rel.clone(),
-            (BUILTIN_MUSIC_STREAM_UID.to_owned(), "1.0.0".to_owned()),
-        );
+            moves.push((staged, dst.clone()));
+            u.install.push((target_rel.clone(), saved_backup));
+            u.installed_ids.insert(
+                target_rel.clone(),
+                (BUILTIN_MUSIC_STREAM_UID.to_owned(), "1.0.0".to_owned()),
+            );
 
-        // 若检测到旧版手工包处于启用态，在同一个原子安装事务里通过 tmp 中转将其原地加 `.` 前缀停用（不移进回收站）
-        let took_over_legacy = if let Some(ref lp) = legacy_to_disable {
-            let legacy_from = checked_existing(self.mods(), &lp.from)?;
-            let legacy_to = checked_existing(self.mods(), &lp.to)?;
-            if !long_path(&legacy_from).is_dir() || long_path(&legacy_to).try_exists()? {
-                return Err(AppError::invalid(format!(
-                    "旧版手工包停用目标冲突：{}",
-                    lp.to
-                )));
+            // 若检测到旧版手工包处于启用态，在同一个原子安装事务里直接原地加 `.` 前缀停用（不移进回收站）
+            if let Some(ref lp) = legacy_to_disable {
+                let legacy_from = checked_existing(self.mods(), &lp.from)?;
+                let legacy_to = checked_existing(self.mods(), &lp.to)?;
+                if !long_path(&legacy_from).is_dir() || long_path(&legacy_to).try_exists()? {
+                    return Err(AppError::invalid(format!(
+                        "旧版手工包停用目标冲突：{}",
+                        lp.to
+                    )));
+                }
+                moves.push((legacy_from.clone(), legacy_to.clone()));
+                u.moves.push((legacy_from, legacy_to));
+                Ok(true)
+            } else {
+                Ok(false)
             }
-            let legacy_stage = tmp.path().join("legacy0");
-            moves.push((legacy_from.clone(), legacy_stage.clone()));
-            moves.push((legacy_stage, legacy_to.clone()));
-            u.moves.push((legacy_from, legacy_to));
-            true
-        } else {
-            false
+        })();
+
+        let took_over_legacy = match prepare_res {
+            Ok(v) => v,
+            Err(e) => {
+                if backup_dir_created {
+                    let _ = fs::remove_dir_all(long_path(&backup_dir));
+                }
+                return Err(e);
+            }
         };
 
         let affected_count = 1 + usize::from(took_over_legacy);
-        self.execute_install(&moves, Some(tmp), &u.install.clone(), || {
+        let install_res = self.execute_install(&moves, Some(tmp), &u.install.clone(), || {
             self.record(
                 &job,
                 "apply_boot_optimization",
@@ -1258,7 +1343,14 @@ impl Engine {
                 start,
                 Some(&u),
             )
-        })?;
+        });
+        if let Err(e) = install_res {
+            // 若自动恢复已完成（非恢复未完成错误），清掉本次未生效的备份目录，避免留下孤儿备份目录
+            if backup_dir_created && !e.message.contains("自动恢复未完成") {
+                let _ = fs::remove_dir_all(long_path(&backup_dir));
+            }
+            return Err(e);
+        }
         self.invalidate_library();
 
         // 事务完成后重新扫描生成最新预览状态
@@ -1331,7 +1423,7 @@ impl Engine {
             self.guard()?;
         }
 
-        let suites = self.lib()?.suites.clone();
+        let suites = self.ensure_boot_opt_disk_consistent(!p.dry_run || !(self.game_running)())?;
         let scan = scan_music_stream_candidates(self.mods(), &suites);
         let (_, expected_content) = build_music_stream_pack_json(&scan);
         let preview_before =

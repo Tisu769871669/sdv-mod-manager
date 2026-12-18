@@ -73,7 +73,7 @@ fn portable_fields(root: &Path, table: &str, v: &mut Value, store: bool) -> AppR
 impl Db {
     pub fn open(root: &Path) -> AppResult<Self> {
         let db = Connection::open(root.join("manager.db"))?;
-        db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS fingerprints(path TEXT PRIMARY KEY,mtime TEXT,size INTEGER,body TEXT);")?;
+        db.execute_batch("PRAGMA busy_timeout = 5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS fingerprints(path TEXT PRIMARY KEY,mtime TEXT,size INTEGER,body TEXT);")?;
         for t in [
             "remote",
             "translation_pairings",

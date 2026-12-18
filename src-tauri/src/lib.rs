@@ -241,6 +241,8 @@ pub(crate) type FullEventSink = Arc<Mutex<Vec<AppEvent>>>;
 
 struct Engine {
     session: Option<scheduler::Session>,
+    /// 指向主 `AppState` 调度运行时的弱引用，供游戏退出等后台任务派回主 Engine 串行执行而不重开 Engine
+    runtime: Option<std::sync::Weak<scheduler::Runtime>>,
     #[cfg(test)]
     events: RawEventSink,
     #[cfg(test)]
@@ -264,13 +266,27 @@ struct Engine {
     last_npc_look_cleaned: Vec<NpcLookCleanedChoice>,
     /// 角色换装：按当前模组库算好的外观候选（库失效或同步时清掉），避免图鉴汇总、详情、换装每次都重算
     npc_look_memo: Option<(String, Arc<npc_look::BuildLooksReport>)>,
-    /// V1.6 R：`save_content` 内容指纹内存缓存（随库一起失效，避免每次查档重复 stat 全库 485+ 组件）
+    /// V1.6 R：`save_content` 内容指纹内存缓存（随库一起失效，供 `save_content_cache_v1` 复用）
     save_content_fp: Option<String>,
-    /// V1.6 R：全库内容键反查索引内存缓存（按 `save_content_fp` 索引，多存档扫描共享一次建表）
+    /// V1.6 R：仅随会影响存档实体索引的模组变化而变化的细粒度指纹（供 `save_guard_cache` 复用）
+    save_guard_fp: Option<String>,
+    /// V1.6 R：全库内容键反查索引内存缓存（按 `save_guard_fp` 索引，多存档扫描共享一次建表）
     save_guard_index: Option<(String, Arc<save_guard::SaveContentLookupIndex>)>,
+    /// V1.6 R：游戏运行期间有变更请求写 `save-guard.json` 时记为待写，待退出游戏后由主 Engine 统一同步
+    save_guard_dirty: Arc<std::sync::atomic::AtomicBool>,
 }
 impl Engine {
+    #[cfg(test)]
     fn open(root: PathBuf, cfg: config::Config, logs: PathBuf) -> AppResult<Self> {
+        Self::open_with_exe(root, cfg, logs, None)
+    }
+
+    fn open_with_exe(
+        root: PathBuf,
+        cfg: config::Config,
+        logs: PathBuf,
+        exe_override: Option<PathBuf>,
+    ) -> AppResult<Self> {
         fs::create_dir_all(&root)?;
         for sub in [
             "staging",
@@ -286,10 +302,12 @@ impl Engine {
         }
         let db = db::Db::open(&root)?;
         options::seed_exclusive_groups(&db)?;
-        let exe_path = root.parent().unwrap_or(&root).join("SDV-Mod-Manager.exe");
+        let exe_path = exe_override
+            .unwrap_or_else(|| root.parent().unwrap_or(&root).join("SDV-Mod-Manager.exe"));
         let app_update_ctl = Arc::new(app_update::AppUpdateController::default());
         let engine = Self {
             session: None,
+            runtime: None,
             downloads: github_client::download_client(std::time::Duration::from_secs(60))?,
             http: nexus_client::Client::new(Redirects::Api.client()?, &root),
             images: Redirects::Public.client()?,
@@ -308,7 +326,9 @@ impl Engine {
             last_npc_look_cleaned: Vec::new(),
             npc_look_memo: None,
             save_content_fp: None,
+            save_guard_fp: None,
             save_guard_index: None,
+            save_guard_dirty: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             #[cfg(test)]
             events: Arc::default(),
             #[cfg(test)]
@@ -316,7 +336,7 @@ impl Engine {
             game_running: ops::running,
         };
         engine.recover_installs()?;
-        // 一次性历史配对回写迁移与异常中断下载态清理
+        // 一次性历史配对回写迁移与异常中断下载态清理（仅在真正启动管家时执行一次）
         engine.migrate_installed_pairings_once()?;
         engine.reset_stale_downloading_states()?;
         github_client::clean_downloads(&engine.root.join("staging"));
@@ -330,6 +350,7 @@ impl Engine {
         self.npc_cache = None;
         self.npc_look_memo = None;
         self.save_content_fp = None;
+        self.save_guard_fp = None;
         self.save_guard_index = None;
     }
     fn mods(&self) -> &Path {
@@ -581,6 +602,11 @@ fn receive(app: &tauri::AppHandle, args: Vec<String>) {
     }
 }
 pub fn run() {
+    // M4/S6：若由上一代管家重启拉起并带有 `--wait-pid <旧pid>`，先在初始化单实例锁、清理残留与打开数据库之前等旧进程完全退出（最多 10 秒）
+    let startup_args: Vec<String> = std::env::args().collect();
+    if let Some(parent_pid) = app_update::parse_wait_pid_arg(&startup_args) {
+        let _ = app_update::wait_for_pid_exit(parent_pid, std::time::Duration::from_secs(10));
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _| {
             receive(app, args)
@@ -595,12 +621,12 @@ pub fn run() {
             );
             let path = checked(&root, "settings.json")?;
             let cfg = config::Config::load(&path, config::detect)?;
-            let mut engine = Engine::open(root, cfg, config::logs())?;
-            engine.exe_path = app_update::normalize_runtime_exe_path(&current_exe);
+            let normalized_exe = app_update::normalize_runtime_exe_path(&current_exe);
+            let mut engine =
+                Engine::open_with_exe(root, cfg, config::logs(), Some(normalized_exe))?;
             // 仅 update-sandbox 测试构建：读环境变量指向本地假 Release（正式包不编译这一行）
             #[cfg(feature = "update-sandbox")]
             app_update::apply_update_sandbox_env(&engine.app_update_ctl);
-            app_update::cleanup_app_update_remnants(&engine.exe_path, &engine.root);
             if !path.try_exists()? {
                 write_json(&path, &engine.cfg)?;
             }

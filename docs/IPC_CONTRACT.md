@@ -869,8 +869,8 @@ export interface StagingPortraiturePack {
    - `exclusive_log_block`（`confidence: "high"`）：`GameLaunched` 阶段如 `Fashion Sense` 连续按包加载块且单包跨度 $\ge 2000\text{ ms}$。
    - **只读体检建议规则（`BootHealthAdvisory.advisory_id`）**：内置 `unstreamed_music_ogg`、`duplicate_ui_themes`、`integrated_gpu_detected`、`speedy_audio_file_lock_race`、`stardropium_sinz_cache_conflict`（`Stardropium` 避让 `SinZ` 图片缓存而后者未开缓存导致阶段 8 重算暴涨）。
    - **结构化建议操作（`BootHealthAdvisory.suggested_action?: BootAdvisorySuggestedAction | null`）**：
-     - 当命中 `stardropium_sinz_cache_conflict` 且**本地模组库中 `SinZational Speedy Solutions` 与 `Stardropium` 两者均处于实际启用态**时，`action_kind` 为 `"toggle_mods"`，`action_target` 为 `SinZ` 的 `suite_key`，并在 `suggested_action` 中返回前端调用既有 `toggle_mods` 所需的全部字段：`{ kind: "toggle_mods", target_type: "suite", suite_key, display_name, enable: false, currently_enabled: true, consequence_zh }`（其中 `consequence_zh` 用大白话说明预计省下约 14~18 秒、修好并发音频丢音效、其附带的游戏内切地图加速未做长玩实测，以及可经后悔药撤销）。
-     - 若 `SinZ` 或 `Stardropium` 任一方已停用或缺失，`stardropium_sinz_cache_conflict` 在历史日志剖析中仍可正常展示，但 `suggested_action` 必为 `null`。后端**不新增**停用 `SinZ` 的专用命令，亦**绝不修改**任何第三方模组的 `config.json`。
+     - 当命中 `stardropium_sinz_cache_conflict` 且**本地模组库中 `SinZational Speedy Solutions` 与 `Stardropium` 两者均处于实际启用态且 SinZ 的 `config.json` 未显式开启 `EnableImageCache: true`** 时，`action_kind` 为 `"toggle_mods"`，`action_target` 为 `SinZ` 的 `suite_key`，并在 `suggested_action` 中返回前端调用既有 `toggle_mods` 所需的全部字段：`{ kind: "toggle_mods", target_type: "suite", suite_key, display_name, enable: false, currently_enabled: true, consequence_zh }`（其中 `consequence_zh` 用大白话说明沙盒实测可省下十几到二十多秒、修好并发音频丢音效、其附带的游戏内切地图加速未做长玩实测，以及可经后悔药撤销）。
+     - 若 `SinZ` 或 `Stardropium` 任一方已停用/缺失，或 SinZ 已按实时磁盘配置显式开启 `EnableImageCache: true`，则在预览、历史记录（`get_boot_run_detail`）与日志剖析（`parse_smapi_log`）中均不给出停用 SinZ 按钮（`suggested_action` 为 `null`）。后端**不新增**停用 `SinZ` 的专用命令，亦**绝不修改**任何第三方模组的 `config.json`。
 
 4. **向后兼容扩展字段**：
    - `SmapiLogReport`（`parse_smapi_log` 返回值）：新增 `boot_timing?: BootTimingBreakdown | null`（Rust 侧 `#[serde(default)]`）。
@@ -880,13 +880,13 @@ export interface StagingPortraiturePack {
 #### Q.2 实时启动事件 `smapi_launch_update` 扩展与启动历史存储规范
 
 1. **`smapi_launch_update` 事件 `data` 扩展（全部可选，100% 兼容现有前端）**：
-   - 保留原有字段：`mods`、`packs`、`errors`、`warnings`、`load_ms`、`phase`（`"loading" | "ready" | "exited"`）。
+   - 保留原有字段：`mods`、`packs`、`errors`、`warnings`、`load_ms`、`phase`（`"loading" | "ready" | "timeout" | "exited"`）。
    - 新增可选字段：
-     - `sub_phase`: 当前所处的 `BootStageKey` 或 `"title_ready"`；
+     - `sub_phase`: 当前所处的 `BootStageKey`、`"title_ready"` 或 `"timeout"`；
      - `sub_phase_zh`: 面向玩家的实时人话提示（如 `"内容补丁正在解析 273 个内容包..."`、`"正在切换中文界面与合成贴图..."`）；
      - `elapsed_ms`: 自点击启动起算的实时已耗时毫秒数；
      - `mods_ready_ms`: 到达 `Mods loaded and ready!` 的毫秒数；
-     - `title_ready_ms`: 真正到达标题画面就绪锚点时的总毫秒数；`phase: "ready"` 已正式校准至标题画面真正就绪锚点（附 600 秒安全上限与极简环境 `Type 'help' for help` 后静默 5 秒兜底，且采用增量字节追加追踪，避免加载期间每 500 ms 整份重解析日志抢占 CPU）；
+     - `title_ready_ms`: 真正到达标题画面就绪锚点时的总毫秒数；`phase: "ready"` 已正式校准至标题画面真正就绪锚点（附 600 秒安全上限与极简环境 `Type 'help' for help` 后静默 5 秒兜底，遇到进程结束/闪退立即停止计时不误判完成；达到 600 秒上限时主动补推一次 `phase: "timeout"` 通知前端停止累加计时器；且采用增量字节追加追踪，避免加载期间每 500 ms 整份重解析日志抢占 CPU）；
      - `boot_run_id`: 写入启动历史后的 `run_id`。
    - **启动记录状态（`BootRunSummary.status`）**：
      - `"completed"`：已到达标题画面就绪锚点；
@@ -913,7 +913,7 @@ export interface StagingPortraiturePack {
    - 事务、旧手工包接管与回收站闭环：
      - 扫描当前模组库时若检测到旧版手工包 `Tisu.StreamedVorbisMusicOptimizer` 处于启用状态，`preview_boot_optimizations` 在 `notes_zh` 明确提示「检测到旧版手工包，启用后由管家接管」；
      - `apply_boot_optimization` 在**同一个安装事务**里生成/更新并启用 `Mods/[管家] 音乐边播边读`，同时将已启用的旧手工包原地加 `.` 前缀停用（不移入回收站），写入 `backups/` + `jobs` + `undo` 返回 `job_id`，通过 `rollback_job` 后悔药撤销时两者一并原子还原；
-     - 模组库增删改启停导致当前已生成的 `content.json` 与最新扫描结果不一致时，`preview_boot_optimizations` 返回 `status: "outdated"` 提示刷新；
+     - 模组库增删改启停导致当前已生成的 `content.json` 与最新扫描结果不一致时，`preview_boot_optimizations` 返回 `status: "outdated"` 提示刷新；在预览、应用、撤销前均会核对磁盘上对应目录及其 `manifest.json` 是否真实存在（若被手动删除则主动失效缓存并重扫，仅剩空目录时自动清理；存在多个副本时优先选用实际启用的副本）；
      - `revert_boot_optimization` 仅处理管家自己的 `[管家] 音乐边播边读` 包（默认 `mode="trash"` 软卸载移入 `./data/trash/<trash_id>/` 并记 `uninstall` 事务；`mode="disable"` 原地加 `.` 前缀停用并记 `toggle` 事务），**绝不自动重新启用旧手工包**，并在返回 `message` 中明确说明。
 
 2. **错误码**：`GAME_RUNNING`（应用或撤销优化时游戏正在运行）、`NOT_FOUND`（指定的 `run_id` / `log_path` / `optimization_id` 不存在）、`INVALID_INPUT`（参数非法）、`JOB_RUNNING`、`IO_ERROR`、`DB_ERROR`。
@@ -1128,10 +1128,11 @@ export interface StagingPortraiturePack {
   1. **切换玩法方案 / 互斥组时**：`switch_profile`（`dry_run=false`）、`select_exclusive_option`、`create_playthrough_profile`；
   2. **启停 / 安装 / 卸载 / 回滚模组时**：`toggle_mods`、`apply_staging`、`apply_updates_batch`、`uninstall_suites`、`restore_trash`、`rollback_job`、`rollback_jobs`、`bisect_start`、`bisect_finish`；
   3. **存档与方案绑定变化时**：`create_profile`、`update_profile`、`delete_profile`、`resolve_save_profile_mismatch`（`rebind_to_played`）；
-  4. **启动游戏前**：`launch_game` 与 `launch_for_save` 在拉起 `StardewModdingAPI.exe` 前增量校验各存档主文件 `mtime`，仅对自上次扫描后变新的存档增量重扫，确保直接从 Steam 玩过后再用管家启动也始终最新；
-  5. **游戏退出后（方案 A 补充落库）**：`crash::record_exit_with_saves` 从日志读到 `Context: loaded save '<folder>'`（非 `bisect` 期间）时，将该存档当次加载的纯 C# 兜底类存档内容模组与已识别模组元数据记入管家历史表，防止后续卸载模组后丢失中文名与新增内容说明；
-  6. **内置模组安装/启用/更新完成或显式调用 `sync_save_guard` 时**。
-- **缓存策略**：每个存档的扫描结果按 `(主存档文件 mtime, 主存档文件字节数, spacecore-serialization.json mtime, 模组库 save_content 指纹)` 持久化缓存于 SQLite；日常切方案、开关模组时 100% 命中缓存，重写 `save-guard.json` 耗时 < 2 ms。
+  4. **启动游戏前**：`launch_game` 在拉起 `StardewModdingAPI.exe` 前增量校验各存档主文件 `mtime`，仅对变新存档重扫；`launch_for_save` 则仅增量同步目标存档，避免启动前扫描无关存档。同时会先取消后台预扫 `BG_WARM`，防止并发抢资源；
+  5. **游戏运行期间延迟写盘**：游戏运行时，`sync_save_guard` IPC 及任何变更钩子均不写 `save-guard.json`，仅登记待写标记（`sync_save_guard` 返回 `synced: false, wrote_file: false, deferred: true`），待游戏退出后统一同步；
+  6. **游戏退出后（先推退出事件 + 主引擎异步增量同步 + 方案 A 历史清理）**：退出监控先判定退出类型并补记启动记录，**立即**发出 `game_status_changed(false)` 与 `smapi_launch_update(phase="exited")`，随后将 save-guard 增量同步派回主 `AppState` 的 `Engine` 串行执行（不再新开 `Engine::open`，绝不干扰后台下载中的 `.part` 文件），完成后再推送 `save_guard_updated`。当玩家在缺少某模组的状态下进档并**实际保存了档**（退出时该存档 `mtime` 比进游戏前新），自动从该存档的历史表移除该模组的纯 C# 兜底及纯历史兜底条目；若选「返回标题画面（不存档）」导致 `mtime` 未变，则保留条目；XML / `modData` 实际扫描仍查到证据的以扫描结果为准；
+  7. **内置模组安装/启用/更新完成或显式调用 `sync_save_guard` 时**。
+- **缓存与安全扫描上限**：每个存档的扫描结果按 `(主存档文件 mtime, 主存档文件字节数, spacecore-serialization.json mtime, 仅影响 adds_to_save 的模组库索引指纹)` 持久化缓存于 SQLite（仅改动汉化或纯外观贴图包不会触发全部存档缓存失效）；XML 流式扫描施加防御上限（`text_buf` 截断 4 KiB、嵌套栈深度上限 256、单文件读取上限 512 MiB，超限时视作无法检查并安全放行）。
 - **`save-guard.json` 示例 JSON**：
   ```json
   {
@@ -1403,6 +1404,7 @@ export interface SaveGuardStatusResponse {
 export interface SyncSaveGuardResult {
   synced: boolean;
   wrote_file: boolean;
+  deferred?: boolean;
   expectation_file_path: string | null;
   generated_at: string;
   total_saves: number;
@@ -1426,9 +1428,9 @@ export interface SyncSaveGuardResult {
 | `download_app_update` | `DownloadAppUpdateRequest` | `AppUpdateDownloadResult` | 流式下载新版 `SDV-Mod-Manager.exe` 到 exe 同目录临时文件 `.sdv-app-update-*.part`，实时推送 `app_update_progress` 事件，支持随时取消；下载后强制校验 SHA-256 与 GitHub Asset `digest` 一致，不一致立即删除并报错 |
 | `cancel_app_update_download` | *(无)* | `SimpleOk` | 立即中断正在进行的自更新下载并删除 `.part` 临时文件；若无进行中下载，则清理尚未替换的 `.sdv-app-update-ready.exe` 临时包 |
 | `apply_app_update` | *(无)* | `AppUpdateApplyResult` | 游戏未运行时：先通过 `VACUUM INTO` 将 `data/manager.db`（含未落盘 WAL）与 `data/settings.json` 备份至 `data/app_update_backup/`，再把运行中的 `SDV-Mod-Manager.exe` 改名为 `SDV-Mod-Manager.exe.old`、把校验通过的新版临时文件移入原名并置 `pending_restart=true` |
-| `rollback_app_update` | *(无)* | `AppUpdateRollbackResult` | 游戏未运行且 `.exe.old` 与 `data/app_update_backup/manager.db` 均在时：把 `.exe.old` 换回 `SDV-Mod-Manager.exe`，同时在单事务内还原升级前的 `manager.db` 与 `settings.json`，置 `pending_restart=true` |
+| `rollback_app_update` | *(无)* | `AppUpdateRollbackResult` | 游戏未运行、无闪退排查进行中且 `.exe.old`、`data/app_update_backup/manager.db` 与 `settings.json` 备份均完整可解析时：先给当前库和设置留保护副本，再换回 `.exe.old` 并单事务还原整个 `manager.db` 与 `settings.json`（中途任意一步失败则三者一并恢复），返回 `must_restart_immediately=true` |
 | `skip_app_update_version` | `SkipAppUpdateRequest` | `AppUpdateStatus` | 记录玩家选择跳过的版本号（传 `null` 或空串清除跳过）；跳过后自动检查与底部状态条不再提示这一版，直到更高版本发布 |
-| `restart_app` | *(无)* | `SimpleOk` | 执行 `PRAGMA wal_checkpoint(TRUNCATE)` 刷盘后释放 `tauri-plugin-single-instance` 互斥锁，拉起新版（或回退后的）`SDV-Mod-Manager.exe` 并退出当前进程 |
+| `restart_app` | *(无)* | `SimpleOk` | 执行 `PRAGMA wal_checkpoint(TRUNCATE)` 刷盘后在主线程同步释放 `tauri-plugin-single-instance` 互斥锁，以 `--wait-pid <旧pid>` 同步拉起目标 `SDV-Mod-Manager.exe`；仅在拉起成功后退出旧进程，拉起失败则返回 `APP_UPDATE_RESTART_FAILED` 且保持当前管家运行 |
 
 **S 节设置模型新增字段（向后兼容，Rust 侧默认 `true`）**：
 - `SettingsPublic.auto_check_app_update`（`boolean`，默认 `true`）与 `UpdateSettingsRequest.auto_check_app_update`（`boolean | null`）：「启动时自动检查管家更新」开关，持久化于 `data/settings.json`（旧版配置文件缺省该键时自动按 `true` 加载）。关闭后启动不再自动联网检查，调用 `check_app_update({ force: false })` 也直接返回本地状态；手动点「检查管家更新」调用 `check_app_update({ force: true })` 照常可用。
@@ -1436,7 +1438,7 @@ export interface SyncSaveGuardResult {
 #### S.2 行为细则与安全边界
 
 1. **自动检查开关、匿名请求与 6 小时节流**：
-   - 固定请求公开接口 `https://api.github.com/repos/Tisu769871669/sdv-mod-manager/releases/latest`，**严禁附带用户配置的 `github_token`**（避免过期或权限受限 Token 导致公开接口 401/403 失败），复用 `Redirects::Api` 与 `github_client::download_client` 代理及 TLS 策略。
+   - 固定请求公开接口 `https://api.github.com/repos/Tisu769871669/sdv-mod-manager/releases/latest`，**严禁附带用户配置的 `github_token`**（避免过期或权限受限 Token 导致公开接口 401/403 失败），复用 `Redirects::Api` 与 `github_client::download_client` 代理及 TLS 策略。解析 `html_url` 时强制校验以 `https://github.com/` 开头，不通过时回退为官方 `RELEASES_PAGE_URL`。
    - 仅当 `SettingsPublic.auto_check_app_update == true`（默认开启）时，管家启动完成后延迟约 3 秒在后台静默执行一次 `check_app_update({ force: false })`；若开关已关闭则不发起启动检查（手动调用 `check_app_update({ force: false })` 同样直接返回本地状态、零网络请求与零事件推送）。开关开启且距 `meta["app_update"].last_checked_at` 不足 6 小时（21,600 秒）时直接命中 SQLite 缓存不发请求；若发现新版本且 `should_prompt == true`，主动广播一条 `app_update_progress`（`data.phase = "available"`）。手动检查调用 `check_app_update({ force: true })` 不受开关与 6 小时节流限制，照常联网查询。
    - 版本比较严格遵循语义化版本（SemVer 2.0.0，剥离前导 `v`/`V` 与 `+build` 元数据，正式版高于 `-rc`/`-beta` 预发布版）。
 2. **下载、取消与强制 SHA-256 校验**：
@@ -1445,10 +1447,14 @@ export interface SyncSaveGuardResult {
    - 流式写入 `<exe_dir>/.sdv-app-update-<id>.part` 期间通过 `sha2::Sha256` 同步计算 SHA-256；下载完毕 `sync_all()` 后比对摘要，**不一致立即删除 `.part` 临时文件并返回 `APP_UPDATE_CHECKSUM_MISMATCH`**；一致则改名为 `<exe_dir>/.sdv-app-update-ready.exe`。
    - `cancel_app_update_download` 为非阻塞本地命令，通过原子标志与异步通知立即唤醒流式下载循环、关闭句柄并删除临时文件，返回 `APP_UPDATE_CANCELLED`。
 3. **数据备份、原地改名替换与回退（便携版布局）**：
-   - **游戏运行保护**：星露谷或 SMAPI 运行期间调用 `apply_app_update` 或 `rollback_app_update` 一律返回 `GAME_RUNNING`。
+   - **游戏运行与闪退排查保护**：星露谷或 SMAPI 运行期间调用 `apply_app_update` 或 `rollback_app_update` 一律返回 `GAME_RUNNING`；存在进行中的闪退排查（`bisect_active == true`）时调用 `rollback_app_update` 返回 `APP_UPDATE_ROLLBACK_BISECT_ACTIVE`。
    - **数据库 WAL 安全备份**：`manager.db` 运行在 SQLite WAL 模式下（实机 `manager.db-wal` 常达数 MB），**严禁直接 `fs::copy("manager.db")`**；后端统一使用 `VACUUM INTO` 生成完整合并 WAL 帧后的独立一致性快照至 `data/app_update_backup/manager.db`，并一并备份 `data/settings.json` 与 `backup_meta.json`。
-   - **Windows 运行中改名替换**：替换前二次复核 `.sdv-app-update-ready.exe` 的 SHA-256；将正在运行的 `SDV-Mod-Manager.exe` 改名为 `SDV-Mod-Manager.exe.old`，再将新文件移入 `SDV-Mod-Manager.exe`（若第二步失败则立即把 `.old` 改回原名自愈）。
-   - **一键回到上一版**：当 `SDV-Mod-Manager.exe.old` 与 `data/app_update_backup/manager.db` 均在且通过 `PRAGMA integrity_check` 时，`rollback_app_update` 先将当前运行 exe 移至 `.exe.rolled-back`、把 `.exe.old` 换回 `SDV-Mod-Manager.exe`，再通过 `ATTACH DATABASE` 在单事务内将全部表结构与数据还原至升级前备份、刷盘截断 WAL 并还原 `settings.json`。残留的 `.exe.rolled-back` 在重启进入旧版后由启动清理逻辑自动删除。
+   - **Windows 运行中改名替换与杀软抗抖动**：替换前二次复核 `.sdv-app-update-ready.exe` 的 SHA-256；若已存在旧 `.exe.old`，先改名暂存为 `.exe.old.prev`（绝不提前删除），待全部替换完成后才清理，中途失败自动还原。两次主改名（`.exe -> .exe.old`、`ready -> .exe`）均内置 5 次 × 150ms 退避重试以扛过杀毒软件短暂扫描；若第二步失败则立即把 `.old` 改回原名并检查返回值——若自愈也失败，返回 `APP_UPDATE_SWAP_BROKEN`（绝不谎称「已自动恢复」），在 `details` 中给出需手动改回的两个完整文件名。
+   - **一键回到上一版（如实说明数据还原范围）**：
+     - **完整还原范围**：回退会将**整个 `data/manager.db` 与 `data/settings.json` 整体恢复到升级前备份**——不仅包括后悔药记录与玩法方案，还包括升级后新增/修改的回收站记录、存档备份记录、标签、笔记、汉化配对、互斥组、API Key 与各项设置（`Mods/` 与星露谷 `Saves/` 文件本身不受影响）。
+     - **原子保护与强制立即重启**：回退前先校验备份中的 `manager.db` 完整性与 `settings.json` 可解析性，并为当前运行中的 `manager.db` 与 `settings.json` 在 `data/.app_update_rollback_guard/` 留下临时保护副本；后续 exe 换回、单事务 `ATTACH DATABASE` 还原或 `settings.json` 写回中任意一步失败，都会将 exe、数据库与设置整体恢复（且绝不吞掉任何 rename 错误，自愈失败同样返回 `APP_UPDATE_SWAP_BROKEN`）。回退成功后返回 `must_restart_immediately: true`，因数据库表结构已回到旧版，前端必须只允许立即重启。
+     - **降级回 v1.5 残留说明**：从 v1.6 回退到 v1.5.0 后，v1.5 不会自动清理 `SDV-Mod-Manager.exe.rolled-back`（无害，用户可手动删除，或再次升级到 v1.6+ 启动时自动清理）。
+   - **安全重启握手**：`restart_app` 在主线程同步释放单实例锁后，以 `--wait-pid <旧pid>` 同步拉起目标 exe；新进程（v1.6+）在初始化单实例锁、清理残留与打开数据库前先等待旧进程完全退出（最多 10 秒）；若拉起失败则不退出当前管家并返回 `APP_UPDATE_RESTART_FAILED`。回退后拉起 v1.5.0 时，因主线程已先彻底释放单实例锁，且 v1.5.0 会忽略非 `nxm://` 的命令行参数，可正常启动而不被转发或自退。
 
 #### S.3 进度事件（`app_update_progress`）与错误码
 
@@ -1478,11 +1484,15 @@ export interface SyncSaveGuardResult {
   - `NETWORK_ERROR`：GitHub 连不上、连接超时或下载中途断流（`details: { "releases_url": "https://github.com/Tisu769871669/sdv-mod-manager/releases" }`）；前端展示大白话原因，提供「重试」与「打开下载页」按钮。
   - `APP_UPDATE_RATE_LIMITED`：GitHub 匿名接口限流（HTTP 403 / 429，`details: { "releases_url": "..." }`）；前端提示访问频繁稍后再试，提供「打开下载页」按钮。
   - `APP_UPDATE_DIR_NOT_WRITABLE`：管家所在文件夹只读或无管理员写入权限，如位于 `Program Files`（`details: { "exe_dir": "...", "releases_url": "..." }`）；前端提示把管家文件夹移到普通盘符目录，或点击「打开下载页」手动下载。
+  - `APP_UPDATE_FILE_LOCKED`：目标文件被杀毒软件或其他程序临时独占占用（Windows `os error 32/33`，`details: { "exe_dir": "...", "releases_url": "..." }`）；前端提示文件被杀软临时占用、请稍后重试或打开下载页手动更新，不再误报「目录不可写」。
+  - `APP_UPDATE_SWAP_BROKEN`：替换或回退中途失败，且自动将备份程序改回原名时也失败（`details: { "from_filename": "...", "to_filename": "...", "from_path": "...", "to_path": "...", "exe_dir": "...", "swap_error": "...", "heal_error": "...", "releases_url": "..." }`）；前端必须醒目展示需手动把 `from_filename` 改回 `to_filename`，绝不提示「已自动恢复」，并提供打开目录与下载页入口。
+  - `APP_UPDATE_ROLLBACK_BISECT_ACTIVE`：当前存在正在进行的闪退排查（`details: null`）；前端提示先在「问题修复」页完成或取消闪退排查后再回退版本。
+  - `APP_UPDATE_RESTART_FAILED`：重启时目标 `SDV-Mod-Manager.exe` 缺失或被杀软拦截拉起失败，当前管家未退出（`details: { "exe_path": "...", "releases_url": "..." }`）；前端提示检查杀软隔离区或手动双击启动，并提供打开下载页入口。
   - `APP_UPDATE_DIGEST_MISSING`：Release 缺少 `.exe` 资产或缺少 `sha256:...` 摘要（`details: { "releases_url": "..." }`）；前端提示无法自动核验安装包，提供「打开下载页」手动查看。
   - `APP_UPDATE_CHECKSUM_MISMATCH`：下载文件 SHA-256 与 GitHub `digest` 不一致，临时文件已自动删除（`details: { "expected_sha256": "...", "actual_sha256": "...", "releases_url": "..." }`）；前端提示文件损坏已自动清理，提供「重新下载」与「打开下载页」。
   - `APP_UPDATE_CANCELLED`：玩家主动点击取消下载，临时文件已删除（`details: null`）；前端收起进度条并回到「立即更新」初始态，无需弹红字报错。
   - `APP_UPDATE_NOT_AVAILABLE`：当前已是最新版或无可用新版可下载（`details: null`）；前端刷新状态展示「当前已是最新版本」。
-  - `APP_UPDATE_BACKUP_MISSING`：回退时缺少 `.exe.old` 或 `data/app_update_backup/manager.db` 损坏（`details: null`）；前端提示升级前备份不存在或已清理，为保护数据不执行回退。
+  - `APP_UPDATE_BACKUP_MISSING`：回退时缺少 `.exe.old`、`data/app_update_backup/manager.db` 损坏或备份的 `settings.json` 无法解析（`details: null`）；前端提示升级前备份不存在或已损坏，为保护数据不执行回退。
 
 #### S.4 示例 JSON 与 TypeScript 类型定义
 
@@ -1601,6 +1611,8 @@ export interface AppUpdateStatus {
   exe_path: string;
   exe_dir_writable: boolean;
   game_running: boolean;
+  bisect_active?: boolean;
+  must_restart_immediately?: boolean;
   releases_page_url: string;
 }
 
@@ -1650,6 +1662,7 @@ export interface AppUpdateRollbackResult {
   exe_path: string;
   restored_db: boolean;
   restored_settings: boolean;
+  must_restart_immediately?: boolean;
   message: string;
   status: AppUpdateStatus;
 }
@@ -1669,7 +1682,7 @@ export interface SkipAppUpdateRequest {
      - 若 `!status.has_update`，轻提示「当前已是最新版本（vX.Y.Z）」；
      - 若 `status.has_update`，即使玩家此前点过「跳过这个版本」（`status.is_skipped == true`），在设置页内也应显示「发现新版本 vX.Y.Z（你之前跳过了提醒）」并可直接点开「查看更新说明 / 立即更新」。
    - 当 `!status.exe_dir_writable` 时，在卡片内显示一行温和黄字：「当前管家所在文件夹不可写（如位于 Program Files），无法自动替换程序，可点击『打开下载页』手动下载覆盖，或把管家文件夹移到普通盘符目录」。
-   - **回到上一版入口**：当 `status.can_rollback == true` 时，在卡片底部提供次级操作「回到上一版{status.rollback_version ? `（v${status.rollback_version}）` : ""}」。点击前弹二次确认框，明确展示这句大白话说明：「升级后新增的后悔药记录和方案会回到升级前，Mods 和存档不受影响」（同时提示程序与设置会一并换回上一版备份）。若 `status.game_running == true`，禁用该按钮并提示「请先退出星露谷再回退管家版本」。
+   - **回到上一版入口**：当 `status.can_rollback == true` 时，在卡片底部提供次级操作「回到上一版{status.rollback_version ? `（v${status.rollback_version}）` : ""}」。点击前弹二次确认框，**必须如实说明完整还原范围**：「整个数据库和 settings.json 都会回到升级前备份，包括升级后新增或修改的玩法方案、后悔药记录、回收站记录、存档备份记录、标签、笔记、汉化配对、互斥组以及 API Key 和管家设置；Mods 和星露谷存档文件本身不受影响」。若 `status.game_running == true` 禁用并提示先退出游戏；若 `status.bisect_active == true` 禁用并提示先完成或取消当前闪退排查。
 2. **底部状态条 · 轻量新版本提醒（不强弹打断）**：
    - 应用启动挂载时调一次 `api.getAppUpdateStatus()` 读取本地状态，并在全局 `subscribeAppEvents` 中监听 `event_type === "app_update_progress"`（当 `settings.auto_check_app_update === true` 且后台 3 秒延迟自动检查发现新版推送 `data.phase === "available"` 时同步刷新状态；若用户关闭了该开关，启动后不再自动检查）。
    - 仅当 `status.should_prompt === true` 时，在底部状态条显示醒目但不挡路的胶囊按钮：`有新版本 v{latest.version}`；玩家点击胶囊再打开「更新说明弹窗」，避免刚打开管家想开玩游戏时被强弹窗口打断。
@@ -1689,7 +1702,8 @@ export interface SkipAppUpdateRequest {
    - 下载并校验通过后：
      - 若当时 `game_running === false`，可自动衔接调用 `api.applyAppUpdate()`（或让玩家点「立即替换并重启」）；
      - 若当时 `game_running === true`，不调用 `applyAppUpdate`，而是在弹窗和状态条提示「新版已下载校验完成，等退出游戏后即可替换」（收到 `game_status_changed` 且 `!running` 时自动点亮「立即替换」按钮）。
-   - `applyAppUpdate()` 或 `rollbackAppUpdate()` 成功后（`status.pending_restart === true`），在弹窗及状态条固定显示醒目提示条：「重启管家完成更新（将切换至 v{status.pending_restart_version}）」，主按钮「立即重启管家」调用 `api.restartApp()`，旁配「稍后手动重启」。
-   - 所有失败场景（连不上 GitHub、限流、目录只读、校验不一致）均直接展示后端返回的大白话 `error.message`，并在弹窗/Toast 旁固定附上「打开下载页」按钮（读取 `error.details?.releases_url ?? status.releases_page_url`）。
+   - `applyAppUpdate()` 成功后（`status.pending_restart === true && !status.must_restart_immediately`），在弹窗及状态条固定显示醒目提示条：「重启管家完成更新（将切换至 v{status.pending_restart_version}）」，主按钮「立即重启管家」调用 `api.restartApp()`，旁配「稍后手动重启」。
+   - `rollbackAppUpdate()` 成功后（`result.must_restart_immediately === true` / `status.must_restart_immediately === true` / `status.restart_reason === "rollback"`），因数据库已还原到旧版结构，**必须去掉「稍后手动重启」按钮，仅允许点击「立即重启管家」**；调用 `api.restartApp()` 若返回 `APP_UPDATE_RESTART_FAILED` 错误，需展示错误提示与手动启动指引，不可假定程序已退出。
+   - 所有失败场景（连不上 GitHub、限流、目录只读、杀软占用 `APP_UPDATE_FILE_LOCKED`、自愈失败 `APP_UPDATE_SWAP_BROKEN`、校验不一致、闪退排查中 `APP_UPDATE_ROLLBACK_BISECT_ACTIVE`、重启失败 `APP_UPDATE_RESTART_FAILED`）均直接展示后端返回的大白话 `error.message`，并在弹窗/Toast 旁固定附上「打开下载页」按钮（读取 `error.details?.releases_url ?? status.releases_page_url`）。
 
 *(总计 131 个注册命令，均在 `src/lib/ipc-types.ts`、`src/lib/tauri-bridge.ts`、`src-tauri/src/models.rs` 与 `src-tauri/src/lib.rs` 中 1:1 强类型对齐。)*

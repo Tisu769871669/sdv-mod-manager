@@ -1,6 +1,45 @@
 use super::*;
 use serde::{Deserialize, Serialize};
 
+/// 判断一对路径是否属于同一父目录下的加/去 `.` 前缀原地改名（用于停用/启用切换）。
+pub(super) fn is_inplace_dot_toggle(a: &Path, b: &Path) -> bool {
+    if a.parent().is_none() || a.parent() != b.parent() {
+        return false;
+    }
+    let (Some(na), Some(nb)) = (
+        a.file_name().and_then(|s| s.to_str()),
+        b.file_name().and_then(|s| s.to_str()),
+    ) else {
+        return false;
+    };
+    if na == nb {
+        return false;
+    }
+    let base_a = na.trim_start_matches('.');
+    let base_b = nb.trim_start_matches('.');
+    !base_a.is_empty() && base_a == base_b
+}
+
+/// 沿着移动链向前追溯：若第 `idx` 步的源目录原本应由前面某步搬过来，而那条前驱链的原始源仍在原位，
+/// 说明第 `idx` 步根本未执行（兼容两跳中转与多步回滚链），可安全跳过。
+fn step_source_never_produced(paths: &[(PathBuf, PathBuf)], idx: usize) -> AppResult<bool> {
+    let mut cur_idx = idx;
+    let mut cur_src = &paths[idx].0;
+    while let Some((prev_idx, (prev_a, _))) = paths[..cur_idx]
+        .iter()
+        .enumerate()
+        .rev()
+        .find(|(_, (_, prev_b))| prev_b == cur_src)
+    {
+        if long_path(prev_a).try_exists()? {
+            return Ok(true);
+        }
+        cur_idx = prev_idx;
+        cur_src = prev_a;
+    }
+    Ok(false)
+}
+
 #[derive(Serialize, Deserialize)]
 struct Pending {
     #[serde(default)]
@@ -104,17 +143,25 @@ impl Engine {
         for (from, to) in &plan.moves {
             let a = checked_existing(self.mods(), from)?;
             let b = checked_existing(self.mods(), to)?;
-            if (a.parent() == Some(&temp)) == (b.parent() == Some(&temp)) || a == temp || b == temp
-            {
+            let one_in_temp = (a.parent() == Some(&temp)) != (b.parent() == Some(&temp));
+            let inplace_toggle = a.parent() != Some(&temp)
+                && b.parent() != Some(&temp)
+                && is_inplace_dot_toggle(&a, &b);
+            if (!one_in_temp && !inplace_toggle) || a == temp || b == temp {
                 return Err(unsafe_path());
             }
             paths.push((a, b));
         }
-        // 未执行的 new→dst 仍有源目录。只反转源消失、目标存在的步骤，可重复恢复。
-        for (a, b) in paths.iter().rev() {
+        // 未执行的 new→dst 或原地改名仍有源目录；两跳/多步链中若前驱源仍在原位说明该步未执行。
+        // 只反转源消失、目标存在的步骤，可重复恢复。
+        for idx in (0..paths.len()).rev() {
+            let (a, b) = &paths[idx];
             let la = long_path(a);
             let lb = long_path(b);
             if !la.try_exists()? {
+                if step_source_never_produced(&paths, idx)? {
+                    continue;
+                }
                 if !lb.is_dir() {
                     return Err(AppError::invalid("缺少中断事务的源和目标目录"));
                 }

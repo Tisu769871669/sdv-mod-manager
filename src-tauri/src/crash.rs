@@ -122,7 +122,28 @@ pub(super) fn scan_log_session(path: &Path) -> (bool, Vec<String>) {
     (mods_loaded, saves)
 }
 
-/// V1.5 F3：启动游戏前记录各存档内部 `SaveGameInfo` **文件**（绝不用外层存档目录）的修改时间快照，供退出兜底比对
+/// 读取单个存档核心文件（`SaveGameInfo` 与主存档 XML）的最新修改时间，用于准确判断会话期间是否真实存过档
+fn current_save_core_mtime(saves_dir: &Path, folder: &str) -> Option<std::time::SystemTime> {
+    let save_dir = checked(saves_dir, folder).ok()?;
+    let info_mtime = checked(&save_dir, "SaveGameInfo")
+        .ok()
+        .and_then(|f| long_path(&f).metadata().ok())
+        .filter(|m| m.is_file())
+        .and_then(|m| m.modified().ok());
+    let main_mtime = checked(&save_dir, folder)
+        .ok()
+        .and_then(|f| long_path(&f).metadata().ok())
+        .filter(|m| m.is_file())
+        .and_then(|m| m.modified().ok());
+    match (info_mtime, main_mtime) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    }
+}
+
+/// V1.5 F3 / V1.6 M5：启动游戏前记录各存档内部核心文件（`SaveGameInfo` 与主存档 XML，绝不用外层存档目录）的修改时间快照
 pub(super) fn snapshot_save_info_mtimes(
     saves_dir: &Path,
 ) -> HashMap<String, std::time::SystemTime> {
@@ -135,17 +156,36 @@ pub(super) fn snapshot_save_info_mtimes(
             continue;
         }
         let folder = txt(entry.file_name());
-        let Ok(save_dir) = checked(saves_dir, &folder) else {
-            continue;
-        };
-        let Ok(info_file) = checked(&save_dir, "SaveGameInfo") else {
-            continue;
-        };
-        if let Ok(mtime) = long_path(&info_file).metadata().and_then(|m| m.modified()) {
+        if let Some(mtime) = current_save_core_mtime(saves_dir, &folder) {
             out.insert(folder, mtime);
         }
     }
     out
+}
+
+/// V1.6 M5：比对退出时与进游戏前各存档核心文件的修改时间，返回本次会话中真实存过档（mtime 严格变新或新建）的存档集合
+pub(super) fn detect_modified_saves(
+    saves_dir: Option<&Path>,
+    loaded_saves: &[String],
+    pre_mtimes: Option<&HashMap<String, std::time::SystemTime>>,
+) -> HashSet<String> {
+    let mut modified = HashSet::new();
+    let (Some(sdir), Some(pre)) = (saves_dir, pre_mtimes) else {
+        return modified;
+    };
+    for folder in loaded_saves {
+        let Some(cur_t) = current_save_core_mtime(sdir, folder) else {
+            continue;
+        };
+        let changed = match pre.get(folder) {
+            Some(&old_t) => cur_t > old_t,
+            None => true,
+        };
+        if changed {
+            modified.insert(folder.clone());
+        }
+    }
+    modified
 }
 
 /// V1.5 F3：当 SMAPI 日志缺失或未能从日志提取读档记录时，仅检查运行期间 `SaveGameInfo` **文件**修改时间真实变新的存档作兜底
@@ -603,8 +643,15 @@ pub(super) fn record_exit_with_saves_and_context(
     let save_profile_mismatch =
         evaluate_and_record_mismatch(root, saves_dir, &loaded_save_folders, detected_via);
 
-    // V1.6 R 方案 A 补充：非二分排查期读到读档行时，记录当次加载的纯 C# 兜底模组及已识别模组中文名/内容快照
-    save_guard::record_exit_save_history(root, &loaded_save_folders, save_guard_ctx);
+    // V1.6 R 方案 A 补充 + M5：非二分排查期读到读档行时，记录当次加载的纯 C# 兜底模组及已识别模组快照；
+    // 若玩家在缺少某历史模组的状态下进档并真实存了档（mtime 变新），自动清理该模组的纯历史兜底条目
+    let modified_saves = detect_modified_saves(saves_dir, &loaded_save_folders, pre_save_mtimes);
+    save_guard::record_exit_save_history(
+        root,
+        &loaded_save_folders,
+        &modified_saves,
+        save_guard_ctx,
+    );
 
     let c = classify(&ExitSignals {
         exit_code,

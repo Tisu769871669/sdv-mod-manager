@@ -1445,7 +1445,7 @@ fn stardropium_sinz_suggested_action_gating() -> Result {
     assert_eq!(act.display_name, "SinZational Speedy Solutions");
     assert!(!act.enable);
     assert!(act.currently_enabled);
-    assert!(act.consequence_zh.contains("14~18 秒"));
+    assert!(act.consequence_zh.contains("十几到二十多秒"));
     assert!(act.consequence_zh.contains("丢音效"));
     assert!(act.consequence_zh.contains("切地图"));
 

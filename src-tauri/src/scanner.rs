@@ -679,6 +679,7 @@ impl Engine {
         self.local_glossary = None;
         self.npc_cache = None;
         self.npc_look_memo = None;
+        self.save_guard_fp = None;
         self.library = Some(library);
         self.populate_save_content()?;
         // 为历史遗留的多目标汉化合集包补全逐目录匹配结果

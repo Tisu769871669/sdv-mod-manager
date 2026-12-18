@@ -207,28 +207,29 @@ pub(super) fn validate_url(raw: &str) -> AppResult<()> {
     Ok(())
 }
 impl Config {
+    /// 严格解析 `settings.json` 字节流（合并默认字段并清洗密钥空白），失败时返回解析错误而不改名原文件。
+    pub(super) fn parse_bytes(bytes: &[u8]) -> Result<Self, serde_json::Error> {
+        let saved = serde_json::from_slice::<Value>(bytes)?;
+        let mut defaults = serde_json::to_value(Self::default())?;
+        let mut cfg = if let Value::Object(fields) = saved {
+            defaults.as_object_mut().expect("配置对象").extend(fields);
+            serde_json::from_value::<Self>(defaults)?
+        } else {
+            serde_json::from_value::<Self>(saved)?
+        };
+        cfg.github_token = cfg.github_token.trim().into();
+        cfg.llm_api_key = cfg.llm_api_key.trim().into();
+        cfg.nexus_api_key = cfg.nexus_api_key.trim().into();
+        cfg.flags();
+        Ok(cfg)
+    }
     pub(super) fn load(path: &Path, detect: impl FnOnce() -> DetectedPaths) -> AppResult<Self> {
         if !path.try_exists()? {
             return Ok(Self::new(detect()));
         }
         let bytes = fs::read(path)?;
-        let parsed = serde_json::from_slice::<Value>(&bytes).and_then(|saved| {
-            let mut defaults = serde_json::to_value(Self::default())?;
-            if let Value::Object(fields) = saved {
-                defaults.as_object_mut().expect("配置对象").extend(fields);
-                serde_json::from_value::<Self>(defaults)
-            } else {
-                serde_json::from_value(saved)
-            }
-        });
-        match parsed {
-            Ok(mut cfg) => {
-                cfg.github_token = cfg.github_token.trim().into();
-                cfg.llm_api_key = cfg.llm_api_key.trim().into();
-                cfg.nexus_api_key = cfg.nexus_api_key.trim().into();
-                cfg.flags();
-                Ok(cfg)
-            }
+        match Self::parse_bytes(&bytes) {
+            Ok(cfg) => Ok(cfg),
             Err(_) => {
                 fs::rename(
                     path,

@@ -133,6 +133,7 @@ impl Engine {
         commit: impl FnOnce() -> AppResult<T>,
     ) -> AppResult<T> {
         self.guard()?;
+        save_guard::cancel_background_warm();
         let mut done = 0;
         let result = (|| {
             for (a, b) in moves {
@@ -618,10 +619,14 @@ impl Engine {
                 )?;
             }
             if let Some(ref tmp_dir) = temp {
-                // 安装事务携带的连带原地改名（如停用旧手工包）在回滚时经由临时目录中转，满足崩溃恢复器单端入临时目录约束
-                let stage = tmp_dir.path().join(format!("rev{rev_idx}"));
-                moves.push((b.clone(), stage.clone()));
-                moves.push((stage, a.clone()));
+                // 同目录加/去 `.` 前缀改名已由崩溃恢复器正式支持，直接原地改名；其余特殊改名仍经临时目录中转
+                if recovery::is_inplace_dot_toggle(b, a) {
+                    moves.push((b.clone(), a.clone()));
+                } else {
+                    let stage = tmp_dir.path().join(format!("rev{rev_idx}"));
+                    moves.push((b.clone(), stage.clone()));
+                    moves.push((stage, a.clone()));
+                }
             } else {
                 moves.push((b.clone(), a.clone()))
             }

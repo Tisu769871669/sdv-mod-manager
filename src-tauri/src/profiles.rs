@@ -305,18 +305,20 @@ impl Engine {
         Ok(res)
     }
     pub fn launch_game(&mut self, p: LaunchGameRequest) -> AppResult<LaunchGameResult> {
-        self.launch_game_inner(p, None, "启动前备份")
+        self.launch_game_inner(p, None, "启动前备份", None)
     }
 
     /// 启动游戏核心实现（供 `launch_game` 与 `launch_for_save` 共同复用）：
     /// - 执行 F2 游戏/SMAPI 版本变化检查与基线记录；
     /// - 支持版本确认时的 `backup_all_saves` 全量备份或单存档备份；
-    /// - 采用专用等待线程 + 异步通道事件驱动捕获进程退出，排空残留进程后依次推送退出判定与清零加载进度事件（F5-1）。
+    /// - 采用专用等待线程 + 异步通道事件驱动捕获进程退出，排空残留进程后立即推送退出判定与清零加载进度事件，
+    ///   随后将 save-guard 增量同步派回主 `AppState` 的 `Engine` 串行执行（复用热缓存，不新开 `Engine::open`）。
     fn launch_game_inner(
         &mut self,
         p: LaunchGameRequest,
         override_should_backup: Option<bool>,
         backup_label: &str,
+        target_save_only: Option<&str>,
     ) -> AppResult<LaunchGameResult> {
         self.guard()?;
         let game = PathBuf::from(&self.cfg.public.game_dir);
@@ -380,11 +382,11 @@ impl Engine {
             }
         }
 
-        // V1.6 R：启动游戏前排空后台扫描并增量更新 save-guard.json，不与 SMAPI 抢占启动资源；
-        // 同时捕获本次启动的纯 C# 兜底模组与已识别模组快照供退出后方案 A 落库。
-        let _ = self.sync_save_guard_before_launch();
+        // V1.6 R / S2：启动游戏前先取消并排空后台扫描，再增量更新 save-guard.json（从存档启动时仅同步目标存档），
+        // 不与 SMAPI 抢占启动资源；同时捕获本次启动的纯 C# 兜底模组、已启用组件与模组快照供退出后方案 A 与 M5 落库。
+        let _ = self.sync_save_guard_before_launch(target_save_only);
         let sg_launch_ctx = self.capture_launch_save_guard_context();
-        let cfg_public_for_exit = self.cfg.public.clone();
+        let runtime_weak = self.runtime.clone();
         // 启动前捕获不可变模组库快照与方案上下文，供异步任务追踪启动耗时并落库 boot_runs
         let suites_snapshot = self.lib().map(|l| l.suites.clone()).unwrap_or_default();
         let fallback_versions = config::versions(&self.cfg.public.game_dir, &self.logs);
@@ -531,6 +533,39 @@ impl Engine {
                                     recorded_run_id = Some(saved.summary.run_id);
                                     boot_run_recorded = true;
                                 }
+                                let msg = "等待标题画面已超过 10 分钟，已停止启动计时（游戏仍在运行）";
+                                let payload = Some(json!({
+                                    "mods": tracker.loaded_mods,
+                                    "packs": tracker.loaded_packs,
+                                    "errors": tracker.error_count,
+                                    "warnings": tracker.warn_count,
+                                    "load_ms": tracker.mods_ready_ms,
+                                    "phase": "timeout",
+                                    "sub_phase": "timeout",
+                                    "sub_phase_zh": msg,
+                                    "elapsed_ms": elapsed_ms,
+                                    "mods_ready_ms": tracker.mods_ready_ms,
+                                    "title_ready_ms": Value::Null,
+                                    "boot_run_id": recorded_run_id,
+                                }));
+                                #[cfg(test)]
+                                push_test_event(
+                                    &test_events,
+                                    "smapi_launch_update",
+                                    tracker.current_stage_order,
+                                    8,
+                                    msg,
+                                    &payload,
+                                );
+                                event(
+                                    &app,
+                                    "smapi_launch_update",
+                                    "",
+                                    tracker.current_stage_order,
+                                    8,
+                                    msg,
+                                    payload,
+                                );
                             } else if changed {
                                 let sub_zh = tracker.sub_phase_zh();
                                 let payload = Some(json!({
@@ -578,6 +613,39 @@ impl Engine {
                                 recorded_run_id = Some(saved.summary.run_id);
                                 boot_run_recorded = true;
                             }
+                            let msg = "等待标题画面已超过 10 分钟，已停止启动计时（游戏仍在运行）";
+                            let payload = Some(json!({
+                                "mods": tracker.loaded_mods,
+                                "packs": tracker.loaded_packs,
+                                "errors": tracker.error_count,
+                                "warnings": tracker.warn_count,
+                                "load_ms": tracker.mods_ready_ms,
+                                "phase": "timeout",
+                                "sub_phase": "timeout",
+                                "sub_phase_zh": msg,
+                                "elapsed_ms": elapsed_ms,
+                                "mods_ready_ms": tracker.mods_ready_ms,
+                                "title_ready_ms": Value::Null,
+                                "boot_run_id": recorded_run_id,
+                            }));
+                            #[cfg(test)]
+                            push_test_event(
+                                &test_events,
+                                "smapi_launch_update",
+                                tracker.current_stage_order,
+                                8,
+                                msg,
+                                &payload,
+                            );
+                            event(
+                                &app,
+                                "smapi_launch_update",
+                                "",
+                                tracker.current_stage_order,
+                                8,
+                                msg,
+                                payload,
+                            );
                         }
                     }
                 }
@@ -644,18 +712,7 @@ impl Engine {
                 }
             }
 
-            // 游戏退出后静默增量同步 save-guard.json（自动纳入同一次游戏内新建或玩过变新的存档）
-            let (exit_root, exit_logs, exit_cfg, exit_app) = (
-                root.clone(),
-                logs.clone(),
-                cfg_public_for_exit.clone(),
-                app.clone(),
-            );
-            let _ = tokio::task::spawn_blocking(move || {
-                save_guard::refresh_after_game_exit(exit_root, exit_logs, exit_cfg, exit_app);
-            })
-            .await;
-
+            // M3：立即向前端发出游戏退出事件与加载进度清零事件，绝不被 save-guard 同步阻塞
             let exit_payload = Some(json!({"game_running":false,"running":false,"exit":verdict}));
             let reset_payload = Some(json!({
                 "phase": "exited",
@@ -706,6 +763,15 @@ impl Engine {
                 &verdict.title_zh,
                 reset_payload,
             );
+
+            // 再把 save-guard 增量同步派回主 AppState 的 Engine 串行执行（复用热缓存，不新开 Engine，
+            // 与立即再开游戏天然串行且绝不清理正在下载的 .part 文件），完成后由其推送 save_guard_updated
+            if let Some(state) = runtime_weak.as_ref().and_then(std::sync::Weak::upgrade) {
+                let _ = dispatch(state, "save_guard_exit_sync".into(), |e| {
+                    e.refresh_save_guard_after_game_exit()
+                })
+                .await;
+            }
         });
         Ok(result)
     }
@@ -906,6 +972,7 @@ impl Engine {
                 },
                 Some(should_backup),
                 "按存档启动前自动备份",
+                Some(p.save_folder.as_str()),
             )?;
             return Ok(LaunchForSaveResponse {
                 status: "launched_unbound".into(),
@@ -1072,6 +1139,7 @@ impl Engine {
             },
             Some(true),
             "按存档启动前自动备份",
+            Some(p.save_folder.as_str()),
         )?;
 
         Ok(LaunchForSaveResponse {

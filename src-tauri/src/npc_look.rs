@@ -4526,32 +4526,48 @@ pub(crate) struct BuiltinInstallInfo {
 }
 
 impl Engine {
-    /// 定位已安装的内置模组目录（兼容顶层默认路径、用户移动分类后的路径以及 `.` 停用态）
+    /// 定位已安装的内置外观/存档保护模组目录（严格按 UniqueID 匹配 `SdvModManager.NpcLook`，
+    /// 兼容用户移动分类后的路径以及 `.` 停用态；存在多副本时优先选实际启用且未随父级停用的副本）
     pub(crate) fn find_builtin_mod(&mut self) -> AppResult<Option<BuiltinInstallInfo>> {
         if !self.mods().is_dir() {
             return Ok(None);
         }
-        let found = self
+        let mods_root = self.mods().to_owned();
+        let mut candidates: Vec<(ModComponent, PathBuf)> = self
             .lib()?
             .suites
             .iter()
             .flat_map(|s| &s.components)
-            .find(|c| c.is_builtin)
-            .cloned();
-        if let Some(c) = found {
-            if let Ok(dir) = checked_existing(self.mods(), &c.rel_path) {
-                if long_path(&dir).is_dir() {
-                    return Ok(Some(BuiltinInstallInfo {
-                        dir,
-                        rel_path: c.rel_path.clone(),
-                        enabled: c.enabled,
-                        installed_version: c.installed_version.clone(),
-                        comp: Some(c),
-                    }));
-                }
-            }
+            .filter(|c| c.unique_id.trim().eq_ignore_ascii_case(BUILTIN_MOD_UID))
+            .filter_map(|c| {
+                let dir = checked_existing(&mods_root, &c.rel_path).ok()?;
+                long_path(&dir).is_dir().then(|| (c.clone(), dir))
+            })
+            .collect();
+        // 多副本时优先用实际启用（enabled && !parent_disabled）的副本，其次非父级停用副本，最后按相对路径稳定排序
+        candidates.sort_by(|(a, _), (b, _)| {
+            let eff_a = a.enabled && !a.parent_disabled;
+            let eff_b = b.enabled && !b.parent_disabled;
+            eff_b
+                .cmp(&eff_a)
+                .then_with(|| a.parent_disabled.cmp(&b.parent_disabled))
+                .then_with(|| {
+                    a.rel_path
+                        .to_ascii_lowercase()
+                        .cmp(&b.rel_path.to_ascii_lowercase())
+                })
+        });
+        if let Some((c, dir)) = candidates.into_iter().next() {
+            let eff_enabled = c.enabled && !c.parent_disabled;
+            return Ok(Some(BuiltinInstallInfo {
+                dir,
+                rel_path: c.rel_path.clone(),
+                enabled: eff_enabled,
+                installed_version: c.installed_version.clone(),
+                comp: Some(c),
+            }));
         }
-        // 兜底检查默认安装位置
+        // 兜底检查默认安装位置（严格校验 UniqueID 为 SdvModManager.NpcLook，不被其他内置组件劫持）
         for (name, enabled) in [
             (BUILTIN_MOD_DIR_NAME, true),
             (&format!(".{BUILTIN_MOD_DIR_NAME}"), false),
@@ -4562,7 +4578,7 @@ impl Engine {
             let manifest = dir.join("manifest.json");
             if manifest.is_file() {
                 if let Ok(m) = scanner::manifest(&manifest) {
-                    if m.is_builtin {
+                    if m.unique_id.trim().eq_ignore_ascii_case(BUILTIN_MOD_UID) {
                         return Ok(Some(BuiltinInstallInfo {
                             dir,
                             rel_path: name.to_owned(),
