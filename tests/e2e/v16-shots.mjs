@@ -225,16 +225,15 @@ await run("排查中不能回退", async () => {
   await card.getByTestId("app-rollback-bisect").waitFor();
   await shot("S-设置卡片-闪退排查中不能回退");
   // 状态还没刷新、后端先拒绝：错误码说明 + 去问题修复页
-  await mockCall("mock_v16_app_update", { bisect_active: false });
+  await mockCall("mock_v16_app_update", { bisect_active: false, error_mode: "rollback_bisect" });
   await nav("首页");
   await toCard();
-  await mockCall("mock_v16_app_update", { bisect_active: true });
   await card.getByTestId("app-rollback-btn").click();
   await page.getByRole("dialog").getByRole("button", { name: "回到上一版" }).click();
   await card.getByTestId("app-update-error").waitFor();
   await card.getByTestId("app-update-error").scrollIntoViewIfNeeded();
   await shot("S-回退被拒-正在闪退排查");
-  await mockCall("mock_v16_app_update", { bisect_active: null });
+  await mockCall("mock_v16_app_update", { bisect_active: null, error_mode: "none" });
 });
 await run("回退失败救援副本", async () => {
   const card = await rollbackReady();

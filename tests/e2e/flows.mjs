@@ -1614,10 +1614,9 @@ await flow("V1.5 暂存区 Portraiture 立绘包：写清装到哪 / 认出哪�
     await card.getByTestId("app-rollback-bisect").getByText(/正在进行闪退排查/).waitFor();
     if (await rb.isEnabled()) throw new Error("排查中「回到上一版」应禁用");
     // 状态还没刷新、后端先拒绝：显示错误码说明 + 去问题修复页
-    await fCall("mock_v16_app_update", { bisect_active: false });
+    await fCall("mock_v16_app_update", { bisect_active: false, error_mode: "rollback_bisect" });
     await fNav("首页");
     await toCard();
-    await fCall("mock_v16_app_update", { bisect_active: true });
     await rb.click();
     await fp.getByRole("dialog").getByRole("button", { name: "回到上一版" }).click();
     const e = err(card);
@@ -1626,7 +1625,7 @@ await flow("V1.5 暂存区 Portraiture 立绘包：写清装到哪 / 认出哪�
     await e.getByRole("button", { name: "去问题修复页" }).click();
     await fp.locator("main").getByRole("heading", { level: 1, name: "问题修复" }).waitFor();
     await fp.locator("main").getByRole("tab", { name: /^闪退排查/, selected: true }).waitFor();
-    await fCall("mock_v16_app_update", { bisect_active: null });
+    await fCall("mock_v16_app_update", { bisect_active: null, error_mode: "none" });
   });
 
   await flow("修复 S：回退失败留下救援副本 → 醒目显示路径、提醒不要删除、可打开所在文件夹", async () => {

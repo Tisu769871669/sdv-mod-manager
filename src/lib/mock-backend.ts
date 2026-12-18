@@ -434,7 +434,7 @@ interface MockAppUpdateState {
   rollbackBackedUpAt: string | null;
   rollbackSettingsSnap: SettingsPublic | null;
   exeDirWritable: boolean;
-  errorMode: "none" | "network_error" | "rate_limited" | "checksum_mismatch" | "digest_missing" | "file_locked" | "swap_broken" | "swap_broken_steps" | "restart_failed" | "restart_lock_timeout" | "rollback_rescue";
+  errorMode: "none" | "network_error" | "rate_limited" | "checksum_mismatch" | "digest_missing" | "file_locked" | "swap_broken" | "swap_broken_steps" | "restart_failed" | "restart_lock_timeout" | "rollback_rescue" | "rollback_bisect";
   /** 仅 Mock：强制「闪退排查进行中」（null = 看真实的排查状态） */
   bisectOverride: boolean | null;
   /** 仅 Mock：每一段下载进度的间隔（e2e 取消下载 / 截图进度条时调慢） */
@@ -5061,7 +5061,8 @@ Object.assign(handlers, mockBisect(bisectHost), {
     if (state.gameRunning) {
       fail("GAME_RUNNING", "星露谷或 SMAPI 正在运行，请先退出游戏再回退管家版本。");
     }
-    if (u.bisectOverride ?? mockBisectActive()) {
+    // rollback_bisect：模拟界面上的状态还没刷新、后端先以「排查进行中」拒绝（status 里的 bisect_active 不变）
+    if (u.errorMode === "rollback_bisect" || (u.bisectOverride ?? mockBisectActive())) {
       fail("APP_UPDATE_ROLLBACK_BISECT_ACTIVE", "正在进行闪退排查，请先在「问题修复」页完成或取消排查，再回到上一版。");
     }
     if (!u.canRollback) {

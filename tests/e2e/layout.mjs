@@ -938,18 +938,26 @@ const scenes = [
     await p.keyboard.press("Escape");
     await mockCall(p, "mock_v16_app_update", { reset: true });
   }],
-  ["S·设置卡片·排查中不能回退·回退被拒", async (p) => {
-    await mockCall(p, "mock_v16_app_update", { can_rollback: true, rollback_version: "1.5.0", bisect_active: false });
+  ["S·设置卡片·排查中不能回退", async (p) => {
+    await mockCall(p, "mock_v16_app_update", { can_rollback: true, rollback_version: "1.5.0", bisect_active: true });
     await nav(p, "首页");
     await nav(p, "设置");
     const card = p.getByTestId("app-update-card");
     await card.scrollIntoViewIfNeeded();
-    await mockCall(p, "mock_v16_app_update", { bisect_active: true });
+    await card.getByTestId("app-rollback-bisect").waitFor();
+  }, async (p) => {
+    await mockCall(p, "mock_v16_app_update", { reset: true, bisect_active: null });
+  }],
+  // 界面状态还没刷新、后端先拒绝（mock 的 rollback_bisect 只让回退失败，不改 status）
+  ["S·设置卡片·回退被拒·正在闪退排查", async (p) => {
+    await mockCall(p, "mock_v16_app_update", { can_rollback: true, rollback_version: "1.5.0", error_mode: "rollback_bisect" });
+    await nav(p, "首页");
+    await nav(p, "设置");
+    const card = p.getByTestId("app-update-card");
+    await card.scrollIntoViewIfNeeded();
     await card.getByTestId("app-rollback-btn").click();
     await p.getByRole("dialog").getByRole("button", { name: "回到上一版" }).click();
     await card.getByTestId("app-update-error").waitFor();
-    // 回退被拒后状态刷新：按钮禁用并写明原因
-    await card.getByTestId("app-rollback-bisect").waitFor();
   }, async (p) => {
     await mockCall(p, "mock_v16_app_update", { reset: true, bisect_active: null });
   }],
