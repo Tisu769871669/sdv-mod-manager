@@ -143,7 +143,7 @@ pub(crate) fn build_sinz_disable_suggested_action(
         display_name: sinz.display_name.clone(),
         enable: false,
         currently_enabled: true,
-        consequence_zh: "停用 SinZational Speedy Solutions 后，改由 Stardropium 接管贴图缓存并配合「[管家] 音乐边播边读」，实测可省下约 14~18 秒启动时间，同时修好它的多线程音频竞争导致的丢音效报错；但它另外开启的游戏内切地图加速（EnableSlowGameLocationLoaderBypass）这部分尚未做长玩实测。停用走管家事务，可随时在「后悔药」里一键还原。".into(),
+        consequence_zh: "停用 SinZational Speedy Solutions 后，改由 Stardropium 接管贴图缓存并配合「[管家] 音乐边播边读」，沙盒实测可省下十几到二十多秒启动时间，同时修好它的多线程音频竞争导致的丢音效报错；但它另外开启的游戏内切地图加速（EnableSlowGameLocationLoaderBypass）这部分尚未做长玩实测。停用走管家事务，可随时在「后悔药」里一键还原。".into(),
     })
 }
 
@@ -1089,7 +1089,10 @@ pub fn analyze_smapi_boot_log(text: &str, suites: &[ModSuite]) -> BootTimingBrea
                 "日志显示 Stardropium 检测到 SinZational Speedy Solutions 后主动关闭了自己的图片缓存（Delegating ModContentManager image cache），而 SinZ 默认关闭 EnableImageCache，导致界面大贴图在阶段 8 连续 3 轮无缓存重算（本阶段耗时约 {:.0} 秒）。不建议盲目开启 SinZ 图片缓存（易致内存暴涨），建议停用 SinZational Speedy Solutions，改由 Stardropium 接管缓存并配合管家的「[管家] 音乐边播边读」加速。",
                 stage8_dur as f64 / 1000.0
             ),
-            estimated_saving_zh: Some("停用冲突的 SinZational Speedy Solutions 后，实测阶段 8 可省下约 14~18 秒".into()),
+            estimated_saving_zh: Some(
+                "停用冲突的 SinZational Speedy Solutions 后，阶段 8 沙盒实测可省下十几到二十多秒"
+                    .into(),
+            ),
             action_kind: if speedy_key.is_some() {
                 "open_mod_config".into()
             } else {

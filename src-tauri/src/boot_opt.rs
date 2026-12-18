@@ -652,7 +652,7 @@ pub fn build_music_stream_pack_json(scan: &MusicStreamScanResult) -> (Value, Val
         "Name": BUILTIN_MUSIC_STREAM_DIR,
         "Author": "SdvModManager",
         "Version": "1.0.0",
-        "Description": "由星露谷模组管家自动生成：将大型音乐包中未开启流式读取的 Music 类长 OGG 音轨设为边播边读（StreamedVorbis: true），零玩法与听感影响，可随时在管家内停用或撤销。",
+        "Description": "由星露谷模组管家自动生成：将大型音乐包中未开启流式读取的 Music 类长 OGG 音轨设为边播边读（StreamedVorbis: true），不改音质、音量和循环，不影响玩法，可随时在管家内停用或撤销。",
         "UniqueID": BUILTIN_MUSIC_STREAM_UID,
         "MinimumApiVersion": "4.0.0",
         "ContentPackFor": {
@@ -1008,7 +1008,7 @@ fn collect_preview_advisories(
                         .into(),
                     detail_zh: "同时启用了 Stardropium 与 SinZational Speedy Solutions：Stardropium 检测到 SinZ 后会主动关闭自己的图片缓存，而 SinZ 默认关闭 EnableImageCache，导致界面大贴图无缓存重复合成。不建议盲目开启 SinZ 图片缓存（易致内存暴涨），建议停用 SinZational Speedy Solutions，改由 Stardropium 接管缓存并配合管家的「[管家] 音乐边播边读」加速。".into(),
                     estimated_saving_zh: Some(
-                        "停用冲突的 SinZational Speedy Solutions 后，实测阶段 8 可省下约 14~18 秒"
+                        "停用冲突的 SinZational Speedy Solutions 后，阶段 8 沙盒实测可省下十几到二十多秒"
                             .into(),
                     ),
                     action_kind: "toggle_mods".into(),

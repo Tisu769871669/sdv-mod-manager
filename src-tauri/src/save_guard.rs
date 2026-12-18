@@ -93,6 +93,11 @@ impl Drop for BgWarmGuard {
     }
 }
 
+/// 在执行会重命名 `Mods/` 内目录的写事务前取消并排空后台扫描，避免 Windows 上与 `BG_WARM` 写 `save-guard.json` 发生 `os error 5` 目录句柄竞争。
+pub(crate) fn cancel_background_warm() {
+    BG_WARM.cancel_and_wait(std::time::Duration::from_secs(5));
+}
+
 // ─────────────────────── 磁盘 `save-guard.json` 交换结构（camelCase） ───────────────────────
 
 /// 对应 `Mods/SdvModManager.NpcLook/save-guard.json`（与 C# `SaveGuardDocument` 字段 1:1 对齐）。
@@ -3582,7 +3587,7 @@ impl Engine {
         } else if bisect_active {
             "当前处于闪退排查期间，游戏内进存档保护弹窗已自动暂停，排查结束后恢复。".into()
         } else if !expectation_file_exists {
-            "内置模组已就绪，点击「立即同步」或启动游戏后将自动生成进存档保护清单。".into()
+            "内置模组已就绪，点击「重新检查全部存档」或启动游戏后将自动生成进存档保护清单。".into()
         } else {
             "进存档保护已就绪：读档时会自动核对存档用到的模组与绑定方案。".into()
         };

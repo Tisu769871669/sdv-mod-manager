@@ -869,7 +869,7 @@ export interface StagingPortraiturePack {
    - `exclusive_log_block`（`confidence: "high"`）：`GameLaunched` 阶段如 `Fashion Sense` 连续按包加载块且单包跨度 $\ge 2000\text{ ms}$。
    - **只读体检建议规则（`BootHealthAdvisory.advisory_id`）**：内置 `unstreamed_music_ogg`、`duplicate_ui_themes`、`integrated_gpu_detected`、`speedy_audio_file_lock_race`、`stardropium_sinz_cache_conflict`（`Stardropium` 避让 `SinZ` 图片缓存而后者未开缓存导致阶段 8 重算暴涨）。
    - **结构化建议操作（`BootHealthAdvisory.suggested_action?: BootAdvisorySuggestedAction | null`）**：
-     - 当命中 `stardropium_sinz_cache_conflict` 且**本地模组库中 `SinZational Speedy Solutions` 与 `Stardropium` 两者均处于实际启用态且 SinZ 的 `config.json` 未显式开启 `EnableImageCache: true`** 时，`action_kind` 为 `"toggle_mods"`，`action_target` 为 `SinZ` 的 `suite_key`，并在 `suggested_action` 中返回前端调用既有 `toggle_mods` 所需的全部字段：`{ kind: "toggle_mods", target_type: "suite", suite_key, display_name, enable: false, currently_enabled: true, consequence_zh }`（其中 `consequence_zh` 用大白话说明预计省下约 14~18 秒、修好并发音频丢音效、其附带的游戏内切地图加速未做长玩实测，以及可经后悔药撤销）。
+     - 当命中 `stardropium_sinz_cache_conflict` 且**本地模组库中 `SinZational Speedy Solutions` 与 `Stardropium` 两者均处于实际启用态且 SinZ 的 `config.json` 未显式开启 `EnableImageCache: true`** 时，`action_kind` 为 `"toggle_mods"`，`action_target` 为 `SinZ` 的 `suite_key`，并在 `suggested_action` 中返回前端调用既有 `toggle_mods` 所需的全部字段：`{ kind: "toggle_mods", target_type: "suite", suite_key, display_name, enable: false, currently_enabled: true, consequence_zh }`（其中 `consequence_zh` 用大白话说明沙盒实测可省下十几到二十多秒、修好并发音频丢音效、其附带的游戏内切地图加速未做长玩实测，以及可经后悔药撤销）。
      - 若 `SinZ` 或 `Stardropium` 任一方已停用/缺失，或 SinZ 已按实时磁盘配置显式开启 `EnableImageCache: true`，则在预览、历史记录（`get_boot_run_detail`）与日志剖析（`parse_smapi_log`）中均不给出停用 SinZ 按钮（`suggested_action` 为 `null`）。后端**不新增**停用 `SinZ` 的专用命令，亦**绝不修改**任何第三方模组的 `config.json`。
 
 4. **向后兼容扩展字段**：

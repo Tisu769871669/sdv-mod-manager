@@ -133,6 +133,7 @@ impl Engine {
         commit: impl FnOnce() -> AppResult<T>,
     ) -> AppResult<T> {
         self.guard()?;
+        save_guard::cancel_background_warm();
         let mut done = 0;
         let result = (|| {
             for (a, b) in moves {
