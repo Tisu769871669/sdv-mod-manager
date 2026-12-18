@@ -1150,7 +1150,7 @@ await flow("V1.5 暂存区 Portraiture 立绘包：写清装到哪 / 认出哪�
     if (!(await rb.innerText()).includes(`回到上一版（v${V0}）`)) throw new Error(`回退按钮应带上一版版本号：${await rb.innerText()}`);
     await rb.click();
     const box = up.getByTestId("app-rollback-confirm");
-    await box.getByText("升级后新增的后悔药记录和方案会回到升级前，Mods 和存档不受影响").waitFor();
+    await box.getByText("管家的整个数据库和设置都会回到升级前那一刻，Mods 文件夹和存档本身不受影响。").waitFor();
     await noUpdFields(up.getByRole("dialog"), "回到上一版确认框");
     await up.getByRole("dialog").getByRole("button", { name: "取消" }).click();
     await up.getByRole("dialog").waitFor({ state: "detached" });
@@ -1161,7 +1161,10 @@ await flow("V1.5 暂存区 Portraiture 立绘包：写清装到哪 / 认出哪�
     await pending.getByText(`已换回上一版（v${V0}），重启管家后生效`).waitFor();
     if (!/重启管家后生效/.test(await pill.innerText())) throw new Error("待重启时状态条应提醒重启");
     await noUpdFields(card, "设置页卡片（待重启）");
-    await pending.getByTestId("app-update-restart").click();
+    // 回退后只能立即重启：弹窗关不掉，按钮在弹窗里
+    const must = up.getByRole("dialog", { name: "需要立即重启管家" });
+    await must.waitFor();
+    await must.getByTestId("app-update-restart").click();
     await uToast(/管家已重启/);
     await card.getByTestId("app-update-pending").waitFor({ state: "detached" });
     await card.getByText(`模组管家 v${V0}`).waitFor();
