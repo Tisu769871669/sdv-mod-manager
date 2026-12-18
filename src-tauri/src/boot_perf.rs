@@ -95,6 +95,9 @@ pub(crate) fn find_sinz_and_stardropium(
 /// 只读检查 `SinZational Speedy Solutions` 的 `config.json` 中是否显式开启了 `EnableImageCache: true`
 pub(crate) fn is_sinz_image_cache_explicitly_enabled(mods_root: &Path, sinz: &ModSuite) -> bool {
     for c in &sinz.components {
+        if !is_component_effectively_enabled(c) {
+            continue;
+        }
         if let Ok(dir) = checked_existing(mods_root, &c.rel_path) {
             let cfg_file = dir.join("config.json");
             if long_path(&cfg_file).is_file() {
@@ -1547,7 +1550,9 @@ impl BootLiveTracker {
                         self.current_stage_order = 8;
                         self.sub_phase = "title_ready";
                     }
-                } else if msg == "Disposing..." {
+                } else if msg == "Disposing..."
+                    || msg.contains("Game has ended. Press any key to exit.")
+                {
                     self.stopped_for_gameplay = true;
                 }
             } else if src == "game" {

@@ -4875,8 +4875,14 @@ impl Engine {
             }
             Some(bi) => {
                 let needs_update = deps::newer(&bundled, &bi.installed_version);
-                if !bi.enabled && !needs_update {
+                let enable_pair = || -> AppResult<RenamedPathPair> {
                     let pair = if let Some(c) = &bi.comp {
+                        if c.parent_disabled {
+                            let parent = Path::new(&bi.rel_path)
+                                .parent()
+                                .unwrap_or(Path::new(&bi.rel_path));
+                            return Err(AppError::invalid(format!("内置模组的外层文件夹「{}」被停用了，请先启用外层文件夹，或将内置模组移到 Mods 根目录。", parent.display())));
+                        }
                         ops::toggle_path(c, true)?
                     } else {
                         RenamedPathPair {
@@ -4884,6 +4890,15 @@ impl Engine {
                             to: BUILTIN_MOD_DIR_NAME.into(),
                         }
                     };
+                    if pair.from == pair.to {
+                        return Err(AppError::invalid(
+                            "内置模组路径未变化，请检查目录的启用状态。",
+                        ));
+                    }
+                    Ok(pair)
+                };
+                if !bi.enabled && !needs_update {
+                    let pair = enable_pair()?;
                     let job = self.perform(&[pair], false, "toggle", None)?;
                     (
                         job,
@@ -4902,14 +4917,7 @@ impl Engine {
                     )
                 } else if !bi.enabled && needs_update {
                     // 先启用，再原地更新（每步均记录事务、均可后悔药撤销且保留配置/选择/缓存）
-                    let pair = if let Some(c) = &bi.comp {
-                        ops::toggle_path(c, true)?
-                    } else {
-                        RenamedPathPair {
-                            from: bi.rel_path.clone(),
-                            to: BUILTIN_MOD_DIR_NAME.into(),
-                        }
-                    };
+                    let pair = enable_pair()?;
                     let new_rel = pair.to.clone();
                     let _ = self.perform(&[pair], false, "toggle", None)?;
                     let job = self.install_or_update_builtin_files(&new_rel)?;

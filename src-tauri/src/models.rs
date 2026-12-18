@@ -3222,6 +3222,13 @@ pub struct AppUpdateApplyResult {
     pub status: AppUpdateStatus,
 }
 
+/// APP_UPDATE_SWAP_BROKEN 的 details.rename_steps 按执行顺序列出同目录手动改名操作。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppUpdateRenameStep {
+    pub from_filename: String,
+    pub to_filename: String,
+}
+
 /// S 节：`rollback_app_update` 响应
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AppUpdateRollbackResult {

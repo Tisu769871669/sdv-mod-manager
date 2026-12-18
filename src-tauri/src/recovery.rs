@@ -12,12 +12,8 @@ pub(super) fn is_inplace_dot_toggle(a: &Path, b: &Path) -> bool {
     ) else {
         return false;
     };
-    if na == nb {
-        return false;
-    }
-    let base_a = na.trim_start_matches('.');
-    let base_b = nb.trim_start_matches('.');
-    !base_a.is_empty() && base_a == base_b
+    na.strip_prefix('.') == Some(nb) && !nb.starts_with('.')
+        || nb.strip_prefix('.') == Some(na) && !na.starts_with('.')
 }
 
 /// 沿着移动链向前追溯：若第 `idx` 步的源目录原本应由前面某步搬过来，而那条前驱链的原始源仍在原位，
@@ -160,13 +156,20 @@ impl Engine {
             let lb = long_path(b);
             if !la.try_exists()? {
                 if step_source_never_produced(&paths, idx)? {
+                    if lb.try_exists()? {
+                        return Err(AppError::invalid(
+                            "中转源未生成但目标已存在，保留原目录待核对",
+                        ));
+                    }
                     continue;
                 }
                 if !lb.is_dir() {
                     return Err(AppError::invalid("缺少中断事务的源和目标目录"));
                 }
                 fs::rename(&lb, &la)?;
-            } else if b.parent() == Some(&temp) && lb.try_exists()? {
+            } else if (b.parent() == Some(&temp) || is_inplace_dot_toggle(a, b))
+                && lb.try_exists()?
+            {
                 return Err(AppError::invalid("目标已由其他程序重建，保留原目录待核对"));
             }
         }

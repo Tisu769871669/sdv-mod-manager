@@ -750,11 +750,22 @@ fn save_guard_plan_a_exit_history_preserves_uninstalled_mod_names() -> Result {
         "[10:00:01 INFO  SMAPI] Mods loaded and ready!\n[10:01:12 TRACE SMAPI] Context: loaded save '卸载测试_4001', starting spring 1 Y1\n[10:05:00 TRACE SMAPI] Disposing...\n",
     )?;
     let launched = std::time::SystemTime::now() - std::time::Duration::from_secs(10);
+    // 先采集启动快照，再模拟过夜保存，确保 C# 历史确实来自本次保存。
+    let info = saves.join("卸载测试_4001/SaveGameInfo");
+    fs::File::options()
+        .write(true)
+        .open(&info)?
+        .set_modified(launched)?;
+    let before = crash::snapshot_save_info_mtimes(&saves);
+    write_f(
+        &info,
+        fs::read_to_string(&info)?.replace("<daysPlayed>28", "<daysPlayed>29"),
+    )?;
     let _verdict = crash::record_exit_with_saves_and_context(
         &e.root,
         &e.logs,
         Some(&saves),
-        None,
+        Some(&before),
         Some(0),
         launched,
         30,

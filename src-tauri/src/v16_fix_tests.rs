@@ -387,67 +387,112 @@ fn m2_apply_and_rollback_step_by_step_failure_injection_and_recovery() -> Result
         }
         // 下次启动 recover_installs() 不报错
         e.recover_installs()?;
-    }
-
-    // 2) 逐步骤崩溃注入：模拟 apply（新包 + 旧两跳停用旧手工包）分别在第 0、1、2 步之后中断崩溃，验证 recover_installs 全步恢复
-    for crash_after_steps in 0..=2usize {
-        let (_tmp, e) = sandbox()?;
-        let mods = e.mods().to_owned();
-        let tmp_dir = mods.join(format!(".sdv-mm-apply-{crash_after_steps}"));
-        let staged_new = tmp_dir.join("new0");
-        let target_new = mods.join(boot_opt::BUILTIN_MUSIC_STREAM_DIR);
-        let legacy_from = mods.join("[1]优化/LegacyManual");
-        let legacy_hop = tmp_dir.join("legacy0");
-        let legacy_to = mods.join("[1]优化/.LegacyManual");
-
-        file(staged_new.join("manifest.json"), r#"{"Name":"New"}"#)?;
-        file(legacy_from.join("manifest.json"), r#"{"Name":"Legacy"}"#)?;
-
-        let moves = vec![
-            (staged_new.clone(), target_new.clone()),
-            (legacy_from.clone(), legacy_hop.clone()),
-            (legacy_hop.clone(), legacy_to.clone()),
-        ];
-        // 通过生产同款 Engine::journal 写入 Pending 事务日志
-        let job = e.journal(&moves, &tmp_dir, &[])?;
-
-        // 实际只执行前 crash_after_steps 步后立即「崩溃」
-        for (src, dst) in moves.iter().take(crash_after_steps) {
-            if let Some(p) = dst.parent() {
-                fs::create_dir_all(p)?;
+        fs::remove_file(mods.join("[1]优化/.LegacyManual/blocker.txt"))?;
+        fs::remove_dir(mods.join("[1]优化/.LegacyManual"))?;
+        e.invalidate_library();
+        e.apply_boot_optimization(ApplyBootOptimizationRequest {
+            optimization_id: "music_stream_vorbis".into(),
+            dry_run: false,
+        })?;
+        let gen_dir = mods.join(boot_opt::BUILTIN_MUSIC_STREAM_DIR);
+        // 在目录移动完毕、execute_install 写撤销记录时注入真实 SQLite 失败。
+        let backups = e.root.join("backups");
+        let names = || -> std::io::Result<HashSet<_>> {
+            let mut dirs = HashSet::new();
+            for entry in fs::read_dir(&backups)? {
+                let name = txt(entry?.file_name());
+                if !name.starts_with("recovered-") {
+                    dirs.insert(name);
+                }
             }
-            fs::rename(src, dst)?;
-        }
-
-        e.recover_installs()?;
-        assert!(!target_new.exists(), "step={crash_after_steps} 不应留新包");
-        assert!(
-            legacy_from.join("manifest.json").is_file(),
-            "step={crash_after_steps} 旧手工包必须回到原位"
-        );
-        assert!(
-            !legacy_to.exists(),
-            "step={crash_after_steps} 不应留停用目录"
-        );
-        assert!(
-            !tmp_dir.exists(),
-            "step={crash_after_steps} 不得残留 .sdv-mm-*"
-        );
-        let job_after: JobRecord = e.db.get("jobs", &job.job_id)?.unwrap();
-        assert!(
-            job_after
-                .details_json
-                .as_deref()
-                .is_none_or(|d| !d.contains("\"recovery_required\":true")),
-            "恢复后 jobs 表不得残留 Pending 待恢复标记"
-        );
-        // 再次启动 recover_installs 零报错
-        e.recover_installs()?;
+            Ok(dirs)
+        };
+        let before = names()?;
+        file(gen_dir.join("content.json"), "{}")?;
+        e.invalidate_library();
+        e.db.0.execute_batch("CREATE TEMP TRIGGER fail_undo BEFORE INSERT ON undo BEGIN SELECT RAISE(ABORT, 'mid-install'); END;")?;
+        let err = e
+            .apply_boot_optimization(ApplyBootOptimizationRequest {
+                optimization_id: "music_stream_vorbis".into(),
+                dry_run: false,
+            })
+            .unwrap_err();
+        e.db.0.execute_batch("DROP TRIGGER fail_undo;")?;
+        assert!(err.message.contains("mid-install"), "{err}");
+        assert_eq!(names()?, before);
+        assert_eq!(fs::read_to_string(gen_dir.join("content.json"))?, "{}");
+        assert!(fs::read_dir(&mods)?
+            .flatten()
+            .all(|p| !txt(p.file_name()).starts_with(".sdv-mm-")));
     }
 
-    // 3) 逐步骤崩溃注入：模拟后悔药 rollback（直接加/去点 + 旧两跳中转）在第 0、1、2 步中断，验证全步恢复
+    // 2) 两种 apply 均覆盖所有目录已移动、尚未提交事务的窗口。
     for use_two_hop in [false, true] {
-        let max_steps = if use_two_hop { 2 } else { 1 };
+        for crash_after_steps in 0..=if use_two_hop { 3 } else { 2 } {
+            let (_tmp, e) = sandbox()?;
+            let mods = e.mods().to_owned();
+            let tmp_dir = mods.join(format!(".sdv-mm-apply-{crash_after_steps}"));
+            let staged_new = tmp_dir.join("new0");
+            let target_new = mods.join(boot_opt::BUILTIN_MUSIC_STREAM_DIR);
+            let legacy_from = mods.join("[1]优化/LegacyManual");
+            let legacy_hop = tmp_dir.join("legacy0");
+            let legacy_to = mods.join("[1]优化/.LegacyManual");
+
+            file(staged_new.join("manifest.json"), r#"{"Name":"New"}"#)?;
+            file(legacy_from.join("manifest.json"), r#"{"Name":"Legacy"}"#)?;
+
+            let moves = if use_two_hop {
+                vec![
+                    (staged_new.clone(), target_new.clone()),
+                    (legacy_from.clone(), legacy_hop.clone()),
+                    (legacy_hop.clone(), legacy_to.clone()),
+                ]
+            } else {
+                vec![
+                    (staged_new.clone(), target_new.clone()),
+                    (legacy_from.clone(), legacy_to.clone()),
+                ]
+            };
+            // 通过生产同款 Engine::journal 写入 Pending 事务日志
+            let job = e.journal(&moves, &tmp_dir, &[])?;
+
+            // 实际只执行前 crash_after_steps 步后立即「崩溃」
+            for (src, dst) in moves.iter().take(crash_after_steps) {
+                if let Some(p) = dst.parent() {
+                    fs::create_dir_all(p)?;
+                }
+                fs::rename(src, dst)?;
+            }
+
+            e.recover_installs()?;
+            assert!(!target_new.exists(), "step={crash_after_steps} 不应留新包");
+            assert!(
+                legacy_from.join("manifest.json").is_file(),
+                "step={crash_after_steps} 旧手工包必须回到原位"
+            );
+            assert!(
+                !legacy_to.exists(),
+                "step={crash_after_steps} 不应留停用目录"
+            );
+            assert!(
+                !tmp_dir.exists(),
+                "step={crash_after_steps} 不得残留 .sdv-mm-*"
+            );
+            let job_after: JobRecord = e.db.get("jobs", &job.job_id)?.unwrap();
+            assert!(
+                job_after
+                    .details_json
+                    .as_deref()
+                    .is_none_or(|d| !d.contains("\"recovery_required\":true")),
+                "恢复后 jobs 表不得残留 Pending 待恢复标记"
+            );
+            // 再次启动 recover_installs 零报错
+            e.recover_installs()?;
+        }
+    }
+    // 3) 后悔药 rollback 覆盖直接改名与旧两跳中转的所有中断点。
+    for use_two_hop in [false, true] {
+        let max_steps = if use_two_hop { 3 } else { 2 };
         for crash_after_steps in 0..=max_steps {
             let (_tmp, e) = sandbox()?;
             let mods = e.mods().to_owned();
@@ -572,12 +617,54 @@ fn m3_game_exit_no_engine_open_preserves_parts_and_orders_events() -> Result {
     let root_copy = e.root.clone();
     let state = scheduler::Runtime::shared(e);
 
-    // 触发第一次启动游戏 -> stub 立即退出
+    // 让第一次启动命令持有主引擎锁直到退出事件到达，确保退出同步、再次启动和写命令真实争锁。
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let first_state = state.clone();
     events_sink.lock().unwrap().clear();
-    let lr1 = block(dispatch(state.clone(), "launch_game".into(), |eng| {
-        eng.launch_game(LaunchGameRequest::default())
-    }))?;
-    assert!(lr1.launched);
+    let first = std::thread::spawn(move || {
+        block(dispatch(first_state, "launch_game".into(), move |eng| {
+            let launch = eng.launch_game(LaunchGameRequest::default())?;
+            release_rx.recv_timeout(Duration::from_secs(15)).unwrap();
+            Ok(launch)
+        }))
+    });
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !events_sink.lock().unwrap().iter().any(|ev| {
+        ev.event_type == "smapi_launch_update"
+            && ev.data.as_ref().and_then(|d| d["phase"].as_str()) == Some("exited")
+    }) {
+        assert!(Instant::now() < deadline, "未收到退出事件");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let (restart, write) = block(async {
+        let launch = dispatch(state.clone(), "launch_game".into(), |e| {
+            e.launch_game(LaunchGameRequest::default())
+        });
+        let write = dispatch(state.clone(), "create_profile".into(), |e| {
+            e.create_profile(CreateProfileRequest {
+                name: "退出后立刻写入".into(),
+                description: String::new(),
+                color: None,
+                bound_save_folder: Some("FarmM3_1".into()),
+                clone_from_profile_id: None,
+            })
+        });
+        tokio::pin!(launch, write);
+        assert!(futures_util::poll!(&mut launch).is_pending());
+        assert!(futures_util::poll!(&mut write).is_pending());
+        assert!(!events_sink
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .take_while(|ev| ev.event_type != "smapi_launch_update")
+            .any(|ev| ev.event_type == "save_guard_updated"));
+        release_tx.send(()).unwrap();
+        tokio::join!(launch, write)
+    });
+    assert!(first.join().unwrap()?.launched);
+    assert!(restart?.launched);
+    let profile = write?;
 
     // 等待直到退出事件之后、主引擎异步发出的 save_guard_updated 到达
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -638,11 +725,26 @@ fn m3_game_exit_no_engine_open_preserves_parts_and_orders_events() -> Result {
         "退出事件必须先于 save-guard 同步发出: stopped={stopped_idx}, exited={exited_idx}, sg={post_exit_sg_idx}"
     );
 
-    // 核验 3：刚退出马上再开游戏，经 Runtime 串行执行不报错
-    let lr2 = block(dispatch(state.clone(), "launch_game".into(), |eng| {
-        eng.launch_game(LaunchGameRequest::default())
+    // 第二次退出后再确认真实写命令提交成功，避免临时目录先于退出任务被清理。
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while events_sink
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|ev| {
+            ev.event_type == "smapi_launch_update"
+                && ev.data.as_ref().and_then(|d| d["phase"].as_str()) == Some("exited")
+        })
+        .count()
+        < 2
+    {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let profiles = block(dispatch(state, "list_profiles".into(), |e| {
+        e.list_profiles()
     }))?;
-    assert!(lr2.launched);
+    assert!(profiles.iter().any(|p| p.id == profile.id));
     Ok(())
 }
 
@@ -811,25 +913,31 @@ fn m5_history_pruned_only_when_save_actually_saved_and_xml_authoritative() -> Re
 /// S1：`BootLiveTracker::tick_timers` 在 `stopped_for_gameplay`（如到标题前闪退停在按任意键退出）后不再误判 completed
 #[test]
 fn s1_boot_live_tracker_stops_timers_after_stopped_for_gameplay() {
-    let mut tracker = boot_perf::BootLiveTracker::new();
-    tracker.ingest_bytes(
-        b"[10:00:01 INFO  SMAPI] Type 'help' for help, or 'help <cmd>' for a command's usage\n",
-        1000,
-    );
-    assert!(!tracker.reached_title_ready);
-    // 玩家游戏在到标题前闪退，SMAPI 停在 "Game has ended. Press any key to exit."
-    tracker.ingest_bytes(b"Game has ended. Press any key to exit.\n", 2000);
-
-    // 即使玩家超过 5 秒甚至 700 秒都没按任意键关闭黑框，tick_timers 也必须返回 false，不误记完成或超时
-    assert!(!tracker.tick_timers(10_000));
-    assert!(!tracker.tick_timers(700_000));
-    assert!(!tracker.reached_title_ready);
-    assert!(!tracker.timed_out);
+    let ready = || {
+        let mut tracker = boot_perf::BootLiveTracker::new();
+        tracker.ingest_bytes(b"[10:00:00 INFO  SMAPI] Mods loaded and ready!\n", 500);
+        tracker.ingest_bytes(
+            b"[10:00:01 INFO  SMAPI] Type 'help' for help, or 'help <cmd>' for a command's usage\n",
+            1000,
+        );
+        tracker
+    };
+    assert!(ready().tick_timers(10_000), "对照组必须触发 5 秒兜底");
+    for prefix in ["", "[10:00:02 INFO  SMAPI] "] {
+        let mut tracker = ready();
+        tracker.ingest_bytes(
+            format!("{prefix}Game has ended. Press any key to exit.\n").as_bytes(),
+            2000,
+        );
+        assert!(!tracker.tick_timers(10_000));
+        assert!(!tracker.tick_timers(700_000));
+        assert!(!tracker.reached_title_ready && !tracker.timed_out);
+    }
 }
 
-/// S2：细粒度 `save_content_fp`（i18n / 纯外观不失效，adds_to_save 失效）、BG_WARM 取消与游戏运行写盘守卫、`launch_for_save` 单存档同步
+/// S2：细粒度 `save_content_fp`（i18n / 纯外观不失效，adds_to_save 失效）、`launch_for_save` 单存档同步
 #[test]
-fn s2_fine_grained_fp_bg_warm_cancel_and_launch_for_save_single_sync() -> Result {
+fn s2_fine_grained_fp_and_launch_for_save_single_sync() -> Result {
     let (tmp, mut e) = sandbox()?;
     let mods = e.mods().to_owned();
     let saves = tmp.path().join("Saves");
@@ -904,6 +1012,39 @@ fn s2_fine_grained_fp_bg_warm_cancel_and_launch_for_save_single_sync() -> Result
         save_guard::compute_save_guard_index_fingerprint(&mods, &suites)
     };
     assert_ne!(fp1, fp4, "新装会往存档加东西的模组必须触发指纹更新");
+
+    // 未解析的内容框架仍会通过 UniqueID 命中存档。
+    file(
+        mods.join("CustomBuildings/manifest.json"),
+        json!({
+            "UniqueID":"Test.CustomBuildings","Name":"Buildings","Version":"1.0.0","Author":"Test",
+            "ContentPackFor":{"UniqueID":"PeacefulEnd.SolidFoundations"}
+        })
+        .to_string(),
+    )?;
+    e.invalidate_library();
+    let fp5 = save_guard::compute_save_guard_index_fingerprint(&mods, &e.lib()?.suites);
+    assert_ne!(fp4, fp5);
+
+    let beta = mods.join("[1]扩展/BetaExp");
+    file(
+        beta.join("content.json"),
+        r#"{"CustomLocations":[{"Name":"Custom_Beta"}],"Changes":[{"Action":"Include","FromFile":"data/a.json"}]}"#,
+    )?;
+    file(
+        beta.join("data/a.json"),
+        r#"{"Changes":[{"Action":"Include","FromFile":"data/b.json"}]}"#,
+    )?;
+    let nested = beta.join("data/b.json");
+    file(&nested, r#"{"CustomLocations":[{"Name":"Custom_C"}]}"#)?;
+    e.invalidate_library();
+    let fp6 = save_guard::compute_save_guard_index_fingerprint(&mods, &e.lib()?.suites);
+    file(&nested, r#"{"CustomLocations":[{"Name":"Custom_D"}]}"#)?;
+    e.invalidate_library();
+    assert_ne!(
+        fp6,
+        save_guard::compute_save_guard_index_fingerprint(&mods, &e.lib()?.suites)
+    );
 
     // 2) 验证「从存档启动」单存档同步：存在 2 个未扫描存档时，传入 target_save 只扫描目标存档，不扫无关存档
     write_save(
@@ -988,6 +1129,17 @@ fn s3_game_running_defers_save_guard_write_and_flushes_on_exit() -> Result {
         after_raw.contains("运行中新建方案"),
         "游戏退出统一同步后应把运行期间的方案绑定变化写入 save-guard.json"
     );
+
+    // Steam 直接启动时没有回调，运行中查询不得补写，退出后查询应落盘。
+    e.game_running = || true;
+    e.sync_save_guard_after_mutation()?;
+    e.get_save_guard_status()?;
+    assert!(e.save_guard_dirty.load(Ordering::SeqCst));
+    e.game_running = || false;
+    fs::remove_file(&sg_path)?;
+    assert!(e.get_save_guard_status()?.expectation_file_exists);
+    assert!(!e.save_guard_dirty.load(Ordering::SeqCst));
+    assert!(fs::read_to_string(&sg_path)?.contains("运行中新建方案"));
 
     // 4) Windows 瞬时文件锁重试测试：visual::atomic 在目标文件被独占锁 90ms 时重试成功
     #[cfg(windows)]
@@ -1266,6 +1418,21 @@ fn s8_disk_consistency_multi_copy_and_small_issues_6_8() -> Result {
     )?;
     e.invalidate_library();
 
+    let mut sinz = e
+        .lib()?
+        .suites
+        .iter()
+        .find(|s| s.suite_key == "nexus:37301")
+        .unwrap()
+        .clone();
+    assert!(boot_perf::is_sinz_image_cache_explicitly_enabled(
+        &mods, &sinz
+    ));
+    sinz.components[0].parent_disabled = true;
+    assert!(!boot_perf::is_sinz_image_cache_explicitly_enabled(
+        &mods, &sinz
+    ));
+
     // 写入一条历史 boot_runs 记录，里面预先存着一条带 suggested_action 的冲突建议
     let stored = boot_perf::StoredBootRun {
         summary: BootRunSummary {
@@ -1339,5 +1506,130 @@ fn s8_disk_consistency_multi_copy_and_small_issues_6_8() -> Result {
     assert!(adv_uncached.suggested_action.is_some());
     assert_eq!(adv_uncached.action_kind, "toggle_mods");
 
+    Ok(())
+}
+
+#[test]
+fn m1_nested_builtin_rejects_parent_disabled_without_moving_files() -> Result {
+    for (prefix, version) in [("", "1.2.0"), (".", "1.0.0")] {
+        let (_tmp, mut e) = sandbox()?;
+        let dir = e.mods().join(format!(
+            ".旧目录/{prefix}{}",
+            npc_look::BUILTIN_MOD_DIR_NAME
+        ));
+        file(dir.join("manifest.json"),json!({"Name":"NpcLook","Author":"Test","Version":version,"UniqueID":npc_look::BUILTIN_MOD_UID,"EntryDll":"SdvModManager.NpcLook.dll"}).to_string())?;
+        file(dir.join("config.json"), "{}")?;
+        let err = e.install_npc_look_mod().unwrap_err();
+        assert_eq!(err.error, "INVALID_INPUT");
+        assert!(err.message.contains(".旧目录") && err.message.contains("Mods 根目录"));
+        assert!(dir.join("config.json").is_file());
+        assert!(!e.mods().join(npc_look::BUILTIN_MOD_DIR_NAME).exists());
+    }
+    Ok(())
+}
+
+#[test]
+fn m2_recovery_preserves_external_conflicts_and_missing_paths() -> Result {
+    assert!(!recovery::is_inplace_dot_toggle(
+        Path::new(".foo"),
+        Path::new("..foo")
+    ));
+    for scenario in ["recreated", "missing", "unproduced", "ordinary"] {
+        let (_tmp, e) = sandbox()?;
+        let temp = e.mods().join(".sdv-mm-conflict");
+        fs::create_dir(&temp)?;
+        let a = e.mods().join("Foo");
+        let b = e.mods().join(if scenario == "ordinary" {
+            "Bar"
+        } else {
+            ".Foo"
+        });
+        let hop = temp.join("hop");
+        let moves = if scenario == "unproduced" {
+            vec![(a.clone(), hop.clone()), (hop.clone(), b.clone())]
+        } else {
+            vec![(a.clone(), b.clone())]
+        };
+        let job = e.journal(&moves, &temp, &[])?;
+        if scenario != "missing" {
+            file(a.join("origin"), "a")?;
+            file(b.join("external"), "b")?;
+        }
+        e.recover_installs()?;
+        let pending = e.db.get::<JobRecord>("jobs", &job.job_id)?.unwrap();
+        assert!(pending.details_json.is_some() && pending.summary.contains("待恢复"));
+        assert!(temp.exists() && !hop.exists());
+        if scenario != "missing" {
+            assert_eq!(fs::read(a.join("origin"))?, b"a");
+            assert_eq!(fs::read(b.join("external"))?, b"b");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn m5_same_session_real_files_only_saved_farm_inherits_tractor() -> Result {
+    let (tmp, mut e) = sandbox()?;
+    let saves = tmp.path().join("Saves");
+    write_code(
+        e.mods(),
+        "Tractor",
+        "Tractor Mod",
+        "Pathoschild.TractorMod",
+        Some("1401"),
+    )?;
+    e.invalidate_library();
+    let ctx = e.capture_launch_save_guard_context();
+    assert!(!ctx.enabled_csharp_fallbacks.is_empty());
+    let loaded = [
+        "Wrong_1".to_owned(),
+        "Touch_2".to_owned(),
+        "Saved_3".to_owned(),
+    ];
+    let old = std::time::SystemTime::now() - Duration::from_secs(30);
+    for name in &loaded {
+        let info = saves.join(name).join("SaveGameInfo");
+        file(&info, "<day>1</day>")?;
+        fs::File::options()
+            .write(true)
+            .open(info)?
+            .set_modified(old)?;
+    }
+    let pre = crash::snapshot_save_info_mtimes(&saves);
+    file(saves.join("Touch_2/SaveGameInfo"), "<day>1</day>")?;
+    file(saves.join("Saved_3/SaveGameInfo"), "<day>2</day>")?;
+    let modified = crash::detect_modified_saves(Some(&saves), &loaded, Some(&pre));
+    assert_eq!(modified, HashSet::from(["Saved_3".to_owned()]));
+    save_guard::record_exit_save_history(&e.root, &loaded, &modified, Some(&ctx));
+    for name in loaded {
+        let history =
+            e.db.get::<Value>("save_guard_history", &name)?
+                .unwrap_or_default();
+        assert_eq!(
+            history["csharp_fallback_mods"]["nexus:1401"].is_object(),
+            name == "Saved_3"
+        );
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn s3_atomic_permanent_readonly_exhausts_retries() -> Result {
+    let tmp = tempfile::tempdir()?;
+    let p = tmp.path().join("readonly.json");
+    file(&p, "original")?;
+    let original = fs::metadata(&p)?.permissions();
+    let mut readonly = original.clone();
+    readonly.set_readonly(true);
+    fs::set_permissions(&p, readonly)?;
+    let start = Instant::now();
+    let result = visual::atomic(&p, b"replacement");
+    fs::set_permissions(&p, original)?;
+    let err = result.unwrap_err();
+    assert_eq!(err.error, "IO_ERROR");
+    assert!(err.message.contains("os error 5"), "{err}");
+    assert!(start.elapsed() >= Duration::from_millis(590));
+    assert_eq!(fs::read(&p)?, b"original");
     Ok(())
 }

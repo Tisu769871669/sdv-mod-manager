@@ -76,13 +76,14 @@ impl BgWarmCoordinator {
     }
 
     /// 启动游戏前发出取消信号并等待运行中的后台扫描尽快退出，避免与启游同步及 SMAPI 抢占资源。
-    pub(crate) fn cancel_and_wait(&self, timeout: std::time::Duration) {
-        self.cancelled.store(true, Ordering::SeqCst);
+    fn cancel_and_wait(&self, timeout: std::time::Duration) -> bool {
         let running = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if !*running {
-            return;
-        }
-        let _ = self.cv.wait_timeout_while(running, timeout, |busy| *busy);
+        self.cancelled.store(true, Ordering::SeqCst);
+        let (busy, _) = self
+            .cv
+            .wait_timeout_while(running, timeout, |busy| *busy)
+            .unwrap_or_else(|e| e.into_inner());
+        !*busy
     }
 }
 
@@ -94,8 +95,43 @@ impl Drop for BgWarmGuard {
 }
 
 /// 在执行会重命名 `Mods/` 内目录的写事务前取消并排空后台扫描，避免 Windows 上与 `BG_WARM` 写 `save-guard.json` 发生 `os error 5` 目录句柄竞争。
-pub(crate) fn cancel_background_warm() {
-    BG_WARM.cancel_and_wait(std::time::Duration::from_secs(5));
+pub(crate) fn cancel_background_warm() -> AppResult<()> {
+    if !BG_WARM.cancel_and_wait(std::time::Duration::from_secs(5)) {
+        return Err(AppError::new(
+            "JOB_RUNNING",
+            "存档后台扫描尚未退出，请稍后重试。",
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn s2_bg_warm_cancel_waits_for_worker_and_resets_next_run() {
+    use std::time::Duration;
+    // 测试独立槽位，避免其它并行用例的全局取消信号造成假阳性。
+    let slot = BgWarmCoordinator {
+        state: Mutex::new(false),
+        cv: Condvar::new(),
+        cancelled: AtomicBool::new(false),
+    };
+    assert!(slot.try_acquire());
+    assert!(!slot.try_acquire());
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while !slot.is_cancelled() && Instant::now() < deadline {
+                std::thread::yield_now();
+            }
+            assert!(slot.is_cancelled());
+            slot.release();
+        });
+        assert!(slot.cancel_and_wait(Duration::from_secs(4)));
+        assert!(!*slot.state.lock().unwrap());
+    });
+    assert!(slot.try_acquire());
+    assert!(!slot.is_cancelled());
+    assert!(!slot.cancel_and_wait(Duration::ZERO));
+    slot.release();
 }
 
 // ─────────────────────── 磁盘 `save-guard.json` 交换结构（camelCase） ───────────────────────
@@ -387,6 +423,7 @@ impl SaveContentLookupIndex {
                     && (c.unique_id.eq_ignore_ascii_case(&s.primary_unique_id)
                         || !c.is_subordinate);
                 let rank: u8 = match (eff_enabled, is_primary_cp, is_cp) {
+                    (true, _, _) if c.unique_id.eq_ignore_ascii_case(&s.primary_unique_id) => 5,
                     (true, true, _) => 4,
                     (true, false, true) => 3,
                     (true, false, false) => 2,
@@ -2683,8 +2720,8 @@ fn is_mod_missing_in_session(
 }
 
 /// 方案 A + M5：在游戏退出解析读档行后（非二分排查期间），单事务更新模组元数据快照与各存档历史：
-/// 1. 记录当次加载的纯 C# 兜底模组与已识别模组元数据快照；
-/// 2. 若玩家在缺少某模组的状态下进了该存档且**真实存了档**（`modified_saves` 包含该存档，即退出时 mtime 比进游戏前新），
+/// 1. 仅向真实保存过的档写入当次纯 C# 兜底模组，刷新已识别模组元数据快照；
+/// 2. 若玩家在缺少某模组的状态下进了该存档且**真实存了档**（`modified_saves` 包含该存档，即 SaveGameInfo 时间变新且内容改变），
 ///    说明玩家已接受后果，自动从该存档历史中清掉该模组的 `csharp_fallback_mods` 与只靠 history 兜底（无实体样例键）的 `recognized_mods`；
 /// 3. 若玩家选择「返回标题画面（不存档）」（mtime 未变），保留历史条目不变。
 pub(crate) fn record_exit_save_history(
@@ -2750,14 +2787,15 @@ pub(crate) fn record_exit_save_history(
             });
 
         let mut changed = false;
-        // 1. 记录当次游玩加载的纯 C# 兜底模组
-        for fb in &enabled_csharp {
-            history
-                .csharp_fallback_mods
-                .insert(fb.suite_key.clone(), fb.clone());
-            changed = true;
+        // 1. 错方案进档后直接返回标题不能污染此前的兜底记录。
+        if saved {
+            for fb in &enabled_csharp {
+                history
+                    .csharp_fallback_mods
+                    .insert(fb.suite_key.clone(), fb.clone());
+                changed = true;
+            }
         }
-
         // 2. 给此前已扫描识别的模组补齐或刷新中文名与“加了什么”快照
         //    注意：若本次已真实存过档，旧 save_guard_cache 已过时，绝不把本次缺失的纯历史兜底条目重新插回来
         if let Ok(Some(cache)) = db.get::<SaveScanCacheEntry>("save_guard_cache", folder) {
@@ -2844,53 +2882,120 @@ pub(crate) fn record_exit_save_history(
     }
 }
 
-/// S2：计算仅随「真正会影响存档实体反查索引的模组变化」而变化的细粒度指纹：
-/// - 剔除 `missing_zh_keys`、`has_i18n_zh`、`i18n/zh.json`、`localization_mode` 等无关字段；
-/// - 跳过内置组件、独立汉化包，以及不往存档加内容（`adds_to_save == false`）的纯内容包（如立绘/美化/音乐包），
-///   使装卸普通美化包或编辑汉化词典不再导致全部存档缓存失效。
+/// 只排除可确认的纯贴图 CP 包。未知框架即使没有 adds_to_save 也会通过 all_uids 参与反查。
+fn guard_component_fingerprint(mods_root: &Path, c: &ModComponent, adds: bool) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    let framework = c
+        .dependencies
+        .iter()
+        .find(|d| d.is_content_pack_for)
+        .map(|d| d.unique_id.to_ascii_lowercase())
+        .unwrap_or_default();
+    let mut hash = Sha256::new();
+    if let Ok(dir) = checked_existing(mods_root, &c.rel_path) {
+        let manifest = save_content::file_mtime_size(&dir, "manifest.json");
+        hash.update(manifest.0.to_le_bytes());
+        hash.update(manifest.1.to_le_bytes());
+        if framework == "pathoschild.contentpatcher" {
+            // 与反查索引使用同一套静态 Include 路径与安全限制；同大小、同时间戳替换也能识别。
+            let docs = save_content::load_cp_docs(&dir);
+            if !adds && docs.len() == 1 {
+                let root = &docs[0].1;
+                if scanner::field(root, "CustomLocations").is_null()
+                    && scanner::field(root, "Changes")
+                        .as_array()
+                        .is_some_and(|changes| {
+                            !changes.is_empty()
+                                && changes.iter().all(|ch| {
+                                    let action =
+                                        scanner::field(ch, "Action").as_str().unwrap_or_default();
+                                    let target = scanner::field(ch, "Target")
+                                        .as_str()
+                                        .unwrap_or_default()
+                                        .to_ascii_lowercase();
+                                    action.eq_ignore_ascii_case("EditImage")
+                                        || (action.eq_ignore_ascii_case("Load")
+                                            && (target.starts_with("portraits/")
+                                                || target.starts_with("characters/"))
+                                            && !target.contains(','))
+                                })
+                        })
+                {
+                    return None;
+                }
+            }
+            for (rel, doc) in docs {
+                hash.update(rel.as_bytes());
+                hash.update(doc.to_string().as_bytes());
+            }
+        } else if framework == "spacechase0.jsonassets" {
+            // JA 的实体定义分散在子目录中，避免使用包含汉化文件的整个目录大小。
+            for entry in walkdir::WalkDir::new(long_path(&dir))
+                .sort_by_file_name()
+                .into_iter()
+                .filter_entry(|e| {
+                    !e.file_name().eq_ignore_ascii_case("i18n")
+                        && e.path().symlink_metadata().is_ok_and(|m| !link(&m))
+                })
+                .flatten()
+                .filter(|e| {
+                    e.file_type().is_file()
+                        && e.path()
+                            .extension()
+                            .is_some_and(|x| x.eq_ignore_ascii_case("json"))
+                })
+            {
+                if let Ok(rel) = entry.path().strip_prefix(long_path(&dir)) {
+                    let name = txt(rel);
+                    let (mtime, len) = save_content::file_mtime_size(&dir, &name);
+                    hash.update(name.as_bytes());
+                    hash.update(mtime.to_le_bytes());
+                    hash.update(len.to_le_bytes());
+                }
+            }
+        } else {
+            let (mtime, len) = save_content::file_mtime_size(&dir, "content.json");
+            hash.update(mtime.to_le_bytes());
+            hash.update(len.to_le_bytes());
+        }
+    }
+    Some(format!(
+        "{}:{}:{framework}:{};",
+        c.unique_id,
+        c.installed_version,
+        app_update::sha256_finalize_hex(hash)
+    ))
+}
+
 pub(crate) fn compute_save_guard_index_fingerprint(
     mods_root: &Path,
     suites: &[ModSuite],
 ) -> String {
-    let mut buf = format!("save_guard_fp_v2|{}|", txt(mods_root));
-    for s in suites {
-        if save_content::is_smapi_or_builtin(s)
-            || s.localization_mode == "standalone_translation_mod"
-        {
-            continue;
-        }
-        // 不往存档写内容且全部组件都是内容包（无 C# 代码）的套件（美化/立绘/音乐/对话包）不会命中存档反查索引
-        let is_pure_cosmetic_pack = !s.adds_to_save
-            && !s.components.is_empty()
-            && s.components
+    use sha2::{Digest, Sha256};
+    let parts: Vec<_> = suites
+        .par_iter()
+        .filter(|s| {
+            !save_content::is_smapi_or_builtin(s)
+                && s.localization_mode != "standalone_translation_mod"
+        })
+        .filter_map(|s| {
+            let keys: String = s
+                .components
                 .iter()
-                .all(|c| c.dependencies.iter().any(|d| d.is_content_pack_for));
-        if is_pure_cosmetic_pack {
-            continue;
-        }
-        buf.push_str(&format!("{}:{};", s.suite_key, s.adds_to_save as u8));
-        for c in &s.components {
-            if c.is_builtin || c.unique_id.to_ascii_lowercase().starts_with("smapi.") {
-                continue;
-            }
-            let is_ja = c.dependencies.iter().any(|d| {
-                d.is_content_pack_for && d.unique_id.eq_ignore_ascii_case("spacechase0.JsonAssets")
-            });
-            let (m_mt, m_sz) = if let Ok(dir) = checked_existing(mods_root, &c.rel_path) {
-                let a = save_content::file_mtime_size(&dir, "manifest.json");
-                let b = save_content::file_mtime_size(&dir, "content.json");
-                (a.0 ^ b.0.rotate_left(13), a.1 + b.1)
-            } else {
-                (0, 0)
-            };
-            let ja_bytes = if is_ja { c.disk_bytes } else { 0 };
-            buf.push_str(&format!(
-                "{}:{}:{}:{}:{};",
-                c.unique_id, c.installed_version, ja_bytes, m_mt, m_sz
-            ));
-        }
+                .filter(|c| {
+                    !c.is_builtin && !c.unique_id.to_ascii_lowercase().starts_with("smapi.")
+                })
+                .filter_map(|c| guard_component_fingerprint(mods_root, c, s.adds_to_save))
+                .collect();
+            (!keys.is_empty()).then(|| format!("{}:{}:{keys}", s.suite_key, s.adds_to_save))
+        })
+        .collect();
+    let mut hash = Sha256::new();
+    hash.update(txt(mods_root).as_bytes());
+    for part in parts {
+        hash.update(part.as_bytes());
     }
-    buf
+    format!("save_guard_fp_v3:{}", app_update::sha256_finalize_hex(hash))
 }
 
 // ─────────────────────── 后台线程预扫任务（不持 Engine 锁、不抢启游资源） ───────────────────────
@@ -3190,13 +3295,13 @@ impl Engine {
         &mut self,
         target_save: Option<&str>,
     ) -> AppResult<SyncSaveGuardResult> {
-        BG_WARM.cancel_and_wait(std::time::Duration::from_secs(5));
         self.sync_save_guard_inner(false, false, target_save)
     }
 
     /// M3 + S3：游戏退出后由主 `AppState` 的 `Engine` 串行执行的增量同步（复用热缓存，不新开 `Engine::open`）；
     /// 若此时玩家已立即重启游戏，则保留待写标记待下次退出再写。
     pub(crate) fn refresh_save_guard_after_game_exit(&mut self) -> AppResult<()> {
+        cancel_background_warm()?;
         if self.cfg.public.mods_dir.trim().is_empty() {
             return Ok(());
         }
@@ -3213,6 +3318,7 @@ impl Engine {
     /// - 存在未缓存的超大存档（如首次扫描 53 MB / 41 MB）：立即更新 `bisectActive` 与激活/绑定方案到 `save-guard.json`，
     ///   同时把大文件扫描派发到后台线程，绝不卡界面。
     pub(crate) fn sync_save_guard_after_mutation(&mut self) -> AppResult<()> {
+        cancel_background_warm()?;
         if self.cfg.public.mods_dir.trim().is_empty() {
             return Ok(());
         }
@@ -3366,6 +3472,7 @@ impl Engine {
         emit_when_unchanged: bool,
         target_save: Option<&str>,
     ) -> AppResult<SyncSaveGuardResult> {
+        cancel_background_warm()?;
         let t0 = Instant::now();
         let saves = self.list_saves()?;
         let suites = self.lib()?.suites.clone();
@@ -3538,9 +3645,18 @@ impl Engine {
 
     // ─────────────────────── 3 个正式 IPC 命令入口 ───────────────────────
 
+    // Steam 直接启动时没有退出回调，由下次查询补写；失败保留标记供重试。
+    fn flush_deferred_save_guard(&mut self) -> AppResult<()> {
+        if self.save_guard_dirty.load(Ordering::SeqCst) && !(self.game_running)() {
+            self.sync_save_guard_inner(false, false, None)?;
+        }
+        Ok(())
+    }
+
     /// R.4-1：`get_save_guard_status` — 查询进存档保护整体就绪状态与全部存档摘要。
     /// 若存在未扫描或过期存档，不阻塞当前查询，而是静默派发后台线程预扫并在完成后推送 `save_guard_updated`。
     pub(crate) fn get_save_guard_status(&mut self) -> AppResult<SaveGuardStatusResponse> {
+        self.flush_deferred_save_guard()?;
         if self.cfg.public.mods_dir.trim().is_empty() {
             return Err(AppError::not_found("尚未配置 Mods 目录"));
         }
@@ -3663,6 +3779,7 @@ impl Engine {
         &mut self,
         p: InspectSaveModsRequest,
     ) -> AppResult<SaveModsDetailResponse> {
+        self.flush_deferred_save_guard()?;
         let t0 = Instant::now();
         let save_dir = self.save_path(&p.save_folder)?;
         let info_path = checked(&save_dir, "SaveGameInfo")?;
