@@ -756,7 +756,7 @@ function AppUpdateDialog() {
       footer={footer}
     >
       <div className="space-y-3" data-testid="app-update-dialog">
-        {latest && canUpdate && (
+        {latest && canUpdate && !pending && (
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 rounded-ctl bg-fill px-3.5 py-2.5">
             <span className="num flex items-center gap-1.5 text-callout font-medium text-ink" data-testid="app-update-versions">
               <span className="text-ink-3">v{s.current_version}</span>
@@ -793,7 +793,7 @@ function AppUpdateDialog() {
 
         {!pending && canUpdate && !s.exe_dir_writable && <NotWritableNote onOpenPage={() => a.openPage()} />}
 
-        {latest && canUpdate && (
+        {latest && canUpdate && !pending && (
           <div>
             <p className="mb-1.5 text-footnote font-medium text-ink-3">这次更新了什么</p>
             <div className="scroll-thin max-h-[38vh] overflow-y-auto rounded-ctl bg-fill px-3.5 py-2.5">

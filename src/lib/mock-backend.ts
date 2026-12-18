@@ -4654,7 +4654,7 @@ Object.assign(handlers, mockBisect(bisectHost), {
     const rescanned = p?.force_rescan ? total : 0;
     const generatedAt = iso();
     // 和后端一样：游戏运行期间不写盘，只记下待写，游戏退出后统一同步（deferred 不是失败）
-    if (state.gameRunning) {
+    if (state.gameRunning || mockSaveGuard.forceDeferred) {
       return {
         synced: false,
         wrote_file: false,
@@ -4689,8 +4689,9 @@ Object.assign(handlers, mockBisect(bisectHost), {
     return res;
   },
   /** 仅 Mock：e2e / 演示切换进存档保护场景（内置模组版本、没扫描过的存档、闪退排查中） */
-  mock_v16_save_guard: (p: { builtin_version?: string | null; builtin_enabled?: boolean; unscanned?: boolean; scan_ms?: number; bisect_active?: boolean | null; builtin_parent_disabled?: boolean }): SimpleOk => {
+  mock_v16_save_guard: (p: { builtin_version?: string | null; builtin_enabled?: boolean; unscanned?: boolean; scan_ms?: number; bisect_active?: boolean | null; builtin_parent_disabled?: boolean; force_deferred?: boolean }): SimpleOk => {
     if (p.builtin_parent_disabled !== undefined) mockSaveGuard.builtinParentDisabled = p.builtin_parent_disabled;
+    if (p.force_deferred !== undefined) mockSaveGuard.forceDeferred = p.force_deferred;
     const look = st().npcLook;
     if (p.builtin_version !== undefined) {
       look.installed = p.builtin_version !== null;
@@ -5129,6 +5130,10 @@ Object.assign(handlers, mockBisect(bisectHost), {
     exe_dir_writable?: boolean;
     /** 强制「闪退排查进行中」；null = 看真实排查状态 */
     bisect_active?: boolean | null;
+    /** 演示更新说明正文（e2e 测 Markdown 显示） */
+    release_body?: string;
+    /** 只改后端的游戏运行状态、不推事件（模拟没经过管家、直接从 Steam 启动的游戏） */
+    game_running_silent?: boolean;
     remote_version?: string | null;
     can_rollback?: boolean;
     rollback_version?: string | null;
@@ -5159,6 +5164,8 @@ Object.assign(handlers, mockBisect(bisectHost), {
     if (p.rollback_version !== undefined) u.rollbackVersion = p.rollback_version;
     if (p.download_step_ms !== undefined) u.downloadStepMs = p.download_step_ms;
     if (p.bisect_active !== undefined) u.bisectOverride = p.bisect_active;
+    if (p.release_body !== undefined && u.remoteRelease) u.remoteRelease = { ...u.remoteRelease, body: p.release_body };
+    if (p.game_running_silent !== undefined) state.gameRunning = p.game_running_silent;
     if (p.game_running !== undefined && p.game_running !== state.gameRunning) {
       state.gameRunning = p.game_running;
       emit("game_status_changed", 1, 1, p.game_running ? "StardewModdingAPI.exe 已启动" : "游戏已退出", null, { running: p.game_running });
@@ -5314,12 +5321,13 @@ Object.assign(handlers, mockBisect(bisectHost), {
 });
 
 /** 仅 Mock：进存档保护的演示场景状态 */
-const mockSaveGuard: { unscanned: boolean; scanning: boolean; scanMs: number; bisectOverride: boolean | null; builtinParentDisabled: boolean } = {
+const mockSaveGuard: { unscanned: boolean; scanning: boolean; scanMs: number; bisectOverride: boolean | null; builtinParentDisabled: boolean; forceDeferred: boolean } = {
   unscanned: false,
   scanning: false,
   scanMs: 1500,
   bisectOverride: null,
   builtinParentDisabled: false,
+  forceDeferred: false,
 };
 
 /** 演示用的远端新版本号：工程版本的下一个小版本（1.6.0 → 1.7.0） */

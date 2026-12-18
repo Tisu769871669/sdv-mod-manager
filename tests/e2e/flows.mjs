@@ -1468,6 +1468,306 @@ await flow("V1.5 暂存区 Portraiture 立绘包：写清装到哪 / 认出哪�
   await bctx.close();
 }
 
+// ── V1.6 第四批：评审修复后的前端跟改（独立页面，从全新 mock 状态开始） ──
+{
+  const V0 = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8")).version;
+  const nextMinor = (v, n) => {
+    const [a, b] = v.split(".");
+    return `${a}.${Number(b) + n}.0`;
+  };
+  const fctx = await browser.newContext({ viewport: { width: 1000, height: 720 }, deviceScaleFactor: 1.25, locale: "zh-CN", timezoneId: "Asia/Shanghai" });
+  await fctx.addInitScript(() => localStorage.setItem("sdv.onboarded.v1", "x"));
+  const fp = await fctx.newPage();
+  fp.setDefaultTimeout(12000);
+  fp.on("pageerror", (e) => errors.push(e.message));
+  const fCall = (cmd, payload) =>
+    fp.evaluate(
+      async ([c, p]) => {
+        const { mockInvoke } = await import("/src/lib/mock-backend.ts");
+        return mockInvoke(c, p);
+      },
+      [cmd, payload ?? {}],
+    );
+  const FIX_FIELDS = /\b([a-z]+_[a-z0-9_]+|APP_UPDATE_\w+|IO_ERROR|INVALID_INPUT|null|undefined|NaN)\b/;
+  /** allow：界面上原样显示的真实路径（比如救援副本目录名本身带下划线），不算内部字段名 */
+  const noFixFields = async (scope, where, allow = []) => {
+    let text = await scope.innerText();
+    for (const a of allow) text = text.split(a).join("");
+    const m = text.match(FIX_FIELDS);
+    if (m) throw new Error(`${where} 出现了内部字段名「${m[0]}」`);
+  };
+  const fToast = (re) => fp.getByRole("status").filter({ hasText: re }).first().waitFor({ timeout: 10000 });
+  /** 等一条「新出现」的提示：前面流程留下的同名提示不算 */
+  const fToastAfter = async (re, act) => {
+    const loc = fp.getByRole("status").filter({ hasText: re });
+    const before = await loc.count();
+    await act();
+    const t0 = Date.now();
+    while ((await loc.count()) <= before) {
+      if (Date.now() - t0 > 10000) throw new Error(`没出现新的提示：${re}`);
+      await fp.waitForTimeout(100);
+    }
+  };
+  const fNav = async (label) => {
+    await fp.getByRole("navigation", { name: "主导航" }).getByRole("button", { name: new RegExp(`^${label}`) }).first().click();
+    await fp.locator("main").getByRole("heading", { level: 1 }).first().waitFor();
+  };
+  const card = fp.getByTestId("app-update-card");
+  const toCard = async () => {
+    await fNav("首页");
+    await fNav("设置");
+    await card.waitFor();
+    await card.scrollIntoViewIfNeeded();
+  };
+  const dlg = fp.getByTestId("app-update-dialog");
+  const err = (scope) => scope.getByTestId("app-update-error");
+  /** 准备一个下载好、待替换的新版本 */
+  const readyNew = async (remote) => {
+    await fCall("mock_v16_app_update", { remote_version: remote, error_mode: "none", download_step_ms: 20 });
+    await card.getByTestId("app-update-check").click();
+    await card.getByTestId("app-update-open").click();
+    await dlg.waitFor();
+    await fp.getByTestId("app-update-download").click();
+    await dlg.getByTestId("app-update-ready").waitFor();
+  };
+  await fp.goto(url, { timeout: FIRST_LOAD_MS });
+  await fp.locator("main").getByRole("heading", { level: 1 }).first().waitFor({ timeout: FIRST_LOAD_MS });
+
+  await flow("修复 S：杀毒软件临时占用 → 大白话 + 重试 / 打开下载页，不当成目录不可写", async () => {
+    await toCard();
+    await readyNew(nextMinor(V0, 1));
+    await fCall("mock_v16_app_update", { error_mode: "file_locked" });
+    await fp.getByTestId("app-update-apply").click();
+    const e = err(dlg);
+    await e.getByText("文件被杀毒软件或其他程序临时占用，请稍后重试").waitFor();
+    if ((await e.getAttribute("data-code")) !== "APP_UPDATE_FILE_LOCKED") throw new Error("应是 FILE_LOCKED");
+    await e.getByRole("button", { name: "重试" }).waitFor();
+    await e.getByRole("button", { name: "打开下载页手动下载" }).waitFor();
+    if (await e.getByText(/不能写入/).count()) throw new Error("杀软占用不能说成目录不可写");
+    await noFixFields(fp.getByRole("dialog"), "杀软占用提示");
+    await fCall("mock_v16_app_update", { error_mode: "none" });
+    await fToastAfter(/管家已重启/, () => e.getByRole("button", { name: "重试" }).click());
+  });
+
+  await flow("修复 S：程序只换了一半 → 红框原样显示后端文案、按步骤改名、救援副本目录、不说已自动恢复", async () => {
+    await toCard();
+    await readyNew(nextMinor(V0, 2));
+    await fCall("mock_v16_app_update", { error_mode: "swap_broken_steps" });
+    await fp.getByTestId("app-update-apply").click();
+    const e = err(dlg);
+    await e.waitFor();
+    if ((await e.getAttribute("data-code")) !== "APP_UPDATE_SWAP_BROKEN") throw new Error("应是 SWAP_BROKEN");
+    await e.getByTestId("app-update-error-message").getByText(/请按顺序手动改名/).waitFor();
+    const steps = e.getByTestId("app-update-rename-steps").locator("li");
+    if ((await steps.count()) !== 2) throw new Error(`改名步骤应有 2 步，实际 ${await steps.count()}`);
+    const s1 = (await steps.nth(0).innerText()).replace(/\s+/g, "");
+    const s2 = (await steps.nth(1).innerText()).replace(/\s+/g, "");
+    if (s1 !== "第1步：把「SDV-Mod-Manager.exe」改名为「SDV-Mod-Manager.exe.failed」") throw new Error(`第 1 步不对：${s1}`);
+    if (s2 !== "第2步：把「SDV-Mod-Manager.exe.old」改名为「SDV-Mod-Manager.exe」") throw new Error(`第 2 步不对：${s2}`);
+    const guard = e.getByTestId("app-update-guard-dir");
+    await guard.getByText("请不要删除这个文件夹：").waitFor();
+    await guard.getByText(/app_update_rollback_rescue-/).waitFor();
+    await guard.getByRole("button", { name: "打开所在文件夹" }).waitFor();
+    await e.getByRole("button", { name: "打开所在文件夹" }).first().waitFor();
+    await e.getByRole("button", { name: "打开下载页" }).waitFor();
+    if (await e.getByRole("button", { name: "关闭提示" }).count()) throw new Error("严重错误不能随手关掉");
+    if (/已自动恢复/.test(await e.innerText())) throw new Error("绝不能说已自动恢复");
+    // 旧后端只有 from_filename / to_filename：按一步显示
+    await fCall("mock_v16_app_update", { error_mode: "swap_broken" });
+    await fp.getByTestId("app-update-apply").click();
+    await e.getByTestId("app-update-rename-steps").locator("li").first().waitFor();
+    if ((await e.getByTestId("app-update-rename-steps").locator("li").count()) !== 1) throw new Error("旧格式应只有 1 步");
+    await fCall("mock_v16_app_update", { error_mode: "none" });
+    await fToastAfter(/管家已重启/, () => fp.getByTestId("app-update-apply").click());
+  });
+
+  await flow("修复 S：重启失败 → 原样显示后端文案、当前管家还开着、可以重试（含没有 details 的锁超时）", async () => {
+    await toCard();
+    await readyNew(nextMinor(V0, 3));
+    await fCall("mock_v16_app_update", { error_mode: "restart_failed" });
+    await fp.getByTestId("app-update-apply").click();
+    const e = err(dlg);
+    await e.getByText("没能重新打开管家（可能被杀毒软件拦了），当前管家还开着").waitFor();
+    await e.getByTestId("app-update-error-message").getByText("没能重新打开管家（目标程序可能被杀毒软件拦截或隔离），当前管家没有退出。").waitFor();
+    await e.getByText(/管家程序在：E:\\Tools\\SDV-Mod-Manager\\SDV-Mod-Manager\.exe/).waitFor();
+    for (const b of ["再试一次", "打开所在文件夹", "打开下载页手动下载"]) await e.getByRole("button", { name: b }).waitFor();
+    // 重启按钮不能一直转圈
+    if ((await dlg.getByTestId("app-update-restart").getAttribute("aria-busy")) === "true") throw new Error("失败后应停止转圈");
+    await fCall("mock_v16_app_update", { error_mode: "restart_lock_timeout" });
+    await e.getByRole("button", { name: "再试一次" }).click();
+    await e.getByTestId("app-update-error-message").getByText(/5 秒内确认释放单实例锁/).waitFor();
+    await e.getByText(/先关掉这个管家，再重新打开/).waitFor();
+    await fCall("mock_v16_app_update", { error_mode: "none" });
+    await fToastAfter(/管家已重启/, () => e.getByRole("button", { name: "再试一次" }).click());
+  });
+
+  await flow("修复 S：闪退排查中不能回到上一版（按钮禁用 + 原因；后端拒绝时给跳转按钮）", async () => {
+    await toCard();
+    const rb = card.getByTestId("app-rollback-btn");
+    await rb.waitFor();
+    await fCall("mock_v16_app_update", { bisect_active: true });
+    await fNav("首页");
+    await toCard();
+    await card.getByTestId("app-rollback-bisect").getByText(/正在进行闪退排查/).waitFor();
+    if (await rb.isEnabled()) throw new Error("排查中「回到上一版」应禁用");
+    // 状态还没刷新、后端先拒绝：显示错误码说明 + 去问题修复页
+    await fCall("mock_v16_app_update", { bisect_active: false });
+    await fNav("首页");
+    await toCard();
+    await fCall("mock_v16_app_update", { bisect_active: true });
+    await rb.click();
+    await fp.getByRole("dialog").getByRole("button", { name: "回到上一版" }).click();
+    const e = err(card);
+    await e.getByText("正在进行闪退排查").waitFor();
+    await e.getByText(/请先在「问题修复」页结束或取消排查，再回到上一版/).waitFor();
+    await e.getByRole("button", { name: "去问题修复页" }).click();
+    await fp.locator("main").getByRole("heading", { level: 1, name: "问题修复" }).waitFor();
+    await fp.locator("main").getByRole("tab", { name: /^闪退排查/, selected: true }).waitFor();
+    await fCall("mock_v16_app_update", { bisect_active: null });
+  });
+
+  await flow("修复 S：回退失败留下救援副本 → 醒目显示路径、提醒不要删除、可打开所在文件夹", async () => {
+    await toCard();
+    await fCall("mock_v16_app_update", { error_mode: "rollback_rescue" });
+    await card.getByTestId("app-rollback-btn").click();
+    await fp.getByRole("dialog").getByRole("button", { name: "回到上一版" }).click();
+    const e = err(card);
+    await e.getByText("回退没完成，管家留了一份救援副本").waitFor();
+    await e.getByTestId("app-update-error-message").getByText(/回退前的数据库和设置已经另存了一份/).waitFor();
+    const guard = e.getByTestId("app-update-guard-dir");
+    await guard.getByText(/app_update_rollback_rescue-20261218-4d5e6f/).waitFor();
+    await guard.getByText("请不要删除这个文件夹：").waitFor();
+    await guard.getByRole("button", { name: "打开所在文件夹" }).click();
+    await noFixFields(card, "救援副本提示", ["app_update_rollback_rescue-20261218-4d5e6f"]);
+    await fCall("mock_v16_app_update", { error_mode: "none" });
+  });
+
+  await flow("修复 S：回退确认框照实写范围 → 回退成功后弹窗关不掉、只能立即重启；重启失败也不能绕过", async () => {
+    await toCard();
+    await card.getByTestId("app-rollback-btn").click();
+    const box = fp.getByTestId("app-rollback-confirm");
+    for (const t of ["管家的整个数据库和设置都会回到升级前那一刻，Mods 文件夹和存档本身不受影响。", /后悔药记录、玩法方案、回收站记录、存档备份记录、标签和笔记、汉化配对、多选一分组、API Key 和其他设置/]) await box.getByText(t).waitFor();
+    await fp.getByRole("dialog").getByRole("button", { name: "回到上一版" }).click();
+    const d = fp.getByRole("dialog", { name: "需要立即重启管家" });
+    await d.waitFor();
+    if (await d.getByRole("button", { name: "稍后手动重启" }).count()) throw new Error("回退后不能有「稍后手动重启」");
+    if (await d.getByRole("button", { name: "关闭", exact: true }).count()) throw new Error("回退后弹窗不能有关闭按钮");
+    await fp.keyboard.press("Escape");
+    await fp.waitForTimeout(300);
+    if (!(await d.count())) throw new Error("Esc 不能关掉回退后的弹窗");
+    await fp.mouse.click(5, 5);
+    await fp.waitForTimeout(300);
+    if (!(await d.count())) throw new Error("点背景不能关掉回退后的弹窗");
+    const buttons = await d.getByRole("button").allInnerTexts();
+    if (buttons.length !== 1 || buttons[0].trim() !== "立即重启管家") throw new Error(`回退后只应有「立即重启管家」：${JSON.stringify(buttons)}`);
+    await fCall("mock_v16_app_update", { error_mode: "restart_failed" });
+    await d.getByTestId("app-update-restart").click();
+    await err(d).getByText(/当前管家还开着/).waitFor();
+    if (await d.getByRole("button", { name: "稍后手动重启" }).count()) throw new Error("重启失败后也不能出现「稍后手动重启」");
+    await fCall("mock_v16_app_update", { error_mode: "none" });
+    await fToastAfter(/管家已重启/, () => err(d).getByRole("button", { name: "再试一次" }).click());
+    await d.waitFor({ state: "detached" });
+  });
+
+  await flow("修复 S：更新说明只去掉真正的 HTML 标签，保留「<包名>」这类文字", async () => {
+    await fCall("mock_v16_app_update", {
+      remote_version: nextMinor(V0, 4),
+      release_body: "### Fixed\n- 立绘包会装到 `Portraits\\<包名>\\` 里 <b>不再</b>装错<br/>位置",
+    });
+    await toCard();
+    await card.getByTestId("app-update-check").click();
+    await card.getByTestId("app-update-open").click();
+    const notes = await dlg.getByTestId("app-update-notes").innerText();
+    if (!notes.includes("Portraits\\<包名>\\")) throw new Error(`「<包名>」被删掉了：${notes}`);
+    if (/<b>|<\/b>|<br/.test(notes)) throw new Error(`HTML 标签没去掉：${notes}`);
+    if (!notes.includes("不再装错位置")) throw new Error(`标签里的文字应保留：${notes}`);
+    await fp.keyboard.press("Escape");
+  });
+
+  await flow("修复 R：检查全部存档时后端说「先不写」（deferred）→ 温和提示游戏退出后自动检查", async () => {
+    await fNav("玩法方案");
+    await fp.locator("main").getByRole("tab", { name: /^存档与备份/ }).click();
+    await fCall("mock_v16_save_guard", { force_deferred: true });
+    await fp.getByTestId("save-guard-sync").click();
+    await fToast(/游戏正在运行，先不检查/);
+    await fp.getByRole("status").filter({ hasText: "游戏退出后会自动检查" }).first().waitFor();
+    if (await fp.getByRole("status").filter({ hasText: /检查没成功|全部存档检查完了/ }).count()) throw new Error("deferred 不是失败，也不是检查完了");
+    await fCall("mock_v16_save_guard", { force_deferred: false });
+  });
+
+  await flow("修复 R：内置模组在被停用的外层文件夹里 → 原样显示后端文案，处理好后重试（存档页和角色图鉴）", async () => {
+    const BE = "内置模组的外层文件夹「[0]管家自带」被停用了，请先启用外层文件夹，或将内置模组移到 Mods 根目录。";
+    await fCall("mock_v16_save_guard", { builtin_version: "1.1.0", builtin_parent_disabled: true });
+    await fNav("首页");
+    await fNav("玩法方案");
+    await fp.locator("main").getByRole("tab", { name: /^存档与备份/ }).click();
+    await fp.getByTestId("save-guard-fix-builtin").click();
+    const note = fp.getByTestId("save-guard-overview").getByTestId("look-mod-blocked");
+    await note.getByText(BE, { exact: true }).waitFor();
+    await fp.getByRole("status").filter({ hasText: "内置模组没能启用" }).first().waitFor();
+    if (await fp.getByRole("status").filter({ hasText: /填写的内容有误|出错了/ }).count()) throw new Error("不要套通用错误提示");
+    await fCall("mock_v16_save_guard", { builtin_parent_disabled: false });
+    await fToastAfter(/换装模组更新好了/, () => note.getByRole("button", { name: "处理好了，重试" }).click());
+    await fp.getByTestId("save-guard-builtin").waitFor({ state: "detached" });
+    // 角色图鉴顶部的状态条也一样
+    await fCall("mock_v16_save_guard", { builtin_version: "1.1.0", builtin_parent_disabled: true });
+    await fNav("角色图鉴");
+    const bar = fp.getByTestId("npc-look-status");
+    await bar.getByTestId("npc-look-mod-action").click();
+    await bar.getByTestId("look-mod-blocked").getByText(BE, { exact: true }).waitFor();
+    await fCall("mock_v16_save_guard", { builtin_parent_disabled: false });
+    await fToastAfter(/换装模组更新好了/, () => bar.getByTestId("look-mod-retry").click());
+    await bar.getByTestId("look-mod-blocked").waitFor({ state: "detached" });
+  });
+
+  await flow("修复 R：退出游戏后靠 save_guard_updated 刷新存档页（不假定退出事件到时清单已更新）", async () => {
+    await fNav("首页");
+    await fNav("玩法方案");
+    await fp.locator("main").getByRole("tab", { name: /^存档与备份/ }).click();
+    await fp.getByTestId("save-guard-overview").waitFor();
+    await fCall("mock_v16_launch_state", { phase: "loading" });
+    // 游戏开着时内置模组版本变了（后端此时不写清单）
+    await fCall("mock_v16_save_guard", { builtin_version: "1.1.0" });
+    await fCall("mock_v16_launch_state", { phase: "exited" });
+    await fp.getByTestId("save-guard-builtin").waitFor({ timeout: 8000 });
+    await fCall("mock_v16_save_guard", { builtin_version: "1.2.0" });
+  });
+
+  await flow("修复 Q：启动超时（600 秒）→ 首页、顶栏、状态条都停止计时并说明", async () => {
+    await fNav("首页");
+    await fCall("mock_v16_launch_state", { phase: "loading" });
+    await fp.getByTestId("home-launch-elapsed").waitFor();
+    await fCall("mock_v16_launch_state", { phase: "timeout" });
+    await fp.waitForFunction(() => document.querySelector("[data-testid=home-launch-state]")?.textContent === "超过 10 分钟还没到标题画面");
+    await fp.getByTestId("home-launch-timeout").getByText(/已停止计时/).waitFor();
+    if (await fp.getByTestId("home-launch-elapsed").count()) throw new Error("超时后不应再显示已用秒数");
+    await fp.getByTestId("status-game").getByText("游戏还没到标题画面（已停止计时）").waitFor();
+    await fNav("我的模组");
+    await fp.getByRole("button", { name: /加载超时/ }).first().waitFor();
+    await noFixFields(fp.getByTestId("status-game"), "状态条");
+    await fCall("mock_v16_launch_state", { phase: "exited" });
+  });
+
+  await flow("修复：同一会话里退出游戏后再从 Steam 启动，也按「游戏在跑」处理", async () => {
+    await fNav("首页");
+    await fp.getByTestId("home-play").waitFor();
+    // 上一局已经退出（phase = exited），这次直接从 Steam 启动：只有后端进程状态变了
+    await fCall("mock_v16_app_update", { game_running_silent: true });
+    await fNav("我的模组");
+    await fp.getByTitle("查询所有模组、汉化和 SMAPI 有没有新版本").click();
+    await fp.getByTestId("status-game").getByText("游戏进行中（这时不能改模组）").waitFor({ timeout: 15000 });
+    await fNav("问题修复");
+    await fp.locator("main").getByRole("tab", { name: /^启动体检/ }).click();
+    await fp.getByTestId("music-game-running").waitFor();
+    await fNav("玩法方案");
+    await fp.locator("main").getByRole("tab", { name: /^存档与备份/ }).click();
+    if (await fp.getByTestId("save-guard-sync").isEnabled()) throw new Error("游戏在跑时「重新检查全部存档」应禁用");
+    await fCall("mock_v16_launch_state", { phase: "exited" });
+  });
+
+  await fctx.close();
+}
+
 await flow("开始游戏", async () => {
   await nav("首页");
   await page.getByTestId("home-play").click();
