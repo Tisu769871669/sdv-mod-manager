@@ -1552,7 +1552,7 @@ await flow("V1.5 暂存区 Portraiture 立绘包：写清装到哪 / 认出哪�
     await fToastAfter(/管家已重启/, () => e.getByRole("button", { name: "重试" }).click());
   });
 
-  await flow("修复 S：程序只换了一半 → 红框原样显示后端文案、按步骤改名、救援副本目录、不说已自动恢复", async () => {
+  await flow("修复 S：程序只换了一半 → 红框原样显示后端文案、只给手动改名指引、无救援副本或替换按钮", async () => {
     await toCard();
     await readyNew(nextMinor(V0, 2));
     await fCall("mock_v16_app_update", { error_mode: "swap_broken_steps" });
@@ -1567,21 +1567,25 @@ await flow("V1.5 暂存区 Portraiture 立绘包：写清装到哪 / 认出哪�
     const s2 = (await steps.nth(1).innerText()).replace(/\s+/g, "");
     if (s1 !== "第1步：把「SDV-Mod-Manager.exe」改名为「SDV-Mod-Manager.exe.failed」") throw new Error(`第 1 步不对：${s1}`);
     if (s2 !== "第2步：把「SDV-Mod-Manager.exe.old」改名为「SDV-Mod-Manager.exe」") throw new Error(`第 2 步不对：${s2}`);
-    const guard = e.getByTestId("app-update-guard-dir");
-    await guard.getByText("请不要删除这个文件夹：").waitFor();
-    await guard.getByText(/app_update_rollback_rescue-/).waitFor();
-    await guard.getByRole("button", { name: "打开所在文件夹" }).waitFor();
+    const checkManualOnly = async () => {
+      if (await e.getByTestId("app-update-guard-dir").count()) throw new Error("更新替换不应显示回退救援副本");
+      if (await fp.getByTestId("app-update-apply").count() || await dlg.getByText(/替换并重启/).count()) throw new Error("程序只换了一半时不能再提示替换");
+    };
+    await checkManualOnly();
     await e.getByRole("button", { name: "打开所在文件夹" }).first().waitFor();
     await e.getByRole("button", { name: "打开下载页" }).waitFor();
     if (await e.getByRole("button", { name: "关闭提示" }).count()) throw new Error("严重错误不能随手关掉");
     if (/已自动恢复/.test(await e.innerText())) throw new Error("绝不能说已自动恢复");
-    // 旧后端只有 from_filename / to_filename：按一步显示
+    // 模拟手动修复后重新启动，再测旧后端只有 from_filename / to_filename 的情况
+    await fp.reload({ timeout: FIRST_LOAD_MS });
+    await toCard();
+    await readyNew(nextMinor(V0, 2));
     await fCall("mock_v16_app_update", { error_mode: "swap_broken" });
     await fp.getByTestId("app-update-apply").click();
     await e.getByTestId("app-update-rename-steps").locator("li").first().waitFor();
     if ((await e.getByTestId("app-update-rename-steps").locator("li").count()) !== 1) throw new Error("旧格式应只有 1 步");
-    await fCall("mock_v16_app_update", { error_mode: "none" });
-    await fToastAfter(/管家已重启/, () => fp.getByTestId("app-update-apply").click());
+    await checkManualOnly();
+    await fp.reload({ timeout: FIRST_LOAD_MS });
   });
 
   await flow("修复 S：重启失败 → 原样显示后端文案、当前管家还开着、可以重试（含没有 details 的锁超时）", async () => {

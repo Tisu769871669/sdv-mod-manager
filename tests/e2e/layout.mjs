@@ -913,7 +913,7 @@ const scenes = [
     await mockCall(p, "mock_v16_app_update", { reset: true });
   }],
   // ── V1.6 S 节第四批：评审修复后的新错误码、回退后只能立即重启、排查中不能回退 ──
-  ...["file_locked", "swap_broken_steps"].map((mode) => [`S·替换失败·${mode === "file_locked" ? "文件被杀软临时占用" : "程序只换了一半·改名步骤·救援副本"}`, async (p) => {
+  ...["file_locked", "swap_broken_steps"].map((mode) => [`S·替换失败·${mode === "file_locked" ? "文件被杀软临时占用" : "程序只换了一半·手动改名"}`, async (p) => {
     await mockCall(p, "mock_v16_app_update", { download_step_ms: 20 });
     await mockCall(p, "download_app_update", {});
     await mockCall(p, "mock_v16_app_update", { error_mode: mode });
@@ -922,6 +922,13 @@ const scenes = [
     await p.getByTestId("app-update-apply").click();
     await p.getByTestId("app-update-dialog").getByTestId("app-update-error").waitFor();
   }, async (p) => {
+    if (mode === "swap_broken_steps") {
+      // 严重错误会保留到重启，单独重置 mock 后端无法清除前端手动修复提示。
+      await p.reload({ timeout: FIRST_LOAD_MS });
+      await p.addStyleTag({ content: NO_MOTION });
+      await p.getByTestId("app-update-pill").waitFor();
+      return;
+    }
     await p.keyboard.press("Escape");
     await mockCall(p, "mock_v16_app_update", { reset: true });
   }]),

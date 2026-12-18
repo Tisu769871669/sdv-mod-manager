@@ -4989,8 +4989,7 @@ Object.assign(handlers, mockBisect(bisectHost), {
       });
     }
     if (u.errorMode === "swap_broken_steps") {
-      // 第二轮后端：rename_steps 按顺序列出全部改名（正式文件名被占用时先移走旧版、再还原新版）；
-      // 数据恢复也失败时 details 里还会带 guard_dir（救援副本目录）
+      // 第二轮后端：rename_steps 按顺序列出全部改名（先移走占用正式文件名的程序，再还原旧版）。
       fail(
         "APP_UPDATE_SWAP_BROKEN",
         "替换管家程序时中途失败，自动还原也失败了。请按顺序手动改名：先把「SDV-Mod-Manager.exe」改名为「SDV-Mod-Manager.exe.failed」，再把「SDV-Mod-Manager.exe.old」改名为「SDV-Mod-Manager.exe」。",
@@ -5007,7 +5006,6 @@ Object.assign(handlers, mockBisect(bisectHost), {
           swap_error: "拒绝访问。 (os error 5)",
           heal_error: "另一个程序正在使用此文件，进程无法访问。 (os error 32)",
           releases_url: RELEASES_URL,
-          guard_dir: `${DATA_DIR}\\app_update_rollback_rescue-20261218-1a2b3c`,
         },
       );
     }

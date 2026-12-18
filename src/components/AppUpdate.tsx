@@ -695,6 +695,16 @@ function AppUpdateDialog() {
   const err = st.error && st.error.op !== "check" && st.error.op !== "rollback" ? st.error : null;
   const canUpdate = s.has_update && !!latest;
 
+  if (err?.code === "APP_UPDATE_SWAP_BROKEN") {
+    return (
+      <Modal open onClose={close} width="max-w-xl" title="需要手动修复管家程序">
+        <div data-testid="app-update-dialog">
+          <ErrorBox err={err} {...errActions} />
+        </div>
+      </Modal>
+    );
+  }
+
   let footer: ReactNode;
   if (pending) footer = null;
   else if (downloading)

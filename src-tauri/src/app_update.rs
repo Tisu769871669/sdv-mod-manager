@@ -199,6 +199,46 @@ impl AppUpdateController {
     }
 }
 
+#[cfg(feature = "update-sandbox")]
+enum SandboxRequest {
+    Check,
+    Download,
+}
+
+#[cfg(feature = "update-sandbox")]
+impl AppUpdateController {
+    // 只为显式指定的本地假 Release 绕过代理，禁止跳转；其余请求复用原客户端。
+    fn sandbox_client(
+        &self,
+        url: &str,
+        request: SandboxRequest,
+    ) -> AppResult<Option<reqwest::Client>> {
+        if self.api_url_override_value().is_none()
+            || !(url.starts_with("http://127.0.0.1:") || url.starts_with("http://localhost:"))
+        {
+            return Ok(None);
+        }
+        // 单看前缀会把 127.0.0.1:端口@其他主机 误判为回环地址。
+        let parsed = reqwest::Url::parse(url).map_err(|_| invalid())?;
+        if !matches!(parsed.host_str(), Some("127.0.0.1" | "localhost"))
+            || !parsed.username().is_empty()
+            || parsed.password().is_some()
+        {
+            return Err(invalid());
+        }
+        let builder = reqwest::Client::builder()
+            .user_agent("SDV-Mod-Manager/1.0")
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(15));
+        let builder = match request {
+            SandboxRequest::Check => builder.timeout(Duration::from_secs(90)),
+            SandboxRequest::Download => builder.read_timeout(Duration::from_secs(60)),
+        };
+        Ok(Some(builder.build()?))
+    }
+}
+
 /// 下载进行态 RAII 守卫，保证任何正常返回、错误分支或 panic 均复位 `downloading`
 struct DownloadingGuard<'a>(&'a AppUpdateController);
 
@@ -1112,7 +1152,12 @@ impl Engine {
         );
 
         // 严禁携带用户配置的 github_token，复用 Redirects::Api 客户端策略并在释放 Engine 锁期间请求
-        let http = self.http.clone();
+        let http = reqwest::Client::clone(&self.http);
+        #[cfg(feature = "update-sandbox")]
+        let http = self
+            .app_update_ctl
+            .sandbox_client(&api_url, SandboxRequest::Check)?
+            .unwrap_or(http);
         let release_json: Value = self.network(async move {
             let resp = http
                 .get(&api_url)
@@ -1271,6 +1316,13 @@ impl Engine {
             let _ = fs::remove_file(long_path(&ready_path));
         }
 
+        let client = self.downloads.clone();
+        #[cfg(feature = "update-sandbox")]
+        let client = self
+            .app_update_ctl
+            .sandbox_client(&latest.download_url, SandboxRequest::Download)?
+            .unwrap_or(client);
+
         // 在发起 35MB 网络下载前，直接创建 `.part` 文件完成 exe_dir 真实写权限探测
         let part_path = exe_dir.join(format!("{PART_PREFIX}{}{PART_SUFFIX}", id()));
         let std_part_file = fs::OpenOptions::new()
@@ -1292,7 +1344,6 @@ impl Engine {
         ctl.downloading.store(true, Ordering::SeqCst);
         let dl_guard = DownloadingGuard(&ctl);
 
-        let client = self.downloads.clone();
         let download_url = latest.download_url.clone();
         let target_ver = latest.version.clone();
         let fallback_total = latest.asset_size;
@@ -2533,6 +2584,57 @@ mod tests {
             Ok(())
         });
         Ok((base_url, hits, handle))
+    }
+
+    #[cfg(feature = "update-sandbox")]
+    #[tokio::test]
+    async fn update_sandbox_download_uses_local_client_only_with_override() -> AppResult<()> {
+        let ctl = AppUpdateController::default();
+        let (base, hits, server) = spawn_mock_http_sequence(vec![(
+            "200 OK",
+            "application/octet-stream",
+            b"sandbox exe".to_vec(),
+        )])?;
+        let url = format!("{base}/SDV-Mod-Manager.exe");
+        assert!(ctl
+            .sandbox_client(&url, SandboxRequest::Download)?
+            .is_none());
+        *ctl.api_url_override.lock().unwrap() = Some(format!("{base}/latest"));
+        for remote in [
+            "https://github.com/release.exe",
+            "http://example.com:80/file",
+        ] {
+            assert!(ctl
+                .sandbox_client(remote, SandboxRequest::Download)?
+                .is_none());
+        }
+        assert!(ctl
+            .sandbox_client(
+                "http://localhost:80@example.com/file",
+                SandboxRequest::Download
+            )
+            .is_err());
+        let client = ctl
+            .sandbox_client(&url, SandboxRequest::Download)?
+            .expect("本地下载必须使用沙盒客户端");
+        let bytes = client
+            .get(url)
+            .send_checked()
+            .await?
+            .error_for_status()?
+            .bytes()
+            .await?;
+        assert_eq!(&bytes[..], b"sandbox exe");
+        server.join().unwrap()?;
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn health_reports_current_app_version() -> AppResult<()> {
+        let (_tmp, engine) = app_update_sandbox("1.5.99")?;
+        assert_eq!(engine.get_health()?.version, "1.5.99");
+        Ok(())
     }
 
     #[test]

@@ -165,7 +165,7 @@ impl Engine {
         let p = self.list_profiles()?.into_iter().find(|x| x.is_active);
         Ok(HealthStatus {
             status: "ok".into(),
-            version: env!("CARGO_PKG_VERSION").into(),
+            version: self.current_app_version(),
             platform: std::env::consts::OS.into(),
             portable_data_dir: txt(&self.root),
             game_running: (self.game_running)(),
