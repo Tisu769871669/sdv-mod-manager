@@ -2,7 +2,8 @@
 // 用法：SHOTS_DIR=shots/v16 node tests/e2e/v16-shots.mjs
 //   可选：CHROME_PATH；V16_SHOT_W / V16_SHOT_H / V16_SHOT_DSF（默认 1000×720 @1.25）；V16_SHOT_FONT=system（微软雅黑等系统字体）；V16_ONLY（只拍名字含该子串的）
 // 覆盖：R 节进存档保护（存档页状态、详情、内置模组低版本、排查期间）；Q 节启动体检（最近一次、阶段、建议、SinZ 确认框、音乐边播边读、历史、首页加载卡片）；
-//      S 节管家自更新——底部状态条胶囊、更新说明弹窗、下载进度、下载完成待替换、校验失败、重启后生效、设置页卡片（已是最新 / 发现新版 / 文件夹不可写 / 游戏运行时）、回到上一版确认框。
+//      S 节管家自更新——底部状态条胶囊、更新说明弹窗、下载进度、下载完成待替换、校验失败、重启后生效、设置页卡片（已是最新 / 发现新版 / 文件夹不可写 / 游戏运行时）、回到上一版确认框；
+//      评审修复后的杀软临时占用、程序只换了一半、重启失败、闪退排查中不能回退、回退失败救援副本、回退成功只能立即重启、启动超时。
 import { createServer } from "vite";
 import { chromium } from "playwright-core";
 import fs from "node:fs";
@@ -150,11 +151,6 @@ await run("设置卡片已是最新", async () => {
   await page.getByTestId("app-update-latest").waitFor();
   await shot("S-设置卡片-已是最新与回到上一版");
 });
-await run("回到上一版确认框", async () => {
-  await page.getByTestId("app-rollback-btn").click();
-  await page.getByTestId("app-rollback-confirm").waitFor();
-  await shot("S-回到上一版确认框");
-});
 await run("游戏运行时回退禁用", async () => {
   await closeDialogs();
   await mockCall("mock_v16_app_update", { game_running: true });
@@ -174,6 +170,90 @@ await run("检查失败", async () => {
   await page.getByTestId("app-update-check").click();
   await page.getByTestId("app-update-error").waitFor();
   await shot("S-设置卡片-连不上GitHub");
+});
+
+// ── S 节第四批：评审修复后的新错误码、回退后只能立即重启、排查中不能回退 ──
+/** 新开页面（mock 状态从头来）→ 准备一个下载好、待替换的新版本，弹窗开着 */
+const readyNew = async () => {
+  await open();
+  await mockCall("mock_v16_app_update", { error_mode: "none", download_step_ms: 20 });
+  await openDialog();
+  await page.getByTestId("app-update-download").click();
+  await dialog().getByTestId("app-update-ready").waitFor();
+};
+const applyWith = async (mode) => {
+  await mockCall("mock_v16_app_update", { error_mode: mode });
+  await page.getByTestId("app-update-apply").click();
+  await dialog().getByTestId("app-update-error").waitFor();
+  await dialog().getByTestId("app-update-error").scrollIntoViewIfNeeded();
+};
+await run("杀软临时占用", async () => {
+  await readyNew();
+  await applyWith("file_locked");
+  await shot("S-替换失败-文件被杀软临时占用");
+});
+await run("程序只换了一半", async () => {
+  await readyNew();
+  await applyWith("swap_broken_steps");
+  await dialog().getByTestId("app-update-rename-steps").waitFor();
+  await shot("S-替换失败-程序只换了一半");
+});
+await run("重启失败", async () => {
+  await readyNew();
+  await mockCall("mock_v16_app_update", { error_mode: "none" });
+  await page.getByTestId("app-update-apply").click();
+  await mockCall("mock_v16_app_update", { error_mode: "restart_failed" });
+  await dialog().getByTestId("app-update-restart").click();
+  await dialog().getByTestId("app-update-error").waitFor();
+  await dialog().getByTestId("app-update-error").scrollIntoViewIfNeeded();
+  await shot("S-重启失败-当前管家还开着");
+});
+/** 新开页面，造一个可以回到上一版的状态，停在设置页卡片 */
+const rollbackReady = async () => {
+  await open();
+  const [a, b] = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8")).version.split(".");
+  await mockCall("mock_v16_app_update", { error_mode: "none", can_rollback: true, rollback_version: `${a}.${Number(b) - 1}.0` });
+  const card = await toCard();
+  await card.getByTestId("app-rollback-btn").waitFor();
+  return card;
+};
+await run("排查中不能回退", async () => {
+  await rollbackReady();
+  await mockCall("mock_v16_app_update", { bisect_active: true });
+  await nav("首页");
+  const card = await toCard();
+  await card.getByTestId("app-rollback-bisect").waitFor();
+  await shot("S-设置卡片-闪退排查中不能回退");
+  // 状态还没刷新、后端先拒绝：错误码说明 + 去问题修复页
+  await mockCall("mock_v16_app_update", { bisect_active: false });
+  await nav("首页");
+  await toCard();
+  await mockCall("mock_v16_app_update", { bisect_active: true });
+  await card.getByTestId("app-rollback-btn").click();
+  await page.getByRole("dialog").getByRole("button", { name: "回到上一版" }).click();
+  await card.getByTestId("app-update-error").waitFor();
+  await card.getByTestId("app-update-error").scrollIntoViewIfNeeded();
+  await shot("S-回退被拒-正在闪退排查");
+  await mockCall("mock_v16_app_update", { bisect_active: null });
+});
+await run("回退失败救援副本", async () => {
+  const card = await rollbackReady();
+  await mockCall("mock_v16_app_update", { error_mode: "rollback_rescue" });
+  await card.getByTestId("app-rollback-btn").click();
+  await page.getByRole("dialog").getByRole("button", { name: "回到上一版" }).click();
+  await card.getByTestId("app-update-guard-dir").waitFor();
+  await card.getByTestId("app-update-error").scrollIntoViewIfNeeded();
+  await shot("S-回退失败-留下救援副本");
+  await mockCall("mock_v16_app_update", { error_mode: "none" });
+});
+await run("回退成功只能立即重启", async () => {
+  const card = await rollbackReady();
+  await card.getByTestId("app-rollback-btn").click();
+  await page.getByTestId("app-rollback-confirm").waitFor();
+  await shot("S-回到上一版确认框");
+  await page.getByRole("dialog").getByRole("button", { name: "回到上一版" }).click();
+  await page.getByRole("dialog", { name: "需要立即重启管家" }).waitFor();
+  await shot("S-回退成功-只能立即重启");
 });
 
 // ── R 节：进存档保护 ──
@@ -250,6 +330,11 @@ await run("Q-首页加载卡片", async () => {
   await mockCall("mock_v16_launch_state", { phase: "ready" });
   await page.getByTestId("home-launch-took").waitFor();
   await shot("Q-首页加载卡片-到标题画面");
+  await mockCall("mock_v16_launch_state", { phase: "loading" });
+  await page.getByTestId("home-launch-elapsed").waitFor();
+  await mockCall("mock_v16_launch_state", { phase: "timeout" });
+  await page.getByTestId("home-launch-timeout").waitFor();
+  await shot("Q-首页加载卡片-超过10分钟已停止计时");
   await mockCall("mock_v16_launch_state", { phase: "exited" });
 });
 
