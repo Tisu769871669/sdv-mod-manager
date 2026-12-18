@@ -21,6 +21,8 @@ mod v15_launch;
 mod v15_save;
 #[path = "v16_boot_tests.rs"]
 mod v16_boot;
+#[path = "v16_fix_tests.rs"]
+mod v16_fix;
 #[path = "v16_saveguard_tests.rs"]
 mod v16_saveguard;
 use std::io::Write;

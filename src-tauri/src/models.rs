@@ -3158,6 +3158,12 @@ pub struct AppUpdateStatus {
     pub exe_dir_writable: bool,
     /// 星露谷或 SMAPI 当前是否正在运行（运行中禁止替换或回退）
     pub game_running: bool,
+    /// 当前是否正处于闪退排查进行中（进行中禁止回退管家版本）
+    #[serde(default)]
+    pub bisect_active: bool,
+    /// 是否必须立即重启管家（回退数据库后旧版表结构已变更，不可继续在当前进程使用，前端须移除「稍后手动重启」）
+    #[serde(default)]
+    pub must_restart_immediately: bool,
     /// 官方 GitHub Releases 下载页地址（异常兜底「打开下载页」使用）
     pub releases_page_url: String,
 }
@@ -3227,6 +3233,9 @@ pub struct AppUpdateRollbackResult {
     pub restored_db: bool,
     /// `data/settings.json` 是否已从升级前备份还原
     pub restored_settings: bool,
+    /// 是否必须立即重启管家（回退成功后恒为 `true`，因数据库表结构已回到旧版，前端不可允许「稍后手动重启」）
+    #[serde(default)]
+    pub must_restart_immediately: bool,
     /// 给玩家看的大白话提示
     pub message: String,
     /// 更新后的全量自更新状态（`pending_restart: true`, `restart_reason: "rollback"`）
@@ -3357,6 +3366,9 @@ pub struct SyncSaveGuardResult {
     pub synced: bool,
     /// 本次同步内容发生变化并实际改写磁盘文件时为 true
     pub wrote_file: bool,
+    /// 游戏运行期间跳过写盘并记为待写标记时为 true（将在退出游戏后自动同步）
+    #[serde(default)]
+    pub deferred: bool,
     pub expectation_file_path: Option<String>,
     pub generated_at: String,
     pub total_saves: u64,

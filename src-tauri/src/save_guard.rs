@@ -7,8 +7,11 @@ use quick_xml::Reader;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, VecDeque};
-use std::io::{BufRead, BufReader, Cursor};
-use std::sync::{Condvar, LazyLock};
+use std::io::{BufRead, BufReader, Cursor, Read};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Condvar, LazyLock,
+};
 
 /// 内置模组目录下的期望文件名（与 C# `SaveGuardFileReader.DefaultFileName` 严格一致）。
 pub(crate) const SAVE_GUARD_FILE_NAME: &str = "save-guard.json";
@@ -26,19 +29,27 @@ const INLINE_SCAN_MAX_BYTES: u64 = 4 << 20;
 /// 单个 `spacecore-serialization*.json` 文件允许读取的安全上限（32 MiB）。
 const MAX_SPACECORE_JSON_BYTES: u64 = 32 << 20;
 
+/// 流式 XML 扫描安全上限（S5）：文本缓冲截断 4 KiB、嵌套深度上限 256、单文件最多读 512 MiB（超限视作无法检查并放行）。
+pub(crate) const MAX_XML_TEXT_BUF_BYTES: usize = 4 * 1024;
+pub(crate) const MAX_XML_STACK_DEPTH: usize = 256;
+pub(crate) const MAX_SAVE_XML_BYTES: u64 = 512 << 20;
+const MAX_XML_EVENT_BUF_BYTES: usize = 8 << 20;
+
 /// 每个套件在历史记录中保留的最多存档命中样例键数（供模组彻底卸载后依然能在 XML 中认出）。
 const MAX_SAMPLE_ENTITY_KEYS: usize = 16;
 
-// ─────────────────────── 后台扫描协调器（防重复并发 + 启游前排空） ───────────────────────
+// ─────────────────────── 后台扫描协调器（防重复并发 + 启游前取消排空） ───────────────────────
 
 struct BgWarmCoordinator {
     state: Mutex<bool>,
     cv: Condvar,
+    cancelled: AtomicBool,
 }
 
 static BG_WARM: LazyLock<BgWarmCoordinator> = LazyLock::new(|| BgWarmCoordinator {
     state: Mutex::new(false),
     cv: Condvar::new(),
+    cancelled: AtomicBool::new(false),
 });
 
 impl BgWarmCoordinator {
@@ -48,8 +59,13 @@ impl BgWarmCoordinator {
         if *running {
             return false;
         }
+        self.cancelled.store(false, Ordering::SeqCst);
         *running = true;
         true
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Relaxed)
     }
 
     /// 释放后台扫描槽位并唤醒可能正在等待启动游戏的线程。
@@ -59,8 +75,9 @@ impl BgWarmCoordinator {
         self.cv.notify_all();
     }
 
-    /// 启动游戏前等待已在运行中的后台扫描结束，避免与 SMAPI 抢占 CPU/磁盘 IO。
-    pub(crate) fn wait_until_idle(&self, timeout: std::time::Duration) {
+    /// 启动游戏前发出取消信号并等待运行中的后台扫描尽快退出，避免与启游同步及 SMAPI 抢占资源。
+    pub(crate) fn cancel_and_wait(&self, timeout: std::time::Duration) {
+        self.cancelled.store(true, Ordering::SeqCst);
         let running = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if !*running {
             return;
@@ -210,6 +227,10 @@ struct SaveHistoryEntry {
 pub(crate) struct LaunchSaveGuardContext {
     pub enabled_csharp_fallbacks: Vec<ModMetadataSnapshot>,
     pub all_mod_snapshots: Vec<ModMetadataSnapshot>,
+    /// 本次启动时实际处于启用状态（`enabled && !parent_disabled`）的组件 UniqueID 小写集合（供 M5 判定哪些模组缺失）
+    pub enabled_unique_ids: HashSet<String>,
+    /// 本次启动时至少有一个实际启用组件的套件 `suite_key` 集合
+    pub enabled_suite_keys: HashSet<String>,
 }
 
 /// 单个存档文件的轻量磁盘指纹（用于判断是否命中 SQLite 缓存）。
@@ -302,7 +323,7 @@ impl SaveContentLookupIndex {
         let mut all_uids: HashMap<String, CompTarget> = HashMap::new();
         let mut all_uids_underscore: HashMap<String, CompTarget> = HashMap::new();
         let mut adds_to_save_uids: HashMap<String, CompTarget> = HashMap::new();
-        let mut suite_default_comp: HashMap<String, CompTarget> = HashMap::new();
+        let mut suite_default_comp: HashMap<String, (u8, CompTarget)> = HashMap::new();
 
         for s in suites {
             installed_suites.insert(s.suite_key.clone());
@@ -317,16 +338,17 @@ impl SaveContentLookupIndex {
                     continue;
                 }
                 uid_to_suite.insert(uid_lower.clone(), s.suite_key.clone());
+                let eff_enabled = c.enabled && !c.parent_disabled;
                 let target = CompTarget {
                     suite_key: s.suite_key.clone(),
                     comp_uid: c.unique_id.clone(),
-                    enabled: c.enabled && !c.parent_disabled,
+                    enabled: eff_enabled,
                 };
-                // 若有重复组件，优先保留已启用副本
+                // 若有重复组件，统一按实际启用（enabled && !parent_disabled）优先保留
                 all_uids
                     .entry(uid_lower.clone())
                     .and_modify(|cur| {
-                        if c.enabled {
+                        if !cur.enabled && target.enabled {
                             *cur = target.clone();
                         }
                     })
@@ -335,7 +357,7 @@ impl SaveContentLookupIndex {
                 all_uids_underscore
                     .entry(us)
                     .and_modify(|cur| {
-                        if c.enabled {
+                        if !cur.enabled && target.enabled {
                             *cur = target.clone();
                         }
                     })
@@ -344,26 +366,37 @@ impl SaveContentLookupIndex {
                     adds_to_save_uids
                         .entry(uid_lower)
                         .and_modify(|cur| {
-                            if c.enabled {
+                            if !cur.enabled && target.enabled {
                                 *cur = target.clone();
                             }
                         })
                         .or_insert_with(|| target.clone());
                 }
-                // 为套件选一个默认代表组件（优先 Content Patcher 主包，其次任意组件）
+                // 为套件选一个默认代表组件：严格按优先级选主 CP 包，避免被尾部可选 CP 子包覆盖
                 let is_cp = c.dependencies.iter().any(|d| {
                     d.is_content_pack_for
                         && d.unique_id
                             .eq_ignore_ascii_case("Pathoschild.ContentPatcher")
                 });
+                let is_primary_cp = is_cp
+                    && (c.unique_id.eq_ignore_ascii_case(&s.primary_unique_id)
+                        || !c.is_subordinate);
+                let rank: u8 = match (eff_enabled, is_primary_cp, is_cp) {
+                    (true, true, _) => 4,
+                    (true, false, true) => 3,
+                    (true, false, false) => 2,
+                    (false, true, _) => 1,
+                    (false, false, _) => 0,
+                };
                 suite_default_comp
                     .entry(s.suite_key.clone())
-                    .and_modify(|cur| {
-                        if is_cp && c.enabled {
-                            *cur = target.clone();
+                    .and_modify(|(cur_rank, cur_target)| {
+                        if rank > *cur_rank {
+                            *cur_rank = rank;
+                            *cur_target = target.clone();
                         }
                     })
-                    .or_insert(target);
+                    .or_insert((rank, target));
             }
         }
 
@@ -416,7 +449,11 @@ impl SaveContentLookupIndex {
             if nl.is_empty() || vanilla_chars.is_some_and(|v| v.contains(&nl)) {
                 continue;
             }
-            if let Some(default_target) = suite_default_comp.get(sk) {
+            // 若 extract_suite_keys 已把该角色精确归属到同一套件的具体子组件（即使该子组件已停用），不再用默认子包覆盖
+            if npcs.get(&nl).is_some_and(|cur| cur.suite_key == *sk) {
+                continue;
+            }
+            if let Some((_, default_target)) = suite_default_comp.get(sk) {
                 insert_prefer_enabled(&mut npcs, nl, default_target.clone());
             }
         }
@@ -1263,12 +1300,99 @@ fn match_captured_value(
     }
 }
 
+/// S5：流式 XML 扫描执行状态（区分正常扫完、触发安全上限放行与后台取消）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum XmlScanStatus {
+    Completed,
+    LimitExceeded,
+    Cancelled,
+}
+
+/// 在不超过 `cap` 字节且遵循 UTF-8 字符边界的前提下向 `dst` 追加字符串
+fn push_capped_str(dst: &mut String, src: &str, cap: usize) {
+    if dst.len() >= cap || src.is_empty() {
+        return;
+    }
+    let remain = cap - dst.len();
+    if src.len() <= remain {
+        dst.push_str(src);
+        return;
+    }
+    let mut end = remain;
+    while end > 0 && !src.is_char_boundary(end) {
+        end -= 1;
+    }
+    if end > 0 {
+        dst.push_str(&src[..end]);
+    }
+}
+
+/// 在不超过 `cap` 字节的前提下向 `dst` 追加单个字符
+fn push_capped_char(dst: &mut String, ch: char, cap: usize) {
+    if dst.len() + ch.len_utf8() <= cap {
+        dst.push(ch);
+    }
+}
+
 /// 对任意 XML 流（主存档 XML 文件或 `spacecore-serialization.json` 中的内嵌 XML 片段）执行单趟流式扫描。
 fn scan_xml_stream<R: BufRead>(
     reader_in: R,
     index: &SaveContentLookupIndex,
     acc: &mut SaveScanAccumulator,
-) -> AppResult<()> {
+) -> AppResult<XmlScanStatus> {
+    scan_xml_stream_with_limits(
+        reader_in,
+        index,
+        acc,
+        MAX_SAVE_XML_BYTES,
+        MAX_XML_STACK_DEPTH,
+        None,
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn test_scan_xml_bytes_with_limits(
+    xml: &[u8],
+    max_bytes: u64,
+    max_stack: usize,
+) -> AppResult<XmlScanStatus> {
+    let idx = SaveContentLookupIndex {
+        all_uids: HashMap::new(),
+        all_uids_underscore: HashMap::new(),
+        adds_to_save_uids: HashMap::new(),
+        locations: HashMap::new(),
+        npcs: HashMap::new(),
+        buildings: HashMap::new(),
+        items: HashMap::new(),
+        crops: HashMap::new(),
+        farms: HashMap::new(),
+        animals: HashMap::new(),
+        uninstalled_uids: HashMap::new(),
+        uninstalled_uids_underscore: HashMap::new(),
+        uninstalled_entity_keys: HashMap::new(),
+    };
+    let mut acc = SaveScanAccumulator::default();
+    let limited = std::io::Read::take(std::io::Cursor::new(xml), max_bytes.saturating_add(1));
+    let reader = std::io::BufReader::new(limited);
+    scan_xml_stream_with_limits(reader, &idx, &mut acc, max_bytes, max_stack, None)
+}
+
+#[cfg(test)]
+pub(crate) fn test_push_capped_str(input: &str) -> String {
+    let mut buf = String::new();
+    push_capped_str(&mut buf, input, MAX_XML_TEXT_BUF_BYTES);
+    buf
+}
+
+/// 带体积/深度/文本上限与可选取消信号的流式 XML 扫描（供主扫描与 S5 单元测试复用）。
+fn scan_xml_stream_with_limits<R: BufRead>(
+    reader_in: R,
+    index: &SaveContentLookupIndex,
+    acc: &mut SaveScanAccumulator,
+    max_bytes: u64,
+    max_stack: usize,
+    cancel: Option<&AtomicBool>,
+) -> AppResult<XmlScanStatus> {
     let mut reader = Reader::from_reader(reader_in);
     reader.config_mut().check_end_names = false;
     reader.config_mut().trim_text(false);
@@ -1278,78 +1402,130 @@ fn scan_xml_stream<R: BufRead>(
     let mut text_buf = String::with_capacity(128);
     let mut active_capture: Option<CaptureKind> = None;
     let mut last_mod_data_is_custom_bush = false;
+    let mut events_seen: u32 = 0;
 
     loop {
+        events_seen = events_seen.wrapping_add(1);
+        if events_seen & 0xFF == 0 && cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            return Ok(XmlScanStatus::Cancelled);
+        }
         buf.clear();
+        let prev_pos = reader.buffer_position();
         match reader.read_event_into(&mut buf) {
-            Ok(Event::Start(e)) => {
-                let tag_name = e.local_name().into_inner();
-                inspect_xsi_type_attr(&e, tag_name, index, acc);
-                let slot = classify_open_tag(tag_name, &stack, last_mod_data_is_custom_bush);
-                if matches!(slot, XmlTag::MapItem) {
-                    last_mod_data_is_custom_bush = false;
+            Ok(ev) => {
+                let cur_pos = reader.buffer_position();
+                if cur_pos > max_bytes
+                    || cur_pos.saturating_sub(prev_pos) > MAX_XML_EVENT_BUF_BYTES as u64
+                {
+                    return Ok(XmlScanStatus::LimitExceeded);
                 }
-                if let XmlTag::Capture(kind) = slot {
-                    active_capture = Some(kind);
-                    text_buf.clear();
-                } else {
-                    active_capture = None;
-                }
-                stack.push(slot);
-            }
-            Ok(Event::Empty(e)) => {
-                let tag_name = e.local_name().into_inner();
-                inspect_xsi_type_attr(&e, tag_name, index, acc);
-            }
-            Ok(Event::Text(e)) => {
-                if active_capture.is_some() {
-                    text_buf.push_str(&e.xml10_content());
-                }
-            }
-            Ok(Event::CData(e)) => {
-                if active_capture.is_some() {
-                    text_buf.push_str(&e.xml10_content());
-                }
-            }
-            Ok(Event::GeneralRef(e)) => {
-                if active_capture.is_some() {
-                    if let Ok(Some(ch)) = e.resolve_char_ref() {
-                        text_buf.push(ch);
-                    } else {
-                        match e.xml10_content().as_ref() {
-                            "amp" => text_buf.push('&'),
-                            "lt" => text_buf.push('<'),
-                            "gt" => text_buf.push('>'),
-                            "quot" => text_buf.push('"'),
-                            "apos" => text_buf.push('\''),
-                            other => {
-                                text_buf.push('&');
-                                text_buf.push_str(other);
-                                text_buf.push(';');
+                match ev {
+                    Event::Start(e) => {
+                        if stack.len() >= max_stack {
+                            return Ok(XmlScanStatus::LimitExceeded);
+                        }
+                        let tag_name = e.local_name().into_inner();
+                        inspect_xsi_type_attr(&e, tag_name, index, acc);
+                        let slot =
+                            classify_open_tag(tag_name, &stack, last_mod_data_is_custom_bush);
+                        if matches!(slot, XmlTag::MapItem) {
+                            last_mod_data_is_custom_bush = false;
+                        }
+                        if let XmlTag::Capture(kind) = slot {
+                            active_capture = Some(kind);
+                            text_buf.clear();
+                        } else {
+                            active_capture = None;
+                        }
+                        stack.push(slot);
+                    }
+                    Event::Empty(e) => {
+                        let tag_name = e.local_name().into_inner();
+                        inspect_xsi_type_attr(&e, tag_name, index, acc);
+                    }
+                    Event::Text(e) => {
+                        if active_capture.is_some() {
+                            push_capped_str(
+                                &mut text_buf,
+                                &e.xml10_content(),
+                                MAX_XML_TEXT_BUF_BYTES,
+                            );
+                        }
+                    }
+                    Event::CData(e) => {
+                        if active_capture.is_some() {
+                            push_capped_str(
+                                &mut text_buf,
+                                &e.xml10_content(),
+                                MAX_XML_TEXT_BUF_BYTES,
+                            );
+                        }
+                    }
+                    Event::GeneralRef(e) => {
+                        if active_capture.is_some() {
+                            if let Ok(Some(ch)) = e.resolve_char_ref() {
+                                push_capped_char(&mut text_buf, ch, MAX_XML_TEXT_BUF_BYTES);
+                            } else {
+                                match e.xml10_content().as_ref() {
+                                    "amp" => {
+                                        push_capped_char(&mut text_buf, '&', MAX_XML_TEXT_BUF_BYTES)
+                                    }
+                                    "lt" => {
+                                        push_capped_char(&mut text_buf, '<', MAX_XML_TEXT_BUF_BYTES)
+                                    }
+                                    "gt" => {
+                                        push_capped_char(&mut text_buf, '>', MAX_XML_TEXT_BUF_BYTES)
+                                    }
+                                    "quot" => {
+                                        push_capped_char(&mut text_buf, '"', MAX_XML_TEXT_BUF_BYTES)
+                                    }
+                                    "apos" => push_capped_char(
+                                        &mut text_buf,
+                                        '\'',
+                                        MAX_XML_TEXT_BUF_BYTES,
+                                    ),
+                                    other => {
+                                        push_capped_char(
+                                            &mut text_buf,
+                                            '&',
+                                            MAX_XML_TEXT_BUF_BYTES,
+                                        );
+                                        push_capped_str(
+                                            &mut text_buf,
+                                            other,
+                                            MAX_XML_TEXT_BUF_BYTES,
+                                        );
+                                        push_capped_char(
+                                            &mut text_buf,
+                                            ';',
+                                            MAX_XML_TEXT_BUF_BYTES,
+                                        );
+                                    }
+                                }
                             }
                         }
                     }
-                }
-            }
-            Ok(Event::End(_)) => {
-                if let Some(XmlTag::Capture(kind)) = stack.pop() {
-                    if active_capture == Some(kind) && !text_buf.is_empty() {
-                        match_captured_value(
-                            kind,
-                            &text_buf,
-                            index,
-                            acc,
-                            &mut last_mod_data_is_custom_bush,
-                        );
+                    Event::End(_) => {
+                        if let Some(XmlTag::Capture(kind)) = stack.pop() {
+                            if active_capture == Some(kind) && !text_buf.is_empty() {
+                                match_captured_value(
+                                    kind,
+                                    &text_buf,
+                                    index,
+                                    acc,
+                                    &mut last_mod_data_is_custom_bush,
+                                );
+                            }
+                            text_buf.clear();
+                            active_capture = None;
+                        } else {
+                            active_capture = None;
+                        }
                     }
-                    text_buf.clear();
-                    active_capture = None;
-                } else {
-                    active_capture = None;
+                    Event::Eof => break,
+                    _ => {}
                 }
             }
-            Ok(Event::Eof) => break,
-            Ok(_) => {}
             Err(_) => {
                 // 容错：遇到非致命 XML 异常直接结束当前片段扫描，不让单个损坏文件阻塞整库
                 break;
@@ -1357,7 +1533,7 @@ fn scan_xml_stream<R: BufRead>(
         }
     }
 
-    Ok(())
+    Ok(XmlScanStatus::Completed)
 }
 
 /// 检查元素上的 `xsi:type` 属性（捕获 SpaceCore 自定义 C# 地点、建筑、物品子类）。
@@ -1604,17 +1780,54 @@ fn cache_matches(
 }
 
 /// 对单个存档执行流式主 XML + SpaceCore JSON 扫描，产出持久化缓存条目。
+/// 若文件超过 512 MiB 或触发安全深度上限，按无法检查处理（返回空命中列表以放行）。
 fn scan_single_save(
     save_folder: &str,
     fp: &SaveFileFingerprint,
-    save_content_fp: &str,
+    save_guard_fp: &str,
     index: &SaveContentLookupIndex,
+    cancel: Option<&AtomicBool>,
 ) -> AppResult<SaveScanCacheEntry> {
+    let empty_entry = || SaveScanCacheEntry {
+        schema_version: CACHE_SCHEMA_VERSION,
+        save_folder: save_folder.to_owned(),
+        main_mtime_ns: fp.main_mtime_ns,
+        main_size_bytes: fp.main_size_bytes,
+        spacecore_mtime_ns: fp.spacecore_mtime_ns,
+        spacecore_size_bytes: fp.spacecore_size_bytes,
+        save_content_fingerprint: save_guard_fp.to_owned(),
+        scanned_save_mtime: fp.main_mtime_rfc3339.clone(),
+        scanned_at: now(),
+        hits: Vec::new(),
+        uninstalled_hits: Vec::new(),
+    };
+
+    if fp.main_size_bytes > MAX_SAVE_XML_BYTES {
+        return Ok(empty_entry());
+    }
+
     let mut acc = SaveScanAccumulator::default();
     if let Some(main_path) = &fp.main_file {
         let file = fs::File::open(long_path(main_path))?;
-        let reader = BufReader::with_capacity(256 << 10, file);
-        scan_xml_stream(reader, index, &mut acc)?;
+        let limited = file.take(MAX_SAVE_XML_BYTES.saturating_add(1));
+        let reader = BufReader::with_capacity(256 << 10, limited);
+        match scan_xml_stream_with_limits(
+            reader,
+            index,
+            &mut acc,
+            MAX_SAVE_XML_BYTES,
+            MAX_XML_STACK_DEPTH,
+            cancel,
+        )? {
+            XmlScanStatus::Completed => {}
+            XmlScanStatus::LimitExceeded => return Ok(empty_entry()),
+            XmlScanStatus::Cancelled => {
+                return Err(AppError::new("CANCELLED", "后台存档扫描已取消"));
+            }
+        }
+    }
+    if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+        return Err(AppError::new("CANCELLED", "后台存档扫描已取消"));
     }
     if let Some(sc_path) = &fp.spacecore_file {
         scan_spacecore_json_file(sc_path, index, &mut acc);
@@ -1630,7 +1843,7 @@ fn scan_single_save(
         main_size_bytes: fp.main_size_bytes,
         spacecore_mtime_ns: fp.spacecore_mtime_ns,
         spacecore_size_bytes: fp.spacecore_size_bytes,
-        save_content_fingerprint: save_content_fp.to_owned(),
+        save_content_fingerprint: save_guard_fp.to_owned(),
         scanned_save_mtime: fp.main_mtime_rfc3339.clone(),
         scanned_at: now(),
         hits,
@@ -1890,8 +2103,13 @@ fn resolve_required_unique_ids(suite: &ModSuite, matched_comp_uids: &[String]) -
                 queue.push_back(lower);
             }
         } else {
+            let any_eff_enabled = suite
+                .components
+                .iter()
+                .any(|x| !x.is_builtin && x.enabled && !x.parent_disabled);
             for c in &suite.components {
-                if !c.is_builtin && (c.enabled || suite.components.iter().all(|x| !x.enabled)) {
+                let eff_enabled = c.enabled && !c.parent_disabled;
+                if !c.is_builtin && (eff_enabled || !any_eff_enabled) {
                     let lower = c.unique_id.to_ascii_lowercase();
                     if required_lower.insert(lower.clone()) {
                         queue.push_back(lower);
@@ -2444,11 +2662,30 @@ fn persist_recognized_snapshots(
     }
 }
 
-/// 方案 A：在游戏退出解析读档行后（非二分排查期间），记录当次加载的纯 C# 兜底模组，
-/// 并为该存档已识别的模组写入中文名与“加了什么”的持久化快照（供彻底卸载后也能报出名字）。
+/// 判定某个历史模组条目在本次游戏启动上下文中是否处于「缺失（未全部启用加载）」状态
+fn is_mod_missing_in_session(
+    required_uids: &[String],
+    suite_key: &str,
+    ctx: &LaunchSaveGuardContext,
+) -> bool {
+    if !required_uids.is_empty() {
+        !required_uids
+            .iter()
+            .all(|u| ctx.enabled_unique_ids.contains(&u.to_ascii_lowercase()))
+    } else {
+        !ctx.enabled_suite_keys.contains(suite_key)
+    }
+}
+
+/// 方案 A + M5：在游戏退出解析读档行后（非二分排查期间），单事务更新模组元数据快照与各存档历史：
+/// 1. 记录当次加载的纯 C# 兜底模组与已识别模组元数据快照；
+/// 2. 若玩家在缺少某模组的状态下进了该存档且**真实存了档**（`modified_saves` 包含该存档，即退出时 mtime 比进游戏前新），
+///    说明玩家已接受后果，自动从该存档历史中清掉该模组的 `csharp_fallback_mods` 与只靠 history 兜底（无实体样例键）的 `recognized_mods`；
+/// 3. 若玩家选择「返回标题画面（不存档）」（mtime 未变），保留历史条目不变。
 pub(crate) fn record_exit_save_history(
     root: &Path,
     loaded_saves: &[String],
+    modified_saves: &HashSet<String>,
     ctx: Option<&LaunchSaveGuardContext>,
 ) {
     if loaded_saves.is_empty() {
@@ -2457,7 +2694,7 @@ pub(crate) fn record_exit_save_history(
     let Ok(db) = db::Db::open(root) else {
         return;
     };
-    // 闪退二分排查期间不记方案 A 历史
+    // 闪退二分排查期间不记方案 A 历史，也不清历史
     if db
         .get::<Value>("bisect", "current")
         .ok()
@@ -2472,17 +2709,32 @@ pub(crate) fn record_exit_save_history(
     let mut enabled_csharp: Vec<ModMetadataSnapshot> = Vec::new();
 
     if let Some(c) = ctx {
+        // M3：整批 save_guard_mod_snapshots 写入合并进单个事务，避免逐条 FULL fsync 拖慢退出
+        if !c.all_mod_snapshots.is_empty() {
+            let _ = db.transaction(|| {
+                for snap in &c.all_mod_snapshots {
+                    db.put("save_guard_mod_snapshots", &snap.suite_key, snap)?;
+                }
+                Ok(())
+            });
+        }
         for snap in &c.all_mod_snapshots {
-            let _ = db.put("save_guard_mod_snapshots", &snap.suite_key, snap);
             snap_by_suite.insert(snap.suite_key.clone(), snap.clone());
         }
         enabled_csharp = c.enabled_csharp_fallbacks.clone();
     }
 
+    let enabled_csharp_keys: HashSet<&str> = enabled_csharp
+        .iter()
+        .map(|s| s.suite_key.as_str())
+        .collect();
+
+    let mut histories_to_write: Vec<(String, SaveHistoryEntry)> = Vec::new();
     for folder in loaded_saves {
         if leaf(folder).is_err() {
             continue;
         }
+        let saved = modified_saves.contains(folder);
         let mut history = db
             .get::<SaveHistoryEntry>("save_guard_history", folder)
             .ok()
@@ -2502,9 +2754,23 @@ pub(crate) fn record_exit_save_history(
         }
 
         // 2. 给此前已扫描识别的模组补齐或刷新中文名与“加了什么”快照
+        //    注意：若本次已真实存过档，旧 save_guard_cache 已过时，绝不把本次缺失的纯历史兜底条目重新插回来
         if let Ok(Some(cache)) = db.get::<SaveScanCacheEntry>("save_guard_cache", folder) {
             for hit in &cache.hits {
                 if let Some(snap) = snap_by_suite.get(&hit.suite_key) {
+                    let req_uids = if hit.matched_comp_uids.is_empty() {
+                        snap.known_unique_ids.clone()
+                    } else {
+                        hit.matched_comp_uids.clone()
+                    };
+                    if saved
+                        && hit.sample_entity_keys.is_empty()
+                        && ctx.is_some_and(|c| {
+                            is_mod_missing_in_session(&req_uids, &hit.suite_key, c)
+                        })
+                    {
+                        continue;
+                    }
                     let mut keys: BTreeSet<String> = history
                         .recognized_mods
                         .get(&hit.suite_key)
@@ -2520,11 +2786,7 @@ pub(crate) fn record_exit_save_history(
                         hit.suite_key.clone(),
                         RecognizedModRecord {
                             snapshot: snap.clone(),
-                            required_unique_ids: if hit.matched_comp_uids.is_empty() {
-                                snap.known_unique_ids.clone()
-                            } else {
-                                hit.matched_comp_uids.clone()
-                            },
+                            required_unique_ids: req_uids,
                             save_evidence_zh: evidence,
                             sample_entity_keys: keys.into_iter().collect(),
                             last_seen_at: ts.clone(),
@@ -2535,33 +2797,95 @@ pub(crate) fn record_exit_save_history(
             }
         }
 
+        // 3. M5：若本次在缺少某些模组的状态下进档且真的存了档，清掉这些缺失模组的纯历史兜底记录
+        //    （现有 XML 或 modData 实扫仍能找到证据的模组不受此规则影响，以实扫为准）
+        if saved {
+            if let Some(c) = ctx {
+                let prev_fb_len = history.csharp_fallback_mods.len();
+                history
+                    .csharp_fallback_mods
+                    .retain(|sk, _| enabled_csharp_keys.contains(sk.as_str()));
+                if history.csharp_fallback_mods.len() != prev_fb_len {
+                    changed = true;
+                }
+
+                let prev_rec_len = history.recognized_mods.len();
+                history.recognized_mods.retain(|sk, rec| {
+                    if !rec.sample_entity_keys.is_empty() {
+                        // 带实体样例键的记录不走纯历史兜底，仅用于卸载后辅助实扫确认 XML 是否仍有残留
+                        return true;
+                    }
+                    !is_mod_missing_in_session(&rec.required_unique_ids, sk, c)
+                });
+                if history.recognized_mods.len() != prev_rec_len {
+                    changed = true;
+                }
+            }
+        }
+
         if changed {
             history.updated_at = ts.clone();
-            let _ = db.put("save_guard_history", folder, &history);
+            histories_to_write.push((folder.clone(), history));
         }
+    }
+
+    if !histories_to_write.is_empty() {
+        let _ = db.transaction(|| {
+            for (folder, history) in &histories_to_write {
+                db.put("save_guard_history", folder, history)?;
+            }
+            Ok(())
+        });
     }
 }
 
-/// 游戏退出后在独立后台线程增量同步 `save-guard.json`（自动纳入同一次游戏内新建或刚存过档的存档）。
-pub(crate) fn refresh_after_game_exit(
-    root: PathBuf,
-    logs: PathBuf,
-    cfg_public: SettingsPublic,
-    app: Option<tauri::AppHandle>,
-) {
-    if !BG_WARM.try_acquire() {
-        return;
+/// S2：计算仅随「真正会影响存档实体反查索引的模组变化」而变化的细粒度指纹：
+/// - 剔除 `missing_zh_keys`、`has_i18n_zh`、`i18n/zh.json`、`localization_mode` 等无关字段；
+/// - 跳过内置组件、独立汉化包，以及不往存档加内容（`adds_to_save == false`）的纯内容包（如立绘/美化/音乐包），
+///   使装卸普通美化包或编辑汉化词典不再导致全部存档缓存失效。
+pub(crate) fn compute_save_guard_index_fingerprint(
+    mods_root: &Path,
+    suites: &[ModSuite],
+) -> String {
+    let mut buf = format!("save_guard_fp_v2|{}|", txt(mods_root));
+    for s in suites {
+        if save_content::is_smapi_or_builtin(s)
+            || s.localization_mode == "standalone_translation_mod"
+        {
+            continue;
+        }
+        // 不往存档写内容且全部组件都是内容包（无 C# 代码）的套件（美化/立绘/音乐/对话包）不会命中存档反查索引
+        let is_pure_cosmetic_pack = !s.adds_to_save
+            && !s.components.is_empty()
+            && s.components
+                .iter()
+                .all(|c| c.dependencies.iter().any(|d| d.is_content_pack_for));
+        if is_pure_cosmetic_pack {
+            continue;
+        }
+        buf.push_str(&format!("{}:{};", s.suite_key, s.adds_to_save as u8));
+        for c in &s.components {
+            if c.is_builtin || c.unique_id.to_ascii_lowercase().starts_with("smapi.") {
+                continue;
+            }
+            let is_ja = c.dependencies.iter().any(|d| {
+                d.is_content_pack_for && d.unique_id.eq_ignore_ascii_case("spacechase0.JsonAssets")
+            });
+            let (m_mt, m_sz) = if let Ok(dir) = checked_existing(mods_root, &c.rel_path) {
+                let a = save_content::file_mtime_size(&dir, "manifest.json");
+                let b = save_content::file_mtime_size(&dir, "content.json");
+                (a.0 ^ b.0.rotate_left(13), a.1 + b.1)
+            } else {
+                (0, 0)
+            };
+            let ja_bytes = if is_ja { c.disk_bytes } else { 0 };
+            buf.push_str(&format!(
+                "{}:{}:{}:{}:{};",
+                c.unique_id, c.installed_version, ja_bytes, m_mt, m_sz
+            ));
+        }
     }
-    let _guard = BgWarmGuard;
-    let cfg = config::Config {
-        public: cfg_public,
-        ..Default::default()
-    };
-    let Ok(mut engine) = Engine::open(root, cfg, logs) else {
-        return;
-    };
-    engine.app = app;
-    let _ = engine.sync_save_guard_inner(false, false);
+    buf
 }
 
 // ─────────────────────── 后台线程预扫任务（不持 Engine 锁、不抢启游资源） ───────────────────────
@@ -2592,7 +2916,7 @@ fn spawn_background_warm(job: BackgroundWarmJob) {
         .name("sdv-save-guard-scan".into())
         .spawn(move || {
             let _guard = BgWarmGuard;
-            if (job.game_running)() {
+            if BG_WARM.is_cancelled() || (job.game_running)() {
                 return;
             }
             let Ok(db) = db::Db::open(&job.root) else {
@@ -2610,6 +2934,9 @@ fn spawn_background_warm(job: BackgroundWarmJob) {
             let mut stale: Vec<(&SaveGameInfo, SaveFileFingerprint)> = Vec::new();
             let mut cached_map: HashMap<String, SaveScanCacheEntry> = HashMap::new();
             for sv in &job.saves {
+                if BG_WARM.is_cancelled() || (job.game_running)() {
+                    return;
+                }
                 let fp = inspect_save_fingerprint(Path::new(&sv.path), &sv.folder_name);
                 if let Ok(Some(entry)) =
                     db.get::<SaveScanCacheEntry>("save_guard_cache", &sv.folder_name)
@@ -2624,7 +2951,7 @@ fn spawn_background_warm(job: BackgroundWarmJob) {
 
             let mut rescanned = 0u64;
             if !stale.is_empty() {
-                if (job.game_running)() {
+                if BG_WARM.is_cancelled() || (job.game_running)() {
                     return;
                 }
                 let snaps_vec: Vec<ModMetadataSnapshot> =
@@ -2637,18 +2964,37 @@ fn spawn_background_warm(job: BackgroundWarmJob) {
                     &snaps_vec,
                     &hist_keys,
                 );
+                if BG_WARM.is_cancelled() || (job.game_running)() {
+                    return;
+                }
                 let scanned: Vec<AppResult<SaveScanCacheEntry>> = stale
                     .par_iter()
                     .map(|(sv, fp)| {
-                        scan_single_save(&sv.folder_name, fp, &job.save_content_fp, &index)
+                        if BG_WARM.is_cancelled() || (job.game_running)() {
+                            return Err(AppError::new("CANCELLED", "后台存档扫描已取消"));
+                        }
+                        scan_single_save(
+                            &sv.folder_name,
+                            fp,
+                            &job.save_content_fp,
+                            &index,
+                            Some(&BG_WARM.cancelled),
+                        )
                     })
                     .collect();
                 for entry in scanned.into_iter().flatten() {
+                    if BG_WARM.is_cancelled() || (job.game_running)() {
+                        return;
+                    }
                     let _ = db.put("save_guard_cache", &entry.save_folder, &entry);
                     persist_recognized_snapshots(&db, &entry.save_folder, &entry, &suite_map);
                     cached_map.insert(entry.save_folder.clone(), entry);
                     rescanned += 1;
                 }
+            }
+
+            if BG_WARM.is_cancelled() || (job.game_running)() {
+                return;
             }
 
             // 重新读取已更新的历史与快照，写最新 save-guard.json
@@ -2685,6 +3031,10 @@ fn spawn_background_warm(job: BackgroundWarmJob) {
                 }
             }
 
+            // S2：真正写 save-guard.json 之前再检查一次取消信号与游戏是否已启动，绝不在游戏运行中写盘
+            if BG_WARM.is_cancelled() || (job.game_running)() {
+                return;
+            }
             let mut wrote_file = false;
             let mut generated_at = doc.generated_at.clone();
             if let Some(bi_dir) = &job.builtin_dir {
@@ -2721,13 +3071,13 @@ fn spawn_background_warm(job: BackgroundWarmJob) {
 // ─────────────────────── Engine 方法与 3 个正式 IPC 命令 ───────────────────────
 
 impl Engine {
-    /// 读取内存缓存的 `save_content` 内容指纹（未缓存时按当前库计算并缓存，随库失效一起清空）。
-    fn current_save_content_fp(&mut self, suites: &[ModSuite]) -> String {
-        if let Some(fp) = &self.save_content_fp {
+    /// 读取内存缓存的细粒度 `save_guard` 索引指纹（未缓存时计算并缓存，随库失效一起清空）。
+    fn current_save_guard_fp(&mut self, suites: &[ModSuite]) -> String {
+        if let Some(fp) = &self.save_guard_fp {
             return fp.clone();
         }
-        let fp = save_content::compute_save_content_fingerprint(self.mods(), suites);
-        self.save_content_fp = Some(fp.clone());
+        let fp = compute_save_guard_index_fingerprint(self.mods(), suites);
+        self.save_guard_fp = Some(fp.clone());
         fp
     }
 
@@ -2789,7 +3139,7 @@ impl Engine {
         built
     }
 
-    /// 启动游戏前捕获当前已启用的纯 C# 兜底模组及全库 `adds_to_save` 快照（供退出后方案 A 落库）。
+    /// 启动游戏前捕获当前已启用的纯 C# 兜底模组、已启用组件集合及全库 `adds_to_save` 快照（供退出后方案 A 与 M5 落库）。
     pub(crate) fn capture_launch_save_guard_context(&mut self) -> LaunchSaveGuardContext {
         let mut ctx = LaunchSaveGuardContext::default();
         let Ok(lib) = self.lib() else {
@@ -2798,6 +3148,19 @@ impl Engine {
         for s in &lib.suites {
             if save_content::is_smapi_or_builtin(s) {
                 continue;
+            }
+            let mut any_eff_enabled = false;
+            for c in &s.components {
+                if !c.is_builtin && c.enabled && !c.parent_disabled {
+                    let ul = c.unique_id.trim().to_ascii_lowercase();
+                    if !ul.is_empty() && !ul.starts_with("smapi.") {
+                        ctx.enabled_unique_ids.insert(ul);
+                        any_eff_enabled = true;
+                    }
+                }
+            }
+            if any_eff_enabled {
+                ctx.enabled_suite_keys.insert(s.suite_key.clone());
             }
             let has_enabled_csharp_fb = s.components.iter().any(|c| {
                 c.enabled
@@ -2816,13 +3179,31 @@ impl Engine {
         ctx
     }
 
-    /// 启动游戏前执行增量同步：先等待可能运行中的后台扫描排空，再增量扫描变新的存档并落盘 `save-guard.json`。
-    pub(crate) fn sync_save_guard_before_launch(&mut self) -> AppResult<SyncSaveGuardResult> {
-        BG_WARM.wait_until_idle(std::time::Duration::from_secs(5));
-        self.sync_save_guard_inner(false, false)
+    /// 启动游戏前执行增量同步（S2）：先向可能运行中的后台扫描发送取消信号并等待排空，
+    /// 再增量扫描变新的存档并落盘 `save-guard.json`；从存档启动时传入 `target_save` 仅同步目标存档。
+    pub(crate) fn sync_save_guard_before_launch(
+        &mut self,
+        target_save: Option<&str>,
+    ) -> AppResult<SyncSaveGuardResult> {
+        BG_WARM.cancel_and_wait(std::time::Duration::from_secs(5));
+        self.sync_save_guard_inner(false, false, target_save)
+    }
+
+    /// M3 + S3：游戏退出后由主 `AppState` 的 `Engine` 串行执行的增量同步（复用热缓存，不新开 `Engine::open`）；
+    /// 若此时玩家已立即重启游戏，则保留待写标记待下次退出再写。
+    pub(crate) fn refresh_save_guard_after_game_exit(&mut self) -> AppResult<()> {
+        if self.cfg.public.mods_dir.trim().is_empty() {
+            return Ok(());
+        }
+        if (self.game_running)() {
+            self.save_guard_dirty.store(true, Ordering::SeqCst);
+            return Ok(());
+        }
+        self.sync_save_guard_inner(false, true, None).map(|_| ())
     }
 
     /// 供 6 类日常变更入口调用：
+    /// - 游戏运行中（S3）：绝不写 `save-guard.json`，只置 `save_guard_dirty = true`，待退出后由 M3 同步统一落盘；
     /// - 所有存档命中缓存或未缓存大存档体积 <= 4 MiB：同步内联完成（缓存命中 < 2 ms）；
     /// - 存在未缓存的超大存档（如首次扫描 53 MB / 41 MB）：立即更新 `bisectActive` 与激活/绑定方案到 `save-guard.json`，
     ///   同时把大文件扫描派发到后台线程，绝不卡界面。
@@ -2830,9 +3211,13 @@ impl Engine {
         if self.cfg.public.mods_dir.trim().is_empty() {
             return Ok(());
         }
+        if (self.game_running)() {
+            self.save_guard_dirty.store(true, Ordering::SeqCst);
+            return Ok(());
+        }
         let saves = self.list_saves().unwrap_or_default();
         let suites = self.lib()?.suites.clone();
-        let save_content_fp = self.current_save_content_fp(&suites);
+        let save_guard_fp = self.current_save_guard_fp(&suites);
 
         let mut stale_bytes = 0u64;
         for sv in &saves {
@@ -2842,20 +3227,20 @@ impl Engine {
                 .get::<SaveScanCacheEntry>("save_guard_cache", &sv.folder_name)
                 .ok()
                 .flatten()
-                .is_some_and(|e| cache_matches(&e, &fp, &save_content_fp));
+                .is_some_and(|e| cache_matches(&e, &fp, &save_guard_fp));
             if !fresh {
                 stale_bytes = stale_bytes.saturating_add(fp.main_size_bytes);
             }
         }
 
         if stale_bytes <= INLINE_SCAN_MAX_BYTES {
-            let _ = self.sync_save_guard_inner(false, false);
+            let _ = self.sync_save_guard_inner(false, false, None);
             return Ok(());
         }
 
         // 大存档未缓存：立即用现有缓存重写 bisectActive / 激活方案 / 绑定关系，再转后台扫描大 XML
         self.write_guard_doc_from_existing_cache(&saves, &suites)?;
-        self.trigger_background_warm_with(&saves, &suites, save_content_fp);
+        self.trigger_background_warm_with(&saves, &suites, save_guard_fp);
         Ok(())
     }
 
@@ -2969,16 +3354,17 @@ impl Engine {
         Ok(())
     }
 
-    /// 内部核心同步：支持增量/全量扫描，并将结果落盘到 SQLite 缓存与 `save-guard.json`。
+    /// 内部核心同步：支持增量/全量扫描，以及 `target_save` 单存档定向同步，将结果落盘到 SQLite 缓存与 `save-guard.json`。
     fn sync_save_guard_inner(
         &mut self,
         force_rescan: bool,
         emit_when_unchanged: bool,
+        target_save: Option<&str>,
     ) -> AppResult<SyncSaveGuardResult> {
         let t0 = Instant::now();
         let saves = self.list_saves()?;
         let suites = self.lib()?.suites.clone();
-        let save_content_fp = self.current_save_content_fp(&suites);
+        let save_guard_fp = self.current_save_guard_fp(&suites);
         let suite_map: HashMap<&str, &ModSuite> =
             suites.iter().map(|s| (s.suite_key.as_str(), s)).collect();
 
@@ -2989,13 +3375,23 @@ impl Engine {
         let mut to_scan: Vec<(&SaveGameInfo, SaveFileFingerprint)> = Vec::new();
 
         for sv in &saves {
+            let is_target = target_save.is_none_or(|t| t == sv.folder_name);
+            let existing_entry = self
+                .db
+                .get::<SaveScanCacheEntry>("save_guard_cache", &sv.folder_name)
+                .ok()
+                .flatten();
+            if !is_target {
+                // 从存档启动时，非目标存档直接沿用既有缓存，不触发重扫
+                if let Some(entry) = existing_entry {
+                    cached_entries.insert(sv.folder_name.clone(), entry);
+                }
+                continue;
+            }
             let fp = inspect_save_fingerprint(Path::new(&sv.path), &sv.folder_name);
             if !force_rescan {
-                if let Ok(Some(entry)) = self
-                    .db
-                    .get::<SaveScanCacheEntry>("save_guard_cache", &sv.folder_name)
-                {
-                    if cache_matches(&entry, &fp, &save_content_fp) {
+                if let Some(entry) = existing_entry {
+                    if cache_matches(&entry, &fp, &save_guard_fp) {
                         cached_entries.insert(sv.folder_name.clone(), entry);
                         continue;
                     }
@@ -3011,14 +3407,14 @@ impl Engine {
         if !to_scan.is_empty() {
             let index = self.ensure_save_guard_index(
                 &suites,
-                &save_content_fp,
+                &save_guard_fp,
                 &global_snapshots,
                 &histories,
             );
 
             let scanned: Vec<AppResult<SaveScanCacheEntry>> = to_scan
                 .par_iter()
-                .map(|(sv, fp)| scan_single_save(&sv.folder_name, fp, &save_content_fp, &index))
+                .map(|(sv, fp)| scan_single_save(&sv.folder_name, fp, &save_guard_fp, &index, None))
                 .collect();
 
             for res in scanned {
@@ -3086,6 +3482,11 @@ impl Engine {
             None => (false, false, None, now()),
         };
 
+        // 只有在整库同步（非单存档定向同步）且成功落盘时才清掉待写标记
+        if target_save.is_none() {
+            self.save_guard_dirty.store(false, Ordering::SeqCst);
+        }
+
         let total_saves = saves.len() as u64;
         let scan_duration_ms = t0.elapsed().as_millis() as u64;
         let message = if !synced {
@@ -3119,6 +3520,7 @@ impl Engine {
         Ok(SyncSaveGuardResult {
             synced,
             wrote_file,
+            deferred: false,
             expectation_file_path,
             generated_at,
             total_saves,
@@ -3187,7 +3589,7 @@ impl Engine {
 
         let saves = self.list_saves()?;
         let suites = self.lib()?.suites.clone();
-        let save_content_fp = self.current_save_content_fp(&suites);
+        let save_guard_fp = self.current_save_guard_fp(&suites);
         let suite_map: HashMap<&str, &ModSuite> =
             suites.iter().map(|s| (s.suite_key.as_str(), s)).collect();
         let histories = load_all_histories(&self.db);
@@ -3202,7 +3604,7 @@ impl Engine {
                 .get::<SaveScanCacheEntry>("save_guard_cache", &sv.folder_name)
                 .ok()
                 .flatten();
-            if let Some(entry) = cached.filter(|e| cache_matches(e, &fp, &save_content_fp)) {
+            if let Some(entry) = cached.filter(|e| cache_matches(e, &fp, &save_guard_fp)) {
                 let used = assemble_used_mods(
                     &entry,
                     histories.get(&sv.folder_name),
@@ -3228,7 +3630,7 @@ impl Engine {
 
         // 有未扫/过期存档时，在后台静默预扫（游戏运行中不抢资源）
         if any_stale {
-            self.trigger_background_warm_with(&saves, &suites, save_content_fp);
+            self.trigger_background_warm_with(&saves, &suites, save_guard_fp);
         }
 
         Ok(SaveGuardStatusResponse {
@@ -3284,7 +3686,7 @@ impl Engine {
                 .is_some_and(|aid| bound_profile_ids.iter().any(|bid| bid == aid));
 
         let suites = self.lib()?.suites.clone();
-        let save_content_fp = self.current_save_content_fp(&suites);
+        let save_guard_fp = self.current_save_guard_fp(&suites);
         let suite_map: HashMap<&str, &ModSuite> =
             suites.iter().map(|s| (s.suite_key.as_str(), s)).collect();
         let fp = inspect_save_fingerprint(&save_dir, &p.save_folder);
@@ -3296,17 +3698,17 @@ impl Engine {
             if let Some(cached) = self
                 .db
                 .get::<SaveScanCacheEntry>("save_guard_cache", &p.save_folder)?
-                .filter(|e| cache_matches(e, &fp, &save_content_fp))
+                .filter(|e| cache_matches(e, &fp, &save_guard_fp))
             {
                 (cached, true)
             } else {
                 let index = self.ensure_save_guard_index(
                     &suites,
-                    &save_content_fp,
+                    &save_guard_fp,
                     &global_snapshots,
                     &histories,
                 );
-                let scanned = scan_single_save(&p.save_folder, &fp, &save_content_fp, &index)?;
+                let scanned = scan_single_save(&p.save_folder, &fp, &save_guard_fp, &index, None)?;
                 self.db.put("save_guard_cache", &p.save_folder, &scanned)?;
                 persist_recognized_snapshots(&self.db, &p.save_folder, &scanned, &suite_map);
                 (scanned, false)
@@ -3314,11 +3716,11 @@ impl Engine {
         } else {
             let index = self.ensure_save_guard_index(
                 &suites,
-                &save_content_fp,
+                &save_guard_fp,
                 &global_snapshots,
                 &histories,
             );
-            let scanned = scan_single_save(&p.save_folder, &fp, &save_content_fp, &index)?;
+            let scanned = scan_single_save(&p.save_folder, &fp, &save_guard_fp, &index, None)?;
             self.db.put("save_guard_cache", &p.save_folder, &scanned)?;
             persist_recognized_snapshots(&self.db, &p.save_folder, &scanned, &suite_map);
             (scanned, false)
@@ -3374,10 +3776,39 @@ impl Engine {
     }
 
     /// R.4-3：`sync_save_guard` — 增量或全量扫描本地存档并原子写入 `Mods/SdvModManager.NpcLook/save-guard.json`。
+    /// S3：游戏运行时不写盘，只记 `save_guard_dirty` 待写标记，待游戏退出后由主 Engine 统一同步。
     pub(crate) fn sync_save_guard(
         &mut self,
         p: SyncSaveGuardRequest,
     ) -> AppResult<SyncSaveGuardResult> {
-        self.sync_save_guard_inner(p.force_rescan, false)
+        if (self.game_running)() {
+            self.save_guard_dirty.store(true, Ordering::SeqCst);
+            let saves = self.list_saves().unwrap_or_default();
+            let builtin = self.find_builtin_mod().ok().flatten();
+            let (expectation_file_path, generated_at) = match builtin {
+                Some(bi) => {
+                    let path = bi.dir.join(SAVE_GUARD_FILE_NAME);
+                    let gen = read_existing_guard_doc(&path)
+                        .map(|d| d.generated_at)
+                        .unwrap_or_else(now);
+                    (Some(txt(&path)), gen)
+                }
+                None => (None, now()),
+            };
+            return Ok(SyncSaveGuardResult {
+                synced: false,
+                wrote_file: false,
+                deferred: true,
+                expectation_file_path,
+                generated_at,
+                total_saves: saves.len() as u64,
+                rescanned_saves: 0,
+                cached_saves: 0,
+                scan_duration_ms: 0,
+                message: "游戏正在运行，已记录待同步标记，将在退出游戏后自动更新进存档保护清单"
+                    .into(),
+            });
+        }
+        self.sync_save_guard_inner(p.force_rescan, false, None)
     }
 }

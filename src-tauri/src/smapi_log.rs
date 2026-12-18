@@ -955,8 +955,12 @@ impl Engine {
     }
     pub fn parse_smapi_log(&mut self, p: SmapiLogRequest) -> AppResult<SmapiLogReport> {
         let log = self.find_log(p.log_path)?;
+        let mods_root = self.mods().to_owned();
         let suites = self.lib().map(|l| l.suites.as_slice()).unwrap_or_default();
-        let report = parse(Path::new(&log.path), suites)?;
+        let mut report = parse(Path::new(&log.path), suites)?;
+        if let Some(bt) = report.boot_timing.as_mut() {
+            boot_perf::refresh_advisory_actions(&mut bt.advisories, suites, Some(&mods_root));
+        }
         if log.is_latest {
             if let Some(library) = &mut self.library {
                 library.set_log(report.clone());

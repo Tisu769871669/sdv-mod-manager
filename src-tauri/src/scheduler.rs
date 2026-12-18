@@ -126,10 +126,14 @@ pub(super) struct Runtime {
 
 impl Runtime {
     pub(super) fn shared(engine: Engine) -> AppState {
-        Arc::new(Self {
+        let state = Arc::new(Self {
             engine: Arc::new(AsyncMutex::new(engine)),
             active: Mutex::default(),
-        })
+        });
+        if let Ok(mut guard) = state.engine.try_lock() {
+            guard.runtime = Some(Arc::downgrade(&state));
+        }
+        state
     }
 }
 
@@ -144,8 +148,9 @@ impl Engine {
             guard.root.join("manager.db"),
             rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
         )?);
-        db.0.execute_batch("PRAGMA synchronous=FULL;")?;
+        db.0.execute_batch("PRAGMA busy_timeout = 5000; PRAGMA synchronous=FULL;")?;
         Ok(Self {
+            runtime: guard.runtime.clone(),
             #[cfg(test)]
             events: guard.events.clone(),
             #[cfg(test)]
@@ -169,7 +174,9 @@ impl Engine {
             last_npc_look_cleaned: guard.last_npc_look_cleaned.clone(),
             npc_look_memo: guard.npc_look_memo.clone(),
             save_content_fp: guard.save_content_fp.clone(),
+            save_guard_fp: guard.save_guard_fp.clone(),
             save_guard_index: guard.save_guard_index.clone(),
+            save_guard_dirty: guard.save_guard_dirty.clone(),
             session: Some(Session {
                 state,
                 guard: RefCell::new(Some(guard)),
@@ -394,6 +401,7 @@ pub(super) async fn dispatch<T: Send + 'static>(
                 shared.npc_cache = task.npc_cache;
                 shared.npc_look_memo = task.npc_look_memo;
                 shared.save_content_fp = task.save_content_fp;
+                shared.save_guard_fp = task.save_guard_fp;
                 shared.save_guard_index = task.save_guard_index;
                 shared.last_good_looks = task.last_good_looks;
                 shared.last_good_choices = task.last_good_choices;

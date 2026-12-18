@@ -92,9 +92,38 @@ pub(crate) fn find_sinz_and_stardropium(
     (sinz, stardropium)
 }
 
+/// 只读检查 `SinZational Speedy Solutions` 的 `config.json` 中是否显式开启了 `EnableImageCache: true`
+pub(crate) fn is_sinz_image_cache_explicitly_enabled(mods_root: &Path, sinz: &ModSuite) -> bool {
+    for c in &sinz.components {
+        if let Ok(dir) = checked_existing(mods_root, &c.rel_path) {
+            let cfg_file = dir.join("config.json");
+            if long_path(&cfg_file).is_file() {
+                if let Ok(v) = jsonc::read(&cfg_file) {
+                    if let Some(val) = v
+                        .as_object()
+                        .and_then(|m| {
+                            m.iter()
+                                .find(|(k, _)| k.eq_ignore_ascii_case("EnableImageCache"))
+                        })
+                        .map(|(_, val)| val)
+                    {
+                        if matches!(val, Value::Bool(true))
+                            || matches!(val, Value::String(s) if s.trim().eq_ignore_ascii_case("true"))
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
 /// 生成停用 SinZ 冲突模组的结构化建议操作：
-/// 仅当本地库中 SinZ 与 Stardropium 均实际启用时返回 `Some`，任一方停用或缺失时返回 `None`。
+/// 仅当本地库中 SinZ 与 Stardropium 均实际启用，且（若传入 `mods_root`）SinZ 未显式开启 `EnableImageCache: true` 时返回 `Some`。
 pub(crate) fn build_sinz_disable_suggested_action(
+    mods_root: Option<&Path>,
     suites: &[ModSuite],
 ) -> Option<BootAdvisorySuggestedAction> {
     let (sinz, stardropium) = find_sinz_and_stardropium(suites);
@@ -102,6 +131,9 @@ pub(crate) fn build_sinz_disable_suggested_action(
         return None;
     };
     if !is_suite_effectively_enabled(sinz) || !is_suite_effectively_enabled(stardropium) {
+        return None;
+    }
+    if mods_root.is_some_and(|mr| is_sinz_image_cache_explicitly_enabled(mr, sinz)) {
         return None;
     }
     Some(BootAdvisorySuggestedAction {
@@ -115,10 +147,15 @@ pub(crate) fn build_sinz_disable_suggested_action(
     })
 }
 
-/// 按当前模组库实时状态刷新体检建议中的结构化建议操作（确保历史记录与实时预览遵守同一门控）
-pub(crate) fn refresh_advisory_actions(advisories: &mut [BootHealthAdvisory], suites: &[ModSuite]) {
+/// 按当前模组库实时状态（含 SinZ 的 `EnableImageCache` 实时配置）刷新体检建议中的结构化建议操作，
+/// 确保历史记录与实时预览遵守同一门控。
+pub(crate) fn refresh_advisory_actions(
+    advisories: &mut [BootHealthAdvisory],
+    suites: &[ModSuite],
+    mods_root: Option<&Path>,
+) {
     let (sinz, stardropium) = find_sinz_and_stardropium(suites);
-    let suggested = build_sinz_disable_suggested_action(suites);
+    let suggested = build_sinz_disable_suggested_action(mods_root, suites);
     for adv in advisories.iter_mut() {
         if adv.advisory_id == "stardropium_sinz_cache_conflict" {
             let mut related = Vec::new();
@@ -1085,7 +1122,7 @@ pub fn analyze_smapi_boot_log(text: &str, suites: &[ModSuite]) -> BootTimingBrea
         });
     }
 
-    refresh_advisory_actions(&mut advisories, suites);
+    refresh_advisory_actions(&mut advisories, suites, None);
 
     BootTimingBreakdown {
         timing_source: "log_seconds".into(),
@@ -1565,7 +1602,7 @@ impl BootLiveTracker {
 
     /// 推进静默兜底与 600 秒安全上限判定；状态发生变化时返回 `true`
     pub fn tick_timers(&mut self, elapsed_ms: u64) -> bool {
-        if self.reached_title_ready || self.timed_out {
+        if self.reached_title_ready || self.timed_out || self.stopped_for_gameplay {
             return false;
         }
         // 1. 英文原版无语言切换：首帧 Propagated 完成后静默 >= 5 秒，判标题画面就绪
@@ -2145,7 +2182,8 @@ impl Engine {
             let (resolved, display_path) = self.resolve_boot_detail_log_path(raw_path)?;
             let raw_bytes = fs::read(long_path(&resolved))?;
             let text = smapi_log::decode_log(&raw_bytes);
-            let breakdown = analyze_smapi_boot_log(&text, &suites);
+            let mut breakdown = analyze_smapi_boot_log(&text, &suites);
+            refresh_advisory_actions(&mut breakdown.advisories, &suites, Some(self.mods()));
             return Ok(BootRunDetailResponse {
                 run: None,
                 log_path: Some(display_path),
@@ -2164,7 +2202,7 @@ impl Engine {
 
         // 模式 B：命中启动历史记录
         if let Some(mut rec) = target {
-            refresh_advisory_actions(&mut rec.breakdown.advisories, &suites);
+            refresh_advisory_actions(&mut rec.breakdown.advisories, &suites, Some(self.mods()));
             let compare_target: Option<StoredBootRun> = if let Some(cid) = p
                 .compare_with_run_id
                 .as_deref()
@@ -2211,7 +2249,8 @@ impl Engine {
         if long_path(&latest).is_file() {
             let raw_bytes = fs::read(long_path(&latest))?;
             let text = smapi_log::decode_log(&raw_bytes);
-            let breakdown = analyze_smapi_boot_log(&text, &suites);
+            let mut breakdown = analyze_smapi_boot_log(&text, &suites);
+            refresh_advisory_actions(&mut breakdown.advisories, &suites, Some(self.mods()));
             return Ok(BootRunDetailResponse {
                 run: None,
                 log_path: Some(txt(&latest)),

@@ -13,13 +13,40 @@ pub fn safe(s: &str) -> String {
         })
         .collect()
 }
+/// 判断原子替换（persist）错误是否为 Windows 上杀软或游戏读取瞬间的可重试占用（ACCESS_DENIED / SHARING_VIOLATION）
+fn is_transient_persist_err(e: &std::io::Error) -> bool {
+    if e.kind() == std::io::ErrorKind::PermissionDenied {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        matches!(e.raw_os_error(), Some(5 | 32 | 33))
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
 pub fn atomic(path: &Path, data: &[u8]) -> AppResult<()> {
     use std::io::Write;
     let lp = long_path(path);
     let mut file = tempfile::NamedTempFile::new_in(lp.parent().ok_or_else(invalid)?)?;
     file.write_all(data)?;
     file.as_file().sync_all()?;
-    file.persist(&lp).map_err(|e| e.error)?;
+    const MAX_ATTEMPTS: usize = 5;
+    for attempt in 0..MAX_ATTEMPTS {
+        match file.persist(&lp) {
+            Ok(_) => return Ok(()),
+            Err(err) => {
+                if !is_transient_persist_err(&err.error) || attempt + 1 == MAX_ATTEMPTS {
+                    return Err(err.error.into());
+                }
+                file = err.file;
+                std::thread::sleep(std::time::Duration::from_millis(60 * (attempt as u64 + 1)));
+            }
+        }
+    }
     Ok(())
 }
 fn mime(bytes: &[u8]) -> AppResult<&'static str> {

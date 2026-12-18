@@ -42,7 +42,13 @@ const PART_SUFFIX: &str = ".part";
 const BACKUP_DIR_NAME: &str = "app_update_backup";
 const BACKUP_TMP_DIR_NAME: &str = ".app_update_backup_tmp";
 const BACKUP_PREV_DIR_NAME: &str = ".app_update_backup_prev";
+/// 回退操作期间暂存当前数据库与设置的保护快照目录（位于 `data/` 下，回退落稳后自动删除）
+const ROLLBACK_GUARD_DIR_NAME: &str = ".app_update_rollback_guard";
 const BACKUP_META_FILE: &str = "backup_meta.json";
+
+/// exe 改名遇到杀毒软件临时占用时的最大重试次数与退避间隔（每次 150ms，共 5 次重试）
+const EXE_RENAME_MAX_RETRIES: usize = 5;
+const EXE_RENAME_RETRY_INTERVAL: Duration = Duration::from_millis(150);
 
 // ─────────────────────── 1. 基于 sha2::Sha256 的流式完整性校验 ───────────────────────
 
@@ -55,6 +61,50 @@ pub(crate) fn sha256_finalize_hex(hasher: Sha256) -> String {
         let _ = write!(&mut hex, "{byte:02x}");
     }
     hex
+}
+
+/// 带退避重试的流式 SHA-256 校验：若杀软短暂独占锁定 `ready.exe`（Windows os error 32/33），自动退避重试并在持续锁定时归类为 `APP_UPDATE_FILE_LOCKED`
+fn sha256_file_with_retry(path: &Path, exe_dir: &Path) -> AppResult<String> {
+    let lp = long_path(path);
+    for retry in 0..=EXE_RENAME_MAX_RETRIES {
+        match fs::File::open(&lp) {
+            Ok(mut file) => {
+                let mut buf = vec![0u8; 64 * 1024];
+                let mut hasher = Sha256::new();
+                loop {
+                    match file.read(&mut buf) {
+                        Ok(0) => return Ok(sha256_finalize_hex(hasher)),
+                        Ok(n) => hasher.update(&buf[..n]),
+                        Err(e) => {
+                            if is_retryable_exe_rename_error(&e) && retry < EXE_RENAME_MAX_RETRIES {
+                                std::thread::sleep(EXE_RENAME_RETRY_INTERVAL);
+                                break;
+                            }
+                            return Err(classify_exe_fs_err(
+                                exe_dir,
+                                &e,
+                                Some("尚未改动当前管家程序"),
+                                format!("读取待替换安装包校验失败（{e}），尚未改动当前管家程序。"),
+                            ));
+                        }
+                    }
+                }
+            }
+            Err(e) => {
+                if is_retryable_exe_rename_error(&e) && retry < EXE_RENAME_MAX_RETRIES {
+                    std::thread::sleep(EXE_RENAME_RETRY_INTERVAL);
+                    continue;
+                }
+                return Err(classify_exe_fs_err(
+                    exe_dir,
+                    &e,
+                    Some("尚未改动当前管家程序"),
+                    format!("读取待替换安装包校验失败（{e}），尚未改动当前管家程序。"),
+                ));
+            }
+        }
+    }
+    unreachable!()
 }
 
 /// 按 64KB 缓冲流式读取磁盘文件并用 `sha2::Sha256` 计算十六进制小写摘要
@@ -90,6 +140,20 @@ pub(crate) struct AppUpdateController {
     /// 单元测试覆盖当前管家运行版本号（生产环境不启用，固定取 `CARGO_PKG_VERSION`）
     #[cfg(test)]
     pub(crate) current_version_override: Mutex<Option<String>>,
+    /// 单元测试失败注入：在 `apply_app_update` 把 `.exe` 移到 `.old` 后、移入 `ready.exe` 前触发
+    #[cfg(test)]
+    #[allow(clippy::type_complexity)]
+    pub(crate) test_hook_before_ready_swap: Mutex<Option<Box<dyn Fn(&Path, &Path) + Send>>>,
+    /// 单元测试失败注入：在 `rollback_app_update` 数据库还原后、写 `settings.json` 前触发
+    #[cfg(test)]
+    #[allow(clippy::type_complexity)]
+    pub(crate) test_hook_before_rollback_settings:
+        Mutex<Option<Box<dyn Fn(&Path, &Path) -> AppResult<()> + Send>>>,
+    /// 单元测试失败注入：在 `rollback_app_update` 失败触发 exe 还原前触发
+    #[cfg(test)]
+    #[allow(clippy::type_complexity)]
+    pub(crate) test_hook_before_rollback_exe_revert:
+        Mutex<Option<Box<dyn Fn(&Path, &Path) + Send>>>,
 }
 
 /// 下载进行态 RAII 守卫，保证任何正常返回、错误分支或 panic 均复位 `downloading`
@@ -153,6 +217,13 @@ fn old_exe_path(exe_path: &Path) -> PathBuf {
     PathBuf::from(os)
 }
 
+/// 拼接 `<exe_path>.old.prev` 暂存旧备份路径（新替换完全成功后才删除，避免先删旧 `.old` 后中途失败丢失回退能力）
+fn old_exe_prev_path(exe_path: &Path) -> PathBuf {
+    let mut os = exe_path.as_os_str().to_os_string();
+    os.push(".old.prev");
+    PathBuf::from(os)
+}
+
 /// 拼接 `<exe_path>.rolled-back` 临时回退路径
 fn rolled_back_exe_path(exe_path: &Path) -> PathBuf {
     let mut os = exe_path.as_os_str().to_os_string();
@@ -160,7 +231,83 @@ fn rolled_back_exe_path(exe_path: &Path) -> PathBuf {
     PathBuf::from(os)
 }
 
-/// 启动时自动清理上次异常中断或回退遗留的临时文件（`.exe.rolled-back`、`.sdv-app-update-*.part`、临时备份目录）。
+/// 从启动命令行参数解析 `--wait-pid <pid>` 或 `--wait-pid=<pid>`（忽略 0 与自身 PID）
+pub(crate) fn parse_wait_pid_arg(args: &[String]) -> Option<u32> {
+    let self_pid = std::process::id();
+    let mut iter = args.iter().skip(1);
+    while let Some(arg) = iter.next() {
+        let raw = if arg == "--wait-pid" {
+            iter.next().map(String::as_str)
+        } else {
+            arg.strip_prefix("--wait-pid=")
+        };
+        if let Some(pid_str) = raw {
+            if let Ok(pid) = pid_str.trim().parse::<u32>() {
+                if pid > 0 && pid != self_pid {
+                    return Some(pid);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// 等待指定 PID 的旧进程完全退出，最多等待 `timeout`；返回 `true` 表示旧进程已退出，`false` 表示超时。
+pub(crate) fn wait_for_pid_exit(pid: u32, timeout: Duration) -> bool {
+    if pid == 0 || pid == std::process::id() {
+        return true;
+    }
+
+    #[cfg(windows)]
+    {
+        const SYNCHRONIZE: u32 = 0x0010_0000;
+        const WAIT_OBJECT_0: u32 = 0x0000_0000;
+        const ERROR_INVALID_PARAMETER: i32 = 87;
+
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn OpenProcess(desired_access: u32, inherit_handle: i32, process_id: u32) -> isize;
+            fn WaitForSingleObject(handle: isize, milliseconds: u32) -> u32;
+            fn CloseHandle(handle: isize) -> i32;
+        }
+
+        // SAFETY: OpenProcess/WaitForSingleObject/CloseHandle 为标准 Win32 kernel32 API，句柄在当前作用域内立即关闭
+        let handle = unsafe { OpenProcess(SYNCHRONIZE, 0, pid) };
+        if handle != 0 {
+            let wait_ms = timeout.as_millis().min(u32::MAX as u128 - 1) as u32;
+            let rc = unsafe { WaitForSingleObject(handle, wait_ms) };
+            unsafe {
+                CloseHandle(handle);
+            }
+            return rc == WAIT_OBJECT_0;
+        }
+        if std::io::Error::last_os_error().raw_os_error() == Some(ERROR_INVALID_PARAMETER) {
+            // 进程号已不存在，说明旧进程在进入本函数前已完全退出
+            return true;
+        }
+    }
+
+    // 非 Windows 或 OpenProcess 受限时回退到 sysinfo 轮询检测
+    let target = sysinfo::Pid::from_u32(pid);
+    let mut sys = sysinfo::System::new();
+    let deadline = Instant::now() + timeout;
+    loop {
+        sys.refresh_processes_specifics(
+            sysinfo::ProcessesToUpdate::Some(&[target]),
+            true,
+            sysinfo::ProcessRefreshKind::nothing(),
+        );
+        if sys.process(target).is_none() {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// 启动时自动清理上次异常中断或回退遗留的临时文件（`.exe.rolled-back`、`.exe.old.prev`、`.sdv-app-update-*.part`、临时备份目录）。
 /// 注意：严格保留 `.exe.old` 与 `data/app_update_backup/`，以便升级重启后玩家仍可一键回到上一版！
 pub(crate) fn cleanup_app_update_remnants(exe_path: &Path, data_root: &Path) {
     let rolled_back = rolled_back_exe_path(exe_path);
@@ -169,6 +316,18 @@ pub(crate) fn cleanup_app_update_remnants(exe_path: &Path, data_root: &Path) {
         .is_ok_and(|m| m.is_file() && !link(&m))
     {
         let _ = fs::remove_file(long_path(&rolled_back));
+    }
+
+    // 仅当主 exe 与 `.exe.old` 均在位时，才清理历史暂存的 `.exe.old.prev`
+    let old_exe = old_exe_path(exe_path);
+    let old_prev = old_exe_prev_path(exe_path);
+    if long_path(exe_path).is_file()
+        && long_path(&old_exe).is_file()
+        && long_path(&old_prev)
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_file() && !link(&m))
+    {
+        let _ = fs::remove_file(long_path(&old_prev));
     }
 
     if let Some(exe_dir) = exe_path.parent() {
@@ -188,7 +347,11 @@ pub(crate) fn cleanup_app_update_remnants(exe_path: &Path, data_root: &Path) {
         }
     }
 
-    for stale_dir in [BACKUP_TMP_DIR_NAME, BACKUP_PREV_DIR_NAME] {
+    for stale_dir in [
+        BACKUP_TMP_DIR_NAME,
+        BACKUP_PREV_DIR_NAME,
+        ROLLBACK_GUARD_DIR_NAME,
+    ] {
         let p = data_root.join(stale_dir);
         if long_path(&p)
             .symlink_metadata()
@@ -255,6 +418,171 @@ fn dir_not_writable_err(exe_dir: &Path, detail: &dyn std::fmt::Display) -> AppEr
     )
 }
 
+/// 判断 IO 错误是否属于杀毒软件或其他进程临时独占文件（Windows ERROR_SHARING_VIOLATION=32 / ERROR_LOCK_VIOLATION=33）
+fn is_file_locked_error(err: &std::io::Error) -> bool {
+    #[cfg(windows)]
+    {
+        matches!(err.raw_os_error(), Some(32 | 33))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = err;
+        false
+    }
+}
+
+/// 判断改名错误是否值得短暂退避重试（Windows 杀软扫描常见 os error 32/33 或短暂 PermissionDenied）
+fn is_retryable_exe_rename_error(err: &std::io::Error) -> bool {
+    is_file_locked_error(err) || err.kind() == std::io::ErrorKind::PermissionDenied
+}
+
+/// 带固定退避重试的原地改名：用于对抗 Windows Defender 等杀软对新写入 `.exe` 的短暂扫描锁（共尝试 1 + 5 次，每次间隔 150ms）
+fn rename_with_retry(from: &Path, to: &Path) -> std::io::Result<()> {
+    let from_lp = long_path(from);
+    let to_lp = long_path(to);
+    for retry in 0..=EXE_RENAME_MAX_RETRIES {
+        match fs::rename(&from_lp, &to_lp) {
+            Ok(()) => return Ok(()),
+            Err(err) => {
+                if !is_retryable_exe_rename_error(&err) || retry == EXE_RENAME_MAX_RETRIES {
+                    return Err(err);
+                }
+                std::thread::sleep(EXE_RENAME_RETRY_INTERVAL);
+            }
+        }
+    }
+    unreachable!()
+}
+
+/// 构造附带 `exe_dir` 与官方下载页地址的 `APP_UPDATE_FILE_LOCKED`（单独区分杀软占用，避免误报「目录不可写」）
+fn file_locked_err(
+    exe_dir: &Path,
+    detail: &dyn std::fmt::Display,
+    suffix: Option<&str>,
+) -> AppError {
+    let msg = match suffix {
+        Some(extra) if !extra.is_empty() => format!(
+            "文件被杀毒软件或其他程序临时占用（{detail}），{extra}。请稍后重试，或打开下载页手动更新。"
+        ),
+        _ => format!(
+            "文件被杀毒软件或其他程序临时占用（{detail}），请稍后重试，或打开下载页手动更新。"
+        ),
+    };
+    AppError::with_details(
+        "APP_UPDATE_FILE_LOCKED",
+        msg,
+        json!({
+            "exe_dir": txt(exe_dir),
+            "releases_url": RELEASES_PAGE_URL,
+        }),
+    )
+}
+
+/// 统一将 exe 目录文件操作错误归类为 `APP_UPDATE_FILE_LOCKED`、`APP_UPDATE_DIR_NOT_WRITABLE` 或 `IO_ERROR`
+fn classify_exe_fs_err(
+    exe_dir: &Path,
+    err: &std::io::Error,
+    locked_suffix: Option<&str>,
+    fallback_msg: String,
+) -> AppError {
+    if is_file_locked_error(err) {
+        file_locked_err(exe_dir, err, locked_suffix)
+    } else if err.kind() == std::io::ErrorKind::PermissionDenied {
+        dir_not_writable_err(exe_dir, err)
+    } else {
+        AppError::with_details(
+            "IO_ERROR",
+            fallback_msg,
+            json!({
+                "exe_dir": txt(exe_dir),
+                "releases_url": RELEASES_PAGE_URL,
+            }),
+        )
+    }
+}
+
+/// 提取路径末尾文件名（无文件名时回退完整路径文本）
+fn path_filename(path: &Path) -> String {
+    path.file_name()
+        .map(txt)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| txt(path))
+}
+
+/// 构造替换或回退中途自愈也失败时的 `APP_UPDATE_SWAP_BROKEN`（绝不谎称「已自动恢复」，明确给出需手动改回的两个完整文件名）
+fn swap_broken_err(
+    from_path: &Path,
+    to_path: &Path,
+    exe_dir: &Path,
+    action_label: &str,
+    orig_err: &dyn std::fmt::Display,
+    heal_err: &dyn std::fmt::Display,
+    extra_note: Option<&str>,
+) -> AppError {
+    let from_filename = path_filename(from_path);
+    let to_filename = path_filename(to_path);
+    let extra = extra_note
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("；{s}"))
+        .unwrap_or_default();
+    AppError::with_details(
+        "APP_UPDATE_SWAP_BROKEN",
+        format!(
+            "{action_label}失败（{orig_err}），且自动恢复原有程序文件也失败（{heal_err}）{extra}。请不要关闭文件夹前删除备份，立即打开管家所在目录（{}），手动把「{from_filename}」改回「{to_filename}」，或打开下载页重新下载覆盖。",
+            txt(exe_dir)
+        ),
+        json!({
+            "from_filename": from_filename,
+            "to_filename": to_filename,
+            "from_path": txt(from_path),
+            "to_path": txt(to_path),
+            "exe_dir": txt(exe_dir),
+            "swap_error": orig_err.to_string(),
+            "heal_error": heal_err.to_string(),
+            "releases_url": RELEASES_PAGE_URL,
+        }),
+    )
+}
+
+/// 拉起新管家进程（附加 `--wait-pid <旧pid>` 参数）
+fn spawn_restarted_process(exe_path: &Path, parent_pid: u32) -> AppResult<std::process::Child> {
+    if !long_path(exe_path).is_file() {
+        return Err(AppError::with_details(
+            "APP_UPDATE_RESTART_FAILED",
+            format!(
+                "未找到可启动的管家程序文件（{}），程序可能被杀毒软件隔离。当前管家保持运行，请检查杀软隔离区或打开下载页手动下载。",
+                txt(exe_path)
+            ),
+            json!({
+                "exe_path": txt(exe_path),
+                "releases_url": RELEASES_PAGE_URL,
+            }),
+        ));
+    }
+    let exe_dir = exe_path
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."));
+    std::process::Command::new(exe_path)
+        .current_dir(&exe_dir)
+        .arg("--wait-pid")
+        .arg(parent_pid.to_string())
+        .spawn()
+        .map_err(|e| {
+            AppError::with_details(
+                "APP_UPDATE_RESTART_FAILED",
+                format!(
+                    "启动新版管家失败（{e}），程序可能被杀毒软件拦截或隔离。当前管家已保持运行，请检查杀软提示或手动双击 {} 启动。",
+                    txt(exe_path)
+                ),
+                json!({
+                    "exe_path": txt(exe_path),
+                    "releases_url": RELEASES_PAGE_URL,
+                }),
+            )
+        })
+}
+
 /// 真实探测 `exe` 所在目录当前是否可创建并删除临时文件（避免误判 Windows 文件夹 `FILE_ATTRIBUTE_READONLY` 装饰位）
 fn probe_dir_writable(dir: &Path) -> bool {
     if !long_path(dir).is_dir() {
@@ -306,7 +634,7 @@ fn parse_latest_release(v: &Value) -> AppResult<AppUpdateReleaseInfo> {
     let html_url = v["html_url"]
         .as_str()
         .map(str::trim)
-        .filter(|s| !s.is_empty())
+        .filter(|s| s.starts_with("https://github.com/"))
         .unwrap_or(RELEASES_PAGE_URL)
         .to_owned();
 
@@ -593,6 +921,9 @@ impl Engine {
 
         let exe_dir_writable = probe_dir_writable(exe_dir);
         let game_running = (self.game_running)();
+        let bisect_active = self.bisect_in_progress();
+        let must_restart_immediately =
+            pending_restart && restart_reason.as_deref() == Some("rollback");
 
         Ok(AppUpdateStatus {
             current_version,
@@ -615,6 +946,8 @@ impl Engine {
             exe_path: txt(&self.exe_path),
             exe_dir_writable,
             game_running,
+            bisect_active,
+            must_restart_immediately,
             releases_page_url: RELEASES_PAGE_URL.to_owned(),
         })
     }
@@ -837,7 +1170,13 @@ impl Engine {
             .write(true)
             .create_new(true)
             .open(long_path(&part_path))
-            .map_err(|e| dir_not_writable_err(&exe_dir, &e))?;
+            .map_err(|e| {
+                if is_file_locked_error(&e) {
+                    file_locked_err(&exe_dir, &e, None)
+                } else {
+                    dir_not_writable_err(&exe_dir, &e)
+                }
+            })?;
 
         // 持锁期间复位取消状态并清空 Notify 上可能残留的旧许可，再标记进入下载态
         let ctl = self.app_update_ctl.clone();
@@ -1100,7 +1439,9 @@ impl Engine {
                         "version": latest.version,
                     })),
                 );
-                if err.kind() == std::io::ErrorKind::PermissionDenied {
+                if is_file_locked_error(&err) {
+                    Err(file_locked_err(&exe_dir, &err, None))
+                } else if err.kind() == std::io::ErrorKind::PermissionDenied {
                     Err(dir_not_writable_err(&exe_dir, &err))
                 } else {
                     Err(AppError::with_details(
@@ -1159,9 +1500,16 @@ impl Engine {
                 if long_path(&ready_path).exists() {
                     let _ = fs::remove_file(long_path(&ready_path));
                 }
-                if let Err(e) = fs::rename(long_path(&part_path), long_path(&ready_path)) {
+                if let Err(e) = rename_with_retry(&part_path, &ready_path) {
                     let _ = fs::remove_file(long_path(&part_path));
-                    return Err(dir_not_writable_err(&exe_dir, &e));
+                    return Err(classify_exe_fs_err(
+                        &exe_dir,
+                        &e,
+                        None,
+                        format!(
+                            "保存已校验的新版安装包失败（{e}），请稍后重试或打开下载页手动下载。"
+                        ),
+                    ));
                 }
 
                 // 重新读取最新 meta 以保留下载期间用户可能修改的 skipped_version 等字段
@@ -1308,8 +1656,8 @@ impl Engine {
             })),
         );
 
-        // 1) 替换前二次复核磁盘上 `.sdv-app-update-ready.exe` 的 SHA-256，防下载后被损坏或篡改
-        let actual_sha256 = sha256_file(&ready_path)?;
+        // 1) 替换前二次复核磁盘上 `.sdv-app-update-ready.exe` 的 SHA-256，防下载后被损坏或篡改（内置杀软锁退避重试）
+        let actual_sha256 = sha256_file_with_retry(&ready_path, &exe_dir)?;
         if actual_sha256 != expected_sha256 {
             let _ = fs::remove_file(long_path(&ready_path));
             meta.downloaded_version = None;
@@ -1396,59 +1744,120 @@ impl Engine {
             }
         };
 
-        // 3) 原地改名替换：SDV-Mod-Manager.exe -> SDV-Mod-Manager.exe.old，再把就绪包移入原名
+        // 3) 原地改名替换：先暂存旧 `.exe.old` 到 `.exe.old.prev`（绝不提前删除），再执行带退避重试的两次 rename
         let old_exe = old_exe_path(&self.exe_path);
-        if long_path(&old_exe).exists() {
-            if let Err(e) = fs::remove_file(long_path(&old_exe)) {
+        let old_exe_prev = old_exe_prev_path(&self.exe_path);
+        if long_path(&old_exe_prev).exists() {
+            if let Err(e) = fs::remove_file(long_path(&old_exe_prev)) {
                 restore_prev_backup();
-                return Err(AppError::with_details(
-                    "IO_ERROR",
+                return Err(classify_exe_fs_err(
+                    &exe_dir,
+                    &e,
+                    Some("尚未改动当前管家程序"),
                     format!(
-                        "无法清理旧版备份程序 {}（{e}）。可能有上一版管家进程仍在后台驻留，请关闭后重试，或打开下载页手动更新。",
-                        txt(&old_exe)
+                        "无法清理上次遗留的旧备份暂存文件 {}（{e}），尚未改动当前管家程序。",
+                        txt(&old_exe_prev)
                     ),
-                    json!({
-                        "exe_dir": txt(&exe_dir),
-                        "releases_url": RELEASES_PAGE_URL,
-                    }),
                 ));
             }
         }
 
-        if let Err(e) = fs::rename(long_path(&self.exe_path), long_path(&old_exe)) {
-            restore_prev_backup();
-            return if e.kind() == std::io::ErrorKind::PermissionDenied {
-                Err(dir_not_writable_err(&exe_dir, &e))
-            } else {
-                Err(AppError::with_details(
-                    "IO_ERROR",
-                    format!("将当前管家程序改名为备份文件失败（{e}），未做任何改动。"),
-                    json!({
-                        "exe_dir": txt(&exe_dir),
-                        "releases_url": RELEASES_PAGE_URL,
-                    }),
-                ))
-            };
+        let had_prev_old_exe = long_path(&old_exe).exists();
+        if had_prev_old_exe {
+            if let Err(e) = rename_with_retry(&old_exe, &old_exe_prev) {
+                restore_prev_backup();
+                return Err(classify_exe_fs_err(
+                    &exe_dir,
+                    &e,
+                    Some("尚未改动当前管家程序"),
+                    format!(
+                        "无法暂存旧版备份程序 {}（{e}）。可能有上一版管家进程仍在后台驻留，请关闭后重试，或打开下载页手动更新。",
+                        txt(&old_exe)
+                    ),
+                ));
+            }
         }
 
-        if let Err(e) = fs::rename(long_path(&ready_path), long_path(&self.exe_path)) {
-            // 自愈：立即将 `.old` 改回 `SDV-Mod-Manager.exe` 并恢复原备份目录
-            let _ = fs::rename(long_path(&old_exe), long_path(&self.exe_path));
+        if let Err(e) = rename_with_retry(&self.exe_path, &old_exe) {
+            if had_prev_old_exe {
+                let _ = rename_with_retry(&old_exe_prev, &old_exe);
+            }
             restore_prev_backup();
-            return if e.kind() == std::io::ErrorKind::PermissionDenied {
-                Err(dir_not_writable_err(&exe_dir, &e))
-            } else {
-                Err(AppError::with_details(
-                    "IO_ERROR",
-                    format!("移入新版管家程序失败（{e}），已自动恢复原有程序文件。"),
-                    json!({
-                        "exe_dir": txt(&exe_dir),
-                        "releases_url": RELEASES_PAGE_URL,
-                    }),
-                ))
-            };
+            return Err(classify_exe_fs_err(
+                &exe_dir,
+                &e,
+                Some("未做任何改动"),
+                format!("将当前管家程序改名为备份文件失败（{e}），未做任何改动。"),
+            ));
         }
 
+        #[cfg(test)]
+        if let Some(hook) = self
+            .app_update_ctl
+            .test_hook_before_ready_swap
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            hook(&self.exe_path, &old_exe);
+        }
+
+        if let Err(swap_err) = rename_with_retry(&ready_path, &self.exe_path) {
+            // 自愈：检查将 `.old` 改回主 `.exe` 的返回值；绝不吞错误，失败时如实回报并给出需手动改回的完整文件名
+            match rename_with_retry(&old_exe, &self.exe_path) {
+                Ok(()) => {
+                    if had_prev_old_exe {
+                        let _ = rename_with_retry(&old_exe_prev, &old_exe);
+                    }
+                    restore_prev_backup();
+                    self.emit(
+                        "app_update_progress",
+                        "",
+                        0,
+                        1,
+                        "移入新版管家失败，已自动恢复原程序",
+                        Some(json!({
+                            "phase": "failed",
+                            "version": target_version,
+                        })),
+                    );
+                    return Err(classify_exe_fs_err(
+                        &exe_dir,
+                        &swap_err,
+                        Some("已自动恢复原有程序文件"),
+                        format!("移入新版管家程序失败（{swap_err}），已自动恢复原有程序文件。"),
+                    ));
+                }
+                Err(heal_err) => {
+                    // 自愈也失败时严禁用 `.old.prev` 覆盖正保存着当前主程序的 `.old`
+                    restore_prev_backup();
+                    self.emit(
+                        "app_update_progress",
+                        "",
+                        0,
+                        1,
+                        "替换新版失败且自动恢复程序文件也失败，需要手动改名恢复",
+                        Some(json!({
+                            "phase": "failed",
+                            "version": target_version,
+                        })),
+                    );
+                    return Err(swap_broken_err(
+                        &old_exe,
+                        &self.exe_path,
+                        &exe_dir,
+                        "移入新版管家程序",
+                        &swap_err,
+                        &heal_err,
+                        None,
+                    ));
+                }
+            }
+        }
+
+        if had_prev_old_exe {
+            let _ = fs::remove_file(long_path(&old_exe_prev));
+        }
         if had_prev_backup {
             let _ = fs::remove_dir_all(long_path(&prev_backup_dir));
         }
@@ -1500,6 +1909,14 @@ impl Engine {
             ));
         }
 
+        // M4/S7：闪退排查进行中禁止回退，避免数据库整体回滚破坏正在进行的排查会话与模组快照
+        if self.bisect_in_progress() {
+            return Err(AppError::new(
+                "APP_UPDATE_ROLLBACK_BISECT_ACTIVE",
+                "当前正在进行闪退排查，无法回退管家版本。请先在「问题修复」页完成或取消本次闪退排查后再试。",
+            ));
+        }
+
         let old_exe = old_exe_path(&self.exe_path);
         let rolled_back_exe = rolled_back_exe_path(&self.exe_path);
         let backup_dir = self.root.join(BACKUP_DIR_NAME);
@@ -1546,77 +1963,256 @@ impl Engine {
             }
         }
 
+        // 1.5) M4：在触碰任何文件之前，先严格校验备份中的 settings.json 能否正常解析
+        let backup_settings = backup_dir.join("settings.json");
+        let validated_backup_settings: Option<Vec<u8>> = if long_path(&backup_settings).is_file() {
+            let raw_bytes = fs::read(long_path(&backup_settings)).map_err(|e| {
+                AppError::new(
+                    "APP_UPDATE_BACKUP_MISSING",
+                    format!(
+                        "升级前的 settings.json 备份无法读取（{e}），为保护当前数据已中止回退。"
+                    ),
+                )
+            })?;
+            if let Err(e) = config::Config::parse_bytes(&raw_bytes) {
+                return Err(AppError::new(
+                    "APP_UPDATE_BACKUP_MISSING",
+                    format!("升级前的 settings.json 备份已损坏或格式无效（{e}），为保护当前数据已中止回退。"),
+                ));
+            }
+            Some(raw_bytes)
+        } else {
+            None
+        };
+
         let restored_version = read_backup_meta(&backup_dir)
             .map(|m| m.previous_version)
             .filter(|s| !s.trim().is_empty());
 
-        // 2) 将当前 exe 移至 `.exe.rolled-back`，再将 `.exe.old` 换回 `.exe`（保留 `.rolled-back` 直至 DB 还原成功以便双向自愈）
+        // 1.8) M4：回退开始前为当前运行中的 manager.db 与 settings.json 留一份临时保护副本，
+        //      确保后续任意一步失败都能把 exe、数据库与 settings.json 一并完整恢复，绝不留下新旧混搭状态。
+        let guard_dir = self.root.join(ROLLBACK_GUARD_DIR_NAME);
+        if long_path(&guard_dir).exists() {
+            fs::remove_dir_all(long_path(&guard_dir))?;
+        }
+        fs::create_dir_all(long_path(&guard_dir))?;
+        let guard_db_path = guard_dir.join("manager.db");
+        if let Err(e) = self.db.0.execute("VACUUM INTO ?1;", [txt(&guard_db_path)]) {
+            let _ = fs::remove_dir_all(long_path(&guard_dir));
+            return Err(AppError::db(e));
+        }
+        let live_settings = self.root.join("settings.json");
+        let live_settings_backup: Option<Vec<u8>> = if long_path(&live_settings).is_file() {
+            let bytes = match fs::read(long_path(&live_settings)) {
+                Ok(b) => b,
+                Err(e) => {
+                    let _ = fs::remove_dir_all(long_path(&guard_dir));
+                    return Err(e.into());
+                }
+            };
+            if let Err(e) = fs::write(long_path(&guard_dir.join("settings.json")), &bytes) {
+                let _ = fs::remove_dir_all(long_path(&guard_dir));
+                return Err(e.into());
+            }
+            Some(bytes)
+        } else {
+            None
+        };
+
+        // 2) 将当前 exe 移至 `.exe.rolled-back`，再将 `.exe.old` 换回 `.exe`（两步均带退避重试）
         let exe_dir = self.exe_path.parent().ok_or_else(invalid)?.to_path_buf();
         if long_path(&rolled_back_exe).exists() {
             if let Err(e) = fs::remove_file(long_path(&rolled_back_exe)) {
-                return Err(AppError::with_details(
-                    "IO_ERROR",
+                let _ = fs::remove_dir_all(long_path(&guard_dir));
+                return Err(classify_exe_fs_err(
+                    &exe_dir,
+                    &e,
+                    Some("尚未改动当前管家程序与数据"),
                     format!(
                         "无法清理上次遗留的回退临时文件 {}（{e}），请先重启管家后再试。",
                         txt(&rolled_back_exe)
                     ),
-                    json!({ "exe_dir": txt(&exe_dir), "releases_url": RELEASES_PAGE_URL }),
                 ));
             }
         }
 
-        if let Err(e) = fs::rename(long_path(&self.exe_path), long_path(&rolled_back_exe)) {
-            return if e.kind() == std::io::ErrorKind::PermissionDenied {
-                Err(dir_not_writable_err(&exe_dir, &e))
-            } else {
-                Err(e.into())
+        if let Err(e) = rename_with_retry(&self.exe_path, &rolled_back_exe) {
+            let _ = fs::remove_dir_all(long_path(&guard_dir));
+            return Err(classify_exe_fs_err(
+                &exe_dir,
+                &e,
+                Some("尚未改动当前管家程序与数据"),
+                format!("将当前管家程序移至临时回退名失败（{e}），未做任何改动。"),
+            ));
+        }
+
+        if let Err(swap_err) = rename_with_retry(&old_exe, &self.exe_path) {
+            let heal_res = rename_with_retry(&rolled_back_exe, &self.exe_path);
+            let _ = fs::remove_dir_all(long_path(&guard_dir));
+            return match heal_res {
+                Ok(()) => Err(classify_exe_fs_err(
+                    &exe_dir,
+                    &swap_err,
+                    Some("已自动恢复当前程序文件"),
+                    format!("换回上一版管家程序失败（{swap_err}），已自动恢复当前程序文件。"),
+                )),
+                Err(heal_err) => Err(swap_broken_err(
+                    &rolled_back_exe,
+                    &self.exe_path,
+                    &exe_dir,
+                    "换回上一版管家程序",
+                    &swap_err,
+                    &heal_err,
+                    None,
+                )),
             };
         }
 
-        if let Err(e) = fs::rename(long_path(&old_exe), long_path(&self.exe_path)) {
-            let _ = fs::rename(long_path(&rolled_back_exe), long_path(&self.exe_path));
-            return if e.kind() == std::io::ErrorKind::PermissionDenied {
-                Err(dir_not_writable_err(&exe_dir, &e))
-            } else {
-                Err(e.into())
-            };
-        }
+        // 统一失败恢复逻辑：将数据库、settings.json 与 exe 整体恢复到回退前；绝不吞掉任何 rename 或恢复错误
+        let recover_rollback_failure = |engine: &mut Self,
+                                        orig_err: AppError,
+                                        restore_db: bool,
+                                        restore_settings: bool|
+         -> AppError {
+            let mut data_restore_errors: Vec<String> = Vec::new();
+            if restore_db {
+                if let Err(db_err) = restore_db_from_backup(&engine.db.0, &guard_db_path) {
+                    data_restore_errors.push(format!("数据库恢复失败：{}", db_err.message));
+                }
+            }
+            if restore_settings {
+                let s_res: AppResult<()> = match &live_settings_backup {
+                    Some(orig_bytes) => visual::atomic(&live_settings, orig_bytes).and_then(|()| {
+                        let parsed = config::Config::parse_bytes(orig_bytes).map_err(|e| {
+                            AppError::new(
+                                "IO_ERROR",
+                                format!("恢复后的 settings.json 校验失败：{e}"),
+                            )
+                        })?;
+                        engine.cfg = parsed;
+                        Ok(())
+                    }),
+                    None => {
+                        if long_path(&live_settings).exists() {
+                            fs::remove_file(long_path(&live_settings)).map_err(Into::into)
+                        } else {
+                            Ok(())
+                        }
+                    }
+                };
+                if let Err(s_err) = s_res {
+                    data_restore_errors.push(format!("settings.json 恢复失败：{}", s_err.message));
+                }
+            }
 
-        let revert_exe_swap = || {
-            let _ = fs::rename(long_path(&self.exe_path), long_path(&old_exe));
-            let _ = fs::rename(long_path(&rolled_back_exe), long_path(&self.exe_path));
+            #[cfg(test)]
+            if let Some(hook) = engine
+                .app_update_ctl
+                .test_hook_before_rollback_exe_revert
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+            {
+                hook(&engine.exe_path, &rolled_back_exe);
+            }
+
+            let revert_step1 = rename_with_retry(&engine.exe_path, &old_exe);
+            let revert_err: Option<(PathBuf, PathBuf, std::io::Error)> = match revert_step1 {
+                Ok(()) => match rename_with_retry(&rolled_back_exe, &engine.exe_path) {
+                    Ok(()) => None,
+                    Err(e2) => Some((rolled_back_exe.clone(), engine.exe_path.clone(), e2)),
+                },
+                Err(e1) => Some((rolled_back_exe.clone(), engine.exe_path.clone(), e1)),
+            };
+
+            if let Some((from_p, to_p, heal_err)) = revert_err {
+                let extra = if data_restore_errors.is_empty() {
+                    None
+                } else {
+                    Some(format!(
+                        "且数据恢复也出现异常（{}；保护副本保留在 {}）",
+                        data_restore_errors.join("；"),
+                        txt(&guard_dir)
+                    ))
+                };
+                return swap_broken_err(
+                    &from_p,
+                    &to_p,
+                    &exe_dir,
+                    "回退管家数据与配置",
+                    &orig_err.message,
+                    &heal_err,
+                    extra.as_deref(),
+                );
+            }
+
+            if !data_restore_errors.is_empty() {
+                return AppError::with_details(
+                    "IO_ERROR",
+                    format!(
+                        "回退失败（{}），程序文件已换回但部分数据恢复未完成（{}）。回退前保护副本已保留在 {}，请勿删除并检查后重试。",
+                        orig_err.message,
+                        data_restore_errors.join("；"),
+                        txt(&guard_dir)
+                    ),
+                    json!({
+                        "guard_dir": txt(&guard_dir),
+                        "exe_dir": txt(&exe_dir),
+                        "releases_url": RELEASES_PAGE_URL,
+                    }),
+                );
+            }
+
+            let _ = fs::remove_dir_all(long_path(&guard_dir));
+            orig_err
         };
 
-        // 3) 单事务 ATTACH DATABASE 将 main 库全部表与行还原到升级前快照，失败则连 exe 一并换回避免半回退
+        // 3) 单事务 ATTACH DATABASE 将 main 库全部表与行还原到升级前快照，失败则将 exe 一并换回
         if let Err(e) = restore_db_from_backup(&self.db.0, &backup_db_path) {
-            revert_exe_swap();
-            return Err(e);
+            return Err(recover_rollback_failure(self, e, false, false));
         }
 
-        // 4) 原子写回备份中的 settings.json（若存在）并重载内存配置、清空模组库缓存
-        let backup_settings = backup_dir.join("settings.json");
-        let restored_settings = if long_path(&backup_settings).is_file() {
-            let raw_bytes = match fs::read(long_path(&backup_settings)) {
+        // 4) 原子写回备份中的 settings.json（若存在）并严格重新解析校验；失败则连同数据库与 exe 一并恢复
+        let restored_settings = if let Some(raw_bytes) = validated_backup_settings {
+            #[cfg(test)]
+            {
+                let hook_res = self
+                    .app_update_ctl
+                    .test_hook_before_rollback_settings
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .as_ref()
+                    .map(|h| h(&live_settings, &guard_dir));
+                if let Some(Err(e)) = hook_res {
+                    return Err(recover_rollback_failure(self, e, true, false));
+                }
+            }
+
+            if let Err(e) = visual::atomic(&live_settings, &raw_bytes) {
+                return Err(recover_rollback_failure(self, e, true, false));
+            }
+
+            let disk_bytes = match fs::read(long_path(&live_settings)) {
                 Ok(b) => b,
+                Err(e) => return Err(recover_rollback_failure(self, e.into(), true, true)),
+            };
+            let reloaded_cfg = match config::Config::parse_bytes(&disk_bytes) {
+                Ok(cfg) => cfg,
                 Err(e) => {
-                    revert_exe_swap();
-                    return Err(e.into());
+                    return Err(recover_rollback_failure(
+                        self,
+                        AppError::new(
+                            "IO_ERROR",
+                            format!(
+                                "写入后的 settings.json 校验失败（{e}），已还原数据库与原程序。"
+                            ),
+                        ),
+                        true,
+                        true,
+                    ));
                 }
             };
-            let live_settings = self.root.join("settings.json");
-            let write_res = (|| -> AppResult<()> {
-                let mut tmp = tempfile::NamedTempFile::new_in(long_path(&self.root))?;
-                std::io::Write::write_all(&mut tmp, &raw_bytes)?;
-                tmp.as_file().sync_all()?;
-                tmp.persist(long_path(&live_settings))
-                    .map_err(|e| e.error)?;
-                Ok(())
-            })();
-            if let Err(e) = write_res {
-                revert_exe_swap();
-                return Err(e);
-            }
-            self.cfg = config::Config::load(&live_settings, config::detect)?;
+            self.cfg = reloaded_cfg;
             true
         } else {
             false
@@ -1624,7 +2220,8 @@ impl Engine {
 
         self.invalidate_library();
 
-        // 全部还原落稳后：尽力删除 `.exe.rolled-back`（Windows 当前进程锁定时忽略，下次启动自动清理）并移除已消费的备份目录
+        // 全部还原落稳后：清理临时保护副本、尽力删除 `.exe.rolled-back`（Windows 当前进程锁定时忽略）并移除已消费的备份目录
+        let _ = fs::remove_dir_all(long_path(&guard_dir));
         let _ = fs::remove_file(long_path(&rolled_back_exe));
         let _ = fs::remove_dir_all(long_path(&backup_dir));
 
@@ -1653,8 +2250,9 @@ impl Engine {
             exe_path: txt(&self.exe_path),
             restored_db: true,
             restored_settings,
+            must_restart_immediately: true,
             message: format!(
-                "已换回上一版管家{ver_text}，数据库与设置均已恢复到升级前备份，重启管家即可生效。"
+                "已换回上一版管家{ver_text}，数据库与设置均已恢复到升级前备份。由于数据库结构已回到旧版，必须立即重启管家生效。"
             ),
             status,
         })
@@ -1675,29 +2273,46 @@ impl Engine {
         self.build_app_update_status(meta.last_checked_at.is_some())
     }
 
-    /// 8) `restart_app`：截断刷盘 SQLite WAL，释放单实例互斥锁并拉起目标 `SDV-Mod-Manager.exe`
+    /// 8) `restart_app`：截断刷盘 SQLite WAL，在主线程释放单实例互斥锁并同步拉起新进程；拉起失败时不退出当前管家
     pub fn restart_app(&mut self) -> AppResult<SimpleOk> {
         let _ = self.db.0.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
         if !long_path(&self.exe_path).is_file() {
-            return Err(AppError::not_found(format!(
-                "未找到可启动的管家程序文件：{}",
-                txt(&self.exe_path)
-            )));
+            return Err(AppError::with_details(
+                "APP_UPDATE_RESTART_FAILED",
+                format!(
+                    "未找到可启动的管家程序文件（{}），程序可能被杀毒软件隔离。当前管家保持运行，请检查杀软隔离区或打开下载页手动下载。",
+                    txt(&self.exe_path)
+                ),
+                json!({
+                    "exe_path": txt(&self.exe_path),
+                    "releases_url": RELEASES_PAGE_URL,
+                }),
+            ));
         }
 
         if let Some(handle) = self.app.clone() {
-            let exe_path = self.exe_path.clone();
-            let exe_dir = exe_path
-                .parent()
-                .map(Path::to_path_buf)
-                .unwrap_or_else(|| PathBuf::from("."));
+            // M4/S6：单实例互斥锁和隐藏 IPC 窗口是在主线程创建的，必须在主线程同步调用 destroy，
+            //       确保锁与窗口在拉起新进程（包括不识别 --wait-pid 的 v1.5.0）之前已彻底释放。
+            let (tx, rx) = std::sync::mpsc::channel::<()>();
+            let destroy_handle = handle.clone();
+            if handle
+                .run_on_main_thread(move || {
+                    tauri_plugin_single_instance::destroy(&destroy_handle);
+                    let _ = tx.send(());
+                })
+                .is_ok()
+            {
+                let _ = rx.recv_timeout(Duration::from_secs(5));
+            }
+
+            // 同步执行 spawn 并检查错误：拉起失败时绝不调用 handle.exit(0)，将明确错误返回给前端
+            spawn_restarted_process(&self.exe_path, std::process::id())?;
+
+            // 仅在新进程成功拉起后，短暂延迟让本次 IPC 响应顺利返回前端，随后退出旧进程
+            let exit_handle = handle.clone();
             tauri::async_runtime::spawn(async move {
-                tokio::time::sleep(Duration::from_millis(120)).await;
-                tauri_plugin_single_instance::destroy(&handle);
-                let _ = std::process::Command::new(&exe_path)
-                    .current_dir(&exe_dir)
-                    .spawn();
-                handle.exit(0);
+                tokio::time::sleep(Duration::from_millis(80)).await;
+                exit_handle.exit(0);
             });
         }
 
@@ -2815,6 +3430,473 @@ mod tests {
 
         let _ = resume_tx.send(());
         worker.join().unwrap()?;
+        Ok(())
+    }
+
+    /// 辅助：在沙盒里快速准备一份校验通过的 ready.exe 与对应 meta
+    fn stage_ready_release(e: &mut Engine, version: &str, bytes: &[u8]) -> AppResult<PathBuf> {
+        let sha = crate::npc_look::sha256_hex(bytes);
+        let ready_path = e.exe_path.parent().unwrap().join(READY_EXE_NAME);
+        fs::write(&ready_path, bytes)?;
+        e.save_app_update_meta(&PersistedAppUpdateMeta {
+            last_checked_at: Some(now()),
+            skipped_version: None,
+            latest: Some(AppUpdateReleaseInfo {
+                version: version.to_owned(),
+                tag_name: format!("v{version}"),
+                name: format!("v{version}"),
+                published_at: Some("2026-12-18T00:00:00Z".to_owned()),
+                body: "测试发布说明".to_owned(),
+                html_url: format!(
+                    "https://github.com/Tisu769871669/sdv-mod-manager/releases/tag/v{version}"
+                ),
+                asset_name: "SDV-Mod-Manager.exe".to_owned(),
+                asset_size: bytes.len() as u64,
+                download_url: format!(
+                    "https://github.com/Tisu769871669/sdv-mod-manager/releases/download/v{version}/SDV-Mod-Manager.exe"
+                ),
+                digest: format!("sha256:{sha}"),
+                sha256: sha.clone(),
+            }),
+            downloaded_version: Some(version.to_owned()),
+            downloaded_sha256: Some(sha),
+        })?;
+        Ok(ready_path)
+    }
+
+    /// 小问题 #2：`parse_latest_release` 严格校验 `html_url` 必须以 `https://github.com/` 开头，否则回退 `RELEASES_PAGE_URL`
+    #[test]
+    fn m4_parse_latest_release_validates_github_html_url() -> AppResult<()> {
+        let good = json!({
+            "tag_name": "v1.6.0",
+            "html_url": "https://github.com/Tisu769871669/sdv-mod-manager/releases/tag/v1.6.0",
+            "assets": []
+        });
+        assert_eq!(
+            parse_latest_release(&good)?.html_url,
+            "https://github.com/Tisu769871669/sdv-mod-manager/releases/tag/v1.6.0"
+        );
+
+        for bad_url in [
+            "javascript:alert(1)",
+            "http://github.com/Tisu769871669/sdv-mod-manager/releases",
+            "https://evil.com/releases/v1.6.0",
+            "https://github.com.evil.com/fake",
+            "   ",
+            "",
+        ] {
+            let v = json!({
+                "tag_name": "v1.6.0",
+                "html_url": bad_url,
+                "assets": []
+            });
+            assert_eq!(
+                parse_latest_release(&v)?.html_url,
+                RELEASES_PAGE_URL,
+                "非法 html_url 应回退到 RELEASES_PAGE_URL: {bad_url}"
+            );
+        }
+        Ok(())
+    }
+
+    /// M4/S6：`--wait-pid` 参数解析与真实子进程退出等待验证
+    #[test]
+    fn m4_wait_pid_arg_parsing_and_real_child_exit() -> AppResult<()> {
+        let self_pid = std::process::id();
+        assert_eq!(
+            parse_wait_pid_arg(&[
+                "app.exe".into(),
+                "--wait-pid".into(),
+                (self_pid + 1000).to_string()
+            ]),
+            Some(self_pid + 1000)
+        );
+        assert_eq!(
+            parse_wait_pid_arg(&["app.exe".into(), format!("--wait-pid={}", self_pid + 2000)]),
+            Some(self_pid + 2000)
+        );
+        assert_eq!(
+            parse_wait_pid_arg(&["app.exe".into(), "--wait-pid".into(), "0".into()]),
+            None
+        );
+        assert_eq!(
+            parse_wait_pid_arg(&["app.exe".into(), "--wait-pid".into(), self_pid.to_string()]),
+            None
+        );
+        assert_eq!(
+            parse_wait_pid_arg(&["app.exe".into(), "--wait-pid".into(), "not-a-pid".into()]),
+            None
+        );
+
+        // 启动一个短暂运行的真实子进程（约 150ms 后退出），验证 wait_for_pid_exit 正常等待并返回 true
+        #[cfg(windows)]
+        let mut child = std::process::Command::new("cmd")
+            .args(["/C", "ping -n 2 127.0.0.1 >nul"])
+            .spawn()?;
+        #[cfg(not(windows))]
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", "sleep 0.2"])
+            .spawn()?;
+        let child_pid = child.id();
+        assert!(wait_for_pid_exit(child_pid, Duration::from_secs(5)));
+        let _ = child.wait();
+        // 已退出进程再次等待立即返回 true
+        assert!(wait_for_pid_exit(child_pid, Duration::from_millis(200)));
+
+        // 超时边界：启动一个存活较久的进程，极短超时应返回 false（随后立即清理）
+        #[cfg(windows)]
+        let mut long_child = std::process::Command::new("cmd")
+            .args(["/C", "ping -n 10 127.0.0.1 >nul"])
+            .spawn()?;
+        #[cfg(not(windows))]
+        let mut long_child = std::process::Command::new("sh")
+            .args(["-c", "sleep 10"])
+            .spawn()?;
+        let timed_out = !wait_for_pid_exit(long_child.id(), Duration::from_millis(80));
+        let _ = long_child.kill();
+        let _ = long_child.wait();
+        assert!(
+            timed_out,
+            "旧进程未在超时内退出时 wait_for_pid_exit 应返回 false"
+        );
+        Ok(())
+    }
+
+    /// M4：`restart_app` 目标缺失或 `spawn` 失败时返回 `APP_UPDATE_RESTART_FAILED`（不退出当前进程）
+    #[test]
+    fn m4_restart_app_spawn_failure_returns_error_without_exiting() -> AppResult<()> {
+        let (_tmp, mut e) = app_update_sandbox("1.6.0")?;
+        // 1) 目标 exe 不存在时返回 APP_UPDATE_RESTART_FAILED
+        fs::remove_file(&e.exe_path)?;
+        let err = e.restart_app().unwrap_err();
+        assert_eq!(err.error, "APP_UPDATE_RESTART_FAILED");
+        assert_eq!(
+            err.details
+                .as_ref()
+                .and_then(|d| d["releases_url"].as_str()),
+            Some(RELEASES_PAGE_URL)
+        );
+
+        // 2) spawn_restarted_process 面对非法可执行文件时失败并返回 APP_UPDATE_RESTART_FAILED
+        fs::write(&e.exe_path, b"NOT-A-VALID-PE-BINARY")?;
+        let spawn_err = spawn_restarted_process(&e.exe_path, std::process::id()).unwrap_err();
+        assert_eq!(spawn_err.error, "APP_UPDATE_RESTART_FAILED");
+        assert!(spawn_err
+            .details
+            .as_ref()
+            .and_then(|d| d["exe_path"].as_str())
+            .is_some());
+        Ok(())
+    }
+
+    /// M4/S7：闪退排查进行中禁止回退、损坏的备份 `settings.json` 前置拦截、成功后标记 `must_restart_immediately`
+    #[test]
+    fn m4_rollback_blocked_by_bisect_and_corrupt_backup_settings() -> AppResult<()> {
+        let (_tmp, mut e) = app_update_sandbox("1.5.0")?;
+        let v15 = b"EXE-V1.5.0".to_vec();
+        let v16 = b"EXE-V1.6.0".to_vec();
+        fs::write(&e.exe_path, &v15)?;
+        e.update_settings(UpdateSettingsRequest {
+            default_new_mod_category: Some("[1]原分类".to_owned()),
+            ..Default::default()
+        })?;
+        stage_ready_release(&mut e, "1.6.0", &v16)?;
+        e.apply_app_update()?;
+
+        // 1) 写入活跃闪退排查会话 -> bisect_active=true，rollback_app_update 返回 APP_UPDATE_ROLLBACK_BISECT_ACTIVE
+        e.db.put("bisect", "current", &json!({ "id": "bisect_1" }))?;
+        let st = e.get_app_update_status()?;
+        assert!(st.bisect_active);
+        assert!(!st.must_restart_immediately);
+        let bisect_err = e.rollback_app_update().unwrap_err();
+        assert_eq!(bisect_err.error, "APP_UPDATE_ROLLBACK_BISECT_ACTIVE");
+        assert_eq!(fs::read(&e.exe_path)?, v16, "被闪退排查拦住后不得改动 exe");
+
+        // 2) 结束闪退排查，破坏备份里的 settings.json -> 前置校验直接拦截返回 APP_UPDATE_BACKUP_MISSING
+        e.db.del("bisect", "current")?;
+        let backup_settings = e.root.join(BACKUP_DIR_NAME).join("settings.json");
+        let valid_backup_settings = fs::read(&backup_settings)?;
+        fs::write(&backup_settings, b"{not valid json!!!")?;
+        let bad_settings_err = e.rollback_app_update().unwrap_err();
+        assert_eq!(bad_settings_err.error, "APP_UPDATE_BACKUP_MISSING");
+        assert_eq!(
+            fs::read(&e.exe_path)?,
+            v16,
+            "备份 settings 损坏时不得动 exe"
+        );
+        assert!(old_exe_path(&e.exe_path).is_file());
+
+        // 3) 恢复有效备份 settings.json 后回退成功，返回 must_restart_immediately=true
+        fs::write(&backup_settings, &valid_backup_settings)?;
+        let rb = e.rollback_app_update()?;
+        assert!(rb.must_restart_immediately);
+        assert!(rb.status.must_restart_immediately);
+        assert_eq!(rb.status.restart_reason.as_deref(), Some("rollback"));
+        assert!(!e.root.join(ROLLBACK_GUARD_DIR_NAME).exists());
+        assert_eq!(fs::read(&e.exe_path)?, v15);
+        Ok(())
+    }
+
+    /// M4 失败注入：`rollback_app_update` 在数据库已还原、写 `settings.json` 失败时，exe + 数据库 + settings.json 三者一并恢复
+    #[test]
+    fn m4_rollback_mid_failure_restores_exe_db_and_settings_together() -> AppResult<()> {
+        let (_tmp, mut e) = app_update_sandbox("1.5.0")?;
+        let v15 = b"EXE-V1.5-ORIG".to_vec();
+        let v16 = b"EXE-V1.6-NEW".to_vec();
+        fs::write(&e.exe_path, &v15)?;
+        e.update_settings(UpdateSettingsRequest {
+            default_new_mod_category: Some("[1]v15旧分类".to_owned()),
+            ..Default::default()
+        })?;
+        e.db.put("suite_notes", "uid:Test", &"v15旧笔记".to_owned())?;
+
+        stage_ready_release(&mut e, "1.6.0", &v16)?;
+        e.apply_app_update()?;
+
+        // 在 v1.6 状态写入新表、新笔记与新设置
+        e.db.0.execute_batch(
+            "CREATE TABLE v16_guard_check(id TEXT PRIMARY KEY, val TEXT NOT NULL); \
+             INSERT INTO v16_guard_check VALUES ('k', 'must-survive');",
+        )?;
+        e.db.put("suite_notes", "uid:Test", &"v16新笔记".to_owned())?;
+        e.update_settings(UpdateSettingsRequest {
+            default_new_mod_category: Some("[9]v16新分类".to_owned()),
+            ..Default::default()
+        })?;
+
+        // 注入 settings 写入前的故障（此时 restore_db_from_backup 已经把 v16_guard_check 删掉了）
+        *e.app_update_ctl
+            .test_hook_before_rollback_settings
+            .lock()
+            .unwrap() = Some(Box::new(|_live_settings, _guard_dir| {
+            Err(AppError::new("IO_ERROR", "模拟写入 settings.json 失败"))
+        }));
+
+        let err = e.rollback_app_update().unwrap_err();
+        assert_eq!(err.error, "IO_ERROR");
+
+        // 核验：exe 恢复成 v1.6、.exe.old 仍为 v1.5、.rolled-back 不存在
+        assert_eq!(fs::read(&e.exe_path)?, v16);
+        assert_eq!(fs::read(old_exe_path(&e.exe_path))?, v15);
+        assert!(!rolled_back_exe_path(&e.exe_path).exists());
+        assert!(!e.root.join(ROLLBACK_GUARD_DIR_NAME).exists());
+
+        // 核验：数据库完整恢复回 v1.6（新建表与新笔记都在！）
+        let val: String =
+            e.db.0
+                .query_row("SELECT val FROM v16_guard_check WHERE id = 'k'", [], |r| {
+                    r.get(0)
+                })?;
+        assert_eq!(val, "must-survive");
+        assert_eq!(
+            e.db.get::<String>("suite_notes", "uid:Test")?.as_deref(),
+            Some("v16新笔记")
+        );
+
+        // 核验：settings.json 与内存配置完整保持在 v1.6
+        assert_eq!(e.get_settings()?.default_new_mod_category, "[9]v16新分类");
+        let disk_cfg = config::Config::parse_bytes(&fs::read(e.root.join("settings.json"))?)
+            .expect("settings.json 应可正常解析");
+        assert_eq!(disk_cfg.public.default_new_mod_category, "[9]v16新分类");
+        Ok(())
+    }
+
+    /// M4 & 小问题 #3（Windows 实机独占句柄测试）：
+    /// 1) 杀软短暂锁住 ready.exe -> 退避重试自动恢复成功，清理 .exe.old.prev；
+    /// 2) 杀软持续锁住 ready.exe -> 自愈成功，恢复原 .exe 与旧 .exe.old（不丢旧备份），返回 APP_UPDATE_FILE_LOCKED（绝不报目录不可写）；
+    /// 3) 自愈阶段 .exe.old 也被锁住 -> 返回 APP_UPDATE_SWAP_BROKEN 并给出需手动改回的两个完整文件名，文案绝不说「已自动恢复」；
+    /// 4) 回退失败且 revert_exe_swap 被锁住 -> 不吞错误，返回 APP_UPDATE_SWAP_BROKEN 且数据库已恢复。
+    #[cfg(windows)]
+    #[test]
+    fn m4_windows_av_lock_retry_self_heal_and_swap_broken_injection() -> AppResult<()> {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        // 子场景 1：ready.exe 被杀软以 FILE_SHARE_READ(1)（无 FILE_SHARE_DELETE）锁住 260ms 后释放 ->
+        //           SHA-256 校验通过后 rename(ready -> exe) 命中 os error 32，经 5×150ms 重试自动成功并清理 .exe.old.prev
+        {
+            let (_tmp, mut e) = app_update_sandbox("1.5.0")?;
+            let v14_old = b"OLD-V1.4-BACKUP".to_vec();
+            let v15_cur = b"CUR-V1.5-EXE".to_vec();
+            let v16_new = b"NEW-V1.6-EXE".to_vec();
+            fs::write(&e.exe_path, &v15_cur)?;
+            fs::write(old_exe_path(&e.exe_path), &v14_old)?;
+            let ready_path = stage_ready_release(&mut e, "1.6.0", &v16_new)?;
+
+            let lock_file = fs::OpenOptions::new()
+                .read(true)
+                .share_mode(1)
+                .open(&ready_path)?;
+            let releaser = thread::spawn(move || {
+                thread::sleep(Duration::from_millis(260));
+                drop(lock_file);
+            });
+
+            let applied = e.apply_app_update()?;
+            releaser.join().unwrap();
+            assert_eq!(applied.target_version, "1.6.0");
+            assert_eq!(fs::read(&e.exe_path)?, v16_new);
+            assert_eq!(fs::read(old_exe_path(&e.exe_path))?, v15_cur);
+            assert!(!old_exe_prev_path(&e.exe_path).exists());
+        }
+
+        // 子场景 2：ready.exe 持续被杀软只读共享锁（禁止改名，os error 32）->
+        //           exe -> .old 已执行后 ready -> exe 失败，自愈把 .old 改回 .exe、把 .old.prev 还原为 .old，返回 APP_UPDATE_FILE_LOCKED
+        {
+            let (_tmp, mut e) = app_update_sandbox("1.5.0")?;
+            let v14_old = b"OLD-V1.4-MUST-KEEP".to_vec();
+            let v15_cur = b"CUR-V1.5-MUST-HEAL".to_vec();
+            let v16_new = b"NEW-V1.6-LOCKED".to_vec();
+            fs::write(&e.exe_path, &v15_cur)?;
+            fs::write(old_exe_path(&e.exe_path), &v14_old)?;
+            let ready_path = stage_ready_release(&mut e, "1.6.0", &v16_new)?;
+
+            let _av_lock = fs::OpenOptions::new()
+                .read(true)
+                .share_mode(1)
+                .open(&ready_path)?;
+
+            let err = e.apply_app_update().unwrap_err();
+            assert_eq!(
+                err.error, "APP_UPDATE_FILE_LOCKED",
+                "Windows 改名共享冲突（os error 32）必须返回 APP_UPDATE_FILE_LOCKED，不能误报目录不可写"
+            );
+            assert_eq!(fs::read(&e.exe_path)?, v15_cur);
+            assert_eq!(
+                fs::read(old_exe_path(&e.exe_path))?,
+                v14_old,
+                "中途失败后旧 .exe.old 必须从 .exe.old.prev 完整还原"
+            );
+            assert!(!old_exe_prev_path(&e.exe_path).exists());
+        }
+
+        // 子场景 2b：ready.exe 持续被完全独占锁（share_mode=0，连前置 SHA-256 读取都命中 os error 32）-> 同样归类为 APP_UPDATE_FILE_LOCKED
+        {
+            let (_tmp, mut e) = app_update_sandbox("1.5.0")?;
+            let v15_cur = b"CUR-V1.5-UNTOUCHED".to_vec();
+            let v16_new = b"NEW-V1.6-EXCL".to_vec();
+            fs::write(&e.exe_path, &v15_cur)?;
+            let ready_path = stage_ready_release(&mut e, "1.6.0", &v16_new)?;
+
+            let _excl_lock = fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(&ready_path)?;
+
+            let err = e.apply_app_update().unwrap_err();
+            assert_eq!(err.error, "APP_UPDATE_FILE_LOCKED");
+            assert_eq!(fs::read(&e.exe_path)?, v15_cur);
+        }
+
+        // 子场景 3：ready.exe（share_mode=1）与自愈目标 .exe.old（share_mode=0）同时被锁 -> 返回 APP_UPDATE_SWAP_BROKEN，给出两个完整文件名且绝不谎称已恢复
+        {
+            let (_tmp, mut e) = app_update_sandbox("1.5.0")?;
+            let v14_old = b"OLD-V1.4-PREV".to_vec();
+            let v15_cur = b"CUR-V1.5-NOW-IN-OLD".to_vec();
+            let v16_new = b"NEW-V1.6-LOCKED".to_vec();
+            fs::write(&e.exe_path, &v15_cur)?;
+            fs::write(old_exe_path(&e.exe_path), &v14_old)?;
+            let ready_path = stage_ready_release(&mut e, "1.6.0", &v16_new)?;
+
+            let _ready_lock = fs::OpenOptions::new()
+                .read(true)
+                .share_mode(1)
+                .open(&ready_path)?;
+            let held_old_lock: Arc<Mutex<Option<fs::File>>> = Arc::new(Mutex::new(None));
+            let holder = held_old_lock.clone();
+            *e.app_update_ctl.test_hook_before_ready_swap.lock().unwrap() =
+                Some(Box::new(move |_exe, old_p| {
+                    let f = fs::OpenOptions::new()
+                        .read(true)
+                        .share_mode(0)
+                        .open(old_p)
+                        .expect("锁住刚改名好的 .exe.old");
+                    *holder.lock().unwrap() = Some(f);
+                }));
+
+            let err = e.apply_app_update().unwrap_err();
+            // 先释放句柄再做文件读取核验
+            drop(held_old_lock.lock().unwrap().take());
+
+            assert_eq!(err.error, "APP_UPDATE_SWAP_BROKEN");
+            assert!(
+                !err.message.contains("已自动恢复"),
+                "自愈失败时绝不能说已自动恢复: {}",
+                err.message
+            );
+            let details = err
+                .details
+                .expect("APP_UPDATE_SWAP_BROKEN 必须携带 details");
+            let expected_from = path_filename(&old_exe_path(&e.exe_path));
+            let expected_to = path_filename(&e.exe_path);
+            assert_eq!(
+                details["from_filename"].as_str(),
+                Some(expected_from.as_str())
+            );
+            assert_eq!(details["to_filename"].as_str(), Some(expected_to.as_str()));
+            assert!(details["from_path"].as_str().is_some());
+            assert!(details["to_path"].as_str().is_some());
+            assert!(err.message.contains(&expected_from) && err.message.contains(&expected_to));
+            assert_eq!(
+                fs::read(old_exe_path(&e.exe_path))?,
+                v15_cur,
+                "自愈失败时绝不能用 .old.prev 覆盖正保存着当前主程序的 .old"
+            );
+        }
+
+        // 子场景 4：回退中途 settings 失败，且 revert_exe_swap 换回 .rolled-back 时也被 Windows 独占锁 -> 返回 APP_UPDATE_SWAP_BROKEN
+        {
+            let (_tmp, mut e) = app_update_sandbox("1.5.0")?;
+            let v15 = b"EXE-V1.5".to_vec();
+            let v16 = b"EXE-V1.6".to_vec();
+            fs::write(&e.exe_path, &v15)?;
+            e.update_settings(UpdateSettingsRequest {
+                default_new_mod_category: Some("[1]旧".to_owned()),
+                ..Default::default()
+            })?;
+            stage_ready_release(&mut e, "1.6.0", &v16)?;
+            e.apply_app_update()?;
+            e.db.put("suite_notes", "uid:RB", &"v16保留".to_owned())?;
+
+            *e.app_update_ctl
+                .test_hook_before_rollback_settings
+                .lock()
+                .unwrap() = Some(Box::new(|_, _| {
+                Err(AppError::new("IO_ERROR", "模拟回退写 settings 失败"))
+            }));
+
+            let held_rb_lock: Arc<Mutex<Option<fs::File>>> = Arc::new(Mutex::new(None));
+            let holder = held_rb_lock.clone();
+            *e.app_update_ctl
+                .test_hook_before_rollback_exe_revert
+                .lock()
+                .unwrap() = Some(Box::new(move |_exe, rb_p| {
+                let f = fs::OpenOptions::new()
+                    .read(true)
+                    .share_mode(0)
+                    .open(rb_p)
+                    .expect("锁住 .exe.rolled-back");
+                *holder.lock().unwrap() = Some(f);
+            }));
+
+            let err = e.rollback_app_update().unwrap_err();
+            drop(held_rb_lock.lock().unwrap().take());
+
+            assert_eq!(err.error, "APP_UPDATE_SWAP_BROKEN");
+            let details = err.details.expect("rollback revert 失败必须携带 details");
+            let expected_from = path_filename(&rolled_back_exe_path(&e.exe_path));
+            let expected_to = path_filename(&e.exe_path);
+            assert_eq!(
+                details["from_filename"].as_str(),
+                Some(expected_from.as_str())
+            );
+            assert_eq!(details["to_filename"].as_str(), Some(expected_to.as_str()));
+            // 数据库仍已被成功恢复到 v1.6 状态
+            assert_eq!(
+                e.db.get::<String>("suite_notes", "uid:RB")?.as_deref(),
+                Some("v16保留")
+            );
+        }
+
         Ok(())
     }
 }

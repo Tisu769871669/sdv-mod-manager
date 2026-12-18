@@ -411,7 +411,7 @@ fn read_ja_example_name(
         .and_then(|s| i18n.resolve_display_name(comp_dir, s))
 }
 
-fn file_mtime_size(dir: &Path, rel: &str) -> (u128, u64) {
+pub(crate) fn file_mtime_size(dir: &Path, rel: &str) -> (u128, u64) {
     let Ok(p) = checked_existing(dir, rel) else {
         return (0, 0);
     };
