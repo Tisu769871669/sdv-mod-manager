@@ -3601,8 +3601,17 @@ mod tests {
             .args(["-c", "sleep 0.2"])
             .spawn()?;
         let child_pid = child.id();
+        // Linux 上已退出但没被 wait() 的子进程会变成僵尸，sysinfo 仍能查到它；
+        // 用后台线程把它收掉，模拟 Windows 上旧进程退出后进程号立即消失的情况
+        #[cfg(not(windows))]
+        let reaper = thread::spawn(move || {
+            let _ = child.wait();
+        });
         assert!(wait_for_pid_exit(child_pid, Duration::from_secs(5)));
+        #[cfg(windows)]
         let _ = child.wait();
+        #[cfg(not(windows))]
+        reaper.join().unwrap();
         // 已退出进程再次等待立即返回 true
         assert!(wait_for_pid_exit(child_pid, Duration::from_millis(200)));
 
