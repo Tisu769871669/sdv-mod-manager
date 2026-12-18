@@ -4932,7 +4932,7 @@ impl Engine {
             None => (
                 None,
                 "not_installed".to_owned(),
-                "尚未安装内置模组「模组管家·NPC 外观选择」".to_owned(),
+                "尚未安装内置模组「模组管家·换装与存档保护」".to_owned(),
             ),
             Some(bi) if !bi.enabled => (
                 None,
@@ -4952,7 +4952,7 @@ impl Engine {
                 (
                     job,
                     "disabled".to_owned(),
-                    "已停用内置模组「模组管家·NPC 外观选择」（可随时重新启用或从后悔药撤销）"
+                    "已停用内置模组「模组管家·换装与存档保护」（可随时重新启用或从后悔药撤销）"
                         .to_owned(),
                 )
             }
@@ -5248,7 +5248,7 @@ impl Engine {
         }
         let Some(bi) = self.find_builtin_mod()? else {
             return Err(AppError::invalid(
-                "尚未安装内置模组「模组管家·NPC 外观选择」，请先安装后再切换外观",
+                "尚未安装内置模组「模组管家·换装与存档保护」，请先安装后再切换外观",
             ));
         };
 
@@ -5546,7 +5546,7 @@ impl Engine {
         };
         let Some(bi) = self.find_builtin_mod()? else {
             return Err(AppError::invalid(
-                "尚未安装内置模组「模组管家·NPC 外观选择」，请先安装后再切换外观",
+                "尚未安装内置模组「模组管家·换装与存档保护」，请先安装后再切换外观",
             ));
         };
         let (_, built, mut choices) = self.compute_looks_and_choices()?;

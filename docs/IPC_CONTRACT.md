@@ -1050,7 +1050,7 @@ export interface StagingPortraiturePack {
          "already_streamed_track_count": 92,
          "untouched_sound_or_wav_count": 148,
          "external_accelerator_detected": null,
-         "expected_benefit_zh": "原版音频管线下预计可省下数十秒启动解压等待及超 1 GB 内存占用；已装多线程音频加速模组时仍可显著降低内存峰值。",
+         "expected_benefit_zh": "可避免启动时一次性把 60.2 MiB（52 首）音乐解压成未压缩音频；标准音频管线下实测可省下十余至二十余秒启动等待并减少约 500 MB+ 内存占用。",
          "notes_zh": [],
          "affected_mods": [
            {

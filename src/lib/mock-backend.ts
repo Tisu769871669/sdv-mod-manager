@@ -213,6 +213,7 @@ import {
   type SummaryZhSource,
 } from "./mock-seed";
 import * as Stress from "./mock-stress";
+import { version as APP_VERSION } from "../../package.json";
 import { compatFor, compatMatches, mockLogIssues, resolveMissing, translateCompat } from "./mock-diag";
 import type {
   InstallMissingDepsRequest,
@@ -4102,7 +4103,7 @@ const handlers: Record<string, Handler> = {
       look.enabled = true;
       look.installedVersion = look.bundledVersion;
       action = "installed";
-      message = `已安装内置模组「模组管家·NPC 外观选择」v${look.bundledVersion}`;
+      message = `已安装内置模组「模组管家·换装与存档保护」v${look.bundledVersion}`;
       job_id = recordJob(
         { job_type: "install", summary: message, affected_count: 1, can_rollback: true, duration_ms: 45 },
         () => {
@@ -4125,7 +4126,7 @@ const handlers: Record<string, Handler> = {
       look.enabled = true;
       look.installedVersion = look.bundledVersion;
       action = prev.ver !== look.bundledVersion ? "updated_and_enabled" : "enabled";
-      message = action === "enabled" ? "已启用内置模组「模组管家·NPC 外观选择」" : `已启用并更新内置模组至 v${look.bundledVersion}（已保留配置、外观选择与缓存）`;
+      message = action === "enabled" ? "已启用内置模组「模组管家·换装与存档保护」" : `已启用并更新内置模组至 v${look.bundledVersion}（已保留配置、外观选择与缓存）`;
       job_id = recordJob(
         { job_type: "toggle", summary: message, affected_count: 1, can_rollback: true, duration_ms: 18 },
         () => {
@@ -4146,7 +4147,7 @@ const handlers: Record<string, Handler> = {
       return {
         job_id: null,
         action: "not_installed",
-        message: "尚未安装内置模组「模组管家·NPC 外观选择」",
+        message: "尚未安装内置模组「模组管家·换装与存档保护」",
         status: mockGetNpcLookStatus(look),
         cleaned_choices: [],
       };
@@ -4161,7 +4162,7 @@ const handlers: Record<string, Handler> = {
       };
     }
     look.enabled = false;
-    const message = "已停用内置模组「模组管家·NPC 外观选择」";
+    const message = "已停用内置模组「模组管家·换装与存档保护」";
     const job_id = recordJob(
       { job_type: "toggle", summary: message, affected_count: 1, can_rollback: true, duration_ms: 16 },
       () => {
@@ -4184,7 +4185,7 @@ const handlers: Record<string, Handler> = {
     const state = st();
     refreshLookAvailability(state);
     const look = state.npcLook;
-    if (!look.installed) fail("INVALID_INPUT", "尚未安装内置模组「模组管家·NPC 外观选择」");
+    if (!look.installed) fail("INVALID_INPUT", "尚未安装内置模组「模组管家·换装与存档保护」");
     const seed = findMockNpcLookSeed(p.npc_id);
     if (!seed) fail("NOT_FOUND", `未找到 NPC：${p.npc_id}`);
     if (!["portrait", "sprite", "both", "hd"].includes(p.kind)) fail("INVALID_INPUT", `无效的外观类型：${p.kind}`);
@@ -4290,7 +4291,7 @@ const handlers: Record<string, Handler> = {
     const state = st();
     refreshLookAvailability(state);
     const look = state.npcLook;
-    if (!look.installed) fail("INVALID_INPUT", "尚未安装内置模组「模组管家·NPC 外观选择」，请先安装后再切换外观");
+    if (!look.installed) fail("INVALID_INPUT", "尚未安装内置模组「模组管家·换装与存档保护」，请先安装后再切换外观");
     const kind = p.kind ?? "both";
     if ((kind !== "both" && kind !== "portrait" && kind !== "sprite" && kind !== "hd") || !p.set_id?.trim()) fail("INVALID_INPUT", "参数不对");
     const r = mockApplyLookSetToAll(look, kind === "hd" && p.set_id.trim().toLowerCase() === "vanilla" ? "vanilla" : p.set_id.trim(), kind);
@@ -5030,7 +5031,7 @@ Object.assign(handlers, mockBisect(bisectHost), {
     if (p.reset) {
       state.appUpdate = initialAppUpdate();
       // 和后端启动检查一样推一条「发现新版」，让界面刷新状态
-      emit("app_update_progress", 0, 0, "发现管家新版本 v1.6.0", null, { phase: "available", version: "1.6.0" });
+      emit("app_update_progress", 0, 0, `发现管家新版本 v${MOCK_REMOTE_VERSION}`, null, { phase: "available", version: MOCK_REMOTE_VERSION });
     }
     const u = state.appUpdate;
     if (p.error_mode !== undefined) u.errorMode = p.error_mode;
@@ -5208,27 +5209,36 @@ const mockSaveGuard: { unscanned: boolean; scanning: boolean; scanMs: number; bi
   bisectOverride: null,
 };
 
+/** 演示用的远端新版本号：工程版本的下一个小版本（1.6.0 → 1.7.0） */
+const MOCK_REMOTE_VERSION = (() => {
+  const [a, b] = APP_VERSION.split(".");
+  return `${a}.${Number(b) + 1}.0`;
+})();
+
 /** V1.6 S 节：自更新 mock 的初始状态（mock_v16_app_update({ reset: true }) 也用它复位） */
 function initialAppUpdate(): MockAppUpdateState {
+  // 「当前版本」就是工程版本（package.json），演示用的远端版本永远是下一个小版本，不会出现 v1.6.0 → v1.6.0
+  const remote = MOCK_REMOTE_VERSION;
   return {
-    currentVersion: "1.5.0",
+    currentVersion: APP_VERSION,
     remoteRelease: {
-      version: "1.6.0",
-      tag_name: "v1.6.0",
-      name: "v1.6.0",
+      version: remote,
+      tag_name: `v${remote}`,
+      name: `v${remote}`,
       published_at: iso(45),
       body: [
-        "1.6 主打启动提速、进存档保护与管家自更新：以后有新版本直接在管家里一键下载替换，不用再去网页手动搬文件。",
+        "浏览器预览里的演示更新说明：这一版修了一些小问题，顺手把管家自更新做得更顺。",
         "",
         "### Added",
-        "- **管家自更新**：自动或手动检查 GitHub 最新正式版，下载完成自动校验 SHA-256，备份便携数据库后原地替换，支持随时一键回到上一版。",
-        "- **启动加速与耗时体检**：优化冷启动与增量扫描耗时。",
-        "- **进存档保护**：加载存档前进一步核查模组变更风险。",
+        "- **管家自更新**：下载完成自动校验 SHA-256，替换前自动备份，随时可以回到上一版。",
+        "",
+        "### Fixed",
+        "- 修好了几处窄窗口下文字被挤的问题。",
       ].join("\n"),
-      html_url: "https://github.com/Tisu769871669/sdv-mod-manager/releases/tag/v1.6.0",
+      html_url: `https://github.com/Tisu769871669/sdv-mod-manager/releases/tag/v${remote}`,
       asset_name: "SDV-Mod-Manager.exe",
       asset_size: 35_618_816,
-      download_url: "https://github.com/Tisu769871669/sdv-mod-manager/releases/download/v1.6.0/SDV-Mod-Manager.exe",
+      download_url: `https://github.com/Tisu769871669/sdv-mod-manager/releases/download/v${remote}/SDV-Mod-Manager.exe`,
       digest: "sha256:3e15be02567e66ff5daad3a11babb5f03313d329313c65f221fe4a2ac2258168",
       sha256: "3e15be02567e66ff5daad3a11babb5f03313d329313c65f221fe4a2ac2258168",
     },
@@ -5482,7 +5492,7 @@ const mockV16Boot: {
     already_streamed_track_count: 92,
     untouched_sound_or_wav_count: 148,
     external_accelerator_detected: null,
-    expected_benefit_zh: "原版音频管线下预计可省下数十秒启动解压等待及超 1 GB 内存占用；已装多线程音频加速模组时仍可显著降低内存峰值。",
+    expected_benefit_zh: "可避免启动时一次性把 60.2 MiB（52 首）音乐解压成未压缩音频；标准音频管线下实测可省下十余至二十余秒启动等待并减少约 500 MB+ 内存占用。",
     notes_zh: [],
     affected_mods: [
       { suite_key: "nexus:7286", unique_id: "Rafseazz.RSVCP", display_name: "Ridgeside Village", category: "[1]里村", eligible_music_track_count: 37, eligible_ogg_bytes: 33072128, already_streamed_count: 0, untouched_sound_count: 0, untouched_ambient_count: 0, sample_cue_ids: ["SincereSteps", "FallInRidgeside", "AlissaConcert", "JunePiano", "WinterMountain"] },

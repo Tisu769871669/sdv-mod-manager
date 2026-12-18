@@ -597,6 +597,9 @@ pub fn run() {
             let cfg = config::Config::load(&path, config::detect)?;
             let mut engine = Engine::open(root, cfg, config::logs())?;
             engine.exe_path = app_update::normalize_runtime_exe_path(&current_exe);
+            // 仅 update-sandbox 测试构建：读环境变量指向本地假 Release（正式包不编译这一行）
+            #[cfg(feature = "update-sandbox")]
+            app_update::apply_update_sandbox_env(&engine.app_update_ctl);
             app_update::cleanup_app_update_remnants(&engine.exe_path, &engine.root);
             if !path.try_exists()? {
                 write_json(&path, &engine.cfg)?;

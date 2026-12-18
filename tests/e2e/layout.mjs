@@ -886,7 +886,7 @@ const scenes = [
   }],
   ["S·设置卡片·待重启·回退·游戏运行中", async (p) => {
     await mockCall(p, "mock_v16_app_update", { download_step_ms: 20 });
-    await mockCall(p, "download_app_update", { version: "1.6.0" });
+    await mockCall(p, "download_app_update", {});
     await mockCall(p, "apply_app_update");
     await mockCall(p, "mock_v16_app_update", { game_running: true });
     await nav(p, "设置");
@@ -899,7 +899,7 @@ const scenes = [
   }],
   ["S·设置卡片·已是最新·回到上一版确认框", async (p) => {
     await mockCall(p, "mock_v16_app_update", { download_step_ms: 20 });
-    await mockCall(p, "download_app_update", { version: "1.6.0" });
+    await mockCall(p, "download_app_update", {});
     await mockCall(p, "apply_app_update");
     await mockCall(p, "restart_app");
     await nav(p, "设置");

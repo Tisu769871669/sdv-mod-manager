@@ -961,12 +961,12 @@ pub fn analyze_smapi_boot_log(text: &str, suites: &[ModSuite]) -> BootTimingBrea
             severity: "recommend".into(),
             title_zh: "音乐内容包在启动时把整首歌解压进内存".into(),
             detail_zh: format!(
-                "检测到首帧应用音频改动耗时约 {:.0} 秒（涉及 {} 个音频内容包）。开启「[管家] 音乐边播边读」可让大型 OGG 背景音乐改为播放时按需流式读取，不影响任何音质、音量与切歌。",
+                "检测到首帧应用音频改动耗时约 {:.0} 秒（涉及 {} 个音频内容包）。开启「[管家] 音乐边播边读」可让大型 OGG 背景音乐改为播放时按需流式读取，只改读取方式，不改音量、循环和切歌。",
                 audio_propagation_gap_ms as f64 / 1000.0,
                 audio_change_packs.len()
             ),
             estimated_saving_zh: Some(format!(
-                "预计可省下约 {:.0} 秒启动等待及超 1 GB 内存占用",
+                "预计可省下约 {:.0} 秒启动等待，并减少约 500 MB 内存占用（约 450 个模组的库实测）",
                 (audio_propagation_gap_ms as f64 / 1000.0 * 0.85).max(5.0)
             )),
             action_kind: "apply_boot_optimization".into(),

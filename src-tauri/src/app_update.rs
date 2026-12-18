@@ -87,9 +87,34 @@ pub(crate) struct AppUpdateController {
     pub(crate) pending_restart: Mutex<Option<(String, String)>>,
     /// 测试或本地沙盒覆盖 GitHub `/releases/latest` 地址
     pub(crate) api_url_override: Mutex<Option<String>>,
-    /// 单元测试覆盖当前管家运行版本号（生产环境不启用，固定取 `CARGO_PKG_VERSION`）
-    #[cfg(test)]
+    /// 单元测试或 `update-sandbox` 测试构建覆盖当前管家运行版本号（正式包不编译，固定取 `CARGO_PKG_VERSION`）
+    #[cfg(any(test, feature = "update-sandbox"))]
     pub(crate) current_version_override: Mutex<Option<String>>,
+}
+
+/// 仅 `update-sandbox` 测试构建：启动时读两个环境变量，把自更新指向本地假 Release、并假装成旧版本。
+/// - `SDV_MM_UPDATE_API_URL`：替代 GitHub `/releases/latest` 地址（有 override 时才允许 `http://127.0.0.1:` / `http://localhost:` 下载地址）
+/// - `SDV_MM_UPDATE_CURRENT_VERSION`：覆盖当前版本号（如 `1.5.99`）
+///
+/// 正式包不开这个 feature，这个函数和上面的版本覆盖字段都不会编译进去。
+#[cfg(feature = "update-sandbox")]
+pub(crate) fn apply_update_sandbox_env(ctl: &AppUpdateController) {
+    let read = |key: &str| {
+        std::env::var(key)
+            .ok()
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty())
+    };
+    if let Some(url) = read("SDV_MM_UPDATE_API_URL") {
+        *ctl.api_url_override
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(url);
+    }
+    if let Some(ver) = read("SDV_MM_UPDATE_CURRENT_VERSION") {
+        *ctl.current_version_override
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(normalize_version(&ver));
+    }
 }
 
 /// 下载进行态 RAII 守卫，保证任何正常返回、错误分支或 panic 均复位 `downloading`
@@ -504,7 +529,7 @@ fn restore_db_from_backup(conn: &rusqlite::Connection, backup_db_path: &Path) ->
 impl Engine {
     /// 获取当前运行的管家版本号（单测支持通过 `current_version_override` 模拟任意起始版本）
     pub(crate) fn current_app_version(&self) -> String {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "update-sandbox"))]
         if let Some(v) = self
             .app_update_ctl
             .current_version_override
@@ -2816,5 +2841,34 @@ mod tests {
         let _ = resume_tx.send(());
         worker.join().unwrap()?;
         Ok(())
+    }
+
+    /// update-sandbox 测试构建：启动时读环境变量写进 api_url_override / current_version_override
+    #[cfg(feature = "update-sandbox")]
+    #[test]
+    fn update_sandbox_env_sets_overrides() {
+        let ctl = AppUpdateController::default();
+        std::env::remove_var("SDV_MM_UPDATE_API_URL");
+        std::env::remove_var("SDV_MM_UPDATE_CURRENT_VERSION");
+        apply_update_sandbox_env(&ctl);
+        assert!(ctl.api_url_override.lock().unwrap().is_none());
+        assert!(ctl.current_version_override.lock().unwrap().is_none());
+
+        std::env::set_var(
+            "SDV_MM_UPDATE_API_URL",
+            " http://127.0.0.1:8765/releases/latest ",
+        );
+        std::env::set_var("SDV_MM_UPDATE_CURRENT_VERSION", "v1.5.99");
+        apply_update_sandbox_env(&ctl);
+        std::env::remove_var("SDV_MM_UPDATE_API_URL");
+        std::env::remove_var("SDV_MM_UPDATE_CURRENT_VERSION");
+        assert_eq!(
+            ctl.api_url_override.lock().unwrap().as_deref(),
+            Some("http://127.0.0.1:8765/releases/latest")
+        );
+        assert_eq!(
+            ctl.current_version_override.lock().unwrap().as_deref(),
+            Some("1.5.99")
+        );
     }
 }

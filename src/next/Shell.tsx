@@ -36,6 +36,7 @@ import { setAppearance, useAppearance, type ModePref, type Season } from "./them
 import { updatableCount, useLaunch } from "./model";
 import { setUi } from "./ui-store";
 import { StatusStrip } from "./StatusStrip";
+import { version as APP_VERSION } from "../../package.json";
 
 interface Item {
   id: ViewId;
@@ -171,7 +172,7 @@ export function Shell({ children }: { children: ReactNode }) {
           {!collapsed && (
             <span className="min-w-0 leading-tight">
               <span className="block truncate text-callout font-semibold tracking-[-0.01em]">星露谷模组管家</span>
-              <span className="num block text-caption text-ink-3">v{health?.version ?? "1.5.0"}</span>
+              <span className="num block text-caption text-ink-3">v{health?.version ?? APP_VERSION}</span>
             </span>
           )}
         </div>

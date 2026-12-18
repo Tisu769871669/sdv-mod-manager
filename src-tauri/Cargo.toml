@@ -1,6 +1,6 @@
 [package]
 name = "sdv-mod-manager"
-version = "1.5.0"
+version = "1.6.0"
 description = "High-performance portable Rust + Tauri v2 Stardew Valley Mod Manager"
 authors = ["Tisu769871669"]
 edition = "2021"
@@ -12,6 +12,9 @@ crate-type = ["rlib"]
 
 [features]
 custom-protocol = ["tauri/custom-protocol"]
+# 仅自更新沙盒测试构建：启动时读 SDV_MM_UPDATE_API_URL / SDV_MM_UPDATE_CURRENT_VERSION（见 docs/UPDATE_SANDBOX.md）。
+# 默认关闭；正式便携包、release.yml、ci.yml 的打包步骤都不开，正式包里这段代码根本不编译。
+update-sandbox = []
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

@@ -989,6 +989,14 @@ await flow("V1.5 暂存区 Portraiture 立绘包：写清装到哪 / 认出哪�
 
 // ── V1.6 S 节：管家自更新（独立页面，从全新 mock 状态开始） ──
 {
+  // 版本号都从 package.json 推出来：mock 的「当前版本」就是工程版本，演示远端版本是下一个小版本
+  const V0 = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8")).version;
+  const bumpMinor = (v, n) => {
+    const [a, b] = v.split(".");
+    return `${a}.${Number(b) + n}.0`;
+  };
+  const [V1, V2, V3] = [1, 2, 3].map((n) => bumpMinor(V0, n));
+  const esc = (v) => v.replace(/\./g, "\\.");
   const uctx = await browser.newContext({ viewport: { width: 1000, height: 720 }, deviceScaleFactor: 1.25, locale: "zh-CN", timezoneId: "Asia/Shanghai" });
   await uctx.addInitScript(() => localStorage.setItem("sdv.onboarded.v1", "x"));
   const up = await uctx.newPage();
@@ -1039,13 +1047,13 @@ await flow("V1.5 暂存区 Portraiture 立绘包：写清装到哪 / 认出哪�
   await flow("S 自更新：有新版只在底部状态条出胶囊，不弹窗；前端不自己发自动检查", async () => {
     await pill.waitFor();
     const t = await pill.innerText();
-    if (!/有新版本 v1\.6\.0/.test(t)) throw new Error(`胶囊文字不对：${t}`);
+    if (!new RegExp(`有新版本 v${esc(V1)}`).test(t)) throw new Error(`胶囊文字不对：${t}`);
     await up.waitForTimeout(600);
     if (await up.getByRole("dialog").count()) throw new Error("有新版时不应主动弹窗");
     const { checks } = await uCall("mock_v16_app_update_calls");
     if (checks.length) throw new Error(`启动时前端不应调 check_app_update，实际调了 ${JSON.stringify(checks)}`);
     // 跳过后的版本不出胶囊（should_prompt=false）
-    await uCall("skip_app_update_version", { version: "1.6.0" });
+    await uCall("skip_app_update_version", { version: V1 });
     await toCard();
     await card.getByText("你之前跳过了提醒").waitFor();
     if (await pill.count()) throw new Error("跳过的版本不应在状态条出胶囊");
@@ -1053,26 +1061,26 @@ await flow("V1.5 暂存区 Portraiture 立绘包：写清装到哪 / 认出哪�
   });
 
   await flow("S 自更新：已是最新", async () => {
-    await uCall("mock_v16_app_update", { remote_version: "1.5.0" });
+    await uCall("mock_v16_app_update", { remote_version: V0 });
     await toCard();
     await card.getByTestId("app-update-check").click();
-    await uToast(/当前已是最新版本（v1\.5\.0）/);
+    await uToast(new RegExp(`当前已是最新版本（v${esc(V0)}）`));
     await card.getByTestId("app-update-latest").waitFor();
     const last = await card.getByTestId("app-update-last-checked").innerText();
     if (!/上次检查：\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}（北京时间）/.test(last)) throw new Error(`上次检查时间不对：${last}`);
     if (await pill.count()) throw new Error("已是最新时状态条不应有胶囊");
     await noUpdFields(card, "设置页卡片（已是最新）");
-    await uCall("mock_v16_app_update", { remote_version: "1.6.0" });
+    await uCall("mock_v16_app_update", { remote_version: V1 });
   });
 
   await flow("S 自更新：有新版 → 更新说明 → 下载（可取消）→ 替换并重启", async () => {
     await uCall("mock_v16_app_update", { download_step_ms: 700 });
     await card.getByTestId("app-update-check").click();
-    await uToast(/发现新版本 v1\.6\.0/);
+    await uToast(new RegExp(`发现新版本 v${esc(V1)}`));
     await card.getByTestId("app-update-found").waitFor();
     await openDlg();
     const head = await dlg.getByTestId("app-update-versions").innerText();
-    if (!/v1\.5\.0\s*\S?\s*v1\.6\.0/.test(head.replace(/\n/g, " "))) throw new Error(`版本箭头不对：${head}`);
+    if (!new RegExp(`v${esc(V0)}\\s*\\S?\\s*v${esc(V1)}`).test(head.replace(/\n/g, " "))) throw new Error(`版本箭头不对：${head}`);
     await dlg.getByText(/发布于 \d{4}-\d{2}-\d{2}/).waitFor();
     await dlg.getByText(/安装包约 3\d\.\d MB/).waitFor();
     const notes = await dlg.getByTestId("app-update-notes").innerText();
@@ -1097,12 +1105,12 @@ await flow("V1.5 暂存区 Portraiture 立绘包：写清装到哪 / 认出哪�
     await apply.click();
     await uToast(/管家已重启/);
     await up.getByRole("dialog").waitFor({ state: "detached" });
-    if ((await version()) !== "1.6.0") throw new Error(`重启后版本应是 1.6.0，实际 ${await version()}`);
+    if ((await version()) !== V1) throw new Error(`重启后版本应是 ${V1}，实际 ${await version()}`);
     if (await pill.count()) throw new Error("更新完后状态条不应再有胶囊");
   });
 
   await flow("S 自更新：校验失败 → 大白话 + 重新下载 / 打开下载页", async () => {
-    await uCall("mock_v16_app_update", { remote_version: "1.7.0", error_mode: "checksum_mismatch" });
+    await uCall("mock_v16_app_update", { remote_version: V2, error_mode: "checksum_mismatch" });
     await card.getByTestId("app-update-check").click();
     await pill.waitFor();
     await openDlg();
@@ -1139,46 +1147,46 @@ await flow("V1.5 暂存区 Portraiture 立绘包：写清装到哪 / 认出哪�
 
   await flow("S 自更新：回到上一版确认框（大白话说明）→ 重启后生效", async () => {
     const rb = card.getByTestId("app-rollback-btn");
-    if (!/回到上一版（v1\.5\.0）/.test(await rb.innerText())) throw new Error(`回退按钮应带上一版版本号：${await rb.innerText()}`);
+    if (!(await rb.innerText()).includes(`回到上一版（v${V0}）`)) throw new Error(`回退按钮应带上一版版本号：${await rb.innerText()}`);
     await rb.click();
     const box = up.getByTestId("app-rollback-confirm");
     await box.getByText("升级后新增的后悔药记录和方案会回到升级前，Mods 和存档不受影响").waitFor();
     await noUpdFields(up.getByRole("dialog"), "回到上一版确认框");
     await up.getByRole("dialog").getByRole("button", { name: "取消" }).click();
     await up.getByRole("dialog").waitFor({ state: "detached" });
-    if ((await version()) !== "1.6.0") throw new Error("取消后不应回退");
+    if ((await version()) !== V1) throw new Error("取消后不应回退");
     await rb.click();
     await up.getByRole("dialog").getByRole("button", { name: "回到上一版" }).click();
     const pending = card.getByTestId("app-update-pending");
-    await pending.getByText("已换回上一版（v1.5.0），重启管家后生效").waitFor();
+    await pending.getByText(`已换回上一版（v${V0}），重启管家后生效`).waitFor();
     if (!/重启管家后生效/.test(await pill.innerText())) throw new Error("待重启时状态条应提醒重启");
     await noUpdFields(card, "设置页卡片（待重启）");
     await pending.getByTestId("app-update-restart").click();
     await uToast(/管家已重启/);
     await card.getByTestId("app-update-pending").waitFor({ state: "detached" });
-    await card.getByText("模组管家 v1.5.0").waitFor();
-    if ((await version()) !== "1.5.0") throw new Error(`回退后版本应是 1.5.0，实际 ${await version()}`);
+    await card.getByText(`模组管家 v${V0}`).waitFor();
+    if ((await version()) !== V0) throw new Error(`回退后版本应是 ${V0}，实际 ${await version()}`);
   });
 
   await flow("S 自更新：已替换未重启时显示「已替换，重启管家后生效」", async () => {
-    // 1.7.0 的安装包上一步已经下好：直接替换，模拟替换完还没重启
+    // V2 的安装包上一步已经下好：直接替换，模拟替换完还没重启
     await uCall("apply_app_update");
     const pending = card.getByTestId("app-update-pending");
     await pending.getByText("已替换，重启管家后生效").waitFor();
-    await pending.getByText(/重启后用的就是 v1\.7\.0/).waitFor();
+    await pending.getByText(new RegExp(`重启后用的就是 v${esc(V2)}`)).waitFor();
     await pending.getByTestId("app-update-restart").click();
     await pending.waitFor({ state: "detached" });
-    await card.getByText("模组管家 v1.7.0").waitFor();
-    if ((await version()) !== "1.7.0") throw new Error(`重启后版本应是 1.7.0，实际 ${await version()}`);
+    await card.getByText(`模组管家 v${V2}`).waitFor();
+    if ((await version()) !== V2) throw new Error(`重启后版本应是 ${V2}，实际 ${await version()}`);
   });
 
   await flow("S 自更新：跳过这个版本", async () => {
-    await uCall("mock_v16_app_update", { remote_version: "1.8.0" });
+    await uCall("mock_v16_app_update", { remote_version: V3 });
     await card.getByTestId("app-update-check").click();
     await pill.waitFor();
     await openDlg();
     await up.getByTestId("app-update-skip").click();
-    await uToast(/已跳过 v1\.8\.0/);
+    await uToast(new RegExp(`已跳过 v${esc(V3)}`));
     await up.getByRole("dialog").waitFor({ state: "detached" });
     await pill.waitFor({ state: "detached" });
     // 设置页里仍然能看到并直接更新
@@ -1203,7 +1211,7 @@ await flow("V1.5 暂存区 Portraiture 立绘包：写清装到哪 / 认出哪�
     await toCard();
     if ((await sw.getAttribute("aria-checked")) !== "false") throw new Error("回到设置页开关应保持关闭");
     await card.getByTestId("app-update-check").click();
-    await uToast(/发现新版本 v1\.6\.0/);
+    await uToast(new RegExp(`发现新版本 v${esc(V1)}`));
     const { checks } = await uCall("mock_v16_app_update_calls");
     if (!checks.length || checks.some((c) => !c.force)) throw new Error(`前端只应发手动检查（force=true）：${JSON.stringify(checks)}`);
     await noUpdFields(card, "设置页卡片");
