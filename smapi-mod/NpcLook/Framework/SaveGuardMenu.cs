@@ -25,12 +25,14 @@ public sealed class SaveGuardMenu : IClickableMenu
     private readonly SaveGuardCheckResult _result;
     private readonly Action _onReturnToTitle;
     private readonly Action _onContinueAnyway;
+    private readonly Action<Exception>? _onDrawFailed;
 
     private Rectangle _scrollViewport;
     private int _scrollOffset;
     private int _maxScrollOffset;
     private int _hoveredButtonId = -1;
     private bool _choiceHandled;
+    private bool _drawFailed;
 
     /// <summary>「返回标题画面（不存档）」按钮（公开供手柄导航与沙盒坐标点击验证）。</summary>
     public ClickableComponent ReturnToTitleButton { get; private set; } = null!;
@@ -47,11 +49,13 @@ public sealed class SaveGuardMenu : IClickableMenu
     public SaveGuardMenu(
         SaveGuardCheckResult result,
         Action onReturnToTitle,
-        Action onContinueAnyway)
+        Action onContinueAnyway,
+        Action<Exception>? onDrawFailed = null)
     {
         _result = result ?? throw new ArgumentNullException(nameof(result));
         _onReturnToTitle = onReturnToTitle ?? throw new ArgumentNullException(nameof(onReturnToTitle));
         _onContinueAnyway = onContinueAnyway ?? throw new ArgumentNullException(nameof(onContinueAnyway));
+        _onDrawFailed = onDrawFailed;
 
         RecalculateLayout();
         if (Game1.options.SnappyMenus)
@@ -170,6 +174,23 @@ public sealed class SaveGuardMenu : IClickableMenu
     /// <inheritdoc />
     public override void draw(SpriteBatch b)
     {
+        if (_drawFailed)
+        {
+            return;
+        }
+
+        try
+        {
+            DrawCore(b);
+        }
+        catch (Exception ex)
+        {
+            HandleDrawException(ex);
+        }
+    }
+
+    private void DrawCore(SpriteBatch b)
+    {
         // 1. 半透明深色遮罩，突出保护提示框
         b.Draw(
             Game1.fadeToBlackRect,
@@ -205,7 +226,7 @@ public sealed class SaveGuardMenu : IClickableMenu
             new Rectangle(headerRect.X, headerRect.Y, 6, headerRect.Height),
             lightReminder ? new Color(204, 132, 24) : new Color(184, 58, 36));
 
-        string title = _result.BuildDialogTitle();
+        string title = NormalizeForGameFont(Game1.dialogueFont, _result.BuildDialogTitle());
         Vector2 titleSize = Game1.dialogueFont.MeasureString(title);
         float titleScale = titleSize.X > innerWidth - 28 ? Math.Max(0.75f, (innerWidth - 28) / titleSize.X) : 1f;
         Utility.drawTextWithShadow(
@@ -250,6 +271,73 @@ public sealed class SaveGuardMenu : IClickableMenu
             textColor: new Color(98, 48, 28));
 
         drawMouse(b);
+    }
+
+    /// <summary>
+    /// 弹窗绘制出现异常时仅触发一次：立刻关闭弹窗并放行，避免每帧重复抛异常或拦住玩家。
+    /// </summary>
+    private void HandleDrawException(Exception ex)
+    {
+        if (_drawFailed)
+        {
+            return;
+        }
+
+        _drawFailed = true;
+        _choiceHandled = true;
+
+        try
+        {
+            exitThisMenuNoSound();
+        }
+        catch
+        {
+            // 忽略退出菜单时的二次异常，由下方兜底清空活动菜单引用
+        }
+        finally
+        {
+            if (ReferenceEquals(Game1.activeClickableMenu, this))
+            {
+                Game1.activeClickableMenu = null;
+            }
+        }
+
+        if (_onDrawFailed != null)
+        {
+            try
+            {
+                _onDrawFailed(ex);
+            }
+            catch
+            {
+                // 异常通知回调不再向外抛出，确保渲染循环安全
+            }
+        }
+        else
+        {
+            TryShowPromptFailedHudNotice();
+        }
+    }
+
+    /// <summary>
+    /// 当弹窗构造或绘制失败时，安全地发送一条中文 HUD 提示告知玩家「存档保护提醒没能显示」。
+    /// </summary>
+    internal static void TryShowPromptFailedHudNotice()
+    {
+        try
+        {
+            string notice = NormalizeForGameFont(
+                Game1.smallFont,
+                "存档保护提醒没能显示，详情请查看 SMAPI 日志。");
+            Game1.addHUDMessage(new HUDMessage(notice, HUDMessage.error_type)
+            {
+                timeLeft = 6000f
+            });
+        }
+        catch
+        {
+            // HUD 管线或字体本身不可用时静默兜底，绝不拦住玩家
+        }
     }
 
     private void RecalculateLayout()
@@ -482,11 +570,12 @@ public sealed class SaveGuardMenu : IClickableMenu
             1f,
             drawShadow: false);
 
-        Vector2 textSize = Game1.smallFont.MeasureString(button.name);
+        string buttonText = NormalizeForGameFont(Game1.smallFont, button.name);
+        Vector2 textSize = Game1.smallFont.MeasureString(buttonText);
         Vector2 textPos = new(
             rect.X + (rect.Width - textSize.X) / 2f,
             rect.Y + (rect.Height - textSize.Y) / 2f + 2f);
-        Utility.drawTextWithShadow(b, button.name, Game1.smallFont, textPos, textColor);
+        Utility.drawTextWithShadow(b, buttonText, Game1.smallFont, textPos, textColor);
     }
 
     /// <summary>
