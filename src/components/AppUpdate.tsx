@@ -532,7 +532,9 @@ function ErrorBox({ err, onRetry, onOpenPage, onOpenFolder, onGoBisect, onClose 
           <ol className="mt-1.5 space-y-1" data-testid="app-update-rename-steps">
             {x.steps.map((st, i) => (
               <li key={`${i}-${st.from}`} className="text-footnote leading-relaxed [overflow-wrap:anywhere] text-ink">
-                第 {i + 1} 步：把「<span className="num font-medium">{st.from}</span>」改名为「<span className="num font-medium">{st.to}</span>」
+                {/* 每半句整体不拆行：只在「把…」和「改名为…」之间换行，文件名不会被折断 */}
+                第 {i + 1} 步：<span className="whitespace-nowrap">把「<span className="num font-medium">{st.from}</span>」</span>
+                <span className="whitespace-nowrap">改名为「<span className="num font-medium">{st.to}</span>」</span>
               </li>
             ))}
           </ol>

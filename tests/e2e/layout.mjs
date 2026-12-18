@@ -912,6 +912,74 @@ const scenes = [
   }, async (p) => {
     await mockCall(p, "mock_v16_app_update", { reset: true });
   }],
+  // ── V1.6 S 节第四批：评审修复后的新错误码、回退后只能立即重启、排查中不能回退 ──
+  ...["file_locked", "swap_broken_steps"].map((mode) => [`S·替换失败·${mode === "file_locked" ? "文件被杀软临时占用" : "程序只换了一半·改名步骤·救援副本"}`, async (p) => {
+    await mockCall(p, "mock_v16_app_update", { download_step_ms: 20 });
+    await mockCall(p, "download_app_update", {});
+    await mockCall(p, "mock_v16_app_update", { error_mode: mode });
+    await nav(p, "首页");
+    await p.getByTestId("app-update-pill").click();
+    await p.getByTestId("app-update-apply").click();
+    await p.getByTestId("app-update-dialog").getByTestId("app-update-error").waitFor();
+  }, async (p) => {
+    await p.keyboard.press("Escape");
+    await mockCall(p, "mock_v16_app_update", { reset: true });
+  }]),
+  ["S·重启失败·当前管家还开着", async (p) => {
+    await mockCall(p, "mock_v16_app_update", { download_step_ms: 20 });
+    await mockCall(p, "download_app_update", {});
+    await nav(p, "首页");
+    await p.getByTestId("app-update-pill").click();
+    // 「替换并重启」：替换成功、重启那一步失败
+    await mockCall(p, "mock_v16_app_update", { error_mode: "restart_failed" });
+    await p.getByTestId("app-update-apply").click();
+    await p.getByTestId("app-update-dialog").getByTestId("app-update-error").waitFor();
+  }, async (p) => {
+    await p.keyboard.press("Escape");
+    await mockCall(p, "mock_v16_app_update", { reset: true });
+  }],
+  ["S·设置卡片·排查中不能回退·回退被拒", async (p) => {
+    await mockCall(p, "mock_v16_app_update", { can_rollback: true, rollback_version: "1.5.0", bisect_active: false });
+    await nav(p, "首页");
+    await nav(p, "设置");
+    const card = p.getByTestId("app-update-card");
+    await card.scrollIntoViewIfNeeded();
+    await mockCall(p, "mock_v16_app_update", { bisect_active: true });
+    await card.getByTestId("app-rollback-btn").click();
+    await p.getByRole("dialog").getByRole("button", { name: "回到上一版" }).click();
+    await card.getByTestId("app-update-error").waitFor();
+    // 回退被拒后状态刷新：按钮禁用并写明原因
+    await card.getByTestId("app-rollback-bisect").waitFor();
+  }, async (p) => {
+    await mockCall(p, "mock_v16_app_update", { reset: true, bisect_active: null });
+  }],
+  ["S·设置卡片·回退失败·救援副本", async (p) => {
+    await mockCall(p, "mock_v16_app_update", { can_rollback: true, rollback_version: "1.5.0", error_mode: "rollback_rescue" });
+    await nav(p, "首页");
+    await nav(p, "设置");
+    const card = p.getByTestId("app-update-card");
+    await card.scrollIntoViewIfNeeded();
+    await card.getByTestId("app-rollback-btn").click();
+    await p.getByRole("dialog").getByRole("button", { name: "回到上一版" }).click();
+    await card.getByTestId("app-update-guard-dir").waitFor();
+  }, async (p) => {
+    await mockCall(p, "mock_v16_app_update", { reset: true });
+  }],
+  ["S·回退成功·只能立即重启", async (p) => {
+    await mockCall(p, "mock_v16_app_update", { can_rollback: true, rollback_version: "1.5.0" });
+    await nav(p, "首页");
+    await nav(p, "设置");
+    const card = p.getByTestId("app-update-card");
+    await card.scrollIntoViewIfNeeded();
+    await card.getByTestId("app-rollback-btn").click();
+    await p.getByRole("dialog").getByRole("button", { name: "回到上一版" }).click();
+    await p.getByRole("dialog", { name: "需要立即重启管家" }).waitFor();
+  }, async (p) => {
+    const d = p.getByRole("dialog", { name: "需要立即重启管家" });
+    await d.getByTestId("app-update-restart").click();
+    await d.waitFor({ state: "detached" });
+    await mockCall(p, "mock_v16_app_update", { reset: true });
+  }],
   // ── V1.6 R 节：进存档保护 ──
   ["R·存档与保护", async (p) => {
     await nav(p, "玩法方案");
@@ -978,6 +1046,15 @@ const scenes = [
     await mockCall(p, "mock_v16_launch_state", { phase: "ready" });
     await nav(p, "首页");
     await p.getByTestId("home-launch-took").waitFor();
+  }, async (p) => {
+    await mockCall(p, "mock_v16_launch_state", { phase: "exited" });
+  }],
+  ["Q·首页加载卡片·超过 10 分钟停止计时", async (p) => {
+    await mockCall(p, "mock_v16_launch_state", { phase: "loading" });
+    await mockCall(p, "mock_v16_launch_state", { phase: "timeout" });
+    await nav(p, "首页");
+    await p.getByTestId("home-launch-timeout").waitFor();
+    await p.getByTestId("status-game").waitFor();
   }, async (p) => {
     await mockCall(p, "mock_v16_launch_state", { phase: "exited" });
   }],
