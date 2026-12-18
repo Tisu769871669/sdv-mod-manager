@@ -64,6 +64,22 @@ public sealed class SaveGuardController
     {
         try
         {
+            // 联机副机不持有本地存档文件，也不执行主机写盘，直接放行
+            if (!Context.IsMainPlayer)
+            {
+                SaveGuardCheckResult farmhandResult = SaveGuardEvaluator.Evaluate(
+                    document: null,
+                    saveFolderName: Constants.SaveFolderName,
+                    enableSaveGuard: _isSaveGuardEnabled(),
+                    isModLoaded: _ => false,
+                    isMainPlayer: false);
+                _tracker.OnSaveEvaluated(farmhandResult);
+                _monitor.Log(
+                    $"[SaveGuard] 当前为联机副机，已跳过存档保护检查（skipReason={farmhandResult.SkipReason}）。",
+                    LogLevel.Trace);
+                return;
+            }
+
             SaveGuardDocument? doc = SaveGuardFileReader.TryLoad(
                 _saveGuardFilePath,
                 logWarn: msg => _monitor.Log(msg, LogLevel.Warn));
@@ -72,7 +88,8 @@ public sealed class SaveGuardController
                 document: doc,
                 saveFolderName: Constants.SaveFolderName,
                 enableSaveGuard: _isSaveGuardEnabled(),
-                isModLoaded: uid => _helper.ModRegistry.IsLoaded(uid));
+                isModLoaded: uid => _helper.ModRegistry.IsLoaded(uid),
+                isMainPlayer: Context.IsMainPlayer);
 
             _tracker.OnSaveEvaluated(result);
 
@@ -94,7 +111,9 @@ public sealed class SaveGuardController
         }
         catch (Exception ex)
         {
-            _monitor.Log($"[SaveGuard] 读档核对存档保护状态时发生异常：{ex.Message}", LogLevel.Warn);
+            // 读档检查发生意外异常时清空会话状态并放行，绝不拦住玩家
+            _tracker.OnReturnedToTitle();
+            _monitor.Log($"[SaveGuard] 读档核对存档保护状态时发生异常，已跳过检查：{ex.Message}", LogLevel.Warn);
         }
     }
 
@@ -131,10 +150,23 @@ public sealed class SaveGuardController
                 !Game1.eventUp &&
                 Game1.activeClickableMenu == null)
             {
-                Game1.activeClickableMenu = new SaveGuardMenu(
-                    result: _tracker.CurrentResult,
-                    onReturnToTitle: HandleReturnToTitleWithoutSaving,
-                    onContinueAnyway: HandleContinueAnyway);
+                try
+                {
+                    Game1.activeClickableMenu = new SaveGuardMenu(
+                        result: _tracker.CurrentResult,
+                        onReturnToTitle: HandleReturnToTitleWithoutSaving,
+                        onContinueAnyway: HandleContinueAnyway,
+                        onDrawFailed: HandlePromptDrawFailed);
+                }
+                catch (Exception ex)
+                {
+                    // 构造弹窗失败时立即清除待展示标记，只记一次日志并放行，避免后续帧反复重试刷日志
+                    _tracker.DismissPendingPrompt();
+                    _monitor.Log(
+                        $"[SaveGuard] 存档保护提醒没能显示（构造弹窗异常，已跳过本次提示）：{ex.Message}",
+                        LogLevel.Warn);
+                    SaveGuardMenu.TryShowPromptFailedHudNotice();
+                }
                 return;
             }
 
@@ -158,11 +190,6 @@ public sealed class SaveGuardController
     {
         try
         {
-            if (_activeBannerTicksRemaining > 0)
-            {
-                _activeBannerTicksRemaining--;
-            }
-
             if (!Context.IsWorldReady)
             {
                 return;
@@ -235,6 +262,18 @@ public sealed class SaveGuardController
         {
             _monitor.Log($"[SaveGuard] 记录继续游玩状态时发生异常：{ex.Message}", LogLevel.Warn);
         }
+    }
+
+    /// <summary>
+    /// 弹窗绘制出现异常时的回调：清除待展示标记，只记一次日志并通过 HUD 告知玩家提醒没能显示。
+    /// </summary>
+    private void HandlePromptDrawFailed(Exception ex)
+    {
+        _tracker.DismissPendingPrompt();
+        _monitor.Log(
+            $"[SaveGuard] 存档保护提醒没能显示（弹窗绘制异常，已自动关闭并放行）：{ex.Message}",
+            LogLevel.Warn);
+        SaveGuardMenu.TryShowPromptFailedHudNotice();
     }
 
     private void ShowPreSleepHudWarning(string message)
