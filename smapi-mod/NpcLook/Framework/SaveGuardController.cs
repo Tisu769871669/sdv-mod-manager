@@ -64,6 +64,10 @@ public sealed class SaveGuardController
     {
         try
         {
+            // 本地分屏共用提醒状态，副屏加入时保留主机的睡前提醒。
+            if (!Context.IsMainPlayer && Context.IsSplitScreen)
+                return;
+
             // 联机副机不持有本地存档文件，也不执行主机写盘，直接放行
             if (!Context.IsMainPlayer)
             {

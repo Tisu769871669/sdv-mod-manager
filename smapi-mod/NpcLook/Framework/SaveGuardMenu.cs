@@ -79,7 +79,14 @@ public sealed class SaveGuardMenu : IClickableMenu
     public override void gameWindowSizeChanged(Rectangle oldBounds, Rectangle newBounds)
     {
         base.gameWindowSizeChanged(oldBounds, newBounds);
-        RecalculateLayout();
+        try
+        {
+            RecalculateLayout();
+        }
+        catch (Exception ex)
+        {
+            HandleDrawException(ex);
+        }
     }
 
     /// <inheritdoc />

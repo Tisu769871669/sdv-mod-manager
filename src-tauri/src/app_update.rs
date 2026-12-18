@@ -43,7 +43,7 @@ const BACKUP_DIR_NAME: &str = "app_update_backup";
 const BACKUP_TMP_DIR_NAME: &str = ".app_update_backup_tmp";
 const BACKUP_PREV_DIR_NAME: &str = ".app_update_backup_prev";
 /// 回退操作期间暂存当前数据库与设置的保护快照目录（位于 `data/` 下，回退落稳后自动删除）
-const ROLLBACK_GUARD_DIR_NAME: &str = ".app_update_rollback_guard";
+const ROLLBACK_RESCUE_PREFIX: &str = "app_update_rollback_rescue-";
 const BACKUP_META_FILE: &str = "backup_meta.json";
 
 /// exe 改名遇到杀毒软件临时占用时的最大重试次数与退避间隔（每次 150ms，共 5 次重试）
@@ -297,6 +297,10 @@ pub(crate) fn parse_wait_pid_arg(args: &[String]) -> Option<u32> {
 
 /// 等待指定 PID 的旧进程完全退出，最多等待 `timeout`；返回 `true` 表示旧进程已退出，`false` 表示超时。
 pub(crate) fn wait_for_pid_exit(pid: u32, timeout: Duration) -> bool {
+    wait_for_process(pid, timeout, true)
+}
+
+fn wait_for_process(pid: u32, timeout: Duration, _require_older: bool) -> bool {
     if pid == 0 || pid == std::process::id() {
         return true;
     }
@@ -310,13 +314,41 @@ pub(crate) fn wait_for_pid_exit(pid: u32, timeout: Duration) -> bool {
         #[link(name = "kernel32")]
         extern "system" {
             fn OpenProcess(desired_access: u32, inherit_handle: i32, process_id: u32) -> isize;
+            fn GetCurrentProcess() -> isize;
+            fn GetProcessTimes(
+                process: isize,
+                created: *mut u64,
+                exit: *mut u64,
+                kernel: *mut u64,
+                user: *mut u64,
+            ) -> i32;
             fn WaitForSingleObject(handle: isize, milliseconds: u32) -> u32;
             fn CloseHandle(handle: isize) -> i32;
         }
 
         // SAFETY: OpenProcess/WaitForSingleObject/CloseHandle 为标准 Win32 kernel32 API，句柄在当前作用域内立即关闭
-        let handle = unsafe { OpenProcess(SYNCHRONIZE, 0, pid) };
+        const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+        let handle =
+            unsafe { OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
         if handle != 0 {
+            // FILETIME 为两个连续的 32 位字。旧进程一定早于新管家创建，较新的同号进程已复用 PID。
+            let created = |process| {
+                let (mut start, mut end, mut kernel, mut user) = (0, 0, 0, 0);
+                let ok = unsafe {
+                    GetProcessTimes(process, &mut start, &mut end, &mut kernel, &mut user)
+                };
+                (ok != 0).then_some(start)
+            };
+            if _require_older
+                && created(handle)
+                    .zip(created(unsafe { GetCurrentProcess() }))
+                    .is_some_and(|(target, this)| target > this)
+            {
+                unsafe {
+                    CloseHandle(handle);
+                }
+                return true;
+            }
             let wait_ms = timeout.as_millis().min(u32::MAX as u128 - 1) as u32;
             let rc = unsafe { WaitForSingleObject(handle, wait_ms) };
             unsafe {
@@ -354,9 +386,13 @@ pub(crate) fn wait_for_pid_exit(pid: u32, timeout: Duration) -> bool {
 /// 注意：严格保留 `.exe.old` 与 `data/app_update_backup/`，以便升级重启后玩家仍可一键回到上一版！
 pub(crate) fn cleanup_app_update_remnants(exe_path: &Path, data_root: &Path) {
     let rolled_back = rolled_back_exe_path(exe_path);
-    if long_path(&rolled_back)
-        .symlink_metadata()
-        .is_ok_and(|m| m.is_file() && !link(&m))
+    // 若回退尚未收尾而正式文件或 .old 缺位，.rolled-back 可能是唯一的新版可执行文件。
+    let interrupted = long_path(&data_root.join(BACKUP_DIR_NAME)).is_dir()
+        && (!long_path(exe_path).is_file() || !long_path(&old_exe_path(exe_path)).is_file());
+    if !interrupted
+        && long_path(&rolled_back)
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_file() && !link(&m))
     {
         let _ = fs::remove_file(long_path(&rolled_back));
     }
@@ -390,11 +426,8 @@ pub(crate) fn cleanup_app_update_remnants(exe_path: &Path, data_root: &Path) {
         }
     }
 
-    for stale_dir in [
-        BACKUP_TMP_DIR_NAME,
-        BACKUP_PREV_DIR_NAME,
-        ROLLBACK_GUARD_DIR_NAME,
-    ] {
+    // 旧版遗留的 .app_update_rollback_guard 和新版救援目录都可能是唯一副本。
+    for stale_dir in [BACKUP_TMP_DIR_NAME, BACKUP_PREV_DIR_NAME] {
         let p = data_root.join(stale_dir);
         if long_path(&p)
             .symlink_metadata()
@@ -568,13 +601,29 @@ fn swap_broken_err(
         .filter(|s| !s.is_empty())
         .map(|s| format!("；{s}"))
         .unwrap_or_default();
+    // 第一次换回失败时旧版仍占着正式文件名，先移走它，不能直接覆盖。
+    let mut steps = Vec::new();
+    let mut instructions = String::new();
+    if long_path(to_path).exists() {
+        let displaced = format!("{to_filename}.saved-{}", id());
+        instructions = format!("先将「{to_filename}」改名为「{displaced}」，再");
+        steps.push(AppUpdateRenameStep {
+            from_filename: to_filename.clone(),
+            to_filename: displaced,
+        });
+    }
+    steps.push(AppUpdateRenameStep {
+        from_filename: from_filename.clone(),
+        to_filename: to_filename.clone(),
+    });
     AppError::with_details(
         "APP_UPDATE_SWAP_BROKEN",
         format!(
-            "{action_label}失败（{orig_err}），且自动恢复原有程序文件也失败（{heal_err}）{extra}。请不要关闭文件夹前删除备份，立即打开管家所在目录（{}），手动把「{from_filename}」改回「{to_filename}」，或打开下载页重新下载覆盖。",
+            "{action_label}失败（{orig_err}），且自动恢复原有程序文件也失败（{heal_err}）{extra}。请保留备份，关闭管家后打开管家所在目录（{}），{instructions}把「{from_filename}」改回「{to_filename}」，或打开下载页重新下载覆盖。",
             txt(exe_dir)
         ),
         json!({
+            "rename_steps": steps,
             "from_filename": from_filename,
             "to_filename": to_filename,
             "from_path": txt(from_path),
@@ -585,6 +634,30 @@ fn swap_broken_err(
             "releases_url": RELEASES_PAGE_URL,
         }),
     )
+}
+
+fn restart_lock_error() -> AppError {
+    AppError::new(
+        "APP_UPDATE_RESTART_FAILED",
+        "未能确认单实例锁已释放，尚未启动新进程。请稍后重试，或关闭管家再重新打开。",
+    )
+}
+
+fn restart_after_unlock<T>(
+    rx: std::sync::mpsc::Receiver<()>,
+    deadline: Instant,
+    spawn: impl FnOnce() -> AppResult<T>,
+) -> AppResult<T> {
+    rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        .map_err(|_| restart_lock_error())?;
+    // 插件没有单独重获互斥锁和隐藏窗口的接口，重新初始化插件可能直接退出本进程。
+    spawn().map_err(|mut err| {
+        err.message = format!(
+            "启动管家失败，单实例锁已释放。请先关闭当前管家，再重新打开。{}",
+            err.message
+        );
+        err
+    })
 }
 
 /// 拉起新管家进程（附加 `--wait-pid <旧pid>` 参数）
@@ -615,7 +688,7 @@ fn spawn_restarted_process(exe_path: &Path, parent_pid: u32) -> AppResult<std::p
             AppError::with_details(
                 "APP_UPDATE_RESTART_FAILED",
                 format!(
-                    "启动新版管家失败（{e}），程序可能被杀毒软件拦截或隔离。当前管家已保持运行，请检查杀软提示或手动双击 {} 启动。",
+                    "启动新版管家失败（{e}），程序可能被杀毒软件拦截或隔离。请检查杀软提示和程序文件 {}。",
                     txt(exe_path)
                 ),
                 json!({
@@ -1936,6 +2009,7 @@ impl Engine {
 
     /// 6) `rollback_app_update`：将 `.exe.old`、`manager.db` 与 `settings.json` 一并原子还原至升级前状态
     pub fn rollback_app_update(&mut self) -> AppResult<AppUpdateRollbackResult> {
+        save_guard::cancel_background_warm()?;
         if (self.game_running)() {
             return Err(AppError::new(
                 "GAME_RUNNING",
@@ -2025,11 +2099,9 @@ impl Engine {
 
         // 1.8) M4：回退开始前为当前运行中的 manager.db 与 settings.json 留一份临时保护副本，
         //      确保后续任意一步失败都能把 exe、数据库与 settings.json 一并完整恢复，绝不留下新旧混搭状态。
-        let guard_dir = self.root.join(ROLLBACK_GUARD_DIR_NAME);
-        if long_path(&guard_dir).exists() {
-            fs::remove_dir_all(long_path(&guard_dir))?;
-        }
-        fs::create_dir_all(long_path(&guard_dir))?;
+        // 直接使用唯一救援目录，故障时无需再依赖一次可能失败的改名。
+        let guard_dir = self.root.join(format!("{ROLLBACK_RESCUE_PREFIX}{}", id()));
+        fs::create_dir(long_path(&guard_dir))?;
         let guard_db_path = guard_dir.join("manager.db");
         if let Err(e) = self.db.0.execute("VACUUM INTO ?1;", [txt(&guard_db_path)]) {
             let _ = fs::remove_dir_all(long_path(&guard_dir));
@@ -2151,15 +2223,9 @@ impl Engine {
             }
 
             let revert_step1 = rename_with_retry(&engine.exe_path, &old_exe);
-            let revert_err: Option<(PathBuf, PathBuf, std::io::Error)> = match revert_step1 {
-                Ok(()) => match rename_with_retry(&rolled_back_exe, &engine.exe_path) {
-                    Ok(()) => None,
-                    Err(e2) => Some((rolled_back_exe.clone(), engine.exe_path.clone(), e2)),
-                },
-                Err(e1) => Some((rolled_back_exe.clone(), engine.exe_path.clone(), e1)),
-            };
-
-            if let Some((from_p, to_p, heal_err)) = revert_err {
+            if let Err(heal_err) =
+                revert_step1.and_then(|()| rename_with_retry(&rolled_back_exe, &engine.exe_path))
+            {
                 let extra = if data_restore_errors.is_empty() {
                     None
                 } else {
@@ -2169,15 +2235,21 @@ impl Engine {
                         txt(&guard_dir)
                     ))
                 };
-                return swap_broken_err(
-                    &from_p,
-                    &to_p,
+                let mut err = swap_broken_err(
+                    &rolled_back_exe,
+                    &engine.exe_path,
                     &exe_dir,
                     "回退管家数据与配置",
                     &orig_err.message,
                     &heal_err,
                     extra.as_deref(),
                 );
+                if data_restore_errors.is_empty() {
+                    let _ = fs::remove_dir_all(long_path(&guard_dir));
+                } else if let Some(details) = &mut err.details {
+                    details["guard_dir"] = json!(txt(&guard_dir));
+                }
+                return err;
             }
 
             if !data_restore_errors.is_empty() {
@@ -2329,18 +2401,19 @@ impl Engine {
             //       确保锁与窗口在拉起新进程（包括不识别 --wait-pid 的 v1.5.0）之前已彻底释放。
             let (tx, rx) = std::sync::mpsc::channel::<()>();
             let destroy_handle = handle.clone();
-            if handle
+            // 若主线程在超时后才处理排队的任务，保持原实例锁。
+            let deadline = Instant::now() + Duration::from_secs(5);
+            handle
                 .run_on_main_thread(move || {
-                    tauri_plugin_single_instance::destroy(&destroy_handle);
-                    let _ = tx.send(());
+                    if Instant::now() < deadline {
+                        tauri_plugin_single_instance::destroy(&destroy_handle);
+                        let _ = tx.send(());
+                    }
                 })
-                .is_ok()
-            {
-                let _ = rx.recv_timeout(Duration::from_secs(5));
-            }
-
-            // 同步执行 spawn 并检查错误：拉起失败时绝不调用 handle.exit(0)，将明确错误返回给前端
-            spawn_restarted_process(&self.exe_path, std::process::id())?;
+                .map_err(|_| restart_lock_error())?;
+            restart_after_unlock(rx, deadline, || {
+                spawn_restarted_process(&self.exe_path, std::process::id())
+            })?;
 
             // 仅在新进程成功拉起后，短暂延迟让本次 IPC 响应顺利返回前端，随后退出旧进程
             let exit_handle = handle.clone();
@@ -3607,7 +3680,7 @@ mod tests {
         let reaper = thread::spawn(move || {
             let _ = child.wait();
         });
-        assert!(wait_for_pid_exit(child_pid, Duration::from_secs(5)));
+        assert!(wait_for_process(child_pid, Duration::from_secs(5), false));
         #[cfg(windows)]
         let _ = child.wait();
         #[cfg(not(windows))]
@@ -3624,7 +3697,12 @@ mod tests {
         let mut long_child = std::process::Command::new("sh")
             .args(["-c", "sleep 10"])
             .spawn()?;
-        let timed_out = !wait_for_pid_exit(long_child.id(), Duration::from_millis(80));
+        #[cfg(windows)]
+        assert!(
+            wait_for_pid_exit(long_child.id(), Duration::from_millis(80)),
+            "复用旧 PID 的新进程无需等待"
+        );
+        let timed_out = !wait_for_process(long_child.id(), Duration::from_millis(80), false);
         let _ = long_child.kill();
         let _ = long_child.wait();
         assert!(
@@ -3632,6 +3710,22 @@ mod tests {
             "旧进程未在超时内退出时 wait_for_pid_exit 应返回 false"
         );
         Ok(())
+    }
+
+    #[test]
+    fn m4_restart_requires_confirmed_unlock() {
+        let (_tx, rx) = mpsc::channel();
+        let err =
+            restart_after_unlock::<()>(rx, Instant::now(), || panic!("超时不得启动")).unwrap_err();
+        assert_eq!(err.error, "APP_UPDATE_RESTART_FAILED");
+        assert!(err.message.contains("重试"));
+        let (tx, rx) = mpsc::channel();
+        tx.send(()).unwrap();
+        let err = restart_after_unlock::<()>(rx, Instant::now() + Duration::from_secs(1), || {
+            Err(restart_lock_error())
+        })
+        .unwrap_err();
+        assert!(err.message.contains("先关闭当前管家"));
     }
 
     /// M4：`restart_app` 目标缺失或 `spawn` 失败时返回 `APP_UPDATE_RESTART_FAILED`（不退出当前进程）
@@ -3704,8 +3798,100 @@ mod tests {
         assert!(rb.must_restart_immediately);
         assert!(rb.status.must_restart_immediately);
         assert_eq!(rb.status.restart_reason.as_deref(), Some("rollback"));
-        assert!(!e.root.join(ROLLBACK_GUARD_DIR_NAME).exists());
+        assert!(!fs::read_dir(&e.root)?
+            .flatten()
+            .any(|p| txt(p.file_name()).starts_with(ROLLBACK_RESCUE_PREFIX)));
         assert_eq!(fs::read(&e.exe_path)?, v15);
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn m4_rollback_locked_first_step_and_rescue_survives_cleanup() -> AppResult<()> {
+        use std::os::windows::fs::OpenOptionsExt;
+        for lock_exe in [false, true] {
+            let (_tmp, mut e) = app_update_sandbox("1.5.0")?;
+            fs::write(&e.exe_path, b"v15")?;
+            e.update_settings(UpdateSettingsRequest {
+                default_new_mod_category: Some("[1]旧".into()),
+                ..Default::default()
+            })?;
+            stage_ready_release(&mut e, "1.6.0", b"v16")?;
+            e.apply_app_update()?;
+            e.db.put("suite_notes", "uid:Rescue", &"回退前")?;
+            let held = Arc::new(Mutex::new(Vec::new()));
+            let db_lock = held.clone();
+            *e.app_update_ctl
+                .test_hook_before_rollback_settings
+                .lock()
+                .unwrap() = Some(Box::new(move |_, dir| {
+                let f = fs::OpenOptions::new()
+                    .read(true)
+                    .share_mode(0)
+                    .open(dir.join("manager.db"))?;
+                db_lock.lock().unwrap().push(f);
+                Err(AppError::new("IO_ERROR", "模拟回退设置写入失败"))
+            }));
+            if lock_exe {
+                let exe_lock = held.clone();
+                *e.app_update_ctl
+                    .test_hook_before_rollback_exe_revert
+                    .lock()
+                    .unwrap() = Some(Box::new(move |exe, _| {
+                    let f = fs::OpenOptions::new()
+                        .read(true)
+                        .share_mode(0)
+                        .open(exe)
+                        .unwrap();
+                    exe_lock.lock().unwrap().push(f);
+                }));
+            }
+            let err = e.rollback_app_update().unwrap_err();
+            held.lock().unwrap().clear();
+            let details = err.details.unwrap();
+            if lock_exe {
+                assert_eq!(err.error, "APP_UPDATE_SWAP_BROKEN");
+                let steps = details["rename_steps"].as_array().unwrap();
+                assert_eq!(steps.len(), 2);
+                assert_eq!(steps[0]["from_filename"], path_filename(&e.exe_path));
+                assert_eq!(
+                    steps[1]["from_filename"],
+                    path_filename(&rolled_back_exe_path(&e.exe_path))
+                );
+                assert_eq!(steps[1]["to_filename"], path_filename(&e.exe_path));
+                assert_eq!(fs::read(&e.exe_path)?, b"v15");
+                assert_eq!(fs::read(rolled_back_exe_path(&e.exe_path))?, b"v16");
+                cleanup_app_update_remnants(&e.exe_path, &e.root);
+                // 按提示实际操作，两步均不得覆盖已有文件。
+                for step in steps {
+                    let from = step["from_filename"].as_str().unwrap();
+                    let to = step["to_filename"].as_str().unwrap();
+                    assert!(err.message.contains(from) && err.message.contains(to));
+                    let dir = e.exe_path.parent().unwrap();
+                    assert!(!dir.join(to).exists());
+                    fs::rename(dir.join(from), dir.join(to))?;
+                }
+            } else {
+                assert_eq!(err.error, "IO_ERROR");
+            }
+            assert_eq!(fs::read(&e.exe_path)?, b"v16");
+            let path = details["guard_dir"].as_str().unwrap();
+            assert!(err.message.contains(path));
+            let rescue = Path::new(path);
+            assert!(path_filename(rescue).starts_with(ROLLBACK_RESCUE_PREFIX));
+            cleanup_app_update_remnants(&e.exe_path, &e.root);
+            assert!(rescue.join("settings.json").is_file());
+            let db = rusqlite::Connection::open_with_flags(
+                rescue.join("manager.db"),
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )?;
+            let note: String = db.query_row(
+                "SELECT body FROM suite_notes WHERE id='uid:Rescue'",
+                [],
+                |row| row.get(0),
+            )?;
+            assert!(note.contains("回退前"));
+        }
         Ok(())
     }
 
@@ -3751,7 +3937,9 @@ mod tests {
         assert_eq!(fs::read(&e.exe_path)?, v16);
         assert_eq!(fs::read(old_exe_path(&e.exe_path))?, v15);
         assert!(!rolled_back_exe_path(&e.exe_path).exists());
-        assert!(!e.root.join(ROLLBACK_GUARD_DIR_NAME).exists());
+        assert!(!fs::read_dir(&e.root)?
+            .flatten()
+            .any(|p| txt(p.file_name()).starts_with(ROLLBACK_RESCUE_PREFIX)));
 
         // 核验：数据库完整恢复回 v1.6（新建表与新笔记都在！）
         let val: String =

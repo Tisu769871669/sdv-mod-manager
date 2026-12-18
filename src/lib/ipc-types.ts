@@ -2705,6 +2705,24 @@ export interface AppUpdateApplyResult {
   status: AppUpdateStatus;
 }
 
+export interface AppUpdateRenameStep {
+  from_filename: string;
+  to_filename: string;
+}
+
+/** APP_UPDATE_SWAP_BROKEN 的 details。旧版可能只给出最后一步。 */
+export interface AppUpdateSwapBrokenDetails extends AppUpdateRenameStep {
+  rename_steps?: AppUpdateRenameStep[];
+  from_path: string;
+  to_path: string;
+  exe_dir: string;
+  swap_error: string;
+  heal_error: string;
+  releases_url: string;
+  /** 数据恢复也失败时的保护副本目录，IO_ERROR 也可能单独提供此字段。 */
+  guard_dir?: string;
+}
+
 export interface AppUpdateRollbackResult {
   restored_version: string | null;
   exe_path: string;

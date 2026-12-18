@@ -122,63 +122,75 @@ pub(super) fn scan_log_session(path: &Path) -> (bool, Vec<String>) {
     (mods_loaded, saves)
 }
 
-/// 读取单个存档核心文件（`SaveGameInfo` 与主存档 XML）的最新修改时间，用于准确判断会话期间是否真实存过档
-fn current_save_core_mtime(saves_dir: &Path, folder: &str) -> Option<std::time::SystemTime> {
-    let save_dir = checked(saves_dir, folder).ok()?;
-    let info_mtime = checked(&save_dir, "SaveGameInfo")
-        .ok()
-        .and_then(|f| long_path(&f).metadata().ok())
-        .filter(|m| m.is_file())
-        .and_then(|m| m.modified().ok());
-    let main_mtime = checked(&save_dir, folder)
-        .ok()
-        .and_then(|f| long_path(&f).metadata().ok())
-        .filter(|m| m.is_file())
-        .and_then(|m| m.modified().ok());
-    match (info_mtime, main_mtime) {
-        (Some(a), Some(b)) => Some(a.max(b)),
-        (Some(a), None) => Some(a),
-        (None, Some(b)) => Some(b),
-        (None, None) => None,
-    }
+/// 只比较 SaveGameInfo 自身，避免主 XML 或云同步单独刷新时间戳造成误判。
+pub(super) struct SaveInfoStamp {
+    mtime: std::time::SystemTime,
+    len: u64,
+    hash: [u8; 32],
 }
 
-/// V1.5 F3 / V1.6 M5：启动游戏前记录各存档内部核心文件（`SaveGameInfo` 与主存档 XML，绝不用外层存档目录）的修改时间快照
-pub(super) fn snapshot_save_info_mtimes(
-    saves_dir: &Path,
-) -> HashMap<String, std::time::SystemTime> {
+fn save_info_stamp(saves_dir: &Path, folder: &str) -> Option<SaveInfoStamp> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let dir = checked(saves_dir, folder).ok()?;
+    let path = checked(&dir, "SaveGameInfo").ok()?;
+    let mut file = fs::File::open(long_path(&path)).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > 8 << 20 {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    (&mut file)
+        .take(meta.len() + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() as u64 != meta.len() || bytes.is_empty() {
+        return None;
+    }
+    Some(SaveInfoStamp {
+        mtime: meta.modified().ok()?,
+        len: meta.len(),
+        hash: Sha256::digest(&bytes).into(),
+    })
+}
+
+// 已知目录但当时无法读取时保留空标记，不能将其当作新建存档。
+pub(super) type SaveInfoSnapshot = HashMap<String, Option<SaveInfoStamp>>;
+
+pub(super) fn snapshot_save_info_mtimes(saves_dir: &Path) -> SaveInfoSnapshot {
     let mut out = HashMap::new();
     let Ok(rd) = fs::read_dir(long_path(saves_dir)) else {
         return out;
     };
     for entry in rd.flatten() {
-        if !entry.file_type().is_ok_and(|t| t.is_dir()) {
-            continue;
-        }
-        let folder = txt(entry.file_name());
-        if let Some(mtime) = current_save_core_mtime(saves_dir, &folder) {
-            out.insert(folder, mtime);
+        if entry.file_type().is_ok_and(|t| t.is_dir()) {
+            let folder = txt(entry.file_name());
+            let stamp = save_info_stamp(saves_dir, &folder);
+            out.insert(folder, stamp);
         }
     }
     out
 }
 
-/// V1.6 M5：比对退出时与进游戏前各存档核心文件的修改时间，返回本次会话中真实存过档（mtime 严格变新或新建）的存档集合
+/// 已有存档要求时间变新且内容改变，新建存档须能读取有效的文件。
 pub(super) fn detect_modified_saves(
     saves_dir: Option<&Path>,
     loaded_saves: &[String],
-    pre_mtimes: Option<&HashMap<String, std::time::SystemTime>>,
+    pre_mtimes: Option<&SaveInfoSnapshot>,
 ) -> HashSet<String> {
     let mut modified = HashSet::new();
     let (Some(sdir), Some(pre)) = (saves_dir, pre_mtimes) else {
         return modified;
     };
     for folder in loaded_saves {
-        let Some(cur_t) = current_save_core_mtime(sdir, folder) else {
+        let Some(cur_t) = save_info_stamp(sdir, folder) else {
             continue;
         };
         let changed = match pre.get(folder) {
-            Some(&old_t) => cur_t > old_t,
+            Some(Some(old)) => {
+                cur_t.mtime > old.mtime && (cur_t.len != old.len || cur_t.hash != old.hash)
+            }
+            Some(None) => false,
             None => true,
         };
         if changed {
@@ -192,7 +204,7 @@ pub(super) fn detect_modified_saves(
 pub(super) fn detect_saves_by_info_mtime(
     saves_dir: &Path,
     launched: std::time::SystemTime,
-    pre_mtimes: Option<&HashMap<String, std::time::SystemTime>>,
+    pre_mtimes: Option<&SaveInfoSnapshot>,
 ) -> Vec<String> {
     let Ok(rd) = fs::read_dir(long_path(saves_dir)) else {
         return Vec::new();
@@ -220,7 +232,8 @@ pub(super) fn detect_saves_by_info_mtime(
         };
         let changed = match pre_mtimes {
             Some(pre) => match pre.get(&folder) {
-                Some(&old_t) => mtime > old_t,
+                Some(Some(old)) => mtime > old.mtime,
+                Some(None) => false,
                 None => mtime + std::time::Duration::from_secs(2) >= launched,
             },
             None => mtime > launched,
@@ -571,7 +584,7 @@ pub(super) fn record_exit_with_saves(
     root: &Path,
     logs: &Path,
     saves_dir: Option<&Path>,
-    pre_save_mtimes: Option<&HashMap<String, std::time::SystemTime>>,
+    pre_save_mtimes: Option<&SaveInfoSnapshot>,
     exit_code: Option<i64>,
     launched: std::time::SystemTime,
     run_secs: u64,
@@ -594,7 +607,7 @@ pub(super) fn record_exit_with_saves_and_context(
     root: &Path,
     logs: &Path,
     saves_dir: Option<&Path>,
-    pre_save_mtimes: Option<&HashMap<String, std::time::SystemTime>>,
+    pre_save_mtimes: Option<&SaveInfoSnapshot>,
     exit_code: Option<i64>,
     launched: std::time::SystemTime,
     run_secs: u64,

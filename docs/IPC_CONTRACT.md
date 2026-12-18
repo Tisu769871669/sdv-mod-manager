@@ -255,7 +255,7 @@ V1.3 数据字段：`ModSuite.compat: SmapiCompat`（`status` 规范为 `ok` / `
 | Command | Request (`payload`) | Response | 说明 |
 | :--- | :--- | :--- | :--- |
 | `get_npc_look_status` | *(无)* | `NpcLookStatus` | 查询内置 SMAPI 模组 `SdvModManager.NpcLook` 是否已安装、是否启用、已装版本与管家内置版本、`looks.json` 最近生成时间、可切换 NPC 数量、已自定义数量及最近清理的失效选择 |
-| `install_npc_look_mod` | *(无)* | `NpcLookModActionResult` | 安装、启用或更新内置 SMAPI 模组（走现有事务机制可从后悔药撤销；更新时保留 `config.json`、`choices.json` 与 `cache/`；完成后自动生成 `looks.json` 并清理失效 `choices.json`；游戏运行中拒绝） |
+| `install_npc_look_mod` | *(无)* | `NpcLookModActionResult` | 安装、启用或更新内置 SMAPI 模组（走现有事务机制可从后悔药撤销；更新时保留 `config.json`、`choices.json` 与 `cache/`；完成后自动生成 `looks.json` 并清理失效 `choices.json`；游戏运行中拒绝；外层目录停用时返回 `INVALID_INPUT`，提示先启用外层目录或移至 Mods 根目录） |
 | `disable_npc_look_mod` | *(无)* | `NpcLookModActionResult` | 通过 `.` 前缀原子停用内置 SMAPI 模组（走现有事务机制可从后悔药撤销；游戏运行中拒绝） |
 | `get_npc_look_summary` | *(无)* | `NpcLookSummaryResponse` | 汇总全部可切换外观的 NPC（供图鉴卡片打角标）：含每个 NPC 的立绘/行走图候选数、当前选择、`portraiture_managed`、`has_partial_option` 以及按 `id` 并集合并后的候选套列表 `sets: [{ id, name, has_portrait, has_sprite }]` |
 | `get_npc_look_candidates` | `NpcDetailRequest` | `NpcLookCandidatesResponse` | 获取指定 NPC 的立绘与行走图候选列表：每个 Option 含 `preview`（复用现有 `NpcAvatarRef` 与 `read_preview_images` 预览链路）、`partial` 与中文 `notes`、变体标签列表、默认与当前选中态，以及按套合并列表 `sets` |
@@ -1130,9 +1130,9 @@ export interface StagingPortraiturePack {
   3. **存档与方案绑定变化时**：`create_profile`、`update_profile`、`delete_profile`、`resolve_save_profile_mismatch`（`rebind_to_played`）；
   4. **启动游戏前**：`launch_game` 在拉起 `StardewModdingAPI.exe` 前增量校验各存档主文件 `mtime`，仅对变新存档重扫；`launch_for_save` 则仅增量同步目标存档，避免启动前扫描无关存档。同时会先取消后台预扫 `BG_WARM`，防止并发抢资源；
   5. **游戏运行期间延迟写盘**：游戏运行时，`sync_save_guard` IPC 及任何变更钩子均不写 `save-guard.json`，仅登记待写标记（`sync_save_guard` 返回 `synced: false, wrote_file: false, deferred: true`），待游戏退出后统一同步；
-  6. **游戏退出后（先推退出事件 + 主引擎异步增量同步 + 方案 A 历史清理）**：退出监控先判定退出类型并补记启动记录，**立即**发出 `game_status_changed(false)` 与 `smapi_launch_update(phase="exited")`，随后将 save-guard 增量同步派回主 `AppState` 的 `Engine` 串行执行（不再新开 `Engine::open`，绝不干扰后台下载中的 `.part` 文件），完成后再推送 `save_guard_updated`。当玩家在缺少某模组的状态下进档并**实际保存了档**（退出时该存档 `mtime` 比进游戏前新），自动从该存档的历史表移除该模组的纯 C# 兜底及纯历史兜底条目；若选「返回标题画面（不存档）」导致 `mtime` 未变，则保留条目；XML / `modData` 实际扫描仍查到证据的以扫描结果为准；
+  6. **游戏退出后（先推退出事件 + 主引擎异步增量同步 + 方案 A 历史清理）**：退出监控先判定退出类型并补记启动记录，**立即**发出 `game_status_changed(false)` 与 `smapi_launch_update(phase="exited")`，随后将 save-guard 增量同步派回主 `AppState` 的 `Engine` 串行执行（不再新开 `Engine::open`，绝不干扰后台下载中的 `.part` 文件），完成后再推送 `save_guard_updated`。当玩家在缺少某模组的状态下进档并**实际保存了档**（已有档要求 `SaveGameInfo` 的 mtime 变新且长度或 SHA-256 改变，新建档需能读取该文件），自动从该存档的历史表移除该模组的纯 C# 兜底及纯历史兜底条目；若选「返回标题画面（不存档）」或仅刷新时间戳，则保留原条目且不新增当次 C# 兜底；XML / `modData` 实际扫描仍查到证据的以扫描结果为准；
   7. **内置模组安装/启用/更新完成或显式调用 `sync_save_guard` 时**。
-- **缓存与安全扫描上限**：每个存档的扫描结果按 `(主存档文件 mtime, 主存档文件字节数, spacecore-serialization.json mtime, 仅影响 adds_to_save 的模组库索引指纹)` 持久化缓存于 SQLite（仅改动汉化或纯外观贴图包不会触发全部存档缓存失效）；XML 流式扫描施加防御上限（`text_buf` 截断 4 KiB、嵌套栈深度上限 256、单文件读取上限 512 MiB，超限时视作无法检查并安全放行）。
+- **缓存与安全扫描上限**：每个存档的扫描结果按 `(主存档文件 mtime, 主存档文件字节数, spacecore-serialization.json mtime, 反查索引指纹，含未知框架的内容包 UID 与 CP 静态 Include 文档摘要)` 持久化缓存于 SQLite（仅改动汉化或纯外观贴图包不会触发全部存档缓存失效）；XML 流式扫描施加防御上限（`text_buf` 截断 4 KiB、嵌套栈深度上限 256、单文件读取上限 512 MiB，超限时视作无法检查并安全放行）。
 - **`save-guard.json` 示例 JSON**：
   ```json
   {
@@ -1200,7 +1200,7 @@ export interface StagingPortraiturePack {
 
 1. **`get_save_guard_status`**：
    - **参数**：无。
-   - **行为说明**：优先直接读取 SQLite 扫描缓存并实时核对当前模组启停与方案绑定；若存在尚未扫描或已过期的存档，对应条目返回 `status_kind: "unscanned"`，并在游戏未运行时于后台线程静默预扫，完成后推送 `"save_guard_updated"` 事件（绝不阻塞界面，也不与启动游戏抢资源）。若 `Saves/` 目录尚不存在则返回 `saves: []`。
+   - **行为说明**：游戏退出后若存在待写标记，首次查询状态或存档明细先做一次整库增量同步。通常直接读取 SQLite 扫描缓存并实时核对当前模组启停与方案绑定；若存在尚未扫描或已过期的存档，对应条目返回 `status_kind: "unscanned"`，并在游戏未运行时于后台线程静默预扫，完成后推送 `"save_guard_updated"` 事件（绝不阻塞界面，也不与启动游戏抢资源）。若 `Saves/` 目录尚不存在则返回 `saves: []`。
    - **错误码**：`NOT_FOUND`（`Mods/` 路径未配置）、`IO_ERROR`、`DB_ERROR`。
    - **示例 JSON（`SaveGuardStatusResponse`）**：
      ```json
@@ -1452,7 +1452,7 @@ export interface SyncSaveGuardResult {
    - **Windows 运行中改名替换与杀软抗抖动**：替换前二次复核 `.sdv-app-update-ready.exe` 的 SHA-256；若已存在旧 `.exe.old`，先改名暂存为 `.exe.old.prev`（绝不提前删除），待全部替换完成后才清理，中途失败自动还原。两次主改名（`.exe -> .exe.old`、`ready -> .exe`）均内置 5 次 × 150ms 退避重试以扛过杀毒软件短暂扫描；若第二步失败则立即把 `.old` 改回原名并检查返回值——若自愈也失败，返回 `APP_UPDATE_SWAP_BROKEN`（绝不谎称「已自动恢复」），在 `details` 中给出需手动改回的两个完整文件名。
    - **一键回到上一版（如实说明数据还原范围）**：
      - **完整还原范围**：回退会将**整个 `data/manager.db` 与 `data/settings.json` 整体恢复到升级前备份**——不仅包括后悔药记录与玩法方案，还包括升级后新增/修改的回收站记录、存档备份记录、标签、笔记、汉化配对、互斥组、API Key 与各项设置（`Mods/` 与星露谷 `Saves/` 文件本身不受影响）。
-     - **原子保护与强制立即重启**：回退前先校验备份中的 `manager.db` 完整性与 `settings.json` 可解析性，并为当前运行中的 `manager.db` 与 `settings.json` 在 `data/.app_update_rollback_guard/` 留下临时保护副本；后续 exe 换回、单事务 `ATTACH DATABASE` 还原或 `settings.json` 写回中任意一步失败，都会将 exe、数据库与设置整体恢复（且绝不吞掉任何 rename 错误，自愈失败同样返回 `APP_UPDATE_SWAP_BROKEN`）。回退成功后返回 `must_restart_immediately: true`，因数据库表结构已回到旧版，前端必须只允许立即重启。
+     - **原子保护与强制立即重启**：回退前先校验备份中的 `manager.db` 完整性与 `settings.json` 可解析性，并为当前运行中的 `manager.db` 与 `settings.json` 在 `data/app_update_rollback_rescue-<唯一 ID>/` 留下独立保护副本；后续 exe 换回、单事务 `ATTACH DATABASE` 还原或 `settings.json` 写回中任意一步失败，都会将 exe、数据库与设置整体恢复（且绝不吞掉任何 rename 错误，自愈失败同样返回 `APP_UPDATE_SWAP_BROKEN`）。数据恢复失败时保留副本，`IO_ERROR` 或 `APP_UPDATE_SWAP_BROKEN` 的 `details.guard_dir` 和提示均给出实际路径，启动清理和下次回退不会移除该目录。回退成功后返回 `must_restart_immediately: true`，因数据库表结构已回到旧版，前端必须只允许立即重启。
      - **降级回 v1.5 残留说明**：从 v1.6 回退到 v1.5.0 后，v1.5 不会自动清理 `SDV-Mod-Manager.exe.rolled-back`（无害，用户可手动删除，或再次升级到 v1.6+ 启动时自动清理）。
    - **安全重启握手**：`restart_app` 在主线程同步释放单实例锁后，以 `--wait-pid <旧pid>` 同步拉起目标 exe；新进程（v1.6+）在初始化单实例锁、清理残留与打开数据库前先等待旧进程完全退出（最多 10 秒）；若拉起失败则不退出当前管家并返回 `APP_UPDATE_RESTART_FAILED`。回退后拉起 v1.5.0 时，因主线程已先彻底释放单实例锁，且 v1.5.0 会忽略非 `nxm://` 的命令行参数，可正常启动而不被转发或自退。
 
@@ -1485,9 +1485,9 @@ export interface SyncSaveGuardResult {
   - `APP_UPDATE_RATE_LIMITED`：GitHub 匿名接口限流（HTTP 403 / 429，`details: { "releases_url": "..." }`）；前端提示访问频繁稍后再试，提供「打开下载页」按钮。
   - `APP_UPDATE_DIR_NOT_WRITABLE`：管家所在文件夹只读或无管理员写入权限，如位于 `Program Files`（`details: { "exe_dir": "...", "releases_url": "..." }`）；前端提示把管家文件夹移到普通盘符目录，或点击「打开下载页」手动下载。
   - `APP_UPDATE_FILE_LOCKED`：目标文件被杀毒软件或其他程序临时独占占用（Windows `os error 32/33`，`details: { "exe_dir": "...", "releases_url": "..." }`）；前端提示文件被杀软临时占用、请稍后重试或打开下载页手动更新，不再误报「目录不可写」。
-  - `APP_UPDATE_SWAP_BROKEN`：替换或回退中途失败，且自动将备份程序改回原名时也失败（`details: { "from_filename": "...", "to_filename": "...", "from_path": "...", "to_path": "...", "exe_dir": "...", "swap_error": "...", "heal_error": "...", "releases_url": "..." }`）；前端必须醒目展示需手动把 `from_filename` 改回 `to_filename`，绝不提示「已自动恢复」，并提供打开目录与下载页入口。
+  - `APP_UPDATE_SWAP_BROKEN`：替换或回退中途失败，且自动将备份程序改回原名时也失败（`details: { "from_filename": "...", "to_filename": "...", "from_path": "...", "to_path": "...", "exe_dir": "...", "swap_error": "...", "heal_error": "...", "releases_url": "..." }`）；前端优先按 `details.rename_steps: AppUpdateRenameStep[]` 顺序展示各步 `from_filename` 到 `to_filename` 的改名操作。正式文件名被占用时先移走旧版，再还原新版，旧字段只描述最后一步。缺少该数组时展示后端原文，绝不提示「已自动恢复」，并提供打开目录与下载页入口。
   - `APP_UPDATE_ROLLBACK_BISECT_ACTIVE`：当前存在正在进行的闪退排查（`details: null`）；前端提示先在「问题修复」页完成或取消闪退排查后再回退版本。
-  - `APP_UPDATE_RESTART_FAILED`：重启时目标 `SDV-Mod-Manager.exe` 缺失或被杀软拦截拉起失败，当前管家未退出（`details: { "exe_path": "...", "releases_url": "..." }`）；前端提示检查杀软隔离区或手动双击启动，并提供打开下载页入口。
+  - `APP_UPDATE_RESTART_FAILED`：单实例锁释放未确认（含 5 秒超时，无 details，不启动新进程，允许重试），或目标 `SDV-Mod-Manager.exe` 缺失或被杀软拦截拉起失败，当前管家未退出（`details: { "exe_path": "...", "releases_url": "..." }`）；前端提示按原文重试或先关闭当前管家再重新打开，并提供打开下载页入口。
   - `APP_UPDATE_DIGEST_MISSING`：Release 缺少 `.exe` 资产或缺少 `sha256:...` 摘要（`details: { "releases_url": "..." }`）；前端提示无法自动核验安装包，提供「打开下载页」手动查看。
   - `APP_UPDATE_CHECKSUM_MISMATCH`：下载文件 SHA-256 与 GitHub `digest` 不一致，临时文件已自动删除（`details: { "expected_sha256": "...", "actual_sha256": "...", "releases_url": "..." }`）；前端提示文件损坏已自动清理，提供「重新下载」与「打开下载页」。
   - `APP_UPDATE_CANCELLED`：玩家主动点击取消下载，临时文件已删除（`details: null`）；前端收起进度条并回到「立即更新」初始态，无需弹红字报错。
