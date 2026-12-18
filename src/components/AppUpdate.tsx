@@ -124,6 +124,24 @@ interface Explained {
   goBisect?: boolean;
   /** 醒目红框 + 原样显示后端文案，且不能随手关掉 */
   severe?: boolean;
+  /** 原样显示后端文案（不是严重错误也要原话的，比如重启失败） */
+  showMessage?: boolean;
+  /** 要玩家按顺序手动改名的步骤（SWAP_BROKEN 的 rename_steps） */
+  steps?: { from: string; to: string }[];
+  /** 回退失败时留下的救援副本目录：醒目显示，叫玩家不要删 */
+  guardDir?: string | null;
+}
+
+/** SWAP_BROKEN 的改名步骤：以 rename_steps 为准；旧后端只有 from_filename / to_filename（只对应最后一步） */
+function renameSteps(d: Record<string, unknown> | null): { from: string; to: string }[] {
+  const raw = d?.rename_steps;
+  if (Array.isArray(raw)) {
+    const steps = raw
+      .map((x) => (x && typeof x === "object" ? { from: str((x as Record<string, unknown>).from_filename), to: str((x as Record<string, unknown>).to_filename) } : null))
+      .filter((x): x is { from: string; to: string } => !!x?.from && !!x.to);
+    if (steps.length) return steps;
+  }
+  return [{ from: str(d?.from_filename) ?? "SDV-Mod-Manager.exe.old", to: str(d?.to_filename) ?? "SDV-Mod-Manager.exe" }];
 }
 
 export function explainUpdateError(e: UpdateError): Explained {
@@ -176,15 +194,28 @@ export function explainUpdateError(e: UpdateError): Explained {
         openPage: true,
       };
     case "APP_UPDATE_SWAP_BROKEN": {
-      const from = str(e.details?.from_filename) ?? "SDV-Mod-Manager.exe.old";
-      const to = str(e.details?.to_filename) ?? "SDV-Mod-Manager.exe";
+      const steps = renameSteps(e.details);
       const dir = str(e.details?.exe_dir);
+      const last = steps[steps.length - 1].to;
       return {
-        title: "程序文件没换完，需要你手动改一个文件名",
-        next: `打开管家所在的文件夹${dir ? `（${dir}）` : ""}，找到「${from}」，把它改名成「${to}」，然后双击「${to}」打开管家。改好之前不要删这个文件夹里的任何文件。`,
+        title: steps.length > 1 ? "程序文件没换完，需要你手动改几个文件名" : "程序文件没换完，需要你手动改一个文件名",
+        next: `打开管家所在的文件夹${dir ? `（${dir}）` : ""}，按下面的顺序改名，改完双击「${last}」打开管家。改好之前不要删这个文件夹里的任何文件。`,
         openPage: true,
         openFolder: dir,
         severe: true,
+        steps,
+        guardDir: str(e.details?.guard_dir),
+      };
+    }
+    case "IO_ERROR": {
+      const guard = str(e.details?.guard_dir);
+      if (!guard) return { title: e.op === "check" ? "没查到新版本信息" : "这一步没成功", next: e.message, openPage: true };
+      return {
+        title: "回退没完成，管家留了一份救援副本",
+        next: "下面这个文件夹里存着回退前的数据库和设置，是找回数据的依据。",
+        openPage: true,
+        severe: true,
+        guardDir: guard,
       };
     }
     case "APP_UPDATE_ROLLBACK_BISECT_ACTIVE":
@@ -193,11 +224,14 @@ export function explainUpdateError(e: UpdateError): Explained {
       const exe = str(e.details?.exe_path);
       return {
         title: "没能重新打开管家（可能被杀毒软件拦了），当前管家还开着",
-        next: `${exe ? `管家程序在：${exe}。` : ""}先看看杀毒软件的隔离区有没有拦下它；然后打开这个文件夹，双击 SDV-Mod-Manager.exe 手动启动。实在不行就打开下载页重新下载。`,
+        next: exe
+          ? `管家程序在：${exe}。先看看杀毒软件的隔离区有没有拦下它；然后打开这个文件夹，双击 SDV-Mod-Manager.exe 手动启动。实在不行就打开下载页重新下载。`
+          : "可以点「再试一次」；还不行就先关掉这个管家，再重新打开。",
         retry: "restart",
         retryLabel: "再试一次",
         openPage: true,
         openFolder: exe ? dirOf(exe) : null,
+        showMessage: true,
       };
     }
     default:
@@ -486,7 +520,7 @@ function ErrorBox({ err, onRetry, onOpenPage, onOpenFolder, onGoBisect, onClose 
       <div className="min-w-0 flex-1">
         <p className="text-callout font-medium text-danger">{x.title}</p>
         {/* 严重错误（如程序文件没换完）原样显示后端的话，再给大白话的下一步 */}
-        {x.severe && err.message && (
+        {(x.severe || x.showMessage) && err.message && (
           <p className="mt-1 text-footnote leading-relaxed [overflow-wrap:anywhere] text-ink" data-testid="app-update-error-message">
             {err.message}
           </p>
@@ -494,6 +528,25 @@ function ErrorBox({ err, onRetry, onOpenPage, onOpenFolder, onGoBisect, onClose 
         <p className="mt-0.5 text-footnote leading-relaxed [overflow-wrap:anywhere] text-ink-2" data-testid="app-update-error-next">
           {x.next}
         </p>
+        {x.steps && (
+          <ol className="mt-1.5 space-y-1" data-testid="app-update-rename-steps">
+            {x.steps.map((st, i) => (
+              <li key={`${i}-${st.from}`} className="text-footnote leading-relaxed [overflow-wrap:anywhere] text-ink">
+                第 {i + 1} 步：把「<span className="num font-medium">{st.from}</span>」改名为「<span className="num font-medium">{st.to}</span>」
+              </li>
+            ))}
+          </ol>
+        )}
+        {x.guardDir && (
+          <div className="mt-2 rounded-ctl bg-surface px-3 py-2 ring-1 ring-danger/40" data-testid="app-update-guard-dir">
+            <p className="text-footnote font-medium text-danger">请不要删除这个文件夹：</p>
+            <p className="num mt-0.5 text-footnote break-all select-text text-ink">{x.guardDir}</p>
+            <p className="mt-0.5 text-caption text-ink-3">里面是回退前的数据库和设置，出了问题可以靠它找回数据。</p>
+            <Button size="xs" variant="secondary" className="mt-1.5" icon={<FolderOpen className="size-3" />} onClick={() => onOpenFolder(dirOf(x.guardDir!))}>
+              打开所在文件夹
+            </Button>
+          </div>
+        )}
         {hasActions && (
           <div className="mt-2 flex flex-wrap gap-2">
             {x.retry && (

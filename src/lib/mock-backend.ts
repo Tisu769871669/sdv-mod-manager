@@ -434,7 +434,7 @@ interface MockAppUpdateState {
   rollbackBackedUpAt: string | null;
   rollbackSettingsSnap: SettingsPublic | null;
   exeDirWritable: boolean;
-  errorMode: "none" | "network_error" | "rate_limited" | "checksum_mismatch" | "digest_missing" | "file_locked" | "swap_broken" | "restart_failed";
+  errorMode: "none" | "network_error" | "rate_limited" | "checksum_mismatch" | "digest_missing" | "file_locked" | "swap_broken" | "swap_broken_steps" | "restart_failed" | "restart_lock_timeout" | "rollback_rescue";
   /** 仅 Mock：强制「闪退排查进行中」（null = 看真实的排查状态） */
   bisectOverride: boolean | null;
   /** 仅 Mock：每一段下载进度的间隔（e2e 取消下载 / 截图进度条时调慢） */
@@ -4099,6 +4099,9 @@ const handlers: Record<string, Handler> = {
     guardGame();
     const state = st();
     const look = state.npcLook;
+    if (mockSaveGuard.builtinParentDisabled) {
+      fail("INVALID_INPUT", "内置模组的外层文件夹「[0]管家自带」被停用了，请先启用外层文件夹，或将内置模组移到 Mods 根目录。");
+    }
     const prev = { installed: look.installed, enabled: look.enabled, ver: look.installedVersion };
     let action: NpcLookModActionResult["action"] = "already_ready";
     let message = `内置模组已是最新启用态（v${look.bundledVersion}），已刷新外观列表`;
@@ -4686,7 +4689,8 @@ Object.assign(handlers, mockBisect(bisectHost), {
     return res;
   },
   /** 仅 Mock：e2e / 演示切换进存档保护场景（内置模组版本、没扫描过的存档、闪退排查中） */
-  mock_v16_save_guard: (p: { builtin_version?: string | null; builtin_enabled?: boolean; unscanned?: boolean; scan_ms?: number; bisect_active?: boolean | null }): SimpleOk => {
+  mock_v16_save_guard: (p: { builtin_version?: string | null; builtin_enabled?: boolean; unscanned?: boolean; scan_ms?: number; bisect_active?: boolean | null; builtin_parent_disabled?: boolean }): SimpleOk => {
+    if (p.builtin_parent_disabled !== undefined) mockSaveGuard.builtinParentDisabled = p.builtin_parent_disabled;
     const look = st().npcLook;
     if (p.builtin_version !== undefined) {
       look.installed = p.builtin_version !== null;
@@ -4983,6 +4987,29 @@ Object.assign(handlers, mockBisect(bisectHost), {
         releases_url: RELEASES_URL,
       });
     }
+    if (u.errorMode === "swap_broken_steps") {
+      // 第二轮后端：rename_steps 按顺序列出全部改名（正式文件名被占用时先移走旧版、再还原新版）；
+      // 数据恢复也失败时 details 里还会带 guard_dir（救援副本目录）
+      fail(
+        "APP_UPDATE_SWAP_BROKEN",
+        "替换管家程序时中途失败，自动还原也失败了。请按顺序手动改名：先把「SDV-Mod-Manager.exe」改名为「SDV-Mod-Manager.exe.failed」，再把「SDV-Mod-Manager.exe.old」改名为「SDV-Mod-Manager.exe」。",
+        {
+          rename_steps: [
+            { from_filename: "SDV-Mod-Manager.exe", to_filename: "SDV-Mod-Manager.exe.failed" },
+            { from_filename: "SDV-Mod-Manager.exe.old", to_filename: "SDV-Mod-Manager.exe" },
+          ],
+          from_filename: "SDV-Mod-Manager.exe.old",
+          to_filename: "SDV-Mod-Manager.exe",
+          from_path: oldExePath,
+          to_path: exePath,
+          exe_dir: exeDir,
+          swap_error: "拒绝访问。 (os error 5)",
+          heal_error: "另一个程序正在使用此文件，进程无法访问。 (os error 32)",
+          releases_url: RELEASES_URL,
+          guard_dir: `${DATA_DIR}\\app_update_rollback_rescue-20261218-1a2b3c`,
+        },
+      );
+    }
     if (u.errorMode === "swap_broken") {
       fail(
         "APP_UPDATE_SWAP_BROKEN",
@@ -5039,6 +5066,12 @@ Object.assign(handlers, mockBisect(bisectHost), {
     if (!u.canRollback) {
       fail("APP_UPDATE_BACKUP_MISSING", "找不到上一版程序（.exe.old）或升级前数据备份，为保护当前数据无法回退。");
     }
+    if (u.errorMode === "rollback_rescue") {
+      fail("IO_ERROR", "回退时写回设置失败，把数据恢复到回退前也没完全成功。回退前的数据库和设置已经另存了一份，请不要删除那个文件夹。", {
+        guard_dir: `${DATA_DIR}\\app_update_rollback_rescue-20261218-4d5e6f`,
+        releases_url: "https://github.com/Tisu769871669/sdv-mod-manager/releases",
+      });
+    }
     await sleep(100);
     const restoredVersion = u.rollbackVersion;
     const hadSettings = !!u.rollbackSettingsSnap;
@@ -5075,6 +5108,10 @@ Object.assign(handlers, mockBisect(bisectHost), {
         exe_path: "E:\\Tools\\SDV-Mod-Manager\\SDV-Mod-Manager.exe",
         releases_url: "https://github.com/Tisu769871669/sdv-mod-manager/releases",
       });
+    }
+    if (u.errorMode === "restart_lock_timeout") {
+      // 第二轮后端：单实例锁 5 秒内没确认释放时不启动新进程、不带 details，允许重试
+      fail("APP_UPDATE_RESTART_FAILED", "管家没能在 5 秒内确认释放单实例锁，为避免同时开两个管家，这次没有重启。请再试一次，或先关闭当前管家再重新打开。");
     }
     if (u.pendingRestart && u.pendingRestartVersion) {
       u.currentVersion = u.pendingRestartVersion;
@@ -5277,11 +5314,12 @@ Object.assign(handlers, mockBisect(bisectHost), {
 });
 
 /** 仅 Mock：进存档保护的演示场景状态 */
-const mockSaveGuard: { unscanned: boolean; scanning: boolean; scanMs: number; bisectOverride: boolean | null } = {
+const mockSaveGuard: { unscanned: boolean; scanning: boolean; scanMs: number; bisectOverride: boolean | null; builtinParentDisabled: boolean } = {
   unscanned: false,
   scanning: false,
   scanMs: 1500,
   bisectOverride: null,
+  builtinParentDisabled: false,
 };
 
 /** 演示用的远端新版本号：工程版本的下一个小版本（1.6.0 → 1.7.0） */

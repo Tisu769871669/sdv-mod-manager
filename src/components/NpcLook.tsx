@@ -6,7 +6,7 @@ import type { NpcLookCandidatesResponse, NpcLookHdFolderSummary, NpcLookHdOption
 import { api } from "../lib/tauri-bridge";
 import { useApp } from "../lib/app-context";
 import { useAsync, type AsyncState } from "../lib/hooks";
-import { errorCode } from "../lib/errors";
+import { errorCode, errorMessage } from "../lib/errors";
 import { cx, formatNumber } from "../lib/format";
 import { bulkCount, bulkSets, cmpVersion, hdSourceText, lookCleanedNames, setCoverText, variantChips, type BulkSet, type LookKind } from "../lib/npc-look-words";
 import { Modal, ModalIcon, Popover, useConfirm, useToast } from "./overlays";
@@ -26,6 +26,9 @@ export function useLookModAction() {
   const { bump, bumpLooks } = useApp();
   const toast = useToast();
   const [busy, setBusy] = useState(false);
+  // 内置模组放在被停用的父文件夹里时，安装 / 启用会被后端以 INVALID_INPUT 拒绝：
+  // 原样显示后端的话（告诉玩家先启用外层文件夹或挪到 Mods 根目录），处理好后可以重试
+  const [blocked, setBlocked] = useState<string | null>(null);
   const run = async (what: "install" | "disable") => {
     setBusy(true);
     try {
@@ -62,23 +65,41 @@ export function useLookModAction() {
       });
       bump();
       bumpLooks();
+      setBlocked(null);
     } catch (e) {
-      toast.error(what === "install" ? "换装模组没装上" : "换装模组没能停用", e);
+      if (what === "install" && errorCode(e) === "INVALID_INPUT") {
+        const msg = errorMessage(e);
+        setBlocked(msg);
+        toast.push({ tone: "warning", title: "内置模组没能启用", message: msg, duration: 12000, action: { label: "重试", onClick: () => void run("install") } });
+      } else toast.error(what === "install" ? "换装模组没装上" : "换装模组没能停用", e);
     } finally {
       setBusy(false);
     }
   };
-  return { busy, install: () => run("install"), disable: () => run("disable") };
+  return { busy, blocked, install: () => run("install"), disable: () => run("disable") };
 }
 
 type ModState = "missing" | "disabled" | "update" | "ready";
 const modState = (s: NpcLookStatus): ModState => (!s.installed ? "missing" : !s.enabled ? "disabled" : s.update_available ? "update" : "ready");
 
+/** 内置模组装不上 / 启用不了时（比如外层文件夹被停用），原样显示后端的话，处理好后重试 */
+export function LookModBlockedNote({ message, busy, onRetry, disabled }: { message: string; busy: boolean; onRetry: () => void; disabled?: boolean }) {
+  return (
+    <div className="flex w-full flex-wrap items-center gap-x-3 gap-y-2 rounded-ctl bg-warning-soft px-3 py-2" data-testid="look-mod-blocked">
+      <TriangleAlert className="size-4 shrink-0 text-warning" />
+      <p className="min-w-[200px] flex-1 text-footnote leading-relaxed [overflow-wrap:anywhere] text-ink">{message}</p>
+      <Button size="sm" variant="secondary" loading={busy} disabled={disabled} onClick={onRetry} data-testid="look-mod-retry">
+        处理好了，重试
+      </Button>
+    </div>
+  );
+}
+
 /* ══════════════════════════ 状态条 ══════════════════════════ */
 
 export function NpcLookStatusBar({ summary }: { summary: NpcLookSummaryResponse | null }) {
   const { gameRunning } = useApp();
-  const { busy, install, disable } = useLookModAction();
+  const { busy, blocked, install, disable } = useLookModAction();
   if (!summary) return null;
   const s = summary.status;
   const state = modState(s);
@@ -120,6 +141,7 @@ export function NpcLookStatusBar({ summary }: { summary: NpcLookSummaryResponse 
         <p className="mt-0.5 text-footnote leading-relaxed text-ink-2">{t.body}</p>
         {gameNote && <p className="mt-0.5 text-caption text-warning">{gameNote}</p>}
       </div>
+      {blocked && state !== "ready" && <LookModBlockedNote message={blocked} busy={busy} disabled={gameRunning} onRetry={() => void install()} />}
       {t.btn ? (
         <Button size="sm" variant="primary" loading={busy} disabled={gameRunning} title={gameNote ?? undefined} onClick={() => void install()} data-testid="npc-look-mod-action">
           {t.btn}

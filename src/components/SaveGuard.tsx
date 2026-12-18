@@ -10,7 +10,7 @@ import { useAsync, type AsyncState } from "../lib/hooks";
 import { cmpVersion } from "../lib/npc-look-words";
 import { formatBeijing } from "../lib/format";
 import { Modal, ModalIcon, useToast } from "./overlays";
-import { useLookModAction } from "./NpcLook";
+import { LookModBlockedNote, useLookModAction } from "./NpcLook";
 import { Badge, Button, ErrorState, LoadingBlock } from "./ui";
 
 export const SAVE_GUARD_MIN = "1.2.0";
@@ -79,6 +79,7 @@ export function SaveGuardOverview({ status }: { status: AsyncState<SaveGuardStat
                 {!s.builtin_installed ? "安装内置模组" : !s.builtin_enabled && !lowVersion ? "启用内置模组" : `更新到 v${s.bundled_version}`}
               </Button>
               {playing && <span className="w-full text-caption text-warning">游戏开着时不能装模组，先退出游戏</span>}
+              {look.blocked && <LookModBlockedNote message={look.blocked} busy={look.busy} disabled={playing} onRetry={fixBuiltin} />}
             </div>
           )}
           {s && s.bisect_active && (
