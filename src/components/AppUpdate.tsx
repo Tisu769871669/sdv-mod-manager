@@ -96,7 +96,8 @@ function releasesUrlOf(err: unknown): string {
 
 function fail(op: Op, err: unknown) {
   const d = err instanceof IpcError && err.details && typeof err.details === "object" ? (err.details as Record<string, unknown>) : null;
-  patch({ error: { op, code: err instanceof IpcError ? err.code : null, message: errorMessage(err), releasesUrl: releasesUrlOf(err), details: d } });
+  // 出错时和错误提示一起停掉转圈：后面还要等一次状态刷新，不能让错误已经出来了按钮还在转
+  patch({ busy: null, error: { op, code: err instanceof IpcError ? err.code : null, message: errorMessage(err), releasesUrl: releasesUrlOf(err), details: d } });
 }
 
 /** 回退成功后（数据库已回到旧版结构）只能立即重启，不能「稍后手动重启」 */
@@ -315,7 +316,6 @@ function useUpdateActions() {
       patch({ status: r.status });
     } catch (e) {
       fail("apply", e);
-      patch({ busy: null });
       await refreshAppUpdateStatus();
       return;
     }
