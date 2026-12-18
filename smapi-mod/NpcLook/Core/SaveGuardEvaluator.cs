@@ -35,6 +35,13 @@ public static class SaveGuardFileReader
             using var reader = new StreamReader(fs, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
             string raw = reader.ReadToEnd();
 
+            // 空文件或纯空白文件直接视为无效文档并放行
+            if (string.IsNullOrWhiteSpace(raw))
+            {
+                logWarn?.Invoke("读取 save-guard.json 失败：文件内容为空。");
+                return null;
+            }
+
             SaveGuardDocument? parsed = JsonSerializer.Deserialize<SaveGuardDocument>(raw, ReadOptions);
             if (parsed == null)
             {
@@ -191,11 +198,13 @@ public static class SaveGuardEvaluator
     /// <param name="saveFolderName">当前读入的存档文件夹名（<c>Constants.SaveFolderName</c>）。</param>
     /// <param name="enableSaveGuard"><c>config.json</c> 中的 <c>EnableSaveGuard</c> 开关。</param>
     /// <param name="isModLoaded">判定给定 <c>UniqueID</c> 当前是否已在 SMAPI 中加载的委托。</param>
+    /// <param name="isMainPlayer">当前玩家是否为主机/单人房主（<c>Context.IsMainPlayer</c>）；联机副机为 <c>false</c>，一律放行。</param>
     public static SaveGuardCheckResult Evaluate(
         SaveGuardDocument? document,
         string? saveFolderName,
         bool enableSaveGuard,
-        Func<string, bool> isModLoaded)
+        Func<string, bool> isModLoaded,
+        bool isMainPlayer = true)
     {
         if (isModLoaded == null)
         {
@@ -203,6 +212,11 @@ public static class SaveGuardEvaluator
         }
 
         string safeFolder = saveFolderName?.Trim() ?? string.Empty;
+        if (!isMainPlayer)
+        {
+            return new SaveGuardCheckResult { SaveFolder = safeFolder, SkipReason = "not_main_player" };
+        }
+
         if (!enableSaveGuard)
         {
             return new SaveGuardCheckResult { SaveFolder = safeFolder, SkipReason = "disabled_in_config" };
@@ -211,6 +225,11 @@ public static class SaveGuardEvaluator
         if (document == null)
         {
             return new SaveGuardCheckResult { SaveFolder = safeFolder, SkipReason = "no_document" };
+        }
+
+        if (document.Version is not (1 or 2))
+        {
+            return new SaveGuardCheckResult { SaveFolder = safeFolder, SkipReason = "unsupported_version" };
         }
 
         if (document.BisectActive)
@@ -264,20 +283,34 @@ public static class SaveGuardEvaluator
                     continue;
                 }
 
-                List<string> reqUids = (mod.RequiredUniqueIds ?? new List<string>())
-                    .Where(u => !string.IsNullOrWhiteSpace(u))
-                    .Select(u => u.Trim())
-                    .Distinct(StringComparer.OrdinalIgnoreCase)
-                    .ToList();
+                // 字段缺失或为 null：按「拿不准一律放行」原则跳过该条记录，不把玩家拦下
+                if (mod.RequiredUniqueIds == null)
+                {
+                    continue;
+                }
 
                 var missingUids = new List<string>();
-                if (reqUids.Count == 0)
+                List<string> reqUids;
+                if (mod.RequiredUniqueIds.Count == 0)
                 {
-                    // requiredUniqueIds 为空表示管家识别到该模组已从本地 Mods/ 卸载
+                    // 显式写入空数组 [] 时沿用现有语义：代表管家识别到该模组已从本地 Mods/ 卸载
+                    reqUids = new List<string>();
                     missingUids.Add("(已从本地卸载)");
                 }
                 else
                 {
+                    reqUids = mod.RequiredUniqueIds
+                        .Where(u => !string.IsNullOrWhiteSpace(u))
+                        .Select(u => u.Trim())
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .ToList();
+
+                    if (reqUids.Count == 0)
+                    {
+                        // 非空数组但全是空字符串或空白项，语义不明确，按放行处理
+                        continue;
+                    }
+
                     foreach (string uid in reqUids)
                     {
                         if (!isModLoaded(uid))
@@ -294,7 +327,7 @@ public static class SaveGuardEvaluator
 
                 string displayName = !string.IsNullOrWhiteSpace(mod.DisplayName)
                     ? mod.DisplayName.Trim()
-                    : (reqUids.FirstOrDefault() ?? mod.SuiteKey?.Trim() ?? "未知模组");
+                    : (reqUids.FirstOrDefault() ?? (!string.IsNullOrWhiteSpace(mod.SuiteKey) ? mod.SuiteKey.Trim() : "未知模组"));
 
                 string dedupeKey = !string.IsNullOrWhiteSpace(mod.SuiteKey)
                     ? mod.SuiteKey.Trim()
@@ -411,6 +444,14 @@ public sealed class SaveGuardSessionTracker
         PendingPrompt = result.ShouldPrompt;
         ContinuedWithRisk = false;
         PreSleepRemindedToday = false;
+    }
+
+    /// <summary>
+    /// 弹窗构造或绘制失败时清除待展示标记，防止后续每帧反复重试刷日志或阻塞玩家。
+    /// </summary>
+    public void DismissPendingPrompt()
+    {
+        PendingPrompt = false;
     }
 
     /// <summary>

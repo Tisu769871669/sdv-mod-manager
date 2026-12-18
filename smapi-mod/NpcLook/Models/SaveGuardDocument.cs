@@ -8,9 +8,9 @@ namespace SdvModManager.NpcLook.Models;
 /// </summary>
 public sealed class SaveGuardDocument
 {
-    /// <summary>契约版本号（当前为 1，兼容 1 或 2）。</summary>
+    /// <summary>契约版本号（默认 0 表示缺省/不支持，当前仅支持 1 或 2）。</summary>
     [JsonPropertyName("version")]
-    public int Version { get; set; } = 1;
+    public int Version { get; set; } = 0;
 
     /// <summary>文件生成时间（ISO-8601 UTC 字符串）。</summary>
     [JsonPropertyName("generatedAt")]
@@ -120,10 +120,10 @@ public sealed class SaveGuardModExpectation
 
     /// <summary>
     /// 读档时必须在 <c>Helper.ModRegistry.IsLoaded</c> 中全部加载的组件 UniqueID 列表。
-    /// 若为空列表则代表该模组已从本地 <c>Mods/</c> 卸载。
+    /// 字段缺失或为 null 时按「拿不准放行」跳过该条；显式为空列表 <c>[]</c> 时代表该模组已从本地 <c>Mods/</c> 卸载。
     /// </summary>
     [JsonPropertyName("requiredUniqueIds")]
-    public List<string> RequiredUniqueIds { get; set; } = new();
+    public List<string>? RequiredUniqueIds { get; set; }
 
     /// <summary>新增内容类别列表（如 <c>npcs</c>、<c>items</c>、<c>locations</c>、<c>buildings</c>）。</summary>
     [JsonPropertyName("categories")]
