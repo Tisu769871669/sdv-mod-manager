@@ -594,7 +594,8 @@ fn save_guard_sync_hooks_and_bisect_active_toggle() -> Result {
     })?;
     let doc_bisect_on = read_save_guard_json(&e);
     assert_eq!(doc_bisect_on["bisectActive"], true);
-    assert!(e.get_save_guard_status()?.bisect_active);
+    let paused = e.get_save_guard_status()?;
+    assert!(paused.bisect_active && !paused.guard_ready);
 
     e.bisect_finish(BisectFinishRequest {
         mode: "restore".into(),
@@ -617,7 +618,7 @@ fn save_guard_sync_hooks_and_bisect_active_toggle() -> Result {
 
 /// 4. 内置模组 1.1.0 → 1.2.1 更新识别，以及更新时完整保留 `save-guard.json` / `config.json` / `choices.json`。
 #[test]
-fn save_guard_builtin_110_to_120_update_and_preserves_save_guard_file() -> Result {
+fn save_guard_builtin_upgrade_and_readiness_checks() -> Result {
     let (tmp, mut e) = sandbox()?;
     let saves = tmp.path().join("Saves");
     write_save_fixture(
@@ -678,6 +679,29 @@ fn save_guard_builtin_110_to_120_update_and_preserves_save_guard_file() -> Resul
     assert!(!after.update_available);
     assert!(after.guard_ready);
     assert!(after.expectation_file_exists);
+    write_f(mod_dir.join("config.json"), r#"{"enableSaveGuard":false}"#)?;
+    let disabled = e.get_save_guard_status()?;
+    assert!(disabled.builtin_supports_save_guard && !disabled.guard_ready);
+    assert!(disabled.hint_zh.contains("EnableSaveGuard"));
+    write_f(mod_dir.join("config.json"), "{}")?;
+    for bad in [
+        "{",
+        r#"{"version":99,"generatedAt":"x","bisectActive":false,"saves":{}}"#,
+        r#"{"version":1,"generatedAt":"x","bisectActive":true,"saves":{}}"#,
+    ] {
+        write_f(mod_dir.join(save_guard::SAVE_GUARD_FILE_NAME), bad)?;
+        let status = e.get_save_guard_status()?;
+        assert!(status.expectation_file_exists && !status.guard_ready);
+    }
+    write_f(
+        e.mods().join("External/manifest.json"),
+        r#"{"UniqueID":"T.External","Version":"1"}"#,
+    )?;
+    e.sync_save_guard(SyncSaveGuardRequest { force_rescan: true })?;
+    assert!(e.component("T.External").is_ok());
+    assert!(e.get_save_guard_status()?.guard_ready);
+    fs::remove_file(mod_dir.join("SdvModManager.NpcLook.dll"))?;
+    assert!(!e.get_save_guard_status()?.guard_ready);
     Ok(())
 }
 

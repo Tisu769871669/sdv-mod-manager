@@ -3475,6 +3475,10 @@ impl Engine {
         cancel_background_warm()?;
         let t0 = Instant::now();
         let saves = self.list_saves()?;
+        // 玩家点“重新检查全部存档”时，外部安装和覆盖的内容也必须进入新索引。
+        if force_rescan {
+            self.invalidate_library();
+        }
         let suites = self.lib()?.suites.clone();
         let save_guard_fp = self.current_save_guard_fp(&suites);
         let suite_map: HashMap<&str, &ModSuite> =
@@ -3677,20 +3681,46 @@ impl Engine {
             .is_some_and(|b| deps::newer(&bundled, &b.installed_version));
         let builtin_rel_path = builtin.as_ref().map(|b| b.rel_path.clone());
 
-        let (expectation_file_exists, expectation_generated_at, expectation_file_path) =
-            match &builtin {
-                Some(bi) => {
-                    let p = bi.dir.join(SAVE_GUARD_FILE_NAME);
-                    let exists = long_path(&p).is_file();
-                    let gen_at = exists
-                        .then(|| read_existing_guard_doc(&p).map(|d| d.generated_at))
-                        .flatten();
-                    (exists, gen_at, Some(txt(&p)))
-                }
-                None => (false, None, None),
-            };
-
-        let guard_ready = builtin_supports_save_guard && expectation_file_exists;
+        let (expectation_file_exists, expectation, expectation_file_path) = match &builtin {
+            Some(bi) => {
+                let p = checked(&bi.dir, SAVE_GUARD_FILE_NAME)?;
+                let exists = long_path(&p).is_file();
+                (exists, read_existing_guard_doc(&p), Some(txt(&p)))
+            }
+            None => (false, None, None),
+        };
+        let expectation_generated_at = expectation.as_ref().map(|d| d.generated_at.clone());
+        let config_enabled = builtin.as_ref().and_then(|bi| {
+            let cfg = checked(&bi.dir, "config.json").ok()?;
+            if !long_path(&cfg).try_exists().ok()? {
+                return Some(true);
+            }
+            let doc = jsonc::read(cfg).ok()?;
+            let values = doc.as_object()?;
+            match values
+                .iter()
+                .find(|(key, _)| key.eq_ignore_ascii_case("EnableSaveGuard"))
+            {
+                None => Some(true),
+                Some((_, Value::Bool(value))) => Some(*value),
+                Some((_, Value::String(value))) => value.trim().to_ascii_lowercase().parse().ok(),
+                _ => None,
+            }
+        });
+        let dll_present = builtin.as_ref().is_some_and(|bi| {
+            checked(&bi.dir, "SdvModManager.NpcLook.dll").is_ok_and(|p| {
+                long_path(&p)
+                    .metadata()
+                    .is_ok_and(|m| m.is_file() && m.len() > 0)
+            })
+        });
+        let guard_ready = builtin_supports_save_guard
+            && dll_present
+            && !bisect_active
+            && config_enabled == Some(true)
+            && expectation
+                .as_ref()
+                .is_some_and(|doc| matches!(doc.version, 1 | 2) && !doc.bisect_active);
         let hint_zh = if !builtin_installed {
             "尚未安装管家内置模组「模组管家·换装与存档保护」，安装后即可开启进存档时的缺模组与错方案保护。".into()
         } else if !builtin_enabled {
@@ -3702,8 +3732,16 @@ impl Engine {
             )
         } else if bisect_active {
             "当前处于闪退排查期间，游戏内进存档保护弹窗已自动暂停，排查结束后恢复。".into()
+        } else if !dll_present {
+            "内置模组的程序文件缺失或不可读，请检查并重新安装内置模组。".into()
+        } else if config_enabled == Some(false) {
+            "内置模组已关闭进存档保护，请在模组设置中开启 EnableSaveGuard 后重新启动游戏。".into()
+        } else if config_enabled.is_none() {
+            "无法确认内置模组的保护开关，请检查 config.json 的 EnableSaveGuard 设置。".into()
         } else if !expectation_file_exists {
             "内置模组已就绪，点击「重新检查全部存档」或启动游戏后将自动生成进存档保护清单。".into()
+        } else if !guard_ready {
+            "保护清单损坏、版本不支持或仍处于排查状态，请重新检查全部存档。".into()
         } else {
             "进存档保护已就绪：读档时会自动核对存档用到的模组与绑定方案。".into()
         };
