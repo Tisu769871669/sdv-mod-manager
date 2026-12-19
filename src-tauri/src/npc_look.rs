@@ -4800,7 +4800,7 @@ impl Engine {
         };
 
         moves.push((staged.clone(), dst));
-        u.install.push((target_rel.to_owned(), saved_backup));
+        u.track_install(target_rel.to_owned(), saved_backup)?;
         u.installed_ids.insert(
             target_rel.to_owned(),
             (BUILTIN_MOD_UID.to_owned(), bundled_version()),

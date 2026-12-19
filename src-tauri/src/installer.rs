@@ -984,7 +984,7 @@ impl Engine {
                         None
                     };
                     moves.push((w.clone(), dst.clone()));
-                    u.install.push((a.rel.clone(), saved));
+                    u.track_install(a.rel.clone(), saved)?;
                     working.insert(a.rel.clone(), w.clone());
                     w
                 };
@@ -1140,6 +1140,9 @@ impl Engine {
                 }
                 for (rel, backup) in u.install.drain(..) {
                     if !previous.installed_ids.contains_key(&rel) {
+                        if let Some(hash) = u.backup_sha256.remove(&rel) {
+                            previous.backup_sha256.insert(rel.clone(), hash);
+                        }
                         previous.install.push((rel, backup));
                     }
                 }
@@ -1194,6 +1197,13 @@ impl Engine {
             }
             moves.push((dst.clone(), tmp.path().join(format!("old{i}"))));
             if let Some(zip) = backup {
+                if let Some(expected) = u.backup_sha256.get(rel) {
+                    if &app_update::sha256_file(zip)? != expected {
+                        return Err(staging::archive(format!(
+                            "「{rel}」的备份已更改或损坏，已停止撤销，当前模组未改动"
+                        )));
+                    }
+                }
                 let restored = tmp.path().join(format!("restore{i}"));
                 staging::extract_backup(zip, &restored)?;
                 moves.push((restored, dst))

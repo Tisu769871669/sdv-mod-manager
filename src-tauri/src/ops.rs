@@ -58,6 +58,8 @@ pub struct Undo {
     pub trash: Vec<TrashEntry>,
     pub previous_profile: Option<String>,
     pub install: Vec<(String, Option<PathBuf>)>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub backup_sha256: HashMap<String, String>,
     pub stages: Vec<StagingItem>,
     pub install_root: Option<PathBuf>,
     pub installed_ids: HashMap<String, (String, String)>,
@@ -68,6 +70,17 @@ pub struct Undo {
     /// 「采用新版措辞」改过的词典：撤销时核对内容后换回备份
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub i18n_files: Vec<I18nFileUndo>,
+}
+impl Undo {
+    // 在切换目录之前绑定备份内容。按相对路径索引，随便携版移动仍可核对。
+    pub(super) fn track_install(&mut self, rel: String, backup: Option<PathBuf>) -> AppResult<()> {
+        if let Some(zip) = &backup {
+            self.backup_sha256
+                .insert(rel.clone(), app_update::sha256_file(zip)?);
+        }
+        self.install.push((rel, backup));
+        Ok(())
+    }
 }
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct I18nFileUndo {

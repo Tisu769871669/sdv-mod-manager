@@ -1,5 +1,33 @@
 use super::*;
 
+#[test]
+fn audit_changed_mod_backup_does_not_replace_live_install() -> Result {
+    let (tmp, mut e) = setup()?;
+    let zip = package(&tmp, &[("A/i18n/zh.json", r#"{"k":"new"}"#)])?;
+    let item = e.stage(&zip, None, None)?;
+    let report = apply(&mut e, &item)?;
+    let u: ops::Undo = e.db.need("undo", &report.job_id)?;
+    let backup = u.install[0].1.as_ref().unwrap();
+    let original = fs::read(backup)?;
+    let empty = tmp.path().join("empty");
+    fs::create_dir(&empty)?;
+    fs::remove_file(backup)?;
+    staging::zip_tree(&empty, backup)?;
+    let req = JobIdPayload {
+        job_id: report.job_id,
+    };
+    assert_eq!(
+        e.rollback_job(req.clone()).unwrap_err().error,
+        "ARCHIVE_ERROR"
+    );
+    let live = e.mods().join("分类/A/i18n/zh.json");
+    assert_eq!(jsonc::read(&live)?["k"], "new");
+    file(backup, original)?;
+    e.rollback_job(req)?;
+    assert!(!live.exists());
+    Ok(())
+}
+
 #[cfg(windows)]
 #[test]
 fn audit_multi_file_undo_retries_after_second_file_is_locked() -> Result {

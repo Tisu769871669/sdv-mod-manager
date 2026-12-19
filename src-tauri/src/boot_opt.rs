@@ -1226,7 +1226,7 @@ impl Engine {
             };
 
             moves.push((staged, dst.clone()));
-            u.install.push((target_rel.clone(), saved_backup));
+            u.track_install(target_rel.clone(), saved_backup)?;
             u.installed_ids.insert(
                 target_rel.clone(),
                 (BUILTIN_MUSIC_STREAM_UID.to_owned(), "1.0.0".to_owned()),
