@@ -3,6 +3,47 @@
 use super::*;
 
 #[test]
+fn audit_failed_save_launch_undoes_only_its_profile_switch() -> Result {
+    let (t, mut e) = sandbox()?;
+    add(&e, "A", "")?;
+    write_mock_save(&e, "Farm_1", "山谷", "甲")?;
+    file(t.path().join("StardewModdingAPI.exe"), b"invalid")?;
+    let original = e.create_profile(CreateProfileRequest {
+        name: "原方案".into(),
+        ..Default::default()
+    })?;
+    e.switch_profile(SwitchProfileRequest {
+        profile_id: original.id.clone(),
+        dry_run: false,
+    })?;
+    let key = profiles::key(&e.component("A")?);
+    let target = e.create_with(
+        CreateProfileRequest {
+            name: "目标".into(),
+            bound_save_folder: Some("Farm_1".into()),
+            ..Default::default()
+        },
+        HashMap::from([(key, false)]),
+    )?;
+    let req = LaunchForSaveRequest {
+        save_folder: "Farm_1".into(),
+        confirm_save_risk: true,
+        ..Default::default()
+    };
+    assert!(e.launch_for_save(req.clone()).is_err());
+    assert_eq!(e.active()?.as_deref(), Some(original.id.as_str()));
+    assert!(e.mods().join("分类/A").is_dir());
+    e.switch_profile(SwitchProfileRequest {
+        profile_id: target.id.clone(),
+        dry_run: false,
+    })?;
+    assert!(e.launch_for_save(req).is_err());
+    assert_eq!(e.active()?.as_deref(), Some(target.id.as_str()));
+    assert!(e.mods().join("分类/.A").is_dir());
+    Ok(())
+}
+
+#[test]
 fn audit_save_launch_rejects_bisect_and_missing_main_and_warns_on_guard_error() -> Result {
     let (t, mut e) = sandbox()?;
     write_mock_save(&e, "Farm_1", "山谷", "甲")?;

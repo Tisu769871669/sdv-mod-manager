@@ -1114,6 +1114,18 @@ impl Engine {
                 "按存档启动前自动备份",
                 Some(p.save_folder.as_str()),
             )?;
+            if !lr.launched {
+                return Ok(LaunchForSaveResponse {
+                    status: "needs_version_confirm".into(),
+                    binding_state,
+                    save_folder: p.save_folder,
+                    farm_name,
+                    active_profile,
+                    version_change: lr.version_change,
+                    message: "启动前游戏版本发生变化，请再次确认。".into(),
+                    ..Default::default()
+                });
+            }
             return Ok(LaunchForSaveResponse {
                 status: "launched_unbound".into(),
                 binding_state,
@@ -1257,16 +1269,7 @@ impl Engine {
             })?
         };
 
-        let applied = self
-            .list_profiles()?
-            .into_iter()
-            .find(|x| x.id == target_profile.id)
-            .unwrap_or(ModProfile {
-                is_active: true,
-                ..target_profile
-            });
-
-        let lr = self.launch_game_inner(
+        let launch = self.launch_game_inner(
             LaunchGameRequest {
                 backup_bound_save: true,
                 save_folder_override: Some(p.save_folder.clone()),
@@ -1277,7 +1280,36 @@ impl Engine {
             Some(true),
             "按存档启动前自动备份",
             Some(p.save_folder.as_str()),
-        )?;
+        );
+        // 只撤销此次启动实际创建的切换任务，不触碰早已激活的方案。
+        if !launch.as_ref().is_ok_and(|lr| lr.launched) {
+            if let Some(job_id) = final_report.job_id.clone() {
+                if let Err(undo) = self.rollback_job(JobIdPayload {
+                    job_id: job_id.clone(),
+                }) {
+                    return Err(AppError::with_details(
+                        "IO_ERROR",
+                        "游戏未启动，玩法方案也未能还原。请关闭游戏后在后悔药中核对本次方案切换。",
+                        json!({"job_id":job_id,"launch":launch.err(),"rollback":undo}),
+                    ));
+                }
+            }
+            return Ok(LaunchForSaveResponse {
+                status: "needs_version_confirm".into(),
+                binding_state,
+                save_folder: p.save_folder,
+                farm_name,
+                active_profile,
+                version_change: launch?.version_change,
+                message: "启动前游戏版本发生变化，请再次确认。".into(),
+                ..Default::default()
+            });
+        }
+        let lr = launch?;
+        let applied = ModProfile {
+            is_active: true,
+            ..target_profile
+        };
 
         Ok(LaunchForSaveResponse {
             status: "launched".into(),
