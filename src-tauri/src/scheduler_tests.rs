@@ -30,6 +30,23 @@ fn during_network(state: &AppState, name: &'static str, run: impl FnOnce() -> Re
 }
 
 #[test]
+fn updater_waits_for_network_writers_that_release_the_engine_lock() -> Result {
+    let (_t, e) = setup()?;
+    let state = scheduler::Runtime::shared(e);
+    for name in ["scan_mods", "translate_i18n", "check_app_update"] {
+        during_network(&state, name, || {
+            for update in ["apply_app_update", "rollback_app_update"] {
+                let err = block(dispatch(state.clone(), update.into(), |_| ok())).unwrap_err();
+                assert_eq!(err.error, "JOB_RUNNING");
+            }
+            Ok(())
+        })?;
+    }
+    block(dispatch(state, "rollback_app_update".into(), |_| ok()))?;
+    Ok(())
+}
+
+#[test]
 fn scan_and_translation_block_profile_activation_and_category_creation() -> Result {
     for name in ["scan_mods", "translate_i18n", "install_nexus_bundle"] {
         let (_t, mut e) = setup()?;

@@ -1145,10 +1145,29 @@ fn v14_bisect_skip_and_exit_verdict() -> Result {
 
 /// 排查期间存档被改：提示，并能恢复到排查前的备份
 #[test]
+fn bisect_before_first_save_does_not_create_saves_directory() -> Result {
+    let (tmp, mut e) = sandbox()?;
+    bisect_mods(&e)?;
+    let missing = tmp.path().join("first-launch/Saves");
+    e.cfg.public.saves_dir = txt(&missing);
+    assert_eq!(e.bisect_preview(Default::default())?.saves_count, 0);
+    start_all(&mut e)?;
+    assert!(!missing.exists());
+    Ok(())
+}
+
+#[test]
 fn v14_bisect_detects_and_restores_changed_saves() -> Result {
     let (_t, mut e) = sandbox()?;
     bisect_mods(&e)?;
     save(&e, "Farm_1", "day 1")?;
+    // 非 UTF-8 元数据无法展示，仍需在排查前备份，且能识别后续变化。
+    file(
+        e.save_path("Farm_1")?.join("SaveGameInfo"),
+        [0xff, 0xfe, 0xff],
+    )?;
+    assert!(e.list_saves()?.is_empty());
+    assert_eq!(e.bisect_preview(Default::default())?.saves_count, 1);
     start_all(&mut e)?;
     assert!(e.bisect_status()?.unwrap().saves_changed.is_empty());
     let f = Path::new(&e.cfg.public.saves_dir).join("Farm_1/Farm_1");

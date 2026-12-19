@@ -379,17 +379,24 @@ impl Engine {
         }
         Ok(out)
     }
+    fn bisect_folders(&self, require_complete: bool) -> AppResult<Vec<String>> {
+        // 从未存过档的玩家可能还没有 Saves 目录；已存在但不可读时仍需报错。
+        let root = Path::new(&self.cfg.public.saves_dir);
+        if root.is_absolute() && !long_path(root).try_exists()? {
+            return Ok(Vec::new());
+        }
+        self.save_folders_on_disk(require_complete)
+    }
     fn save_prints(&self) -> AppResult<BTreeMap<String, String>> {
         let mut out = BTreeMap::new();
-        for name in self.save_folders_on_disk(false)? {
+        for name in self.bisect_folders(false)? {
             let files = staging::files(&self.save_path(&name)?)?;
             let mut size = 0;
             let mut latest = std::time::UNIX_EPOCH;
             for f in &files {
-                if let Ok(m) = long_path(f).metadata() {
-                    size += m.len();
-                    latest = latest.max(m.modified().unwrap_or(std::time::UNIX_EPOCH));
-                }
+                let m = long_path(f).metadata()?;
+                size += m.len();
+                latest = latest.max(m.modified()?);
             }
             let ms = latest
                 .duration_since(std::time::UNIX_EPOCH)
@@ -430,7 +437,7 @@ impl Engine {
             max_rounds_all: max_all,
             estimated_rounds_recent: est_recent,
             max_rounds_recent: max_recent,
-            saves_count: self.list_saves()?.len() as _,
+            saves_count: self.bisect_folders(true)?.len() as _,
             builtin_names: suites
                 .iter()
                 .flat_map(|s| &s.components)
@@ -476,7 +483,7 @@ impl Engine {
             .collect();
         // 开始前给所有存档各备份一次
         let mut save_backups = vec![];
-        for name in self.save_folders_on_disk(true)? {
+        for name in self.bisect_folders(true)? {
             let b = self.backup_save(BackupSaveRequest {
                 save_folder: name,
                 label: Some("闪退排查前自动备份".into()),

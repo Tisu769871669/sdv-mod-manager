@@ -307,13 +307,10 @@ fn conflicts(a: &str, b: &str) -> bool {
         || a == "translate_suite_summaries" && b == "save_suite_summary_zh"
         || a == "download_auto_github" && b == "set_suite_defer"
         || matches!(a, "apply_app_update" | "rollback_app_update")
-            && (matches!(
-                b,
-                "download_app_update"
-                    | "apply_app_update"
-                    | "rollback_app_update"
-                    | "update_settings"
-            ) || changes_mods(b))
+            // 网络任务等待响应时会释放引擎锁，恢复后仍可回写缓存和数据库。
+            && (matches!(b, "apply_app_update" | "rollback_app_update")
+                || network_job(b) && !read_only_network(b)
+                || changes_mods(b))
 }
 pub(super) struct Running {
     state: AppState,

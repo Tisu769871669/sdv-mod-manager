@@ -210,7 +210,8 @@ impl Engine {
             } else if !plan.is_some_and(|p| p.recovery_required) {
                 continue;
             }
-            if let Err(error) = self.recover_one(job.clone()) {
+            // 管家可能晚于游戏启动。保持日志可重试，避免 SMAPI 加载过程中移动组件。
+            if let Err(error) = self.guard().and_then(|()| self.recover_one(job.clone())) {
                 job.status = "failed".into();
                 job.summary = format!("待恢复：保留备份和临时目录。{}", error.message);
                 self.db.put("jobs", &job.job_id, &job)?;

@@ -1200,6 +1200,31 @@ fn scan_succeeds_when_remote_check_fails() -> Result {
 }
 
 #[test]
+fn audit_recovery_waits_for_game_exit_without_consuming_journal() -> Result {
+    let (_t, mut e) = setup()?;
+    let dst = e.mods().join("分类/A");
+    let tmp = e.mods().join(".sdv-mm-game-running");
+    fs::create_dir(&tmp)?;
+    let old = tmp.join("old0");
+    let job = e.journal(&[(dst.clone(), old.clone())], &tmp, &[])?;
+    fs::rename(&dst, &old)?;
+    e.game_running = || true;
+    e.recover_installs()?;
+    let pending: JobRecord = e.db.need("jobs", &job.job_id)?;
+    assert!(pending.summary.contains("正在运行"));
+    assert!(pending.details_json.is_some() && old.is_dir() && !dst.exists());
+    e.game_running = || false;
+    e.recover_installs()?;
+    assert!(dst.join("manifest.json").is_file() && !tmp.exists());
+    assert!(e
+        .db
+        .need::<JobRecord>("jobs", &job.job_id)?
+        .details_json
+        .is_none());
+    Ok(())
+}
+
+#[test]
 fn startup_recovers_interrupted_install() -> Result {
     for count in 0..=2 {
         let (_t, e) = setup()?;
