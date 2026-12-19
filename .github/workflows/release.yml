@@ -20,7 +20,7 @@ permissions:
 
 # 正式 Tag 发版绝不中途取消；试跑分支重复推送时自动取消过时的旧试跑任务
 concurrency:
-  group: release-${{ github.workflow }}-${{ github.ref }}
+  group: release-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 defaults:
@@ -43,6 +43,11 @@ jobs:
     steps:
       - name: 检出仓库源码
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: 校验发版条件与内置模组版本
+        run: ./tests/release-contract.ps1
 
       - name: 配置 Node.js 24 与 npm 缓存
         uses: actions/setup-node@v4
@@ -204,7 +209,7 @@ jobs:
   release:
     name: 创建正式 GitHub Release 并上传安装包
     needs: build
-    if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
+    if: github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref_name, 'v') && !github.event.deleted
     runs-on: windows-latest
     # 仅在 v* Tag 触发的独立发版 Job 中开启 contents: write 权限
     permissions:
@@ -212,6 +217,8 @@ jobs:
     steps:
       - name: 检出仓库源码（读取 CHANGELOG.md）
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: 下载便携版单文件 Artifact
         uses: actions/download-artifact@v4

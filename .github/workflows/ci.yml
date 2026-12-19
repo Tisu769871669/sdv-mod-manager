@@ -33,6 +33,11 @@ jobs:
     steps:
       - name: 检出仓库源码
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: 校验发版条件与内置模组版本
+        run: ./tests/release-contract.ps1
 
       - name: 配置 Node.js 24 与 npm 缓存
         uses: actions/setup-node@v4
