@@ -2519,6 +2519,35 @@ fn v15_hd_offline_config_mirror_atomic_user_preset_preserved_and_rollback() -> A
     e.install_npc_look_mod()?;
     let jobs_before = e.list_jobs()?.len();
 
+    // 在三个文件均写入后模拟事务记录失败，旧配置和原本不存在的文件都应恢复。
+    let builtin = e.mods().join(npc_look::BUILTIN_MOD_DIR_NAME);
+    let files = [
+        port_dir.join("config.json"),
+        builtin.join("choices.json"),
+        builtin.join(portraiture_hd::MANAGED_HD_PRESETS_FILE),
+    ];
+    let before = files.each_ref().map(|p| fs::read(p).ok());
+    e.db.0.execute_batch("CREATE TRIGGER fail_mirror BEFORE INSERT ON jobs BEGIN SELECT RAISE(ABORT, '模拟失败'); END;")?;
+    let failed = e.set_npc_look_choice(SetNpcLookChoiceRequest {
+        npc_id: "Abigail".into(),
+        kind: "hd".into(),
+        option_id: Some("PackB".into()),
+    });
+    assert_eq!(failed.unwrap_err().error, "DB_ERROR");
+    assert_eq!(files.each_ref().map(|p| fs::read(p).ok()), before);
+    assert_eq!(e.list_jobs()?.len(), jobs_before);
+    e.db.0.execute_batch("DROP TRIGGER fail_mirror")?;
+    write_test_file(&files[0], r#"{"presets":["player"]}"#)?;
+    assert!(e
+        .set_npc_look_choice(SetNpcLookChoiceRequest {
+            npc_id: "Abigail".into(),
+            kind: "hd".into(),
+            option_id: Some("PackB".into()),
+        })
+        .is_err());
+    assert_eq!(jsonc::read(&files[0])?["presets"], json!(["player"]));
+    write_test_file(&files[0], before[0].as_ref().unwrap())?;
+
     // 1. 切换 Abigail 的高清立绘为 PackB：离线镜像到 Portraiture/config.json 并记录可撤销事务
     let res1 = e.set_npc_look_choice(SetNpcLookChoiceRequest {
         npc_id: "Abigail".into(),

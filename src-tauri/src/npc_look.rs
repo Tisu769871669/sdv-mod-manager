@@ -5258,6 +5258,34 @@ impl Engine {
         })
     }
 
+    fn save_look_choices(
+        &mut self,
+        dir: &Path,
+        mut choices: ChoicesFile,
+        mirror_hd: bool,
+        looks: Option<&LooksFile>,
+    ) -> AppResult<()> {
+        choices.version = 1;
+        let path = checked(dir, "choices.json")?;
+        let previous = portraiture_hd::read_optional(&path)?;
+        let bytes = serde_json::to_vec_pretty(&choices)?;
+        portraiture_hd::write_then(&path, previous.as_deref(), Some(&bytes), || {
+            if mirror_hd {
+                self.mirror_hd_choices_to_portraiture_offline(
+                    dir,
+                    &choices,
+                    looks,
+                    portraiture_hd::OfflineMirrorTxMode::StandaloneJob {
+                        prev_choices_bytes: previous.clone(),
+                    },
+                )?;
+            }
+            Ok(())
+        })?;
+        self.last_good_choices = Some(choices);
+        Ok(())
+    }
+
     /// 6. `set_npc_look_choice`：设置某个 NPC 的立绘 / 行走图 / 整套（`both`）/ 高清立绘（`hd`）外观选择。
     ///
     /// 允许游戏运行中写入 `choices.json`，内置 SMAPI 模组每 2 秒轮询自动热切换。
@@ -5408,22 +5436,7 @@ impl Engine {
         // 确保 looks.json 与 cache 已落盘，再原子写 choices.json
         let looks_path = bi.dir.join("looks.json");
         let _ = write_looks_if_changed(&looks_path, &built.looks)?;
-        choices.version = 1;
-        let choices_path = bi.dir.join("choices.json");
-        let prev_choices_bytes = fs::read(long_path(&choices_path)).ok();
-        let bytes = serde_json::to_vec_pretty(&choices)?;
-        visual::atomic(&choices_path, &bytes)?;
-        let choices_snapshot = choices.clone();
-        self.last_good_choices = Some(choices);
-
-        if applied_hd {
-            let _ = self.mirror_hd_choices_to_portraiture_offline(
-                &bi.dir,
-                &choices_snapshot,
-                Some(&built.looks),
-                portraiture_hd::OfflineMirrorTxMode::StandaloneJob { prev_choices_bytes },
-            )?;
-        }
+        self.save_look_choices(&bi.dir, choices, applied_hd, Some(&built.looks))?;
 
         // 仅在分开选模式改了普通立绘且未联动高清时提示「高清会盖住普通立绘」
         let hd_occluding_portrait = !applied_hd
@@ -5659,22 +5672,12 @@ impl Engine {
         if changed > 0 {
             let looks_path = bi.dir.join("looks.json");
             let _ = write_looks_if_changed(&looks_path, &built.looks)?;
-            choices.version = 1;
-            let choices_path = bi.dir.join("choices.json");
-            let prev_choices_bytes = fs::read(long_path(&choices_path)).ok();
-            let bytes = serde_json::to_vec_pretty(&choices)?;
-            visual::atomic(&choices_path, &bytes)?;
-            let choices_snapshot = choices.clone();
-            self.last_good_choices = Some(choices);
-
-            if matches!(kind.as_str(), "hd" | "both") {
-                let _ = self.mirror_hd_choices_to_portraiture_offline(
-                    &bi.dir,
-                    &choices_snapshot,
-                    Some(&built.looks),
-                    portraiture_hd::OfflineMirrorTxMode::StandaloneJob { prev_choices_bytes },
-                )?;
-            }
+            self.save_look_choices(
+                &bi.dir,
+                choices,
+                matches!(kind.as_str(), "hd" | "both"),
+                Some(&built.looks),
+            )?;
         }
 
         let what = match kind.as_str() {
@@ -5776,22 +5779,12 @@ impl Engine {
         }
 
         if !reset_ids.is_empty() {
-            choices.version = 1;
-            let choices_path = bi.dir.join("choices.json");
-            let prev_choices_bytes = fs::read(long_path(&choices_path)).ok();
-            let bytes = serde_json::to_vec_pretty(&choices)?;
-            visual::atomic(&choices_path, &bytes)?;
-            let choices_snapshot = choices.clone();
-            self.last_good_choices = Some(choices);
-
-            if matches!(kind.as_str(), "hd" | "all") {
-                let _ = self.mirror_hd_choices_to_portraiture_offline(
-                    &bi.dir,
-                    &choices_snapshot,
-                    None,
-                    portraiture_hd::OfflineMirrorTxMode::StandaloneJob { prev_choices_bytes },
-                )?;
-            }
+            self.save_look_choices(
+                &bi.dir,
+                choices,
+                matches!(kind.as_str(), "hd" | "all"),
+                None,
+            )?;
         }
 
         let count = reset_ids.len() as u64;

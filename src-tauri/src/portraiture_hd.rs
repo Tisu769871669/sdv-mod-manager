@@ -1497,6 +1497,51 @@ where
 
 // ─────────────────────── 离线镜像至 Portraiture/config.json（原子写 + 可撤销事务） ───────────────────────
 
+// 只把确实不存在的文件视为新文件，避免把占用或权限错误误判为可以覆盖。
+pub(super) fn read_optional(path: &Path) -> AppResult<Option<Vec<u8>>> {
+    match fs::read(long_path(path)) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+// 将多文件写入按相反顺序回退；外部程序期间修改过的内容不能覆盖。
+pub(super) fn write_then<T>(
+    path: &Path,
+    before: Option<&[u8]>,
+    after: Option<&[u8]>,
+    next: impl FnOnce() -> AppResult<T>,
+) -> AppResult<T> {
+    let Some(bytes) = after else { return next() };
+    if read_optional(path)?.as_deref() != before {
+        return Err(AppError::invalid(format!(
+            "{} 已被其他程序修改，请刷新后再试",
+            txt(path)
+        )));
+    }
+    visual::atomic(path, bytes)?;
+    next().map_err(|original| {
+        let restored = read_optional(path).and_then(|current| {
+            if current.as_deref() != Some(bytes) {
+                return Err(AppError::invalid("文件已被其他程序修改"));
+            }
+            match before {
+                Some(old) => visual::atomic(path, old),
+                None => fs::remove_file(long_path(path)).map_err(Into::into),
+            }
+        });
+        match restored {
+            Ok(()) => original,
+            Err(error) => AppError::with_details(
+                "IO_ERROR",
+                format!("外观同步失败，未能恢复 {}，请保留备份并检查文件", txt(path)),
+                json!({"original":original,"restore":error}),
+            ),
+        }
+    })
+}
+
 /// 离线同步事务记录模式
 pub enum OfflineMirrorTxMode<'a> {
     /// 由玩家显式换装命令（`set_npc_look_choice` / `apply_npc_look_set_to_all` / `reset_npc_look_choices`）触发：
@@ -1535,29 +1580,19 @@ impl Engine {
         let Ok(port_dir) = checked_existing(&mods_root, &port_rel) else {
             return Ok(None);
         };
-        let port_cfg_path = port_dir.join("config.json");
-        let lp_cfg = long_path(&port_cfg_path);
-        if !lp_cfg.is_file() {
-            return Ok(None);
-        }
-
-        let old_cfg_bytes = match fs::read(&lp_cfg) {
-            Ok(b) => b,
-            Err(_) => return Ok(None),
-        };
-        let Ok(mut cfg_val) = jsonc::parse(old_cfg_bytes.clone()) else {
+        let port_cfg_path = checked(&port_dir, "config.json")?;
+        let Some(old_cfg_bytes) = read_optional(&port_cfg_path)? else {
             return Ok(None);
         };
+        let mut cfg_val = jsonc::parse(old_cfg_bytes.clone())?;
         if !cfg_val.is_object() {
-            return Ok(None);
+            return Err(AppError::invalid(
+                "Portraiture 配置格式无法识别，已保留原配置",
+            ));
         }
 
-        let managed_path = builtin_dir.join(MANAGED_HD_PRESETS_FILE);
-        let lp_managed = long_path(&managed_path);
-        let old_managed_bytes = lp_managed
-            .is_file()
-            .then(|| fs::read(&lp_managed).ok())
-            .flatten();
+        let managed_path = checked(builtin_dir, MANAGED_HD_PRESETS_FILE)?;
+        let old_managed_bytes = read_optional(&managed_path)?;
         let old_managed: ManagedHdPresetsDoc = old_managed_bytes
             .as_deref()
             .and_then(|b| serde_json::from_slice(b).ok())
@@ -1597,7 +1632,7 @@ impl Engine {
             .find(|k| k.eq_ignore_ascii_case("presets"))
             .cloned()
             .unwrap_or_else(|| "presets".into());
-        if !cfg_obj.get(&presets_key).is_some_and(Value::is_object) {
+        if cfg_obj.get(&presets_key).is_none_or(Value::is_null) {
             cfg_obj.insert(presets_key.clone(), json!({ "Presets": [] }));
         }
         let presets_wrapper = cfg_obj
@@ -1609,7 +1644,7 @@ impl Engine {
             .find(|k| k.eq_ignore_ascii_case("Presets"))
             .cloned()
             .unwrap_or_else(|| "Presets".into());
-        if !presets_wrapper.get(&list_key).is_some_and(Value::is_array) {
+        if presets_wrapper.get(&list_key).is_none_or(Value::is_null) {
             presets_wrapper.insert(list_key.clone(), json!([]));
         }
         let arr = presets_wrapper
@@ -1686,52 +1721,22 @@ impl Engine {
         let new_cfg_bytes = serde_json::to_vec_pretty(&cfg_val)?;
         let new_managed_bytes = serde_json::to_vec_pretty(&new_managed_doc)?;
 
-        if cfg_presets_mutated {
-            visual::atomic(&port_cfg_path, &new_cfg_bytes)?;
-        }
-        if managed_changed {
-            visual::atomic(&managed_path, &new_managed_bytes)?;
-        }
-
-        // 若 Portraiture/config.json 实际发生了变更，在可撤销事务中记录完整回滚快照
-        if !cfg_presets_mutated {
-            return Ok(None);
-        }
-
-        let choices_path = builtin_dir.join("choices.json");
-        let cur_choices_str = fs::read_to_string(long_path(&choices_path)).ok();
-
-        match tx_mode {
-            OfflineMirrorTxMode::StandaloneJob { prev_choices_bytes } => {
-                let job = id();
-                let undo_files = self.save_portraiture_mirror_backups(
-                    &job,
-                    &mods_root,
-                    &port_cfg_path,
-                    &old_cfg_bytes,
-                    &new_cfg_bytes,
-                    &managed_path,
-                    old_managed_bytes.as_deref(),
-                    &new_managed_bytes,
-                    &choices_path,
-                    prev_choices_bytes.as_deref(),
-                    cur_choices_str.as_deref(),
-                )?;
-                let u = ops::Undo {
-                    install_root: Some(mods_root),
-                    i18n_files: undo_files,
-                    ..Default::default()
-                };
-                self.record(&job, "save_portraiture_config", 1, start, Some(&u))?;
-                Ok(Some(job))
+        let commit = || -> AppResult<Option<String>> {
+            if !cfg_presets_mutated {
+                return Ok(None);
             }
-            OfflineMirrorTxMode::AttachOrSilent {
-                attach_job_id: Some(existing_job),
-                prev_choices_bytes,
-            } => {
-                if let Some(mut u) = self.db.get::<ops::Undo>("undo", existing_job)? {
+
+            let choices_path = checked(builtin_dir, "choices.json")?;
+            let cur_choices_str = read_optional(&choices_path)?
+                .map(String::from_utf8)
+                .transpose()
+                .map_err(|_| invalid())?;
+
+            match tx_mode {
+                OfflineMirrorTxMode::StandaloneJob { prev_choices_bytes } => {
+                    let job = id();
                     let undo_files = self.save_portraiture_mirror_backups(
-                        existing_job,
+                        &job,
                         &mods_root,
                         &port_cfg_path,
                         &old_cfg_bytes,
@@ -1743,16 +1748,58 @@ impl Engine {
                         prev_choices_bytes.as_deref(),
                         cur_choices_str.as_deref(),
                     )?;
-                    u.i18n_files.extend(undo_files);
-                    self.db.put("undo", existing_job, &u)?;
+                    let u = ops::Undo {
+                        install_root: Some(mods_root),
+                        i18n_files: undo_files,
+                        ..Default::default()
+                    };
+                    self.db.transaction(|| {
+                        self.record(&job, "save_portraiture_config", 1, start, Some(&u))
+                    })?;
+                    Ok(Some(job))
                 }
-                Ok(Some(existing_job.to_owned()))
+                OfflineMirrorTxMode::AttachOrSilent {
+                    attach_job_id: Some(existing_job),
+                    prev_choices_bytes,
+                } => {
+                    if let Some(mut u) = self.db.get::<ops::Undo>("undo", existing_job)? {
+                        let undo_files = self.save_portraiture_mirror_backups(
+                            existing_job,
+                            &mods_root,
+                            &port_cfg_path,
+                            &old_cfg_bytes,
+                            &new_cfg_bytes,
+                            &managed_path,
+                            old_managed_bytes.as_deref(),
+                            &new_managed_bytes,
+                            &choices_path,
+                            prev_choices_bytes.as_deref(),
+                            cur_choices_str.as_deref(),
+                        )?;
+                        u.i18n_files.extend(undo_files);
+                        self.db.put("undo", existing_job, &u)?;
+                    }
+                    Ok(Some(existing_job.to_owned()))
+                }
+                OfflineMirrorTxMode::AttachOrSilent {
+                    attach_job_id: None,
+                    ..
+                } => Ok(None),
             }
-            OfflineMirrorTxMode::AttachOrSilent {
-                attach_job_id: None,
-                ..
-            } => Ok(None),
-        }
+        };
+        write_then(
+            &port_cfg_path,
+            Some(&old_cfg_bytes),
+            cfg_presets_mutated.then_some(&new_cfg_bytes),
+            || {
+                write_then(
+                    &managed_path,
+                    old_managed_bytes.as_deref(),
+                    managed_changed.then_some(&new_managed_bytes),
+                    commit,
+                )
+            },
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
