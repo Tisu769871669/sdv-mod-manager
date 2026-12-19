@@ -264,9 +264,8 @@ impl Engine {
             &format!("backups/configs/{}.json.bak", safe(&c.unique_id)),
         )
     }
-    fn rotate_config(&self, c: &ModComponent, path: &Path) -> AppResult<()> {
-        let latest = self.backup_config(c)?;
-        if latest.is_file() {
+    fn archive_config(&self, c: &ModComponent, path: &Path) -> AppResult<()> {
+        if path.try_exists()? {
             let history = checked(
                 &self.root,
                 &format!("backups/configs/{}.history", safe(&c.unique_id)),
@@ -275,14 +274,27 @@ impl Engine {
             let stamp = chrono::Utc::now().format("%Y%m%d%H%M%S%9f");
             atomic(
                 &history.join(format!("{stamp}-{}.bak", id())),
-                &fs::read(&latest)?,
+                &fs::read(path)?,
             )?;
-            let files = staging::files(&history)?;
+            let files: Vec<_> = staging::files(&history)?
+                .into_iter()
+                .filter(|p| {
+                    p.parent() == Some(history.as_path())
+                        && p.file_name().and_then(|n| n.to_str()).is_some_and(|name| {
+                            re!(r"^[0-9]{23}-[a-f0-9-]{32,36}\.bak$").is_match(name)
+                        })
+                })
+                .collect();
             let excess = files.len().saturating_sub(4);
             for old in files.into_iter().take(excess) {
                 fs::remove_file(old)?
             }
         }
+        Ok(())
+    }
+    fn rotate_config(&self, c: &ModComponent, path: &Path) -> AppResult<()> {
+        let latest = self.backup_config(c)?;
+        self.archive_config(c, &latest)?;
         atomic(&latest, &fs::read(path)?)
     }
     fn config_file(&self, c: &ModComponent) -> AppResult<ModConfigFile> {
@@ -376,11 +388,12 @@ impl Engine {
         self.guard()?;
         let c = self.component(&p.unique_id)?;
         let bytes = fs::read(self.backup_config(&c)?)?;
-        jsonc::parse(bytes.clone())?;
-        atomic(
-            &checked(self.mods(), &format!("{}/config.json", c.rel_path))?,
-            &bytes,
-        )?;
+        if !jsonc::parse(bytes.clone())?.is_object() {
+            return Err(AppError::invalid("配置备份格式无效，当前配置未改动"));
+        }
+        let path = checked(self.mods(), &format!("{}/config.json", c.rel_path))?;
+        self.archive_config(&c, &path)?;
+        atomic(&path, &bytes)?;
         self.invalidate_library();
         let _ = self.sync_npc_looks_if_installed();
         self.config_file(&c)

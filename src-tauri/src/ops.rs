@@ -668,10 +668,13 @@ impl Engine {
                 None,
             )
         });
-        if result.is_err() && files {
-            self.reapply_i18n_files(&u);
-        }
-        let mut report = result?;
+        let mut report = result.map_err(|err| {
+            if files {
+                self.reapply_i18n_files(&u.i18n_files, err)
+            } else {
+                err
+            }
+        })?;
         self.invalidate_library();
         report.npc_look_cleaned_choices = self.sync_npc_looks_if_installed().unwrap_or_default();
         let _ = self.sync_save_guard_after_mutation();

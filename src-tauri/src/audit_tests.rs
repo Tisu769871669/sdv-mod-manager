@@ -1,5 +1,85 @@
 use super::*;
 
+#[cfg(windows)]
+#[test]
+fn audit_multi_file_undo_retries_after_second_file_is_locked() -> Result {
+    use std::os::windows::fs::OpenOptionsExt;
+    let (_tmp, mut e) = setup()?;
+    let first = e.mods().join("分类/A/i18n/zh-CN.json");
+    let second = e.mods().join("分类/A/i18n/zh.json");
+    file(&second, r#"{"text":"old"}"#)?;
+    let rows = ["i18n/zh-CN.json", "i18n/zh.json"].map(|f| UpdateI18nEntryRequest {
+        unique_id: "A".into(),
+        file: f.into(),
+        key: "text".into(),
+        value: "new".into(),
+    });
+    let job_id = e.write_entries(rows.into(), true)?;
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(&second)?;
+    let req = JobIdPayload { job_id };
+    let err = e.rollback_job(req.clone()).unwrap_err();
+    assert!(err.message.contains("zh.json"));
+    for path in [&first, &second] {
+        assert_eq!(jsonc::read(path)?["text"], "new");
+    }
+    drop(held);
+    e.rollback_job(req)?;
+    assert!(!first.exists());
+    assert_eq!(jsonc::read(&second)?["text"], "old");
+    Ok(())
+}
+
+#[test]
+fn audit_failed_wording_record_does_not_leave_orphan_undo() -> Result {
+    let (_tmp, mut e) = setup()?;
+    let path = e.mods().join("分类/A/i18n/zh.json");
+    file(&path, r#"{"text":"old"}"#)?;
+    e.db.0.execute_batch("CREATE TRIGGER fail_record BEFORE INSERT ON jobs BEGIN SELECT RAISE(ABORT, '模拟写入失败'); END;")?;
+    let row = UpdateI18nEntryRequest {
+        unique_id: "A".into(),
+        file: "zh.json".into(),
+        key: "text".into(),
+        value: "new".into(),
+    };
+    assert!(e.write_entries(vec![row], true).is_err());
+    assert_eq!(jsonc::read(&path)?["text"], "old");
+    assert!(e.db.all::<ops::Undo>("undo")?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn audit_config_restore_archives_manual_changes_and_preserves_unrelated_files() -> Result {
+    let (_tmp, mut e) = setup()?;
+    let path = e.mods().join("分类/A/config.json");
+    let config = e.root.join("backups/configs");
+    let history = config.join("A.history");
+    let note = history.join("000-player.bak");
+    file(&note, "player")?;
+    file(config.join("A.json.bak"), "[]")?;
+    file(&path, r#"{"n":0}"#)?;
+    let request = UniqueIdPayload {
+        unique_id: "A".into(),
+    };
+    assert!(e.restore_mod_config_backup(request.clone()).is_err());
+    assert_eq!(jsonc::read(&path)?["n"], 0);
+    file(config.join("A.json.bak"), r#"{"n":9}"#)?;
+    for n in 1..=6 {
+        file(&path, json!({"n":n}).to_string())?;
+        e.restore_mod_config_backup(request.clone())?;
+    }
+    assert_eq!(jsonc::read(&path)?["n"], 9);
+    assert_eq!(fs::read(&note)?, b"player");
+    let files = staging::files(&history)?;
+    assert_eq!(files.len(), 5);
+    assert!(files
+        .iter()
+        .any(|f| fs::read_to_string(f).unwrap() == r#"{"n":6}"#));
+    Ok(())
+}
+
 #[test]
 fn full_update_normalizes_uppercase_zh_before_merging() -> Result {
     let (t, mut e) = setup()?;

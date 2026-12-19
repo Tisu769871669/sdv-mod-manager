@@ -414,7 +414,9 @@ impl Engine {
                 } else {
                     None
                 };
-                self.record(&job, "translate", changes.len(), start, undo.as_ref())
+                self.db.transaction(|| {
+                    self.record(&job, "translate", changes.len(), start, undo.as_ref())
+                })
             });
         if let Err(error) = result {
             let error = rollback_entries(old, written, error, tmp);
@@ -474,21 +476,58 @@ impl Engine {
             };
             plan.push((path, backup));
         }
-        for (path, backup) in plan {
-            match backup {
-                Some(bytes) => visual::atomic(&path, &bytes)?,
-                None => fs::remove_file(&path)?,
+        for (i, (path, backup)) in plan.into_iter().enumerate() {
+            let result = match backup {
+                Some(bytes) => visual::atomic(&path, &bytes),
+                None => fs::remove_file(&path).map_err(AppError::from),
+            };
+            if let Err(err) = result {
+                let error = AppError::new(
+                    err.error,
+                    format!(
+                        "无法撤销「{}」，请关闭占用该文件的程序后重试。{}",
+                        u.i18n_files[i].rel, err.message
+                    ),
+                );
+                return Err(self.reapply_i18n_files(&u.i18n_files[..i], error));
             }
         }
         Ok(())
     }
     /// 撤销的数据库部分失败时，把文件改回采用后的内容。
-    pub(super) fn reapply_i18n_files(&self, u: &ops::Undo) {
-        for f in &u.i18n_files {
-            if let Ok(path) = checked(self.mods(), &f.rel) {
-                let _ = fs::create_dir_all(path.parent().unwrap_or(self.mods()));
-                let _ = visual::atomic(&path, f.written.as_bytes());
+    pub(super) fn reapply_i18n_files(
+        &self,
+        files: &[ops::I18nFileUndo],
+        err: AppError,
+    ) -> AppError {
+        let mut failures = vec![];
+        for f in files.iter().rev() {
+            let result = checked(self.mods(), &f.rel).and_then(|path| {
+                // 仅覆盖本次撤销刚恢复的内容，保留期间由外部程序重建或修改的文件。
+                let unchanged = match &f.backup {
+                    Some(b) => fs::read(&path)? == fs::read(checked(&self.root, b)?)?,
+                    None => !path.try_exists()?,
+                };
+                if !unchanged {
+                    return Err(AppError::invalid("文件已被其他程序修改"));
+                }
+                visual::atomic(&path, f.written.as_bytes())
+            });
+            if let Err(e) = result {
+                failures.push(format!("{}：{}", f.rel, e.message));
             }
+        }
+        if failures.is_empty() {
+            err
+        } else {
+            AppError::with_details(
+                "IO_ERROR",
+                format!(
+                    "撤销中断，部分文件未恢复，请保留备份并核对：{}",
+                    failures.join("、")
+                ),
+                json!({"original":err,"rollback_errors":failures}),
+            )
         }
     }
     pub fn update_i18n_entry(&mut self, p: UpdateI18nEntryRequest) -> AppResult<SimpleOk> {
