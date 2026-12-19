@@ -1,5 +1,7 @@
 # SDV Mod Manager — 前后端共享 Tauri v2 IPC 契约（同步至 V1.6：Q 启动加速 + R 进存档保护 + S 管家自更新，共 131 个命令）
 
+> [T 节 · V1.7 空间清理](#t-storage) 是下一阶段的前后端联调契约，3 个新命令暂未注册，不计入 V1.6 的命令数。
+
 本文档是 `src-tauri/`（Rust 后端）与 `src/`（React/TypeScript 前端）之间的**唯一契约真相源**。
 所有 TypeScript 类型定义在 `src/lib/ipc-types.ts`，Rust Serde 结构定义在 `src-tauri/src/models.rs`，两边必须 1:1 严格一致。
 
@@ -1707,3 +1709,305 @@ export interface SkipAppUpdateRequest {
    - 所有失败场景（连不上 GitHub、限流、目录只读、杀软占用 `APP_UPDATE_FILE_LOCKED`、自愈失败 `APP_UPDATE_SWAP_BROKEN`、校验不一致、闪退排查中 `APP_UPDATE_ROLLBACK_BISECT_ACTIVE`、重启失败 `APP_UPDATE_RESTART_FAILED`）均直接展示后端返回的大白话 `error.message`，并在弹窗/Toast 旁固定附上「打开下载页」按钮（读取 `error.details?.releases_url ?? status.releases_page_url`）。
 
 *(总计 131 个注册命令，均在 `src/lib/ipc-types.ts`、`src/lib/tauri-bridge.ts`、`src-tauri/src/models.rs` 与 `src-tauri/src/lib.rs` 中 1:1 强类型对齐。)*
+
+---
+
+<a id="t-storage"></a>
+
+### T. V1.7 空间清理（设计冻结稿，新增 3 个命令）
+
+供前端 mock 与第二阶段验收使用。V1.6 仍注册 131 个命令，T 节尚未实现。数据依据见[正式版盘点](reports/v17-space-inventory.md)。沿用第 1 节 `invoke(name, { payload })`、snake_case、UTC 时间、AppError。所有 B、计数和天数为非负安全整数，字段必须返回，除明确标注可省略的请求字段外，空集合传 `[]`，无值传 `null`。玩家看到的时间转北京时间，文案可直接展示。前端桥接方法依次为 `getStorageUsage(payload = {})`、`previewStorageCleanup(payload)`、`runStorageCleanup({token})`，返回下表类型的 Promise。
+
+| 阶段 | 命令 | payload | 返回 | 前端行为 |
+|---|---|---|---|---|
+| V1.7 拟新增 | `get_storage_usage` | `StorageUsageRequest`（首屏 `{}`） | `StorageUsage` | 显示总量和分类，点开分类分页勾选 |
+| V1.7 拟新增 | `preview_storage_cleanup` | `StoragePreviewRequest` | `StoragePreview` | 只读，逐组显示确切条目、文件、后果、保护原因和合计，用户确认前禁止执行 |
+| V1.7 拟新增 | `run_storage_cleanup` | `{ token: string }` | `StorageCleanupResult` | 提交一次，仅接受预览令牌，完成后刷新用量与历史 |
+
+#### T.1 用量、明细与速度
+
+```ts
+type StorageCategoryId =
+  | "staging" | "backups" | "configs" | "vault" | "trash" | "save_backups"
+  | "thumbnails" | "boot_logs" | "exit_logs" | "logs" | "crash_dumps"
+  | "http_cache" | "app_update_backup" | "rescue" | "downloads"
+  | "orphans" | "core" | "other"
+type StorageMode = "rules" | "manual" | "protected"
+type StorageBlock = "GAME_RUNNING" | "JOB_RUNNING" | "STORAGE_RECOVERY_PENDING"
+  | "STORAGE_STATE_UNKNOWN" | "STORAGE_UPDATE_PENDING"
+interface StorageUsageRequest {
+  refresh?: boolean
+  page?: { snapshot_id: string, category_id: StorageCategoryId, cursor: string | null }
+}
+interface StorageCategory {
+  id: StorageCategoryId
+  name_zh: string
+  scope: "data" | "downloads"
+  bytes: number
+  item_count: number
+  file_count: number
+  oldest_at: string | null
+  newest_at: string | null
+  reclaimable_bytes: number
+  mode: StorageMode
+  loss_zh: string
+  broken_count: number
+}
+interface StorageItem {
+  item_id: string
+  category_id: StorageCategoryId
+  title_zh: string
+  bytes: number
+  file_count: number
+  at: string | null
+  save_folder: string | null
+  backup_kind: "auto" | "manual" | "unknown" | null
+  selection: "category" | "explicit" | "locked"
+  lock_reason_zh: string | null
+  matches_rules: boolean
+}
+interface StorageUsage {
+  state: "scanning" | "ready" | "partial" | "failed"
+  snapshot_id: string | null
+  scanned_at: string | null
+  data_bytes: number | null
+  data_free_bytes: number | null
+  downloads_bytes: number | null
+  reclaimable_bytes: number | null
+  categories: StorageCategory[]
+  page: { category_id: StorageCategoryId, items: StorageItem[], next_cursor: string | null } | null
+  blocked_by: StorageBlock | null
+  warnings_zh: string[]
+  last_auto_result: StorageCleanupResult | null
+}
+```
+
+- `{}` 只取汇总。`{refresh:true}` 作废旧快照并异步重扫，同一轮并发刷新合并。`page` 只能用于 ready，不与 refresh 同传。首次 cursor 为 null，每页至多 100 项，按 bytes 降序、item_id 升序，next_cursor 为 null 表示到底。游标绑定快照和类别。前端跨页按 item_id 保存选择。更换快照清空勾选和旧预览。item_id 是后端生成的不透明标识，禁止传路径选文件。
+- 首屏命令目标 **300 ms 内返回**，从 IPC 收到请求到发出首个响应计时。快路径只读内存快照，不等待 Engine 长锁、网络、全盘递归或内容哈希。冷启动立即返回 scanning，首次 totals、时间、snapshot_id、page 为 null，categories 为空。后台单任务分批枚举元数据、查引用和卷空间，前端每 1 秒用 `{}` 查询，完成即停止。重扫时可以展示上一版 totals、时间和分类，明确标为旧数据并禁用预览。后台不得让首屏请求排队等扫描。第二阶段在 Windows 冷、热及大目录下各测首响应及完整扫描时间，报告 p95。此处没有实测 IPC 耗时。
+- 完整快照有效 5 分钟。安装、下载、恢复、写设置、退出游戏生成日志、清理和目录变更使其失效。访问失败或无法确认引用时返回 partial 与 warnings，受影响总量为 null，已完整的类别可显示，禁止预览，失败返回 failed。重试用 refresh。ready 固定返回全部 18 类，空类为零且时间为 null。游戏或任务运行时可查用量与预览，blocked_by 只禁执行。
+- `bytes` 为普通文件逻辑长度，目录递归，空目录 0。data_bytes 包括 DB、WAL、SHM、设置、受保护文件和待收尾文件。data_free_bytes 为 data 所在卷对当前用户可用字节。downloads_bytes 只含配置下载目录直系 ZIP、7z、RAR，路径与 data 重叠时去重，排除真实存档、Mods 等禁区。`data_bytes = Σ scope=data`，下载目录只列在 downloads。无主候选移入 orphans，原类不再累计。拒绝遍历链接，别名只计一次。受保护的未知物归 other。http_cache 仅列独立文件，表内缓存计入 core。
+- item_count 为磁盘逻辑项数，file_count 为其中普通文件数，缺失引用只进 broken_count，URL 没有本地缓存不算断链。oldest_at/newest_at 取可知的条目时间极值。优先使用创建、移入回收站、完成安装等对应业务时间，无业务时间的普通文件用 mtime，目录用最新子文件时间。必要业务时间缺失、异常或在未来时，不参与按龄清理。reclaimable_bytes 等于同快照按规则预览字节，与自动开关无关，排除所有硬保护。执行时实际值可以更低。
+
+#### T.2 设置、分类与保留规则
+
+扩展 F 节 `SettingsPublic.storage_cleanup: StorageCleanupSettings` 和 `UpdateSettingsRequest.storage_cleanup?: StorageCleanupSettings | null`。读取旧配置缺项按下列默认值补齐，读取不回写。更新时省略或 null 保持不变，传对象须完整，校验通过后由原设置命令一次保存。清理命令绝不改设置文件。
+
+```ts
+interface StorageCleanupSettings {
+  auto_enabled: boolean
+  save_keep_latest: number
+  trash_keep_days: number
+  backup_keep_days: number
+  backup_keep_latest: number
+  staging_keep_days: number | null
+  vault_keep_days: number | null
+  vault_keep_latest: number
+  thumbnail_keep_days: number | null
+}
+```
+
+```json
+{
+  "storage_cleanup": {
+    "auto_enabled": false,
+    "save_keep_latest": 10,
+    "trash_keep_days": 30,
+    "backup_keep_days": 30,
+    "backup_keep_latest": 10,
+    "staging_keep_days": 14,
+    "vault_keep_days": null,
+    "vault_keep_latest": 3,
+    "thumbnail_keep_days": 90
+  }
+}
+```
+
+所有份数、条数 1–1000，天数 1–3650，nullable 天数为 null 时禁用该类规则。年龄条件为 `now - event_at >= days × 86400 秒`，保留顺序按 UTC 事件时间降序、相同时间按稳定主键降序，边界并列涉及硬保护时全部保留。规则以预览时刻和设置版本冻结。**rules** 类允许按规则和手动，**manual** 仅手动，**protected** 只展示。禁用某类规则后 mode 降为 manual。具体条目仍须通过 T.5。
+
+| id / 中文名 | 模式与逻辑项、保留条件 | loss_zh 示例 |
+|---|---|---|
+| staging 暂存包 | rules。每 stage 一组，含解压树及独占的受管原包。仅 installed 已满 14 天且不再被撤销、组合或队列依赖。待装、状态未知和恢复中的项目锁定 | 下次安装要重新取包。 |
+| backups 后悔药备份 | rules。每个有备份的 job 一组，含 ZIP、词典和立绘等全部依赖。按 jobs.created_at 满 30 天且不在最近 K 条内，两者同时满足 | 对应操作将不能撤销。 |
+| configs 配置历史 | manual。每份历史一项，保留每组件当前 .json.bak，沿用旧版另留 4 份历史上限 | 无法找回选中的旧配置。 |
+| vault 汉化快照 | manual，设置天数后 rules。仅管理器快照，按 created_at 满期且在最近 3 份之外。外部快照永远排除 | 不能从这份快照找回译文。 |
+| trash 回收站 | rules。每 trash_id 一项，按 deleted_at 满 30 天，仍受最近 K 条约束 | 无法恢复这些已卸载模组。 |
+| save_backups 存档备份 | rules。每 backup_id 一项，按 save_folder 分组，每档保留最近 N 份自动备份，另留手动及未知来源，最新一份和排查依赖始终锁定 | 不能回到这个存档时间点。 |
+| thumbnails N 网封面 | rules。每张一项，仅可重下的 nexus_* 本地缓存，按 mtime 满 90 天，保护 custom_* | 离线时可能看不到封面，联网后可重下。 |
+| boot_logs 启动日志 | manual。每 run_id 快照一项，保留启动摘要，沿用 50 条记录、20 份快照、每份 2 MiB 上限 | 仍能看启动耗时，不能复查这份原始日志。 |
+| exit_logs 退出日志 | manual。每份一项，保护最后一次及二分排查引用，沿用 30 份上限 | 无法复查这一轮退出日志。 |
+| orphans 无主文件 | manual。每个经识别的无引用受管包或残留目录一项，必须逐项勾选 | 可能删掉仅存的离线副本。 |
+| downloads 下载目录压缩包 | protected。每个外部包一项，当前无可靠归属证明 | 可能是你的私人文件，管家不会删除。 |
+| logs 其他日志 | protected，每文件一项 | 删除会丢失排障信息。 |
+| crash_dumps 崩溃转储 | protected，每转储一项 | 删除会丢失崩溃现场。 |
+| http_cache 网络缓存 | protected，每独立文件一项 | 部分信息需要重新联网获取。 |
+| app_update_backup 上一版程序备份 | protected，每个更新目录一项，含临时和上一轮副本 | 删除会影响回到上一版。 |
+| rescue 救援文件 | protected，每个救援目录或恢复单元一项 | 删除可能让中断的操作无法恢复。 |
+| core 管家数据 | protected，每个核心文件一项 | 包含设置与历史，不能清理。 |
+| other 其他受保护文件 | protected，每个未识别文件或目录一项，含历史 EXE、旧库及批处理副本 | 用途不明，可能是人工备份。 |
+
+默认关闭源于样本只有 152.31 MiB，实际可撤销仅 4 条且全部在一周内。保留一个月和最近 10 条兼顾高频与低频玩家。18 组暂存均有依赖，14 天只用于今后已经解除引用的已装组。封面总计 4.74 MiB，90 天减少重复下载。存档、回收站、快照没有现场留存样本，10 份、30 天和快照默认关闭为保守建议。日志及配置已有轮换，不新增定时规则。
+
+#### T.3 预览和执行
+
+```ts
+type StoragePreviewRequest =
+  | { mode: "rules", snapshot_id: string }
+  | { mode: "manual", snapshot_id: string, category_ids: StorageCategoryId[], item_ids: string[] }
+interface StorageTarget {
+  item_id: string
+  title_zh: string
+  bytes: number
+  files: { relative_path: string, bytes: number }[]
+  directories: string[]
+}
+interface StorageSkip {
+  category_id: StorageCategoryId
+  item_id: string
+  title_zh: string
+  reason: "protected" | "explicit_required" | "changed" | "missing" | "referenced"
+    | "unsafe_path" | "in_use" | "read_only" | "permission_denied" | "io_error"
+    | "db_error" | "game_running" | "job_running" | "recovery_pending" | "state_unknown"
+  reason_zh: string
+}
+interface StoragePreview {
+  snapshot_id: string
+  token: string | null
+  expires_at: string | null
+  item_count: number
+  total_bytes: number
+  groups: { category_id: StorageCategoryId, item_count: number, bytes: number, items: StorageTarget[] }[]
+  consequences_zh: string[]
+  lost_rollback_job_ids: string[]
+  save_retention: { save_folder: string, before: number, remove: number, keep: number }[]
+  skipped: StorageSkip[]
+}
+interface StorageCleanupResult {
+  job_id: string
+  trigger: "manual" | "auto"
+  finished_at: string
+  status: "completed" | "partial" | "failed"
+  released_bytes: number
+  deleted: { category_id: StorageCategoryId, item_count: number, file_count: number, bytes: number }[]
+  skipped: StorageSkip[]
+  pending: { category_id: StorageCategoryId, item_id: string, remaining_bytes: number, reason_zh: string }[]
+  lost_rollback_job_ids: string[]
+  summary_zh: string
+}
+```
+
+1. **手选**为类别全选与条目集合的并集，跨页去重，至少选一个。`selection=category` 可整类或点选，`explicit` 仅可通过 item_ids 点选（无主、手动或来源不明的存档备份），`locked` 永不可选，必须附 lock_reason_zh。整类选中不会隐含 explicit。手动可越过普通天数和份数门槛，不能越过硬保护。规则仅选 matches_rules=true，不接收额外筛选。无主和手动/未知存档永远 matches_rules=false。拒绝未知字段、路径、非法模式和来自其他快照的 ID。
+2. **预览只读**。后台重查每个候选的引用及保护，返回每个逻辑项下全部文件和拟删除目录（含空目录），仅用 data 相对路径、正斜杠，无通配符。清单不得抽样、折叠成前缀或静默截断。分组、条目、文件字节逐级相加，目录本身计 0。共同依赖无法独立删除时锁定整项，不跟随引用扩选。手选被拦项放 skipped，规则未命中不逐条提示。后果按实际去重的 job 和每档剩余份数计算，如「12 条后悔药将不能撤销」「存档 A 将保留 10 份」。部分回收站清除单列说明。空计划 groups=[]、token 和 expires_at 为 null，确认按钮禁用。
+3. **令牌**由后端随机生成（至少 128 位），仅驻留本次进程，绑定窗口、快照、规则版本、根目录身份、触发方式、后果和不可扩张的完整清单，有效期至 5 分钟或快照过期的较早者。记录每项文件树、卷与文件 ID、大小、精确修改时间、内容摘要、关联行及保护依赖版本。预览允许耗时，异步计算，期间不持有全局长锁，前后不一致则跳过或要求重扫。预览不写库、不建隔离目录、不改属性、不产生历史。
+4. **执行**只发 `{token}`。进入独占区后原子消费，重放或双击最多执行一次。失效、超时、规则或根变动要求重新预览。局部变动逐项跳过，即使同路径同大小同 mtime 内容被替换，也不能删除。执行只会缩小集合，不能因前一项解除引用就顺便删除新候选。后果扩大或与上次确认不符的关联项整体跳过。快照仅作展示，外部修改仍需逐项复核。
+5. **返回与历史**。deleted 仅含已彻底删除的逻辑项，按类汇总。pending 表示已提交元数据但隔离物尚未删净，禁止重新选择。保守计量，`released_bytes = Σ deleted.bytes`，隔离中或部分删掉的整项暂计 0，收尾成功后按原 job 一次补记。skipped 只列本次执行未提交的预览项。每个已受理的非空执行恰有一条 `list_jobs` 历史，`JobRecord.job_type` 扩展 `"storage_cleanup"`，summary 以「清理空间」开头，can_rollback=false，无 undo，affected_count 为已完成逻辑项数，details_json 为序列化的 StorageCleanupResult，不存明文 token。全部成功 completed，部分完成或有 pending 为 partial，全部跳过或失败为 failed。历史详情展示实际失效的后悔药、跳过和待收尾原因。拒绝请求不记成功。完成后刷新用量、后悔药、回收站、存档、暂存、快照、头像及诊断列表。
+
+用户点击「按规则清理」仍记 trigger=manual。只有启动调度产生 trigger=auto。打开确认页后如只剩很短的确认时间，应在过期时禁用执行并提供重新预览。文件列表可虚拟滚动，确认操作不得隐去不可撤销和失去恢复能力的提示。
+
+#### T.4 前端联调样例
+
+以下为虚构小样本。首屏用 `get_storage_usage` 传 `{ "payload": {} }`。冷缓存返回如下。
+
+```json
+{
+  "state": "scanning", "snapshot_id": null, "scanned_at": null,
+  "data_bytes": null, "data_free_bytes": null, "downloads_bytes": null,
+  "reclaimable_bytes": null, "categories": [], "page": null,
+  "blocked_by": null, "warnings_zh": [], "last_auto_result": null
+}
+```
+
+ready 时 `snapshot_id="s1"`，例如查看无主项传 `{"payload":{"page":{"snapshot_id":"s1","category_id":"orphans","cursor":null}}}`。以下是该类和该页各自的完整对象，放入 `categories` 数组和 `page` 字段。
+
+```json
+{
+  "id": "orphans", "name_zh": "无主文件", "scope": "data", "bytes": 3072,
+  "item_count": 1, "file_count": 1, "oldest_at": "2026-12-01T09:00:00Z",
+  "newest_at": "2026-12-01T09:00:00Z", "reclaimable_bytes": 0,
+  "mode": "manual", "loss_zh": "可能删掉仅存的离线副本。", "broken_count": 0
+}
+```
+
+```json
+{
+  "category_id": "orphans", "next_cursor": null,
+  "items": [{
+    "item_id": "o1", "category_id": "orphans", "title_zh": "无主包 A.zip",
+    "bytes": 3072, "file_count": 1, "at": "2026-12-01T09:00:00Z",
+    "save_folder": null, "backup_kind": null, "selection": "explicit",
+    "lock_reason_zh": null, "matches_rules": false
+  }]
+}
+```
+
+按规则预览传 `{"payload":{"mode":"rules","snapshot_id":"s1"}}`。手选预览传 `{"payload":{"mode":"manual","snapshot_id":"s1","category_ids":["thumbnails"],"item_ids":["o1"]}}`，假定只有一张可删缓存，返回如下。
+
+```json
+{
+  "snapshot_id": "s1", "token": "mock-preview-1", "expires_at": "2026-12-19T00:09:00Z",
+  "item_count": 2, "total_bytes": 4096,
+  "groups": [
+    {"category_id":"thumbnails","item_count":1,"bytes":1024,"items":[
+      {"item_id":"t1","title_zh":"N 网封面 42","bytes":1024,
+       "files":[{"relative_path":"thumbnails/nexus_42.webp","bytes":1024}],"directories":[]}
+    ]},
+    {"category_id":"orphans","item_count":1,"bytes":3072,"items":[
+      {"item_id":"o1","title_zh":"无主包 A.zip","bytes":3072,
+       "files":[{"relative_path":"staging/A.zip","bytes":3072}],"directories":[]}
+    ]}
+  ],
+  "consequences_zh":["1 张封面需联网重下。","无主包 A.zip 可能是唯一副本。"],
+  "lost_rollback_job_ids":[], "save_retention":[], "skipped":[]
+}
+```
+
+确认后传 `{"payload":{"token":"mock-preview-1"}}`，若其间原包被换掉，结果如下。
+
+```json
+{
+  "job_id":"j1", "trigger":"manual", "finished_at":"2026-12-19T00:05:00Z",
+  "status":"partial", "released_bytes":1024,
+  "deleted":[{"category_id":"thumbnails","item_count":1,"file_count":1,"bytes":1024}],
+  "skipped":[{"category_id":"orphans","item_id":"o1","title_zh":"无主包 A.zip",
+              "reason":"changed","reason_zh":"预览后文件已变化，请重新预览。"}],
+  "pending":[], "lost_rollback_job_ids":[], "summary_zh":"清理空间，已释放 1 KiB，跳过 1 项。"
+}
+```
+
+#### T.5 硬规则与第二阶段测试清单
+
+以下各条分别建立自动化测试，覆盖手动、按规则及自动入口。仅使用隔离沙盒和故障注入。每条既断言响应，又检查实际磁盘、数据库和重启后的状态。
+
+1. **范围**。只允许从可信 data 根向下按类别白名单解析。绝不读写清理目标之外的 Mods、真实存档、外部汉化库，绝不把设置、数据库本体及 WAL/SHM、词表、未知目录或外部下载作为删除对象。数据库仅通过正常事务维护业务行，禁止直接动库文件、压缩或重建库。保护程序旁 .exe.old、.old.prev、.rolled-back、ready、.part，`app_update_backup`、`.app_update_backup_tmp`、`.app_update_backup_prev`、`app_update_rollback_rescue-*`、`backups/recovered-*`、手工程序和数据库副本。**旧版回退会恢复旧库**，还须保护该库引用的可恢复资产。若无法安全读取旧库索引，锁定所有可能被旧库恢复引用的类别，不能通过改写旧库消除依赖。
+2. **存档**。后端写备份时持久化来源，新增 `SaveBackupRecord.backup_kind: "auto" | "manual" | "unknown"`，旧行缺失映射 unknown。公开 backup_save 和用户主动要求的额外备份标 manual，仅内部明确自动流程标 auto，客户端不能自报 auto。label 任意可写，不能用关键词识别。按 save_folder 独立排序，最新实际存在的备份（含并列）、最后可验证可用的一份及 bisect 引用均不得删除。最新缺失、顺序或可恢复性不明时锁定该档并提示。手动和未知只能逐项勾选，不能被整类选中、规则或自动清掉。测试多档、N=1、同时间、伪造标签、断链和排查中断。
+3. **最近 K 条和共享依赖**。在全局 can_rollback=true 的 jobs 中按 created_at 排序，最近 K 条（含 partial、无包新装和并列）的全部依赖始终保护，覆盖 install 非空 ZIP、i18n_files.backup、trash/moves、暂存和组合安装。无包不代表断链。禁止通过手动、无主或另一类别绕开。保护 pending、恢复计划、正在下载、安装、更新、等待配对及仍被其他记录使用的文件。若移除某次写入会让更早的重叠事务绕过 ROLLBACK_ORDER，必须保留阻挡关系或锁定该项，不能默默放行旧撤销。
+4. **无主判定**。联合校验 staging_items、staging_sources、nexus_bundle_stages、undo、jobs.details_json、恢复计划、自更新旧库、下载队列、bisect 和各业务表。路径重定位遵守 `db.rs:8–68`，不追随历史外部绝对路径。无主只收来源目录和格式已识别、确定无活引用且没有任务占用的受管残留，必须单列逐项手选。缺表、坏 JSON、目录不可读、未知归属、人工副本和无恢复日志的 .purge-* 一律锁定。保留本次发现的「组合表有记录、主表缺失、undo 仍引用」回归用例。原有 `boot_perf.rs:2012` 的孤儿 txt 扫尾和 `crash.rs:710` 的退出日志轮换也要区分已知受管记录与未知残留，禁止借旧轮换误删无主文件。
+5. **路径和竞态**。复用 `lib.rs:115,161,181,205` 的 Windows 长路径与既有名称检查。逐层校验最终路径、卷和文件身份，拒绝穿越、设备名、备用数据流、符号链接、junction、重解析点、硬链接和大小写别名绕过。保护根重叠时拒绝。隔离与删除之间继续核对身份和清单，禁止对未知新增子项递归删除。用句柄防换入，无法安全锁定则跳过。测试超过 260 字符、既有尾点空格、同名替换与跨卷。只读文件仅在提交后、隔离内确认身份后清只读位，失败保留待收尾。占用或权限不足有限重试，提交前整项恢复并跳过，提交后进入 pending，不强杀占用进程。
+6. **崩溃一致性**。沿用 `ops.rs:499–524` 的同盘改名后删除，增加持久化清理日志。按逻辑项串行提交，共享一条清理历史。每个状态切换、多个文件改名之间、DB 提交失败、删除一半、第二次启动都要注入中断并检查幂等性。
+   - **准备**。先获得独占任务资格，重查游戏、任务、快照、引用、后果及全部成员。用 SQLite 事务写入本次 job、逐项清单、身份、原路径、隔离路径、原记录前像和 prepared 状态，持久化相关 jobs.can_rollback=false。undo 暂留供恢复，冻结所有相关读写与恢复入口。事务失败不改名。严禁先移走文件再让可撤销标志保持 true。
+   - **隔离**。在同卷受控目录建立唯一 `.purge-<随机值>`，用持久化日志接管其生命周期，禁止临时目录析构器抢先清空。按清单逐个原子改名，禁止跨盘复制删除。重新核对隔离内容。改名或下一步提交失败时先按身份逆序放回，逐项确认文件和引用完整后才在事务中恢复前像、解除冻结。遇到原位冲突不得覆盖，保持禁用、保留两端和日志、提示需处理。
+   - **提交**。一个事务内同步下述业务引用、实际影响、清理历史和 committed 标记。提交结果不明时先重新读取日志判定，禁止猜测成功或失败。此后只允许完成删除，不再恢复旧引用。
+   - **收尾**。仅删除已提交且核对相符的隔离成员，确认清空后标 done，按 item_id 去重更新统计。删除失败保留 pending 和可查看原因。下次启动在开放撤销、旧轮换及自动清理前恢复。prepared 根据两端实际身份放回，committed 继续收尾，done 不重复计数，未开始的项不补删。缺失、冲突或日志损坏保持禁用并提示。只收尾已有日志授权的清单，不凭目录前缀清空。未解决时阻止冲突操作，恢复成功后才允许相关记录重新显示可撤销。
+7. **引用同步**。整项后悔药失效时保持原操作历史和真实执行状态，can_rollback=false，删对应 undo，清除 details_json 中活动恢复引用，保留 changelogs 等展示数据。禁止伪造 rolled_back。单条回收站按 `ops.rs:526–546` 的 consume 语义移除 trash_entries 和该项 undo.trash/moves，剩余引用完整才将状态置 partial、恢复可撤销并同步 details_json，最后一项清掉后不可撤销。同一 job 连续清多项时以前一项提交后的剩余引用为准。暂存同步删目标 staging_items、仍指向它的 staging_sources 和 nexus_bundle_stages，不能删其他共享包。存档和汉化分别移除 save_backups、vault_snapshots 对应行。启动快照清 has_log_snapshot，保留 boot_runs。封面保留 URL、失效内存缓存。原已断链的撤销记录不得在预览中修库，启动恢复或执行一致性检查必须拦截并禁用，不能把不存在的文件算入释放量。
+8. **令牌和并发**。测试跨窗口、重启、过期、篡改、双击、同大小同时间替换、目录新增文件、设置切换、单个失败后继续、释放量与每类合计、历史只写一次。扫描与预览零删除，按规则空集不得产生清理历史。测试正在进行的 Nexus、GitHub、手动导入、安装、更新、启动等待、SMAPI 单独运行和二分排查。`scheduler.rs:323–388` 目前只跟踪部分命令，第二阶段须补齐互斥与后台任务登记，不能只靠 Engine 互斥锁判空闲。
+9. **自动频率、通知和性能**。测试默认关闭、跨重启同日、跨日、时钟回拨、多次调度、游戏中、任务竞争、通知漏接补读、崩溃恢复后不重复执行及 T.1 冷热首屏。自动调用与手动规则调用共享相同预览、复核、日志及保护，不得通过独立的目录定时删除绕开。
+
+#### T.6 调度、通知与错误
+
+- 启动完成且恢复结束后才尝试自动清理。先确认 auto_enabled、游戏和 SMAPI 均未运行、没有其他任务，再取新快照做内部规则预览。忙时本次启动跳过，不排队抢占，不消耗当日资格。真正进入执行前再检查开关和空闲状态，以北京时间自然日持久化最近执行日，原子比较并占位，同日重启、重复触发或日期回拨不能再跑。空计划也记当日已检查，但不创建清理 job。中途崩溃只恢复该 job，不另开一轮。
+- 手动执行与自动执行都要拿到全局独占资格。游戏或 SMAPI 运行时拒绝执行，其他任务运行时立即拒绝，不等待其结束后偷偷继续。运行中若检测到外部游戏启动、任务进入或状态无法判断，安全结束当前已开始的事务，剩余项按原因跳过。自动和手动执行期间禁止冲突任务新入场，轻量只读状态查询可用。系统处于待重启、更新中断或恢复未完成状态时禁止新清理。
+- 每次非空自动执行结束后发送一次 Tauri 事件 `storage_cleanup_finished`，payload 为 `StorageCleanupResult`，trigger=auto。通知展示 summary_zh，点开进入对应 job 详情，含实际释放、影响、跳过和待收尾项。未监听时从 last_auto_result 补读，按 job_id 去重，收尾更新同一条历史。自动失败也可查看，执行前的检查异常通过 warnings_zh 展示。
+- 继续使用 `AppError {error,message,details}`。下表是整次请求被拒时的错误。执行受理后，局部错误用 T.3 的 skipped 或 pending，禁止把已有部分提交报告成全盘未执行。details 无额外内容传 null，否则仅含安全标识、字段或建议重试时间，禁止传密钥、令牌、原始配置、绝对路径。
+
+| 场景与处理 | error |
+|---|---|
+| 游戏或 SMAPI 运行 / 其他任务占用。执行前拒绝不消耗有效 token，退出或完成后在有效期内可重试 | `GAME_RUNNING` / `JOB_RUNNING` |
+| 设置越界、空手选、未知类别、原始路径、混合模式等，修正输入 | `INVALID_INPUT` |
+| 扫描未完成、失败或不完整，查看警告并刷新 | `STORAGE_SCAN_INCOMPLETE` |
+| 快照过期、游标或项目不属于当前快照，清空选择后刷新 | `STORAGE_SNAPSHOT_STALE` |
+| 令牌不存在、来源不符、已消费、篡改或进程重启，重新预览 | `STORAGE_TOKEN_INVALID` |
+| 预览超时，重新预览 | `STORAGE_TOKEN_EXPIRED` |
+| 根、设置或全局引用环境变化使计划失效，刷新后重新预览 | `STORAGE_PLAN_STALE` |
+| 有未安全收尾的隔离任务，先查看历史及恢复提示 | `STORAGE_RECOVERY_PENDING` |
+| 无法确定游戏、任务、权限或保护边界，拒绝执行 | `STORAGE_STATE_UNKNOWN` |
+| 自更新或回退等待重启或修复，按 S 节完成后再试 | `STORAGE_UPDATE_PENDING` |
+| 无法完成初始读写或建立持久化记录，未获安全提交条件时不移动文件 | `IO_ERROR` / `DB_ERROR` |
