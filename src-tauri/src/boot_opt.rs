@@ -12,7 +12,6 @@
 
 use super::*;
 use crate::ops::Undo;
-use std::collections::BTreeSet;
 
 /// 音乐边播边读优化项固定 ID
 pub const OPT_ID_MUSIC_STREAM: &str = "music_stream_vorbis";
@@ -354,6 +353,7 @@ impl ModAudioAccum {
 fn walk_cp_json_file(
     mod_dir: &Path,
     json_path: &Path,
+    loaded: Option<Value>,
     unique_id: &str,
     static_cfg: &HashMap<String, String>,
     enabled_uids: &HashSet<String>,
@@ -369,7 +369,7 @@ fn walk_cp_json_file(
     if !visited.insert(key_buf) {
         return;
     }
-    let Ok(doc) = read_cp_json(json_path) else {
+    let Some(doc) = loaded.or_else(|| read_cp_json(json_path).ok()) else {
         return;
     };
     let Some(changes) = ci_get(&doc, "Changes").and_then(Value::as_array) else {
@@ -402,6 +402,7 @@ fn walk_cp_json_file(
                         walk_cp_json_file(
                             mod_dir,
                             &child_path,
+                            None,
                             unique_id,
                             static_cfg,
                             enabled_uids,
@@ -606,6 +607,7 @@ pub fn scan_music_stream_candidates(
         walk_cp_json_file(
             &mod_dir,
             &content_path,
+            Some(root_doc),
             &comp.unique_id,
             &static_cfg,
             &enabled_uids,
@@ -686,32 +688,6 @@ pub fn build_music_stream_pack_json(scan: &MusicStreamScanResult) -> (Value, Val
     });
 
     (manifest, content)
-}
-
-/// 将生成的或磁盘上已有的 `content.json` 规范化为 `(lowercase HasMod uid -> BTreeSet<cue_key>)` 集合用于精准比对是否过期
-fn canonical_patch_signature(content: &Value) -> BTreeMap<String, BTreeSet<String>> {
-    let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    let Some(changes) = ci_get(content, "Changes").and_then(Value::as_array) else {
-        return out;
-    };
-    for ch in changes {
-        let Some(uid) = ci_get(ch, "When")
-            .and_then(|w| ci_str(w, "HasMod"))
-            .map(|s| s.to_ascii_lowercase())
-        else {
-            continue;
-        };
-        let Some(fields) = ci_get(ch, "Fields").and_then(Value::as_object) else {
-            continue;
-        };
-        let set = out.entry(uid).or_default();
-        for (k, v) in fields {
-            if is_streamed_vorbis_true(ci_get(v, "StreamedVorbis")) {
-                set.insert(k.clone());
-            }
-        }
-    }
-    out
 }
 
 /// 纯 Rust 只读解析 OGG Vorbis 文件头与末尾页，返回声道数、采样率、时长与 EOS 标记
@@ -849,7 +825,6 @@ fn build_music_stream_item_preview(
     let legacy_enabled =
         legacy.is_some_and(|(_, c)| boot_perf::is_component_effectively_enabled(c));
 
-    let expected_sig = canonical_patch_signature(expected_content);
     let mut notes_zh: Vec<String> = Vec::new();
     let mut target_rel_path = BUILTIN_MUSIC_STREAM_DIR.to_owned();
 
@@ -857,11 +832,13 @@ fn build_music_stream_item_preview(
         Some((_, comp)) => {
             target_rel_path = comp.rel_path.clone();
             let comp_enabled = boot_perf::is_component_effectively_enabled(comp);
-            let installed_sig = checked_existing(mods_root, &comp.rel_path)
-                .ok()
-                .and_then(|d| jsonc::read(d.join("content.json")).ok())
-                .map(|v| canonical_patch_signature(&v));
-            let is_up_to_date = installed_sig.as_ref() == Some(&expected_sig);
+            // 仅比较曲目名会漏掉 Target、When、Priority 等决定补丁是否生效的字段。
+            let is_up_to_date =
+                checked_existing(mods_root, &format!("{}/content.json", comp.rel_path))
+                    .ok()
+                    .and_then(|p| jsonc::read(p).ok())
+                    .as_ref()
+                    == Some(expected_content);
             if !comp_enabled {
                 if !is_up_to_date && scan.eligible_track_count > 0 {
                     notes_zh.push(format!(
@@ -1056,72 +1033,21 @@ fn collect_preview_advisories(
 // ─────────────── Q 节 B2 IPC 命令正式实现（preview / apply / revert） ───────────────
 
 impl Engine {
-    /// 预览、应用、撤销前先核对磁盘上音乐优化包与旧手工包目录及其 `manifest.json` 是否真实存在：
-    /// - 缓存与磁盘对不上时立即失效并重扫；
-    /// - 只剩一个空目录（无 `manifest.json` 且目录内无任何文件）时顺手清掉，防止后续写入报冲突。
+    /// 外部增删、停用和覆盖安装不会触发管家内部失效通知，按需重新核对本地组件。
     fn ensure_boot_opt_disk_consistent(&mut self, allow_cleanup: bool) -> AppResult<Vec<ModSuite>> {
-        let suites = self.lib()?.suites.clone();
-        let mods_root = self.mods().to_owned();
-        if !long_path(&mods_root).is_dir() {
-            return Ok(suites);
-        }
-
-        let mut need_rescan = false;
-        let mut cached_rel_paths: HashSet<String> = HashSet::new();
-        for s in &suites {
-            for c in &s.components {
-                let norm = c.rel_path.replace('\\', "/").to_ascii_lowercase();
-                cached_rel_paths.insert(norm);
-                if c.unique_id.eq_ignore_ascii_case(BUILTIN_MUSIC_STREAM_UID)
-                    || c.unique_id
-                        .eq_ignore_ascii_case(LEGACY_MANUAL_OPTIMIZER_UID)
-                {
-                    let dir_ok = checked_existing(&mods_root, &c.rel_path).ok();
-                    let valid_on_disk = dir_ok.as_ref().is_some_and(|d| {
-                        long_path(d).is_dir() && long_path(&d.join("manifest.json")).is_file()
-                    });
-                    if !valid_on_disk {
-                        if let Some(d) = dir_ok {
-                            if allow_cleanup && long_path(&d).is_dir() && is_dir_empty(&d) {
-                                let _ = fs::remove_dir(long_path(&d));
-                            }
-                        }
-                        need_rescan = true;
-                    }
+        if allow_cleanup {
+            for rel in [
+                BUILTIN_MUSIC_STREAM_DIR.to_owned(),
+                format!(".{BUILTIN_MUSIC_STREAM_DIR}"),
+            ] {
+                let dir = checked_existing(self.mods(), &rel)?;
+                if is_dir_empty(&dir) {
+                    fs::remove_dir(long_path(&dir))?;
                 }
             }
         }
-
-        // 核对默认内置包路径（启用态与 `.` 停用态）：处理外部手动删空只留空目录或外部新增的情况
-        for default_rel in [
-            BUILTIN_MUSIC_STREAM_DIR.to_owned(),
-            format!(".{BUILTIN_MUSIC_STREAM_DIR}"),
-        ] {
-            let Ok(dir) = checked_existing(&mods_root, &default_rel) else {
-                continue;
-            };
-            if !long_path(&dir).is_dir() {
-                continue;
-            }
-            if is_dir_empty(&dir) {
-                if allow_cleanup {
-                    let _ = fs::remove_dir(long_path(&dir));
-                }
-                if cached_rel_paths.contains(&default_rel.to_ascii_lowercase()) {
-                    need_rescan = true;
-                }
-            } else if long_path(&dir.join("manifest.json")).is_file()
-                && !cached_rel_paths.contains(&default_rel.to_ascii_lowercase())
-            {
-                need_rescan = true;
-            }
-        }
-
-        if need_rescan {
-            self.invalidate_library();
-            return Ok(self.lib()?.suites.clone());
-        }
-        Ok(suites)
+        self.refresh(Default::default(), &id())?;
+        Ok(self.lib()?.suites.clone())
     }
 
     /// Q.3 只读预览当前模组库可用的零玩法影响加载加速项（核心项 `[管家] 音乐边播边读`）
@@ -1155,7 +1081,7 @@ impl Engine {
             self.guard()?;
         }
 
-        let suites = self.ensure_boot_opt_disk_consistent(!p.dry_run || !(self.game_running)())?;
+        let suites = self.ensure_boot_opt_disk_consistent(!p.dry_run)?;
         let scan = scan_music_stream_candidates(self.mods(), &suites);
         let (manifest_json, content_json) = build_music_stream_pack_json(&scan);
         let preview_before =
@@ -1423,7 +1349,7 @@ impl Engine {
             self.guard()?;
         }
 
-        let suites = self.ensure_boot_opt_disk_consistent(!p.dry_run || !(self.game_running)())?;
+        let suites = self.ensure_boot_opt_disk_consistent(!p.dry_run)?;
         let scan = scan_music_stream_candidates(self.mods(), &suites);
         let (_, expected_content) = build_music_stream_pack_json(&scan);
         let preview_before =

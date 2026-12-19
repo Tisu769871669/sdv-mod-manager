@@ -15,6 +15,33 @@
 
 use super::*;
 
+#[test]
+fn audit_boot_preview_tracks_external_removal_at_446_components() -> Result {
+    let (_t, mut e) = sandbox()?;
+    for n in 0..446 {
+        let uid = format!("Audit.Pack{n}");
+        write_cp_mod(
+            e.mods(),
+            &uid,
+            &uid,
+            &uid,
+            &json!({"Format":"2.4.0","Changes":[]}),
+        )?;
+    }
+    let mut elapsed = Vec::new();
+    for i in 0..4 {
+        if i == 3 {
+            fs::remove_dir_all(e.mods().join("Audit.Pack0"))?;
+        }
+        let start = Instant::now();
+        e.preview_boot_optimizations()?;
+        elapsed.push(start.elapsed().as_millis());
+        assert_eq!(e.lib()?.suites.len(), if i == 3 { 445 } else { 446 });
+    }
+    eprintln!("446 个合成组件，首次、重复两次、移除后预览耗时（毫秒）{elapsed:?}");
+    Ok(())
+}
+
 /// 生成一个满足最小体积（>= `bytes`）的假 OGG Vorbis 字节流（带合法 OggS + Vorbis 识别头 + EOS 尾页）
 fn fake_ogg_bytes(total_len: usize, channels: u8, sample_rate: u32, granule: u64) -> Vec<u8> {
     let mut out = Vec::with_capacity(total_len.max(128));
@@ -1183,8 +1210,7 @@ fn music_stream_generator_boundaries_and_outdated_refresh() -> Result {
             }]
         }),
     )?;
-    e.invalidate_library();
-
+    // 外部安装不会主动清理内存缓存。
     let prev_outdated = e.preview_boot_optimizations()?;
     assert_eq!(prev_outdated.items[0].status, "outdated");
     assert!(prev_outdated.items[0]
@@ -1202,6 +1228,42 @@ fn music_stream_generator_boundaries_and_outdated_refresh() -> Result {
     assert_eq!(updated.item.status, "applied");
 
     // 5. disable -> re-enable -> trash -> restore_trash 全闭环
+    let pack = e.mods().join("[管家] 音乐边播边读/content.json");
+    let mut altered = jsonc::read(&pack)?;
+    altered["Changes"][0]["Target"] = json!("Data/Other");
+    file(&pack, altered.to_string())?;
+    assert_eq!(e.preview_boot_optimizations()?.items[0].status, "outdated");
+    e.apply_boot_optimization(ApplyBootOptimizationRequest {
+        optimization_id: "music_stream_vorbis".into(),
+        dry_run: false,
+    })?;
+    let manifest = e.mods().join(mod2_rel).join("manifest.json");
+    let stamp = manifest.metadata()?.modified()?;
+    let original = fs::read_to_string(&manifest)?;
+    file(
+        &manifest,
+        original.replace("Tester.SecondMusic", "Tester.ThirdMusicX"),
+    )?;
+    fs::File::options()
+        .write(true)
+        .open(&manifest)?
+        .set_modified(stamp)?;
+    assert_eq!(manifest.metadata()?.len(), original.len() as u64);
+    assert_eq!(e.preview_boot_optimizations()?.items[0].status, "outdated");
+    file(&manifest, original)?;
+    let external = e.mods().join(mod2_rel);
+    let off = external.with_file_name(".SecondMusic");
+    fs::rename(&external, &off)?;
+    assert_eq!(
+        e.preview_boot_optimizations()?.items[0].eligible_track_count,
+        2
+    );
+    fs::rename(&off, &external)?;
+    assert_eq!(
+        e.preview_boot_optimizations()?.items[0].eligible_track_count,
+        3
+    );
+
     let disabled = e.revert_boot_optimization(RevertBootOptimizationRequest {
         optimization_id: "music_stream_vorbis".into(),
         mode: Some("disable".into()),

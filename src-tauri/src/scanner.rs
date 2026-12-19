@@ -208,6 +208,7 @@ struct FileInfo {
     path: PathBuf,
     mtime: u128,
     size: u64,
+    manifest_hash: Option<String>,
 }
 /// 扫描直写中文时单个 JSON 的大小上限（更大的多是地图或数据表，不读）。
 const MAX_SCAN_JSON: u64 = 4 << 20;
@@ -513,7 +514,13 @@ impl Engine {
                 if link(&m) {
                     return Err(unsafe_path());
                 }
+                // 解压覆盖时文件大小和修改时间都可能保持原值。只对清单额外校验内容。
+                let manifest_hash = path
+                    .file_name()
+                    .filter(|n| n.eq_ignore_ascii_case("manifest.json"))
+                    .and_then(|_| app_update::sha256_file(&path).ok());
                 Ok(FileInfo {
+                    manifest_hash,
                     path,
                     size: m.len(),
                     mtime: m
@@ -566,7 +573,8 @@ impl Engine {
                 .collect::<Vec<_>>()
                 .join("|");
             // V1.5 指纹缓存新增 MinimumGameVersion 等字段，旧记录需重新解析一次。
-            let fingerprint = format!("v7|{fingerprint}");
+            let digest = inputs.iter().find_map(|f| f.manifest_hash.as_ref());
+            let fingerprint = format!("v8|{}|{fingerprint}", digest.cloned().unwrap_or_else(id));
             let cached: Option<String> = q
                 .query_row(
                     rusqlite::params![txt(dir), fingerprint, bytes as i64],
