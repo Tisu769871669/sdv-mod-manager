@@ -33,6 +33,48 @@ public sealed class JsonFileStoreTests : IDisposable
     }
 
     [Fact]
+    public void SaveFailureKeepsLastCommittedChoiceAndProtectsExternalEdit()
+    {
+        var store = new JsonFileStore(_tempDir);
+        Assert.True(store.UpdateNpcChoiceAndSave("Wizard", "first", null));
+        string path = store.ChoicesFilePath;
+        string before = File.ReadAllText(path);
+        DateTime stamp = File.GetLastWriteTimeUtc(path);
+        using (File.Open(path, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            Assert.False(store.UpdateNpcChoiceAndSave("Wizard", "second", null));
+            Assert.False(store.SaveChoices(new ChoicesDocument()));
+        }
+        Assert.Equal("first", store.GetChoicesSnapshot().GetChoiceOrNull("Wizard")?.Portrait);
+        Assert.Equal(before, File.ReadAllText(path));
+        string edited = before.Replace("first", "third");
+        File.WriteAllText(path, edited);
+        File.SetLastWriteTimeUtc(path, stamp);
+        Assert.False(store.UpdateNpcChoiceAndSave("Wizard", "fourth", null));
+        Assert.Equal(edited, File.ReadAllText(path));
+        Assert.Empty(Directory.GetFiles(_tempDir, "*.tmp"));
+        Assert.True(store.PollAndReloadIfChanged(out var affected));
+        Assert.Contains("Wizard", affected);
+        Assert.Equal("third", store.GetChoicesSnapshot().GetChoiceOrNull("Wizard")?.Portrait);
+        Assert.True(store.UpdateNpcChoiceAndSave("Wizard", "fourth", null));
+    }
+
+    [Fact]
+    public void UnreadableChoicesAreNotOverwrittenAndRemovedLooksAreInvalidated()
+    {
+        var store = new JsonFileStore(_tempDir);
+        File.WriteAllText(store.ChoicesFilePath, "{");
+        File.Copy(Path.Combine(AppContext.BaseDirectory, "Fixtures", "looks.json"), store.LooksFilePath);
+        store.LoadInitial();
+        Assert.False(store.UpdateNpcChoiceAndSave("Wizard", "third", null));
+        Assert.Equal("{", File.ReadAllText(store.ChoicesFilePath));
+        File.Delete(store.LooksFilePath);
+        Assert.True(store.PollAndReloadIfChanged(out var affected));
+        Assert.Contains("Abigail", affected);
+        Assert.Empty(store.CurrentLooks.Npcs);
+    }
+
+    [Fact]
     public void AtomicWriteAndReadChoices_PersistsWithoutTempResidueAndSkipsSelfPoll()
     {
         string fixtureLooks = Path.Combine(AppContext.BaseDirectory, "Fixtures", "looks.json");

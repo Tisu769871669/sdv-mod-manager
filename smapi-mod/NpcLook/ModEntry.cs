@@ -463,12 +463,17 @@ public sealed class ModEntry : Mod
     {
         if (result.Changed)
         {
-            _store.UpdateNpcChoiceAndSave(
+            bool saved = _store.UpdateNpcChoiceAndSave(
                 npcKey,
                 result.PortraitOptionId,
                 result.SpriteOptionId,
                 result.HdOptionId,
                 logError: msg => Monitor.Log(msg, LogLevel.Warn));
+            if (!saved)
+            {
+                ShowHudMessage(npcKey, "外观选择未保存，请检查 choices.json 后重试");
+                return;
+            }
 
             _portraitureBridge.ApplySingleChoice(npcKey, lookEntry, result.HdOptionId);
             InvalidateAndRefreshWorld(new[] { npcKey });
@@ -1043,6 +1048,9 @@ public sealed class ModEntry : Mod
                 newHd,
                 logError: msg => Monitor.Log(msg, LogLevel.Error));
 
+            if (!saved)
+                return;
+
             if (rawKind == "hd")
             {
                 _portraitureBridge.ApplySingleChoice(npcKey, entry, newHd);
@@ -1050,7 +1058,7 @@ public sealed class ModEntry : Mod
             InvalidateAndRefreshWorld(new[] { npcKey });
 
             Monitor.Log(
-                $"已更新 '{npcKey}' 的 {rawKind} 为 '{appliedValueDisplay}'（choices.json 写盘={(saved ? "成功" : "失败")}）。",
+                $"已更新 '{npcKey}' 的 {rawKind} 为 '{appliedValueDisplay}'，已保存到 choices.json。",
                 LogLevel.Info);
         }
         catch (Exception ex)

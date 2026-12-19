@@ -39,6 +39,7 @@ public sealed class JsonFileStore
 
     private string? _lastLooksErrorSummary;
     private string? _lastChoicesErrorSummary;
+    private string? _loadedChoicesJson;
 
     /// <summary>
     /// 初始化文件存储管理器。
@@ -110,13 +111,14 @@ public sealed class JsonFileStore
             bool looksChanged = false;
             bool choicesChanged = false;
 
+            LooksDocument previousLooks = _currentLooks;
             FileStamp currentLooksStamp = ReadStamp(_looksPath);
             if (currentLooksStamp != _lastLooksStamp)
             {
                 looksChanged = TryReloadLooksLocked(isInitial: false, logInfo, logWarn);
             }
 
-            ChoicesDocument oldChoices = _currentChoices.Clone();
+            ChoicesDocument oldChoices = _currentChoices;
             FileStamp currentChoicesStamp = ReadStamp(_choicesPath);
             if (currentChoicesStamp != _lastChoicesStamp)
             {
@@ -131,6 +133,8 @@ public sealed class JsonFileStore
             // 汇总受影响的 NPC 列表，供调用方触发最小化或精准的 ChooseAppearance 刷新
             if (looksChanged)
             {
+                // 已从候选表移除的 NPC 也要清除旧贴图。
+                affectedNpcs.UnionWith(previousLooks.Npcs.Keys);
                 foreach (string npc in _currentLooks.Npcs.Keys)
                 {
                     affectedNpcs.Add(npc);
@@ -193,8 +197,6 @@ public sealed class JsonFileStore
         ChoicesDocument updated = _currentChoices.Clone();
         updated.Version = 1;
         updated.SetChoice(npcKey, portraitOptionId, spriteOptionId, hdOptionId);
-        _currentChoices = updated;
-
         return SaveChoicesAtomicallyLocked(updated, logError);
     }
 
@@ -210,9 +212,9 @@ public sealed class JsonFileStore
 
         lock (_syncRoot)
         {
-            _currentChoices = document.Clone();
-            _currentChoices.Version = 1;
-            return SaveChoicesAtomicallyLocked(_currentChoices, logError);
+            ChoicesDocument updated = document.Clone();
+            updated.Version = 1;
+            return SaveChoicesAtomicallyLocked(updated, logError);
         }
     }
 
@@ -246,7 +248,7 @@ public sealed class JsonFileStore
             }
 
             _currentLooks = parsed;
-            _lastLooksStamp = ReadStamp(_looksPath);
+            _lastLooksStamp = stamp;
             _lastLooksErrorSummary = null;
             logInfo?.Invoke($"已加载 looks.json（共 {_currentLooks.Npcs.Count} 个 NPC 候选配置）。");
             return true;
@@ -274,6 +276,7 @@ public sealed class JsonFileStore
         {
             _lastChoicesStamp = stamp;
             _lastChoicesErrorSummary = null;
+            _loadedChoicesJson = null;
             if (!isInitial && _currentChoices.Npcs.Count > 0)
             {
                 _currentChoices = new ChoicesDocument();
@@ -313,7 +316,8 @@ public sealed class JsonFileStore
             }
 
             _currentChoices = cleaned;
-            _lastChoicesStamp = ReadStamp(_choicesPath);
+            _loadedChoicesJson = json;
+            _lastChoicesStamp = stamp;
             _lastChoicesErrorSummary = null;
             logInfo?.Invoke($"已加载 choices.json（共 {_currentChoices.Npcs.Count} 条自定义记录）。");
             return true;
@@ -333,15 +337,15 @@ public sealed class JsonFileStore
 
     private bool SaveChoicesAtomicallyLocked(ChoicesDocument doc, Action<string>? logError)
     {
-        string? dir = Path.GetDirectoryName(_choicesPath);
-        if (!string.IsNullOrEmpty(dir))
-        {
-            Directory.CreateDirectory(dir);
-        }
-
         string tempPath = $"{_choicesPath}.{Guid.NewGuid():N}.tmp";
         try
         {
+            if (_lastChoicesErrorSummary != null)
+                throw new IOException("选择文件读取失败，请修复后再试，未覆盖原文件。");
+            string? dir = Path.GetDirectoryName(_choicesPath);
+            if (!string.IsNullOrEmpty(dir))
+                Directory.CreateDirectory(dir);
+
             string json = JsonSerializer.Serialize(doc, WriteOptions);
             byte[] utf8NoBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetBytes(json);
 
@@ -353,11 +357,19 @@ public sealed class JsonFileStore
 
             // 带短暂重试的原子替换，规避 Windows 文件监控或管家并发读带来的瞬时句柄锁
             const int maxAttempts = 3;
+            FileStamp writtenStamp = ReadStamp(tempPath);
             for (int attempt = 1; ; attempt++)
             {
+                // 管家与游戏可能同时修改选择。按内容复核，避免同长度、同时间戳的改动被覆盖。
+                if (_loadedChoicesJson != null &&
+                    !string.Equals(ReadAllTextShared(_choicesPath), _loadedChoicesJson, StringComparison.Ordinal))
+                {
+                    _lastChoicesStamp = default;
+                    throw new IOException("选择已在外部修改，请等待重新加载后再试。");
+                }
                 try
                 {
-                    File.Move(tempPath, _choicesPath, overwrite: true);
+                    File.Move(tempPath, _choicesPath, overwrite: _loadedChoicesJson != null);
                     break;
                 }
                 catch (Exception) when (attempt < maxAttempts)
@@ -367,7 +379,9 @@ public sealed class JsonFileStore
             }
 
             // 记录本次自身写入后的文件签名，避免下一次 2 秒轮询误判为管家外部改动
-            _lastChoicesStamp = ReadStamp(_choicesPath);
+            _currentChoices = doc;
+            _loadedChoicesJson = json;
+            _lastChoicesStamp = writtenStamp;
             _lastChoicesErrorSummary = null;
             return true;
         }

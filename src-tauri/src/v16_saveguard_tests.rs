@@ -1,5 +1,5 @@
 //! V1.6 R 第二阶段单元测试：覆盖全库索引命中、流式 XML/SpaceCore 扫描、SQLite 增量缓存、
-//! 6 类同步时机、`bisectActive`、内置模组 1.1.0→1.2.0 升级识别与保留 `save-guard.json`、方案 A 卸载后中文名保留。
+//! 6 类同步时机、`bisectActive`、内置模组 1.1.0→1.2.1 升级识别与保留 `save-guard.json`、方案 A 卸载后中文名保留。
 
 use super::*;
 
@@ -615,7 +615,7 @@ fn save_guard_sync_hooks_and_bisect_active_toggle() -> Result {
     Ok(())
 }
 
-/// 4. 内置模组 1.1.0 → 1.2.0 更新识别，以及更新时完整保留 `save-guard.json` / `config.json` / `choices.json`。
+/// 4. 内置模组 1.1.0 → 1.2.1 更新识别，以及更新时完整保留 `save-guard.json` / `config.json` / `choices.json`。
 #[test]
 fn save_guard_builtin_110_to_120_update_and_preserves_save_guard_file() -> Result {
     let (tmp, mut e) = sandbox()?;
@@ -655,21 +655,21 @@ fn save_guard_builtin_110_to_120_update_and_preserves_save_guard_file() -> Resul
         sentinel_guard,
     )?;
 
-    // 检查 1.1.0 状态：应识别有 1.2.0 更新且当前版本尚不支持进存档保护
+    // 检查 1.1.0 状态：应识别有 1.2.1 更新且当前版本尚不支持进存档保护
     let before = e.get_save_guard_status()?;
     assert!(before.builtin_installed);
     assert!(before.builtin_enabled);
     assert_eq!(before.builtin_version.as_deref(), Some("1.1.0"));
-    assert_eq!(before.bundled_version, "1.2.0");
-    assert!(before.update_available, "应识别 1.1.0 → 1.2.0 有更新");
+    assert_eq!(before.bundled_version, "1.2.1");
+    assert!(before.update_available, "应识别 1.1.0 → 1.2.1 有更新");
     assert!(!before.builtin_supports_save_guard);
     assert!(!before.guard_ready);
-    assert!(before.hint_zh.contains("1.2.0"));
+    assert!(before.hint_zh.contains("1.2.1"));
 
     // 停用状态下仅验证 install_or_update_builtin_files 更新保留 save-guard.json：
     let upd = e.install_npc_look_mod()?;
     assert_eq!(upd.action, "updated");
-    assert_eq!(upd.status.installed_version.as_deref(), Some("1.2.0"));
+    assert_eq!(upd.status.installed_version.as_deref(), Some("1.2.1"));
     assert_eq!(fs::read_to_string(mod_dir.join("config.json"))?, custom_cfg);
     assert!(mod_dir.join(save_guard::SAVE_GUARD_FILE_NAME).is_file());
 
@@ -1001,7 +1001,7 @@ fn real_saves_accuracy_and_timing_readonly() -> Result {
 }
 
 /// 隔离沙盒实机验证驱动（需显式传 `SDV_SG_SANDBOX_ROOT`、`SDV_SG_SANDBOX_STEP`、`SDV_REAL_GAME_DIR`）：
-/// 用真实 Rust `Engine` 在隔离沙盒 `Mods/` 中安装 1.2.0、扫描已有测试档 `V16AudioSandbox_457155609`、
+/// 用真实 Rust `Engine` 在隔离沙盒 `Mods/` 中安装 1.2.1、扫描已有测试档 `V16AudioSandbox_457155609`、
 /// 切换方案/停用模组/启动二分排查，生成供 SMAPI 实机加载的真实 `save-guard.json`。
 #[test]
 #[ignore = "仅用于隔离沙盒实机验证驱动，绝不改动真实 Mods 与真存档"]
@@ -1040,7 +1040,7 @@ fn phaseb_sandbox_prepare_driver() -> Result {
 
     match step.as_str() {
         "mismatch" => {
-            // 安装内嵌 1.2.0 内置模组并扫描生成真实 save-guard.json
+            // 安装内嵌 1.2.1 内置模组并扫描生成真实 save-guard.json
             let inst = e.install_npc_look_mod()?;
             eprintln!(
                 "[SANDBOX] install_npc_look_mod: {} ({:?})",

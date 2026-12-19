@@ -2329,7 +2329,7 @@ fn v15_hd_scan_direct_folders_content_packs_pplus_hdp_and_warnings() -> AppResul
     let install_res = e.install_npc_look_mod()?;
     assert_eq!(
         install_res.status.installed_version.as_deref(),
-        Some("1.2.0")
+        Some("1.2.1")
     );
 
     let summary = e.get_npc_look_summary()?;

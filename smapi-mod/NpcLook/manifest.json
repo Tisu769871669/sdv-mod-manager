@@ -1,7 +1,7 @@
 {
   "Name": "模组管家·换装与存档保护",
   "Author": "SdvModManager",
-  "Version": "1.2.0",
+  "Version": "1.2.1",
   "Description": "与模组管家联动的内置助手：支持 NPC 普通立绘、Portraiture 高清立绘与行走图热切换，以及进存档时的缺模组与错方案保护提醒。",
   "UniqueID": "SdvModManager.NpcLook",
   "EntryDll": "SdvModManager.NpcLook.dll",

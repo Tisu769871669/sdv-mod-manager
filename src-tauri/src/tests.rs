@@ -2734,7 +2734,7 @@ fn v16_saveguard_contract_and_commands() -> Result {
     let (_t, mut e) = setup()?;
     let st = e.get_save_guard_status()?;
     assert!(!st.builtin_installed);
-    assert_eq!(st.bundled_version, "1.2.0");
+    assert_eq!(st.bundled_version, "1.2.1");
     assert!(!st.guard_ready);
     assert!(st.saves.is_empty());
 
