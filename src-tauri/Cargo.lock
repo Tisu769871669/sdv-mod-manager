@@ -3268,6 +3268,7 @@ dependencies = [
  "reqwest",
  "roxmltree",
  "rusqlite",
+ "semver",
  "serde",
  "serde_json",
  "sevenz-rust2",

@@ -514,21 +514,23 @@ pub(crate) fn cleanup_app_update_remnants(exe_path: &Path, data_root: &Path) {
 
 /// 剥离首尾空白与前导 `v` / `V`，保留预发布后缀用于规范化展示
 pub(crate) fn normalize_version(raw: &str) -> String {
-    raw.trim().trim_start_matches(['v', 'V']).trim().to_owned()
+    let raw = raw.trim();
+    raw.strip_prefix(['v', 'V']).unwrap_or(raw).to_owned()
 }
 
-/// 语义化版本比较：`candidate` 是否严格高于 `current`（对齐 `deps::newer`，支持 `v` 前缀、`-rc`/`-beta`、`+build`）
+// 管家标签遵循 SemVer。模组版本允许的非标准后缀不能用于决定替换管家程序。
+fn compare_versions(a: &str, b: &str) -> Option<std::cmp::Ordering> {
+    let a = semver::Version::parse(&normalize_version(a)).ok()?;
+    let b = semver::Version::parse(&normalize_version(b)).ok()?;
+    Some(a.cmp_precedence(&b))
+}
+
 pub(crate) fn is_newer_version(candidate: &str, current: &str) -> bool {
-    let c = normalize_version(candidate);
-    let cur = normalize_version(current);
-    !c.is_empty() && !cur.is_empty() && deps::newer(&c, &cur)
+    compare_versions(candidate, current) == Some(std::cmp::Ordering::Greater)
 }
 
-/// 判断两个版本号在语义化版本意义下是否等价（忽略 `v` 前缀与 `+build` 元数据）
 pub(crate) fn same_version(a: &str, b: &str) -> bool {
-    let na = normalize_version(a);
-    let nb = normalize_version(b);
-    !na.is_empty() && !nb.is_empty() && !deps::newer(&na, &nb) && !deps::newer(&nb, &na)
+    compare_versions(a, b) == Some(std::cmp::Ordering::Equal)
 }
 
 /// 解析并校验 GitHub Asset `digest` 字段（必须形如 `"sha256:<64位十六进制>"`），返回全小写 64 位摘要
@@ -803,7 +805,7 @@ fn parse_latest_release(v: &Value) -> AppResult<AppUpdateReleaseInfo> {
             )
         })?;
     let version = normalize_version(tag_name);
-    if version.is_empty() {
+    if semver::Version::parse(&version).is_err() {
         return Err(app_update_network_err(
             "GitHub 返回的版本号格式无效，请打开下载页手动查看。",
         ));
@@ -828,26 +830,12 @@ fn parse_latest_release(v: &Value) -> AppResult<AppUpdateReleaseInfo> {
         .unwrap_or(RELEASES_PAGE_URL)
         .to_owned();
 
-    let exe_assets: Vec<&Value> = v["assets"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|a| {
-            a["name"]
-                .as_str()
-                .is_some_and(|n| n.trim().to_ascii_lowercase().ends_with(".exe"))
-        })
-        .collect();
-
-    let chosen = exe_assets
-        .iter()
-        .copied()
-        .find(|a| {
-            a["name"]
-                .as_str()
-                .is_some_and(|n| n.trim().eq_ignore_ascii_case("SDV-Mod-Manager.exe"))
-        })
-        .or_else(|| (exe_assets.len() == 1).then(|| exe_assets[0]));
+    // 发布页可能还包含安装器或诊断工具，只允许使用正式便携版文件。
+    let chosen = v["assets"].as_array().into_iter().flatten().find(|asset| {
+        asset["name"]
+            .as_str()
+            .is_some_and(|n| n.eq_ignore_ascii_case("SDV-Mod-Manager.exe"))
+    });
 
     let (asset_name, asset_size, download_url, digest, sha256) = if let Some(asset) = chosen {
         let a_name = asset["name"].as_str().unwrap_or_default().trim().to_owned();
@@ -2768,6 +2756,16 @@ mod tests {
 
     #[test]
     fn semver_comparison_covers_prefixes_prereleases_and_build_metadata() {
+        for malformed in ["vv9.0.0", "v9.0.0oops", "v2.3", "v2.03.0", "v2.0.0.1"] {
+            assert!(!is_newer_version(malformed, "1.6.0"));
+            assert!(parse_latest_release(&json!({"tag_name": malformed})).is_err());
+        }
+        let unrelated = parse_latest_release(&json!({
+            "tag_name":"v1.6.1","assets":[{"name":"Diagnostics.exe","size":42}]
+        }))
+        .unwrap();
+        assert!(unrelated.asset_name.is_empty());
+        assert!(is_newer_version("1.6.0-rc.10", "1.6.0-rc.2"));
         assert!(is_newer_version("1.6.0", "1.5.0"));
         assert!(is_newer_version("v1.6.0", "1.5.0"));
         assert!(is_newer_version("V1.6.0", "v1.5.9"));
