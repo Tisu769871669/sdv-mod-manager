@@ -266,6 +266,29 @@ struct AppUpdateBackupMeta {
     previous_version: String,
     target_version: String,
     backed_up_at: String,
+    // V1.6.0 的备份没有摘要，仍检查数据库结构和文件类型。
+    hashes: Option<BackupHashes>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct BackupHashes {
+    exe: String,
+    database: String,
+    settings: Option<String>,
+}
+
+impl BackupHashes {
+    fn capture(exe: &Path, dir: &Path) -> AppResult<Self> {
+        let settings = checked(dir, "settings.json")?;
+        Ok(Self {
+            exe: sha256_file(exe)?,
+            database: sha256_file(&checked(dir, "manager.db")?)?,
+            settings: long_path(&settings)
+                .try_exists()?
+                .then(|| sha256_file(&settings))
+                .transpose()?,
+        })
+    }
 }
 
 // ─────────────────────── 3. 路径、版本与摘要校验辅助函数 ───────────────────────
@@ -425,6 +448,16 @@ fn wait_for_process(pid: u32, timeout: Duration, _require_older: bool) -> bool {
 /// 启动时自动清理上次异常中断或回退遗留的临时文件（`.exe.rolled-back`、`.exe.old.prev`、`.sdv-app-update-*.part`、临时备份目录）。
 /// 注意：严格保留 `.exe.old` 与 `data/app_update_backup/`，以便升级重启后玩家仍可一键回到上一版！
 pub(crate) fn cleanup_app_update_remnants(exe_path: &Path, data_root: &Path) {
+    // 断电可能发生在旧备份改名和新备份就位之间。此时 prev 是唯一可回退的快照。
+    let prior = data_root.join(BACKUP_PREV_DIR_NAME);
+    let live = data_root.join(BACKUP_DIR_NAME);
+    if matches!(long_path(&live).try_exists(), Ok(false))
+        && long_path(&prior)
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_dir() && !link(&m))
+    {
+        let _ = fs::rename(long_path(&prior), long_path(&live));
+    }
     let rolled_back = rolled_back_exe_path(exe_path);
     // 若回退尚未收尾而正式文件或 .old 缺位，.rolled-back 可能是唯一的新版可执行文件。
     let interrupted = long_path(&data_root.join(BACKUP_DIR_NAME)).is_dir()
@@ -442,6 +475,7 @@ pub(crate) fn cleanup_app_update_remnants(exe_path: &Path, data_root: &Path) {
     let old_prev = old_exe_prev_path(exe_path);
     if long_path(exe_path).is_file()
         && long_path(&old_exe).is_file()
+        && matches!(long_path(&prior).try_exists(), Ok(false))
         && long_path(&old_prev)
             .symlink_metadata()
             .is_ok_and(|m| m.is_file() && !link(&m))
@@ -467,8 +501,8 @@ pub(crate) fn cleanup_app_update_remnants(exe_path: &Path, data_root: &Path) {
     }
 
     // 旧版遗留的 .app_update_rollback_guard 和新版救援目录都可能是唯一副本。
-    for stale_dir in [BACKUP_TMP_DIR_NAME, BACKUP_PREV_DIR_NAME] {
-        let p = data_root.join(stale_dir);
+    if matches!(long_path(&prior).try_exists(), Ok(false)) {
+        let p = data_root.join(BACKUP_TMP_DIR_NAME);
         if long_path(&p)
             .symlink_metadata()
             .is_ok_and(|m| m.is_dir() && !link(&m))
@@ -1747,7 +1781,7 @@ impl Engine {
         }
 
         let exe_dir = self.exe_path.parent().ok_or_else(invalid)?.to_path_buf();
-        let ready_path = exe_dir.join(READY_EXE_NAME);
+        let ready_path = checked(&exe_dir, READY_EXE_NAME)?;
         if !long_path(&ready_path).is_file() {
             return Err(AppError::new(
                 "APP_UPDATE_NOT_AVAILABLE",
@@ -1844,15 +1878,15 @@ impl Engine {
         }
 
         // 2) 在 data/.app_update_backup_tmp/ 中用 VACUUM INTO 生成完整合并 WAL 帧后的 manager.db 快照
-        let tmp_backup_dir = self.root.join(BACKUP_TMP_DIR_NAME);
-        let prev_backup_dir = self.root.join(BACKUP_PREV_DIR_NAME);
-        let backup_dir = self.root.join(BACKUP_DIR_NAME);
+        let tmp_backup_dir = checked(&self.root, BACKUP_TMP_DIR_NAME)?;
+        let prev_backup_dir = checked(&self.root, BACKUP_PREV_DIR_NAME)?;
+        let backup_dir = checked(&self.root, BACKUP_DIR_NAME)?;
+        if long_path(&prev_backup_dir).try_exists()? {
+            return Err(AppError::new("IO_ERROR", "上次更新的备份尚未处理，请先保留并核对 data 下的 .app_update_backup_prev 和 app_update_backup 文件夹。"));
+        }
 
         if long_path(&tmp_backup_dir).exists() {
             fs::remove_dir_all(long_path(&tmp_backup_dir))?;
-        }
-        if long_path(&prev_backup_dir).exists() {
-            let _ = fs::remove_dir_all(long_path(&prev_backup_dir));
         }
         fs::create_dir_all(long_path(&tmp_backup_dir))?;
 
@@ -1862,8 +1896,8 @@ impl Engine {
             return Err(AppError::db(e));
         }
 
-        let settings_src = self.root.join("settings.json");
-        if long_path(&settings_src).is_file() {
+        let settings_src = checked(&self.root, "settings.json")?;
+        if long_path(&settings_src).try_exists()? {
             if let Err(e) = fs::copy(
                 long_path(&settings_src),
                 long_path(&tmp_backup_dir.join("settings.json")),
@@ -1877,6 +1911,7 @@ impl Engine {
             previous_version: previous_version.clone(),
             target_version: target_version.clone(),
             backed_up_at: now(),
+            hashes: Some(BackupHashes::capture(&self.exe_path, &tmp_backup_dir)?),
         };
         if let Err(e) = write_json(&tmp_backup_dir.join(BACKUP_META_FILE), &backup_meta) {
             let _ = fs::remove_dir_all(long_path(&tmp_backup_dir));
@@ -2078,11 +2113,17 @@ impl Engine {
 
         let old_exe = old_exe_path(&self.exe_path);
         let rolled_back_exe = rolled_back_exe_path(&self.exe_path);
-        let backup_dir = self.root.join(BACKUP_DIR_NAME);
-        let backup_db_path = backup_dir.join("manager.db");
+        let backup_dir = checked(&self.root, BACKUP_DIR_NAME)?;
+        let backup_db_path = checked(&backup_dir, "manager.db")?;
+        checked(&backup_dir, BACKUP_META_FILE)?;
+        checked(&backup_dir, "settings.json")?;
 
         // 1) 校验 `.exe.old` 与 `data/app_update_backup/manager.db` 均存在并通过 `PRAGMA integrity_check`
-        if !long_path(&old_exe).is_file() || !long_path(&backup_db_path).is_file() {
+        if !long_path(&old_exe)
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_file() && !link(&m) && m.len() > 0)
+            || !long_path(&backup_db_path).is_file()
+        {
             return Err(AppError::new(
                 "APP_UPDATE_BACKUP_MISSING",
                 "未找到升级前的程序备份（.exe.old）或数据库备份，为保护你的数据不执行回退。",
@@ -2095,6 +2136,23 @@ impl Engine {
             ));
         }
 
+        let meta = read_backup_meta(&backup_dir)
+            .filter(|m| !m.previous_version.is_empty() && !m.target_version.is_empty())
+            .ok_or_else(|| {
+                AppError::new(
+                    "APP_UPDATE_BACKUP_MISSING",
+                    "升级备份的版本记录缺失或损坏，已停止回退。",
+                )
+            })?;
+        if let Some(expected) = &meta.hashes {
+            if !BackupHashes::capture(&old_exe, &backup_dir).is_ok_and(|actual| &actual == expected)
+            {
+                return Err(AppError::new(
+                    "APP_UPDATE_BACKUP_MISSING",
+                    "旧版程序、数据库或设置与升级前备份不匹配，已停止回退。",
+                ));
+            }
+        }
         {
             let check_conn = rusqlite::Connection::open_with_flags(
                 &backup_db_path,
@@ -2106,6 +2164,17 @@ impl Engine {
                     format!("升级前数据库备份无法读取（{e}），为保护当前数据已中止回退。"),
                 )
             })?;
+            // 空库也能通过 integrity_check，必须确认关键表可读，再允许替换当前数据库。
+            for table in ["meta", "jobs", "profiles", "save_backups", "undo"] {
+                check_conn
+                    .prepare(&format!("SELECT id, body FROM {table} LIMIT 0"))
+                    .map_err(|_| {
+                        AppError::new(
+                            "APP_UPDATE_BACKUP_MISSING",
+                            "数据库备份缺少管家数据表，已停止回退，当前数据未改动。",
+                        )
+                    })?;
+            }
             let verdict: String = check_conn
                 .query_row("PRAGMA integrity_check;", [], |r| r.get(0))
                 .map_err(|e| {
@@ -2144,9 +2213,7 @@ impl Engine {
             None
         };
 
-        let restored_version = read_backup_meta(&backup_dir)
-            .map(|m| m.previous_version)
-            .filter(|s| !s.trim().is_empty());
+        let restored_version = Some(meta.previous_version);
 
         // 1.8) M4：回退开始前为当前运行中的 manager.db 与 settings.json 留一份临时保护副本，
         //      确保后续任意一步失败都能把 exe、数据库与 settings.json 一并完整恢复，绝不留下新旧混搭状态。
@@ -3703,6 +3770,73 @@ mod tests {
     }
 
     /// 小问题 #2：`parse_latest_release` 严格校验 `html_url` 必须以 `https://github.com/` 开头，否则回退 `RELEASES_PAGE_URL`
+    #[test]
+    fn audit_rollback_rejects_swapped_exe_missing_settings_and_empty_legacy_db() -> AppResult<()> {
+        let (_tmp, mut e) = app_update_sandbox("1.6.0")?;
+        e.update_settings(UpdateSettingsRequest::default())?;
+        stage_ready_release(&mut e, "1.6.1", b"new")?;
+        e.apply_app_update()?;
+        e.db.put("suite_notes", "live", &"保留")?;
+        let dir = e.root.join(BACKUP_DIR_NAME);
+        let old = old_exe_path(&e.exe_path);
+        let settings = dir.join("settings.json");
+        let db = dir.join("manager.db");
+        for path in [&old, &settings, &db] {
+            let bytes = fs::read(path)?;
+            if path == &settings {
+                fs::remove_file(path)?;
+            } else {
+                fs::write(path, b"wrong")?;
+            }
+            assert_eq!(
+                e.rollback_app_update().unwrap_err().error,
+                "APP_UPDATE_BACKUP_MISSING"
+            );
+            assert_eq!(fs::read(&e.exe_path)?, b"new");
+            fs::write(path, bytes)?;
+        }
+        let mut meta = read_backup_meta(&dir).unwrap();
+        meta.hashes = None;
+        write_json(&dir.join(BACKUP_META_FILE), &meta)?;
+        let bytes = fs::read(&db)?;
+        fs::write(&db, b"")?;
+        let err = e.rollback_app_update().unwrap_err();
+        assert!(err.message.contains("数据表"));
+        assert_eq!(e.db.need::<String>("suite_notes", "live")?, "保留");
+        assert_eq!(fs::read(&e.exe_path)?, b"new");
+        fs::write(&db, bytes)?;
+        e.rollback_app_update()?;
+        Ok(())
+    }
+
+    #[test]
+    fn audit_cleanup_keeps_previous_generation_when_update_interrupted() -> AppResult<()> {
+        let (_tmp, mut e) = app_update_sandbox("1.6.0")?;
+        let prev = e.root.join(BACKUP_PREV_DIR_NAME);
+        let live = e.root.join(BACKUP_DIR_NAME);
+        fs::create_dir(&prev)?;
+        fs::write(prev.join("manager.db"), b"original")?;
+        cleanup_app_update_remnants(&e.exe_path, &e.root);
+        assert_eq!(fs::read(live.join("manager.db"))?, b"original");
+        fs::rename(&live, &prev)?;
+        fs::create_dir(&live)?;
+        fs::write(live.join("manager.db"), b"next")?;
+        let old_prev = old_exe_prev_path(&e.exe_path);
+        fs::write(&old_prev, b"paired")?;
+        fs::write(old_exe_path(&e.exe_path), b"other")?;
+        cleanup_app_update_remnants(&e.exe_path, &e.root);
+        stage_ready_release(&mut e, "1.6.1", b"new")?;
+        assert!(e
+            .apply_app_update()
+            .unwrap_err()
+            .message
+            .contains("上次更新"));
+        assert_eq!(fs::read(prev.join("manager.db"))?, b"original");
+        assert_eq!(fs::read(live.join("manager.db"))?, b"next");
+        assert_eq!(fs::read(old_prev)?, b"paired");
+        Ok(())
+    }
+
     #[test]
     fn m4_parse_latest_release_validates_github_html_url() -> AppResult<()> {
         let good = json!({
