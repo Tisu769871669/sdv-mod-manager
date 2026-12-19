@@ -1319,6 +1319,7 @@ fn trash_restore_after_moving_portable_root() -> Result {
         let report = apply(&mut e, &item)?;
         let snapshot = e.create_vault_snapshot(Default::default())?;
         file(t.path().join("Saves/X/SaveGameInfo"), "old")?;
+        file(t.path().join("Saves/X/X"), "old-main")?;
         let b = e.backup_save(BackupSaveRequest {
             save_folder: "X".into(),
             label: None,

@@ -381,8 +381,8 @@ impl Engine {
     }
     fn save_prints(&self) -> AppResult<BTreeMap<String, String>> {
         let mut out = BTreeMap::new();
-        for s in self.list_saves()? {
-            let files = staging::files(Path::new(&s.path)).unwrap_or_default();
+        for name in self.save_folders_on_disk(false)? {
+            let files = staging::files(&self.save_path(&name)?)?;
             let mut size = 0;
             let mut latest = std::time::UNIX_EPOCH;
             for f in &files {
@@ -395,7 +395,7 @@ impl Engine {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_millis())
                 .unwrap_or(0);
-            out.insert(s.folder_name, format!("{}|{size}|{ms}", files.len()));
+            out.insert(name, format!("{}|{size}|{ms}", files.len()));
         }
         Ok(out)
     }
@@ -476,9 +476,9 @@ impl Engine {
             .collect();
         // 开始前给所有存档各备份一次
         let mut save_backups = vec![];
-        for s in self.list_saves()? {
+        for name in self.save_folders_on_disk(true)? {
             let b = self.backup_save(BackupSaveRequest {
-                save_folder: s.folder_name.clone(),
+                save_folder: name,
                 label: Some("闪退排查前自动备份".into()),
             })?;
             save_backups.push(BisectSaveBackup {

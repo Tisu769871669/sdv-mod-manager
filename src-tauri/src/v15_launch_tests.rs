@@ -2,6 +2,126 @@
 
 use super::*;
 
+#[test]
+fn audit_save_launch_rejects_bisect_and_missing_main_and_warns_on_guard_error() -> Result {
+    let (t, mut e) = sandbox()?;
+    write_mock_save(&e, "Farm_1", "山谷", "甲")?;
+    let request = LaunchForSaveRequest {
+        save_folder: "Farm_1".into(),
+        dry_run: true,
+        ..Default::default()
+    };
+    e.db.put("bisect", "current", &json!({}))?;
+    assert!(e
+        .launch_for_save(request.clone())
+        .unwrap_err()
+        .message
+        .contains("排查"));
+    e.db.del("bisect", "current")?;
+    fs::remove_file(t.path().join("Saves/Farm_1/Farm_1"))?;
+    assert!(e
+        .launch_for_save(request)
+        .unwrap_err()
+        .message
+        .contains("缺失"));
+    write_mock_save(&e, "Farm_1", "山谷", "甲")?;
+    install_stub_smapi_exe(&mut e)?;
+    e.db.0.execute_batch("DROP TABLE save_guard_cache")?;
+    let result = e.launch_game(LaunchGameRequest {
+        backup_bound_save: true,
+        ..Default::default()
+    })?;
+    let warning = result.warning.unwrap_or_default();
+    assert!(warning.contains("未绑定") && warning.contains("保护清单更新失败"));
+    wait_for_exit_settled(&e)?;
+    Ok(())
+}
+
+#[test]
+fn audit_save_backup_validates_before_swap_and_keeps_legacy_support() -> Result {
+    let (t, mut e) = sandbox()?;
+    let dir = t.path().join("Saves/Farm_1");
+    let main = dir.join("Farm_1");
+    write_mock_save(&e, "Farm_1", "山谷", "甲")?;
+    let req = BackupSaveRequest {
+        save_folder: "Farm_1".into(),
+        label: None,
+    };
+    e.game_running = || true;
+    assert_eq!(
+        e.backup_save(req.clone()).unwrap_err().error,
+        "GAME_RUNNING"
+    );
+    e.game_running = || false;
+    let b = e.backup_save(req.clone())?;
+    let payload = SaveBackupIdPayload {
+        backup_id: b.backup_id.clone(),
+    };
+    let mut bytes = fs::read(&b.archive_path)?;
+    bytes[0] ^= 1;
+    file(&b.archive_path, &bytes)?;
+    file(&main, "day2")?;
+    assert!(e
+        .restore_save_backup(payload)
+        .unwrap_err()
+        .message
+        .contains("更改"));
+    assert_eq!(fs::read(&main)?, b"day2");
+    fs::remove_file(&main)?;
+    let partial = e.backup_save(req.clone())?;
+    file(&main, "day3")?;
+    assert!(e
+        .restore_save_backup(SaveBackupIdPayload {
+            backup_id: partial.backup_id
+        })
+        .unwrap_err()
+        .message
+        .contains("缺失"));
+    assert_eq!(fs::read(&main)?, b"day3");
+    assert_eq!(e.list_save_backups(Default::default())?.len(), 2);
+    let legacy = e.backup_save(req)?;
+    e.db.put("save_backups", &legacy.backup_id, &legacy)?;
+    file(&main, "day4")?;
+    e.restore_save_backup(SaveBackupIdPayload {
+        backup_id: legacy.backup_id,
+    })?;
+    assert_eq!(fs::read(&main)?, b"day3");
+    Ok(())
+}
+
+#[test]
+fn audit_full_backup_includes_non_utf8_and_failed_launch_keeps_version_gate() -> Result {
+    let (t, mut e) = sandbox()?;
+    let game = t.path();
+    let dll = game.join("Stardew Valley.dll");
+    file(game.join("StardewModdingAPI.exe"), "invalid-exe")?;
+    file(
+        &dll,
+        pe_version::build_minimal_pe_with_version((1, 6, 14, 0), Some("1.6.14")),
+    )?;
+    e.save_version_baseline(&pe_version::probe_current_baseline(game))?;
+    let mut bytes = pe_version::build_minimal_pe_with_version((1, 6, 15, 0), Some("1.6.15"));
+    bytes.extend([0; 12]);
+    file(&dll, bytes)?;
+    file(game.join("Saves/Farm_1/SaveGameInfo"), [0xff, 0xfe, 0xff])?;
+    let req = LaunchGameRequest {
+        acknowledge_version_change: true,
+        backup_all_saves: true,
+        ..Default::default()
+    };
+    assert!(e
+        .launch_game(req.clone())
+        .unwrap_err()
+        .message
+        .contains("Farm_1"));
+    assert!(e.check_version_change_on_launch(false)?.0.is_some());
+    file(game.join("Saves/Farm_1/Farm_1"), "data")?;
+    assert!(e.launch_game(req).is_err());
+    assert_eq!(e.list_save_backups(Default::default())?.len(), 1);
+    assert!(e.check_version_change_on_launch(false)?.0.is_some());
+    Ok(())
+}
+
 /// 在沙盒 `Saves/` 下创建一个带标准 `SaveGameInfo` XML 的测试存档
 fn write_mock_save(e: &Engine, folder: &str, farm_name: &str, farmer_name: &str) -> Result {
     let saves = Path::new(&e.cfg.public.saves_dir);

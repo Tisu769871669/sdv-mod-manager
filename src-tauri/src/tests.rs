@@ -601,6 +601,7 @@ fn move_trash_restore() -> Result {
 fn saves() -> Result {
     let (t, e) = sandbox()?;
     let path = t.path().join("Saves/player_1/SaveGameInfo");
+    file(t.path().join("Saves/player_1/player_1"), "<SaveGame/>")?;
     file(&path,"<Farmer><name>甲</name><farmName>山谷</farmName><stats><daysPlayed>33</daysPlayed></stats><gameVersion>1.6</gameVersion></Farmer>")?;
     let s = e.list_saves()?.remove(0);
     assert_eq!(s.days_played, Some(33));

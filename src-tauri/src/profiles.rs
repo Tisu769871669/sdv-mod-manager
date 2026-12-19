@@ -1,4 +1,72 @@
 use super::*;
+
+// 只给数据库记录附加摘要，沿用已有 IPC 结构并兼容没有摘要的旧备份。
+#[derive(serde::Serialize, serde::Deserialize)]
+struct StoredSaveBackup {
+    #[serde(flatten)]
+    record: SaveBackupRecord,
+    #[serde(default)]
+    sha256: Option<String>,
+}
+
+fn append_launch_warning(result: &mut LaunchGameResult, warning: String) {
+    match &mut result.warning {
+        Some(previous) => {
+            previous.push('。');
+            previous.push_str(&warning);
+        }
+        None => result.warning = Some(warning),
+    }
+}
+
+fn validate_save_pair(dir: &Path, name: &str) -> AppResult<()> {
+    for file in ["SaveGameInfo", name] {
+        if !long_path(&checked(dir, file)?)
+            .metadata()
+            .is_ok_and(|m| m.is_file() && m.len() > 0)
+        {
+            return Err(AppError::invalid(format!(
+                "存档「{name}」的「{file}」缺失、为空或无法读取，请先检查存档"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn finish_save_restore(temp: LongTempDir, result: AppResult<SimpleOk>) -> AppResult<SimpleOk> {
+    if let Err(err) = result {
+        // 若第二步和逆向改名都失败，避免临时目录析构带走原档。
+        if !matches!(long_path(&temp.path().join("old")).try_exists(), Ok(false)) {
+            let kept = temp.keep();
+            return Err(AppError::with_details(
+                "IO_ERROR",
+                format!(
+                    "还原未完成，原存档已保留在 {}，请勿删除",
+                    txt(kept.join("old"))
+                ),
+                json!({"reason": err}),
+            ));
+        }
+        return Err(err);
+    }
+    // 存档已由 execute 还原到位，旧存档临时副本尽力清理、失败只忽略，不能让已完成的还原报错
+    let _ = temp.close();
+    ok()
+}
+
+#[test]
+fn failed_restore_keeps_stranded_original() -> AppResult<()> {
+    let root = tempfile::tempdir()?;
+    let temp = LongTempDir::new_in(".sdv-mm-", root.path())?;
+    let old = temp.path().join("old");
+    fs::create_dir(&old)?;
+    fs::write(old.join("Farm"), b"day1")?;
+    let err = finish_save_restore(temp, Err(invalid())).unwrap_err();
+    assert!(err.message.contains(&txt(&old)));
+    assert_eq!(fs::read(old.join("Farm"))?, b"day1");
+    Ok(())
+}
+
 pub type States = HashMap<String, bool>;
 pub fn key(c: &ModComponent) -> String {
     format!(
@@ -254,7 +322,41 @@ impl Engine {
         result.sort_by(|a, b| b.last_played_at.cmp(&a.last_played_at));
         Ok(result)
     }
+    // 全量备份不能沿用展示列表的容错过滤，否则不可读的存档会静默漏备。
+    pub(super) fn save_folders_on_disk(&self, require_complete: bool) -> AppResult<Vec<String>> {
+        let root = Path::new(&self.cfg.public.saves_dir);
+        if !root.is_absolute() || !long_path(root).is_dir() {
+            return Err(AppError::not_found("找不到存档目录，请检查设置后再备份"));
+        }
+        let mut folders = Vec::new();
+        for entry in fs::read_dir(long_path(root))? {
+            let entry = entry?;
+            let name = txt(entry.file_name());
+            let meta = entry.path().symlink_metadata()?;
+            if link(&meta) {
+                return Err(AppError::invalid(format!(
+                    "存档目录包含链接「{name}」，无法保证全量备份完整"
+                )));
+            }
+            if !meta.is_dir() {
+                continue;
+            }
+            let dir = self.save_path(&name)?;
+            let info = checked(&dir, "SaveGameInfo")?;
+            let main = checked(&dir, &name)?;
+            if long_path(&info).try_exists()? || long_path(&main).try_exists()? {
+                if require_complete {
+                    validate_save_pair(&dir, &name)?;
+                }
+                folders.push(name);
+            }
+        }
+        folders.sort();
+        Ok(folders)
+    }
+
     pub fn backup_save(&self, p: BackupSaveRequest) -> AppResult<SaveBackupRecord> {
+        self.guard()?;
         let path = self.save_path(&p.save_folder)?;
         let backup_id = id();
         let out = checked(&self.root, &format!("save_backups/{backup_id}.zip"))?;
@@ -280,18 +382,32 @@ impl Engine {
             size_bytes: out.metadata()?.len(),
             created_at: now(),
         };
-        self.db.put("save_backups", &r.backup_id, &r)?;
+        let stored = StoredSaveBackup {
+            record: r.clone(),
+            sha256: Some(app_update::sha256_file(&out)?),
+        };
+        self.db.put("save_backups", &r.backup_id, &stored)?;
         Ok(r)
     }
     pub fn restore_save_backup(&self, p: SaveBackupIdPayload) -> AppResult<SimpleOk> {
         self.guard()?;
-        let b: SaveBackupRecord = self.db.need("save_backups", &p.backup_id)?;
+        let StoredSaveBackup { record: b, sha256 } = self.db.need("save_backups", &p.backup_id)?;
         let path = self.save_path(&b.save_folder)?;
+        let archive = Path::new(&b.archive_path);
+        if long_path(archive).metadata()?.len() != b.size_bytes
+            || matches!(sha256, Some(hash) if hash != app_update::sha256_file(archive)?)
+        {
+            return Err(staging::archive(
+                "存档备份已被更改或损坏，已停止还原，当前存档未改动",
+            ));
+        }
         let temp = LongTempDir::new_in(".sdv-mm-", path.parent().ok_or_else(invalid)?)?;
         let new = temp.path().join("new");
-        staging::extract_backup(Path::new(&b.archive_path), &new)?;
+        staging::extract_backup(archive, &new)?;
+        validate_save_pair(&new, &b.save_folder)
+            .map_err(|e| staging::archive(format!("备份无效，当前存档未改动。{}", e.message)))?;
         let mut moves = vec![];
-        if long_path(&path).exists() {
+        if long_path(&path).try_exists()? {
             self.backup_save(BackupSaveRequest {
                 save_folder: b.save_folder,
                 label: Some("还原前自动备份".into()),
@@ -299,10 +415,7 @@ impl Engine {
             moves.push((path.clone(), temp.path().join("old")))
         }
         moves.push((new, path));
-        let res = self.execute(&moves, ok)?;
-        // 存档已由 execute 还原到位，旧存档临时副本尽力清理、失败只忽略，不能让已完成的还原报错
-        let _ = temp.close();
-        Ok(res)
+        finish_save_restore(temp, self.execute(&moves, ok))
     }
     pub fn launch_game(&mut self, p: LaunchGameRequest) -> AppResult<LaunchGameResult> {
         self.launch_game_inner(p, None, "启动前备份", None)
@@ -335,6 +448,7 @@ impl Engine {
 
         // 闪退排查期间每轮都要启动游戏：开始排查时已经给所有存档备份过，不再每轮重复备份，也不重复弹版本拦截。
         let bisecting = self.db.get::<Value>("bisect", "current")?.is_some();
+        let mut pending_baseline = None;
         if !bisecting {
             let (vc, new_baseline) =
                 self.check_version_change_on_launch(p.acknowledge_version_change)?;
@@ -345,9 +459,7 @@ impl Engine {
                     ..Default::default()
                 });
             }
-            if let Some(b) = new_baseline {
-                self.save_version_baseline(&b)?;
-            }
+            pending_baseline = new_baseline;
         }
 
         let active_profile = self.list_profiles()?.into_iter().find(|pr| pr.is_active);
@@ -361,12 +473,18 @@ impl Engine {
             .unwrap_or(p.backup_bound_save || self.cfg.public.auto_backup_save_on_launch);
 
         if p.backup_all_saves && !bisecting {
-            for s in self.list_saves()? {
+            let folders = self.save_folders_on_disk(true)?;
+            if should_backup_single && folder.as_ref().is_some_and(|f| !folders.contains(f)) {
+                return Err(AppError::not_found(
+                    "全量备份未找到指定存档，请检查存档目录后重试",
+                ));
+            }
+            for name in folders {
                 let b = self.backup_save(BackupSaveRequest {
-                    save_folder: s.folder_name.clone(),
+                    save_folder: name,
                     label: Some("版本更新前全量备份".into()),
                 })?;
-                if folder.as_deref() == Some(s.folder_name.as_str()) {
+                if folder.as_deref() == Some(b.save_folder.as_str()) {
                     result.backup_created = Some(b.clone());
                 }
                 result.backups_created.push(b);
@@ -384,7 +502,15 @@ impl Engine {
 
         // V1.6 R / S2：启动游戏前先取消并排空后台扫描，再增量更新 save-guard.json（从存档启动时仅同步目标存档），
         // 不与 SMAPI 抢占启动资源；同时捕获本次启动的纯 C# 兜底模组、已启用组件与模组快照供退出后方案 A 与 M5 落库。
-        let _ = self.sync_save_guard_before_launch(target_save_only);
+        if let Err(err) = self.sync_save_guard_before_launch(target_save_only) {
+            append_launch_warning(
+                &mut result,
+                format!(
+                    "进存档保护清单更新失败，游戏内提醒可能不完整。{}",
+                    err.message
+                ),
+            );
+        }
         let sg_launch_ctx = self.capture_launch_save_guard_context();
         let runtime_weak = self.runtime.clone();
         // 启动前捕获不可变模组库快照与方案上下文，供异步任务追踪启动耗时并落库 boot_runs
@@ -413,6 +539,17 @@ impl Engine {
             .args(args)
             .spawn()?;
         let pid = child.id();
+        if let Some(b) = pending_baseline {
+            if let Err(err) = self.save_version_baseline(&b) {
+                append_launch_warning(
+                    &mut result,
+                    format!(
+                        "已启动，但未能记录本次版本，下次可能再次提示。{}",
+                        err.message
+                    ),
+                );
+            }
+        }
         result.launched = true;
         result.pid = Some(pid);
 
@@ -888,6 +1025,11 @@ impl Engine {
     /// V1.5 F3：按指定存档自动匹配绑定的玩法方案、执行风险与版本预检、切换方案并备份启动游戏
     pub fn launch_for_save(&mut self, p: LaunchForSaveRequest) -> AppResult<LaunchForSaveResponse> {
         self.guard()?;
+        if self.db.get::<Value>("bisect", "current")?.is_some() {
+            return Err(AppError::invalid(
+                "闪退排查中无法按存档切换玩法方案，请在排查页启动游戏，或结束排查后再试",
+            ));
+        }
         let save_dir = self.save_path(&p.save_folder)?;
         let info_path = checked(&save_dir, "SaveGameInfo")?;
         if !long_path(&save_dir).is_dir() || !long_path(&info_path).is_file() {
@@ -896,6 +1038,7 @@ impl Engine {
                 p.save_folder
             )));
         }
+        validate_save_pair(&save_dir, &p.save_folder)?;
         let (farm_name, _) =
             crash::read_save_names(Some(Path::new(&self.cfg.public.saves_dir)), &p.save_folder);
 
@@ -930,21 +1073,18 @@ impl Engine {
 
         // 分支 1：该存档未绑定任何方案 -> 走 F2 版本检查后直接启动，并返回当前 active_profile 供前端询问是否绑定
         if binding_state == "unbound" {
-            let bisecting = self.db.get::<Value>("bisect", "current")?.is_some();
-            if !bisecting {
-                let (vc, _) = self.check_version_change_on_launch(p.acknowledge_version_change)?;
-                if let Some(check) = vc {
-                    return Ok(LaunchForSaveResponse {
-                        status: "needs_version_confirm".into(),
-                        binding_state,
-                        save_folder: p.save_folder,
-                        farm_name,
-                        active_profile,
-                        version_change: Some(check),
-                        message: "检测到游戏或 SMAPI 版本变化，请先确认是否继续启动".into(),
-                        ..Default::default()
-                    });
-                }
+            let (vc, _) = self.check_version_change_on_launch(p.acknowledge_version_change)?;
+            if let Some(check) = vc {
+                return Ok(LaunchForSaveResponse {
+                    status: "needs_version_confirm".into(),
+                    binding_state,
+                    save_folder: p.save_folder,
+                    farm_name,
+                    active_profile,
+                    version_change: Some(check),
+                    message: "检测到游戏或 SMAPI 版本变化，请先确认是否继续启动".into(),
+                    ..Default::default()
+                });
             }
             if p.dry_run {
                 return Ok(LaunchForSaveResponse {
@@ -1031,23 +1171,20 @@ impl Engine {
         }
 
         // F2 游戏或 SMAPI 版本变化拦截
-        let bisecting = self.db.get::<Value>("bisect", "current")?.is_some();
-        if !bisecting {
-            let (vc, _) = self.check_version_change_on_launch(p.acknowledge_version_change)?;
-            if let Some(check) = vc {
-                return Ok(LaunchForSaveResponse {
-                    status: "needs_version_confirm".into(),
-                    binding_state,
-                    save_folder: p.save_folder,
-                    farm_name,
-                    applied_profile: Some(target_profile),
-                    active_profile,
-                    switch_report: Some(preview_report),
-                    version_change: Some(check),
-                    message: "检测到游戏或 SMAPI 版本变化，请先确认是否继续启动".into(),
-                    ..Default::default()
-                });
-            }
+        let (vc, _) = self.check_version_change_on_launch(p.acknowledge_version_change)?;
+        if let Some(check) = vc {
+            return Ok(LaunchForSaveResponse {
+                status: "needs_version_confirm".into(),
+                binding_state,
+                save_folder: p.save_folder,
+                farm_name,
+                applied_profile: Some(target_profile),
+                active_profile,
+                switch_report: Some(preview_report),
+                version_change: Some(check),
+                message: "检测到游戏或 SMAPI 版本变化，请先确认是否继续启动".into(),
+                ..Default::default()
+            });
         }
 
         if p.dry_run {
