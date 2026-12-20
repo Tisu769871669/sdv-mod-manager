@@ -216,8 +216,21 @@ fn journal_conflict_preserves_both_save_directories_and_reports_paths() -> Resul
         .find(|p| p.is_dir())
         .unwrap();
     for _ in 0..2 {
-        let e = reopen(root)?;
+        let mut e = reopen(root)?;
         assert_eq!(fs::read(save.join("Farm_1"))?, b"external");
+        assert!(e
+            .launch_game(Default::default())
+            .unwrap_err()
+            .message
+            .contains("待恢复"));
+        assert!(e
+            .launch_for_save(LaunchForSaveRequest {
+                save_folder: "Farm_1".into(),
+                ..Default::default()
+            })
+            .unwrap_err()
+            .message
+            .contains("待恢复"));
         assert_eq!(fs::read(old.join("Farm_1"))?, b"original");
         let retry = e
             .restore_save_backup(SaveBackupIdPayload {

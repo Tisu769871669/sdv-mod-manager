@@ -412,6 +412,7 @@ impl Engine {
         target_save_only: Option<&str>,
     ) -> AppResult<LaunchGameResult> {
         self.guard()?;
+        self.check_pending_moves(&[self.mods(), Path::new(&self.cfg.public.saves_dir)])?;
         let game = PathBuf::from(&self.cfg.public.game_dir);
         let exe = checked(&game, "StardewModdingAPI.exe")?;
         if !exe.is_file() {
@@ -1017,6 +1018,7 @@ impl Engine {
     /// V1.5 F3：按指定存档自动匹配绑定的玩法方案、执行风险与版本预检、切换方案并备份启动游戏
     pub fn launch_for_save(&mut self, p: LaunchForSaveRequest) -> AppResult<LaunchForSaveResponse> {
         self.guard()?;
+        self.check_pending_moves(&[self.mods(), Path::new(&self.cfg.public.saves_dir)])?;
         if self.db.get::<Value>("bisect", "current")?.is_some() {
             return Err(AppError::invalid(
                 "闪退排查中无法按存档切换玩法方案，请在排查页启动游戏，或结束排查后再试",
