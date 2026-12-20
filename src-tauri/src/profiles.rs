@@ -503,6 +503,20 @@ impl Engine {
         // V1.6 R / S2：启动游戏前先取消并排空后台扫描，再增量更新 save-guard.json（从存档启动时仅同步目标存档），
         // 不与 SMAPI 抢占启动资源；同时捕获本次启动的纯 C# 兜底模组、已启用组件与模组快照供退出后方案 A 与 M5 落库。
         if let Err(err) = self.sync_save_guard_before_launch(target_save_only) {
+            // 已启用助手时不能让 SMAPI 消费上一次的清单。没有助手时保留原有警告流程。
+            if !matches!(
+                self.find_builtin_mod(),
+                Ok(None) | Ok(Some(npc_look::BuiltinInstallInfo { enabled: false, .. }))
+            ) {
+                return Err(AppError::with_details(
+                    "IO_ERROR",
+                    format!(
+                        "进存档保护清单更新失败，已暂停启动，请重新检查存档后重试。{}",
+                        err.message
+                    ),
+                    json!({"reason":err}),
+                ));
+            }
             append_launch_warning(
                 &mut result,
                 format!(

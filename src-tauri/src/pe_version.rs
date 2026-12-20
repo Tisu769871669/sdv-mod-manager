@@ -601,6 +601,7 @@ impl Engine {
             return Ok((None, Some(current)));
         }
         let suites = if self.mods().is_dir() {
+            self.check_launch_inputs()?;
             self.lib()?.suites.clone()
         } else {
             Vec::new()

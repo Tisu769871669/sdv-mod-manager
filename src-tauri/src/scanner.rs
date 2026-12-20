@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Default)]
 pub struct Library {
+    pub(super) launch_stamp: String,
     pub suites: Vec<ModSuite>,
     pub graph: DependencyGraphResponse,
     pub log: Option<SmapiLogReport>,
@@ -208,7 +209,7 @@ struct FileInfo {
     path: PathBuf,
     mtime: u128,
     size: u64,
-    manifest_hash: Option<String>,
+    digest: Option<String>,
 }
 /// 扫描直写中文时单个 JSON 的大小上限（更大的多是地图或数据表，不读）。
 const MAX_SCAN_JSON: u64 = 4 << 20;
@@ -458,8 +459,48 @@ fn group(mut mods: Vec<Cached>) -> Vec<ModSuite> {
         .collect()
 }
 
+// 枚举使用与完整扫描相同的目录过滤规则，启动探测不逐个打开贴图和音频。
+fn launch_input(p: &Path) -> bool {
+    p.extension()
+        .is_some_and(|x| x.eq_ignore_ascii_case("json") || x.eq_ignore_ascii_case("dll"))
+        && !p
+            .file_name()
+            .is_some_and(|n| n.eq_ignore_ascii_case(save_guard::SAVE_GUARD_FILE_NAME))
+}
+
+fn launch_stamp(files: &[FileInfo]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut inputs: Vec<_> = files.iter().filter(|f| launch_input(&f.path)).collect();
+    inputs.sort_unstable_by_key(|f| &f.path);
+    let mut hash = Sha256::new();
+    for f in inputs {
+        hash.update(f.path.as_os_str().as_encoded_bytes());
+        hash.update([0]);
+        hash.update(f.size.to_le_bytes());
+        hash.update(f.mtime.to_le_bytes());
+        if let Some(digest) = &f.digest {
+            hash.update(digest.as_bytes());
+        }
+    }
+    app_update::sha256_finalize_hex(hash)
+}
+
 impl Engine {
-    fn local(&self, job: &str) -> AppResult<(Vec<Cached>, Vec<DependencyIssue>, Vec<String>)> {
+    pub(super) fn check_launch_inputs(&mut self) -> AppResult<()> {
+        if let Some(library) = &self.library {
+            match self.scan_inputs(true) {
+                Ok((files, _)) if library.launch_stamp == launch_stamp(&files) => {}
+                Ok(_) => self.invalidate_library(),
+                Err(err) => {
+                    self.invalidate_library();
+                    return Err(err);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn scan_inputs(&self, probe: bool) -> AppResult<(Vec<FileInfo>, Vec<String>)> {
         let root = self.mods();
         if !root.is_absolute() || !long_path(root).is_dir() {
             return Err(AppError::not_found("请在设置中指定 Mods 目录"));
@@ -496,10 +537,14 @@ impl Engine {
         {
             let e = e.map_err(|e| AppError::new("IO_ERROR", e.to_string()))?;
             if e.file_type.is_file() {
+                if probe && !launch_input(Path::new(&e.file_name)) {
+                    continue;
+                }
                 let ep = e.path();
                 let rel = ep.strip_prefix(&*walk_root).map_err(|_| invalid())?;
                 paths.push(root.join(rel))
-            } else if e.depth == 1
+            } else if !probe
+                && e.depth == 1
                 && e.file_type.is_dir()
                 && !e.file_name.to_string_lossy().starts_with('.')
                 && !long_path(&e.path().join("manifest.json")).is_file()
@@ -514,13 +559,25 @@ impl Engine {
                 if link(&m) {
                     return Err(unsafe_path());
                 }
-                // 解压覆盖时文件大小和修改时间都可能保持原值。只对清单额外校验内容。
-                let manifest_hash = path
+                // 清单与小型 JSON 再核对内容，覆盖解压保留时间戳时仍可发现修改。
+                let check_bytes = path
                     .file_name()
-                    .filter(|n| n.eq_ignore_ascii_case("manifest.json"))
-                    .and_then(|_| app_update::sha256_file(&path).ok());
+                    .is_some_and(|n| n.eq_ignore_ascii_case("manifest.json"))
+                    || (m.len() <= 64 * 1024
+                        && path
+                            .extension()
+                            .is_some_and(|x| x.eq_ignore_ascii_case("json")));
+                let digest = if check_bytes {
+                    match app_update::sha256_file(&path) {
+                        Ok(hash) => Some(hash),
+                        Err(err) if probe => return Err(err),
+                        Err(_) => Some(id()), // 本次不复用不可读文件的缓存
+                    }
+                } else {
+                    None
+                };
                 Ok(FileInfo {
-                    manifest_hash,
+                    digest,
                     path,
                     size: m.len(),
                     mtime: m
@@ -531,6 +588,17 @@ impl Engine {
                 })
             })
             .collect::<AppResult<_>>()?;
+        Ok((files, categories))
+    }
+
+    fn local(
+        &self,
+        job: &str,
+        stamp: &mut String,
+    ) -> AppResult<(Vec<Cached>, Vec<DependencyIssue>, Vec<String>)> {
+        let root = self.mods();
+        let (files, categories) = self.scan_inputs(false)?;
+        *stamp = launch_stamp(&files);
         let mut dirs: HashMap<&Path, (u64, Vec<&FileInfo>)> = files
             .iter()
             .filter(|f| {
@@ -569,12 +637,18 @@ impl Engine {
             inputs.sort_by_key(|f| &f.path);
             let fingerprint = inputs
                 .iter()
-                .map(|f| format!("{}:{}:{}", txt(&f.path), f.mtime, f.size))
+                .map(|f| {
+                    format!(
+                        "{}:{}:{}:{}",
+                        txt(&f.path),
+                        f.mtime,
+                        f.size,
+                        f.digest.as_deref().unwrap_or_default()
+                    )
+                })
                 .collect::<Vec<_>>()
                 .join("|");
-            // V1.5 指纹缓存新增 MinimumGameVersion 等字段，旧记录需重新解析一次。
-            let digest = inputs.iter().find_map(|f| f.manifest_hash.as_ref());
-            let fingerprint = format!("v8|{}|{fingerprint}", digest.cloned().unwrap_or_else(id));
+            let fingerprint = format!("v9|{fingerprint}");
             let cached: Option<String> = q
                 .query_row(
                     rusqlite::params![txt(dir), fingerprint, bytes as i64],
@@ -632,7 +706,8 @@ impl Engine {
     }
     pub fn refresh(&mut self, p: ScanRequest, job: &str) -> AppResult<()> {
         let start = Instant::now();
-        let (mut mods, issues, categories) = self.local(job)?;
+        let mut launch_stamp = String::new();
+        let (mut mods, issues, categories) = self.local(job, &mut launch_stamp)?;
         let versions = config::versions(&self.cfg.public.game_dir, &self.logs);
         let n = mods.len() + issues.len();
         for x in &mut mods {
@@ -671,6 +746,7 @@ impl Engine {
         }
         let graph = deps::build(&mut suites, issues, versions.1.as_deref());
         let mut library = Library {
+            launch_stamp,
             suites,
             graph,
             categories,

@@ -3,6 +3,67 @@
 
 use super::*;
 
+#[test]
+fn audit_launch_refreshes_external_changes_and_retries_failed_writes() -> Result {
+    let (tmp, mut e) = sandbox()?;
+    let saves = tmp.path().join("Saves");
+    let mods = e.mods().to_owned();
+    for name in ["One_1", "Two_2"] {
+        write_save_fixture(&saves, name, "农场", "甲", "<SaveGame><locations><GameLocation><name>Custom_Demo</name></GameLocation></locations></SaveGame>", None)?;
+    }
+    e.install_npc_look_mod()?;
+    e.sync_save_guard_before_launch(None)?;
+    write_cp_mod(
+        &mods,
+        "Extra",
+        "Extra",
+        "Probe.External",
+        None,
+        json!([]),
+        json!({"CustomLocations":[{"Name":"Custom_Demo"}],"Changes":[]}),
+    )?;
+    let result = e.sync_save_guard_before_launch(Some("One_1"))?;
+    assert_eq!(result.rescanned_saves, 2);
+    let guard = read_save_guard_json(&e);
+    for name in ["One_1", "Two_2"] {
+        assert!(guard["saves"][name]["usedMods"]
+            .to_string()
+            .contains("Probe.External"));
+    }
+    let content = mods.join("Extra/content.json");
+    let stamp = content.metadata()?.modified()?;
+    let before = fs::read_to_string(&content)?;
+    write_f(&content, before.replace("Custom_Demo", "Custom_Test"))?;
+    fs::File::options()
+        .write(true)
+        .open(&content)?
+        .set_modified(stamp)?;
+    assert_eq!(e.sync_save_guard_before_launch(None)?.rescanned_saves, 2);
+    fs::rename(mods.join("Extra"), mods.join(".Extra"))?;
+    e.sync_save_guard_before_launch(Some("One_1"))?;
+    assert!(!e.component("Probe.External")?.enabled);
+    fs::remove_dir_all(mods.join(".Extra"))?;
+    e.sync_save_guard_before_launch(None)?;
+    assert!(e.component("Probe.External").is_err());
+    let path = mods
+        .join(npc_look::BUILTIN_MOD_DIR_NAME)
+        .join(save_guard::SAVE_GUARD_FILE_NAME);
+    fs::remove_file(&path)?;
+    fs::create_dir(&path)?;
+    assert!(e.sync_save_guard_after_mutation().is_err());
+    assert!(e.save_guard_dirty.load(std::sync::atomic::Ordering::SeqCst));
+    file(tmp.path().join("StardewModdingAPI.exe"), b"invalid")?;
+    assert!(e
+        .launch_game(Default::default())
+        .unwrap_err()
+        .message
+        .contains("保护清单"));
+    fs::remove_dir(&path)?;
+    assert!(e.get_save_guard_status()?.guard_ready);
+    assert!(!e.save_guard_dirty.load(std::sync::atomic::Ordering::SeqCst));
+    Ok(())
+}
+
 fn write_f(path: impl AsRef<Path>, content: impl AsRef<[u8]>) -> Result {
     let p = long_path(path.as_ref());
     fs::create_dir_all(p.parent().ok_or_else(invalid)?)?;

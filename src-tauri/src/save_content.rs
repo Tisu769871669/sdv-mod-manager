@@ -1076,7 +1076,11 @@ impl Engine {
         let Some(lib) = self.library.as_ref() else {
             return Ok(());
         };
-        let fp = compute_save_content_fingerprint(&mods_root, &lib.suites);
+        let fp = format!(
+            "{}|{}",
+            lib.launch_stamp,
+            compute_save_content_fingerprint(&mods_root, &lib.suites)
+        );
         self.save_content_fp = Some(fp.clone());
 
         if let Ok(Some(cached)) = self

@@ -2893,6 +2893,13 @@ fn guard_component_fingerprint(mods_root: &Path, c: &ModComponent, adds: bool) -
         .unwrap_or_default();
     let mut hash = Sha256::new();
     if let Ok(dir) = checked_existing(mods_root, &c.rel_path) {
+        for name in ["manifest.json", "config.json"] {
+            if let Ok(path) = checked(&dir, name) {
+                if let Ok(digest) = app_update::sha256_file(&path) {
+                    hash.update(digest.as_bytes());
+                }
+            }
+        }
         let manifest = save_content::file_mtime_size(&dir, "manifest.json");
         hash.update(manifest.0.to_le_bytes());
         hash.update(manifest.1.to_le_bytes());
@@ -3011,6 +3018,7 @@ struct BackgroundWarmJob {
     active_profile_name: Option<String>,
     bisect_active: bool,
     builtin_dir: Option<PathBuf>,
+    retry: Arc<AtomicBool>,
     app: Option<tauri::AppHandle>,
     game_running: fn() -> bool,
 }
@@ -3022,6 +3030,7 @@ fn spawn_background_warm(job: BackgroundWarmJob) {
     if !BG_WARM.try_acquire() {
         return;
     }
+    let retry = job.retry.clone();
     let spawned = std::thread::Builder::new()
         .name("sdv-save-guard-scan".into())
         .spawn(move || {
@@ -3030,6 +3039,7 @@ fn spawn_background_warm(job: BackgroundWarmJob) {
                 return;
             }
             let Ok(db) = db::Db::open(&job.root) else {
+                job.retry.store(true, Ordering::SeqCst);
                 return;
             };
             let histories = load_all_histories(&db);
@@ -3092,11 +3102,21 @@ fn spawn_background_warm(job: BackgroundWarmJob) {
                         )
                     })
                     .collect();
-                for entry in scanned.into_iter().flatten() {
+                for result in scanned {
                     if BG_WARM.is_cancelled() || (job.game_running)() {
                         return;
                     }
-                    let _ = db.put("save_guard_cache", &entry.save_folder, &entry);
+                    let Ok(entry) = result else {
+                        job.retry.store(true, Ordering::SeqCst);
+                        return;
+                    };
+                    if db
+                        .put("save_guard_cache", &entry.save_folder, &entry)
+                        .is_err()
+                    {
+                        job.retry.store(true, Ordering::SeqCst);
+                        return;
+                    }
                     persist_recognized_snapshots(&db, &entry.save_folder, &entry, &suite_map);
                     cached_map.insert(entry.save_folder.clone(), entry);
                     rescanned += 1;
@@ -3153,6 +3173,9 @@ fn spawn_background_warm(job: BackgroundWarmJob) {
                 {
                     wrote_file = w;
                     generated_at = g;
+                } else {
+                    job.retry.store(true, Ordering::SeqCst);
+                    return;
                 }
             }
 
@@ -3174,6 +3197,7 @@ fn spawn_background_warm(job: BackgroundWarmJob) {
             }
         });
     if spawned.is_err() {
+        retry.store(true, Ordering::SeqCst);
         BG_WARM.release();
     }
 }
@@ -3295,7 +3319,12 @@ impl Engine {
         &mut self,
         target_save: Option<&str>,
     ) -> AppResult<SyncSaveGuardResult> {
-        self.sync_save_guard_inner(false, false, target_save)
+        cancel_background_warm()
+            .and_then(|_| self.check_launch_inputs())
+            .and_then(|_| self.sync_save_guard_inner(false, false, target_save))
+            .inspect_err(|_| {
+                self.save_guard_dirty.store(true, Ordering::SeqCst);
+            })
     }
 
     /// M3 + S3：游戏退出后由主 `AppState` 的 `Engine` 串行执行的增量同步（复用热缓存，不新开 `Engine::open`）；
@@ -3309,6 +3338,8 @@ impl Engine {
             self.save_guard_dirty.store(true, Ordering::SeqCst);
             return Ok(());
         }
+        self.save_guard_dirty.store(true, Ordering::SeqCst);
+        self.check_launch_inputs()?;
         self.sync_save_guard_inner(false, true, None).map(|_| ())
     }
 
@@ -3318,6 +3349,21 @@ impl Engine {
     /// - 存在未缓存的超大存档（如首次扫描 53 MB / 41 MB）：立即更新 `bisectActive` 与激活/绑定方案到 `save-guard.json`，
     ///   同时把大文件扫描派发到后台线程，绝不卡界面。
     pub(crate) fn sync_save_guard_after_mutation(&mut self) -> AppResult<()> {
+        self.try_sync_after_mutation().inspect_err(|err| {
+            // 模组操作已提交，不能谎报失败。下次状态读取或启动时重试。
+            self.save_guard_dirty.store(true, Ordering::SeqCst);
+            self.emit(
+                "save_guard_updated",
+                "",
+                0,
+                0,
+                "保护清单同步失败，将在下次检查时重试",
+                Some(json!({"synced":false,"deferred":true,"reason":err.message})),
+            );
+        })
+    }
+
+    fn try_sync_after_mutation(&mut self) -> AppResult<()> {
         cancel_background_warm()?;
         if self.cfg.public.mods_dir.trim().is_empty() {
             return Ok(());
@@ -3326,7 +3372,7 @@ impl Engine {
             self.save_guard_dirty.store(true, Ordering::SeqCst);
             return Ok(());
         }
-        let saves = self.list_saves().unwrap_or_default();
+        let saves = self.list_saves()?;
         let suites = self.lib()?.suites.clone();
         let save_guard_fp = self.current_save_guard_fp(&suites);
 
@@ -3345,8 +3391,7 @@ impl Engine {
         }
 
         if stale_bytes <= INLINE_SCAN_MAX_BYTES {
-            let _ = self.sync_save_guard_inner(false, false, None);
-            return Ok(());
+            return self.sync_save_guard_inner(false, false, None).map(|_| ());
         }
 
         // 大存档未缓存：立即用现有缓存重写 bisectActive / 激活方案 / 绑定关系，再转后台扫描大 XML
@@ -3380,6 +3425,7 @@ impl Engine {
             active_profile_name,
             bisect_active,
             builtin_dir,
+            retry: self.save_guard_dirty.clone(),
             app: self.app.clone(),
             game_running: self.game_running,
         });
@@ -3420,11 +3466,16 @@ impl Engine {
             saves: BTreeMap::new(),
         };
 
+        let current_fp = self.current_save_guard_fp(suites);
         for sv in saves {
-            if let Ok(Some(entry)) = self
+            if let Some(entry) = self
                 .db
-                .get::<SaveScanCacheEntry>("save_guard_cache", &sv.folder_name)
+                .get::<SaveScanCacheEntry>("save_guard_cache", &sv.folder_name)?
             {
+                let fp = inspect_save_fingerprint(Path::new(&sv.path), &sv.folder_name);
+                if !cache_matches(&entry, &fp, &current_fp) {
+                    continue;
+                }
                 let used = assemble_used_mods(
                     &entry,
                     histories.get(&sv.folder_name),
@@ -3494,14 +3545,9 @@ impl Engine {
             let is_target = target_save.is_none_or(|t| t == sv.folder_name);
             let existing_entry = self
                 .db
-                .get::<SaveScanCacheEntry>("save_guard_cache", &sv.folder_name)
-                .ok()
-                .flatten();
-            if !is_target {
-                // 从存档启动时，非目标存档直接沿用既有缓存，不触发重扫
-                if let Some(entry) = existing_entry {
-                    cached_entries.insert(sv.folder_name.clone(), entry);
-                }
+                .get::<SaveScanCacheEntry>("save_guard_cache", &sv.folder_name)?;
+            // 别的存档从未扫描时维持按档启动的快速路径。已有缓存过期则必须重扫。
+            if !is_target && existing_entry.is_none() {
                 continue;
             }
             let fp = inspect_save_fingerprint(Path::new(&sv.path), &sv.folder_name);
@@ -3652,6 +3698,7 @@ impl Engine {
     // Steam 直接启动时没有退出回调，由下次查询补写；失败保留标记供重试。
     fn flush_deferred_save_guard(&mut self) -> AppResult<()> {
         if self.save_guard_dirty.load(Ordering::SeqCst) && !(self.game_running)() {
+            self.check_launch_inputs()?;
             self.sync_save_guard_inner(false, false, None)?;
         }
         Ok(())

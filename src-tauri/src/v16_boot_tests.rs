@@ -16,6 +16,59 @@
 use super::*;
 
 #[test]
+fn audit_launch_probe_446() -> Result {
+    let (_t, mut e) = sandbox()?;
+    for n in 0..446 {
+        let uid = format!("Probe.Pack{n}");
+        write_cp_mod(
+            e.mods(),
+            &uid,
+            &uid,
+            &uid,
+            &json!({"Format":"2.4.0","Changes":[]}),
+        )?;
+    }
+    for name in ["A_1", "B_2", "C_3"] {
+        let dir = e.save_path(name)?;
+        file(dir.join("SaveGameInfo"), "<Farmer/>")?;
+        file(dir.join(name), "<SaveGame/>")?;
+    }
+    e.sync_save_guard_before_launch(None)?;
+    for target in [None, Some("A_1")] {
+        let mut samples = vec![];
+        for _ in 0..9 {
+            let start = Instant::now();
+            let result = e.sync_save_guard_before_launch(target)?;
+            samples.push(start.elapsed().as_micros());
+            assert_eq!(result.cached_saves, 3);
+        }
+        samples.sort();
+        eprintln!("446 {target:?} us {samples:?}");
+    }
+    let mut changed = vec![];
+    for n in 0..5 {
+        let uid = format!("Extra.Pack{n}");
+        write_cp_mod(
+            e.mods(),
+            &uid,
+            &uid,
+            &uid,
+            &json!({"Format":"2.4.0","Changes":[]}),
+        )?;
+        let start = Instant::now();
+        e.sync_save_guard_before_launch(None)?;
+        changed.push(start.elapsed().as_micros());
+    }
+    assert_eq!(e.lib()?.suites.len(), 451);
+    changed.sort();
+    eprintln!(
+        "external add us {changed:?} suites={}",
+        e.lib()?.suites.len()
+    );
+    Ok(())
+}
+
+#[test]
 fn audit_boot_preview_tracks_external_removal_at_446_components() -> Result {
     let (_t, mut e) = sandbox()?;
     for n in 0..446 {
