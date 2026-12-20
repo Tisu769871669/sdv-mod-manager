@@ -3720,7 +3720,12 @@ impl Engine {
         }
 
         let bundled = npc_look::bundled_version();
-        let builtin = self.find_builtin_mod()?;
+        let mut builtin = self.find_builtin_mod()?;
+        if builtin.as_ref().is_some_and(|bi| bi.comp.is_none()) {
+            // 直接在磁盘上发现内置助手时，旧库可能还没有它的套件记录。
+            self.invalidate_library();
+            builtin = self.find_builtin_mod()?;
+        }
         let (active_profile_id, active_profile_name) = self.active_profile_pair();
         let bisect_active = self.bisect_in_progress();
 
@@ -3761,47 +3766,64 @@ impl Engine {
                 _ => None,
             }
         });
-        let dll_present = builtin.as_ref().is_some_and(|bi| {
-            checked(&bi.dir, "SdvModManager.NpcLook.dll").is_ok_and(|p| {
-                long_path(&p)
-                    .metadata()
-                    .is_ok_and(|m| m.is_file() && m.len() > 0)
-            })
-        });
-        let guard_ready = builtin_supports_save_guard
-            && dll_present
-            && !bisect_active
-            && config_enabled == Some(true)
-            && expectation
-                .as_ref()
-                .is_some_and(|doc| matches!(doc.version, 1 | 2) && !doc.bisect_active);
-        let hint_zh = if !builtin_installed {
-            "尚未安装管家内置模组「模组管家·换装与存档保护」，安装后即可开启进存档时的缺模组与错方案保护。".into()
+        use SaveGuardReason::*;
+        let guard_reason = if !builtin_installed {
+            NotInstalled
         } else if !builtin_enabled {
-            "管家内置模组当前已停用，重新启用后即可恢复进存档保护。".into()
+            Disabled
         } else if !builtin_supports_save_guard {
-            format!(
+            VersionTooLow
+        } else if bisect_active {
+            BisectPaused
+        } else if !builtin
+            .as_ref()
+            .is_some_and(|bi| npc_look::builtin_dll_present(&bi.dir))
+        {
+            DllMissing
+        } else if config_enabled == Some(false) {
+            SwitchOff
+        } else if config_enabled.is_none() {
+            SwitchUnknown
+        } else if !expectation_file_exists {
+            ManifestMissing
+        } else {
+            match expectation.as_ref() {
+                None => ManifestCorrupt,
+                Some(doc) if !matches!(doc.version, 1 | 2) => ManifestUnsupported,
+                Some(doc) if doc.bisect_active => ManifestBisectStale,
+                Some(_) => Ready,
+            }
+        };
+        let guard_ready = guard_reason == Ready;
+        let hint_zh = match guard_reason {
+            NotInstalled => "尚未安装管家内置模组「模组管家·换装与存档保护」，安装后即可开启进存档时的缺模组与错方案保护。".into(),
+            Disabled => "管家内置模组当前已停用，重新启用后即可恢复进存档保护。".into(),
+            VersionTooLow => format!(
                 "当前内置模组为 v{}，更新至 v{bundled} 即可开启进存档时的缺模组与错方案保护。",
                 builtin_version.as_deref().unwrap_or("?")
-            )
-        } else if bisect_active {
-            "当前处于闪退排查期间，游戏内进存档保护弹窗已自动暂停，排查结束后恢复。".into()
-        } else if !dll_present {
-            "内置模组的程序文件缺失或不可读，请检查并重新安装内置模组。".into()
-        } else if config_enabled == Some(false) {
-            "内置模组已关闭进存档保护，请在模组设置中开启 EnableSaveGuard 后重新启动游戏。".into()
-        } else if config_enabled.is_none() {
-            "无法确认内置模组的保护开关，请检查 config.json 的 EnableSaveGuard 设置。".into()
-        } else if !expectation_file_exists {
-            "内置模组已就绪，点击「重新检查全部存档」或启动游戏后将自动生成进存档保护清单。".into()
-        } else if !guard_ready {
-            "保护清单损坏、版本不支持或仍处于排查状态，请重新检查全部存档。".into()
-        } else {
-            "进存档保护已就绪：读档时会自动核对存档用到的模组与绑定方案。".into()
+            ),
+            BisectPaused => "当前处于闪退排查期间，游戏内进存档保护弹窗已自动暂停，排查结束后恢复。".into(),
+            DllMissing => "内置模组的程序文件缺失或不可读，请检查并重新安装内置模组。".into(),
+            SwitchOff => "内置模组已关闭进存档保护，请在模组设置中开启 EnableSaveGuard 后重新启动游戏。".into(),
+            SwitchUnknown => "无法确认内置模组的保护开关，请检查 config.json 的 EnableSaveGuard 设置。".into(),
+            ManifestMissing => "内置模组已就绪，点击「重新检查全部存档」或启动游戏后将自动生成进存档保护清单。".into(),
+            ManifestCorrupt | ManifestUnsupported | ManifestBisectStale => "保护清单损坏、版本不支持或仍处于排查状态，请重新检查全部存档。".into(),
+            Ready => "进存档保护已就绪：读档时会自动核对存档用到的模组与绑定方案。".into(),
         };
 
         let saves = self.list_saves()?;
         let suites = self.lib()?.suites.clone();
+        let builtin_suite_key = builtin.as_ref().and_then(|bi| {
+            suites
+                .iter()
+                .find(|s| {
+                    s.components.iter().any(|c| {
+                        c.rel_path == bi.rel_path
+                            && c.unique_id.eq_ignore_ascii_case(npc_look::BUILTIN_MOD_UID)
+                    })
+                })
+                .map(|s| s.suite_key.clone())
+        });
         let save_guard_fp = self.current_save_guard_fp(&suites);
         let suite_map: HashMap<&str, &ModSuite> =
             suites.iter().map(|s| (s.suite_key.as_str(), s)).collect();
@@ -3861,6 +3883,8 @@ impl Engine {
             active_profile_name,
             bisect_active,
             guard_ready,
+            guard_reason,
+            builtin_suite_key,
             hint_zh,
             saves: summaries,
         })

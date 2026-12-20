@@ -2589,7 +2589,7 @@ pub struct NpcLookStatus {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct NpcLookModActionResult {
     pub job_id: Option<String>,
-    /// `"installed"` | `"enabled"` | `"updated"` | `"updated_and_enabled"` | `"already_ready"` | `"disabled"` | `"already_disabled"` | `"not_installed"`
+    /// `"installed"` | `"enabled"` | `"updated"` | `"updated_and_enabled"` | `"repaired"` | `"repaired_and_enabled"` | `"already_ready"` | `"disabled"` | `"already_disabled"` | `"not_installed"`
     pub action: String,
     pub message: String,
     pub status: NpcLookStatus,
@@ -3343,6 +3343,25 @@ pub struct SaveGuardSaveSummary {
     pub last_scanned_at: Option<String>,
 }
 
+/// 保护状态的首个阻塞原因。manifest 系列专指 save-guard.json。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SaveGuardReason {
+    Ready,
+    #[default]
+    NotInstalled,
+    Disabled,
+    VersionTooLow,
+    BisectPaused,
+    DllMissing,
+    SwitchOff,
+    SwitchUnknown,
+    ManifestMissing,
+    ManifestCorrupt,
+    ManifestUnsupported,
+    ManifestBisectStale,
+}
+
 /// V1.6 R：`get_save_guard_status` 顶层响应
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SaveGuardStatusResponse {
@@ -3360,8 +3379,12 @@ pub struct SaveGuardStatusResponse {
     pub active_profile_id: Option<String>,
     pub active_profile_name: Option<String>,
     pub bisect_active: bool,
-    /// 内置模组支持存档保护且已启用、`save-guard.json` 已生成时为 true
+    /// 仅 guard_reason 为 ready 时为 true
     pub guard_ready: bool,
+    #[serde(default)]
+    pub guard_reason: SaveGuardReason,
+    /// 选中组件实际所属的套件，可直接传给 get_mod_configs。
+    pub builtin_suite_key: Option<String>,
     pub hint_zh: String,
     pub saves: Vec<SaveGuardSaveSummary>,
 }

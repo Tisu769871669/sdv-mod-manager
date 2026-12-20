@@ -2220,6 +2220,8 @@ export type NpcLookModAction =
   | "enabled"
   | "updated"
   | "updated_and_enabled"
+  | "repaired"
+  | "repaired_and_enabled"
   | "already_ready"
   | "disabled"
   | "already_disabled"
@@ -2819,6 +2821,12 @@ export interface SaveGuardSaveSummary {
   last_scanned_at: string | null;
 }
 
+/** 进存档保护的首个阻塞原因。manifest 系列指 save-guard.json。 */
+export type SaveGuardReason =
+  | "ready" | "not_installed" | "disabled" | "version_too_low"
+  | "bisect_paused" | "dll_missing" | "switch_off" | "switch_unknown"
+  | "manifest_missing" | "manifest_corrupt" | "manifest_unsupported" | "manifest_bisect_stale";
+
 export interface SaveGuardStatusResponse {
   builtin_installed: boolean;
   builtin_enabled: boolean;
@@ -2834,8 +2842,11 @@ export interface SaveGuardStatusResponse {
   active_profile_id: string | null;
   active_profile_name: string | null;
   bisect_active: boolean;
-  /** 内置模组支持存档保护且已启用、save-guard.json 已生成时为 true */
+  /** 仅 guard_reason 为 ready 时为 true */
   guard_ready: boolean;
+  guard_reason: SaveGuardReason;
+  /** 内置组件所在套件的实际键，可传入 get_mod_configs。未安装或未匹配时为 null。 */
+  builtin_suite_key: string | null;
   hint_zh: string;
   saves: SaveGuardSaveSummary[];
 }

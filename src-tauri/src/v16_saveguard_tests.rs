@@ -4,6 +4,135 @@
 use super::*;
 
 #[test]
+fn guard_suite_key_refreshes_when_builtin_appears_after_initial_scan() -> Result {
+    let (_tmp, mut e) = sandbox()?;
+    assert!(!e.get_save_guard_status()?.builtin_installed);
+    let dir = e.mods().join(npc_look::BUILTIN_MOD_DIR_NAME);
+    write_f(
+        dir.join("manifest.json"),
+        include_bytes!("../resources/npc-look/manifest.json"),
+    )?;
+    let status = e.get_save_guard_status()?;
+    let key = status.builtin_suite_key.unwrap();
+    assert_eq!(e.suite(&key)?.primary_unique_id, npc_look::BUILTIN_MOD_UID);
+    Ok(())
+}
+
+#[test]
+fn guard_reason_wire_codes_and_dll_repair_preserve_player_files() -> Result {
+    let (_tmp, mut e) = sandbox()?;
+    let status = |e: &mut Engine, expected: &str| -> AppResult<Value> {
+        let wire = json!(e.get_save_guard_status()?);
+        assert_eq!(wire["guard_reason"], expected);
+        assert_eq!(wire["guard_ready"], expected == "ready");
+        assert!(!wire["hint_zh"].as_str().unwrap().is_empty());
+        Ok(wire)
+    };
+    assert!(status(&mut e, "not_installed")?["builtin_suite_key"].is_null());
+    e.install_npc_look_mod()?;
+    let dir = e.mods().join(npc_look::BUILTIN_MOD_DIR_NAME);
+    let dll = dir.join("SdvModManager.NpcLook.dll");
+    let cfg = dir.join("config.json");
+    let doc = dir.join(save_guard::SAVE_GUARD_FILE_NAME);
+    let ready = status(&mut e, "ready")?;
+    let key = ready["builtin_suite_key"].as_str().unwrap().to_owned();
+    assert_eq!(
+        e.get_mod_configs(SuiteKeyPayload {
+            suite_key: key.clone()
+        })?
+        .configs[0]
+            .unique_id,
+        npc_look::BUILTIN_MOD_UID
+    );
+    fs::remove_file(&doc)?;
+    status(&mut e, "manifest_missing")?;
+    write_f(&doc, "{")?;
+    status(&mut e, "manifest_corrupt")?;
+    write_f(
+        &doc,
+        r#"{"version":99,"generatedAt":"x","bisectActive":false,"saves":{}}"#,
+    )?;
+    status(&mut e, "manifest_unsupported")?;
+    write_f(
+        &doc,
+        r#"{"version":1,"generatedAt":"x","bisectActive":true,"saves":{}}"#,
+    )?;
+    status(&mut e, "manifest_bisect_stale")?;
+    write_f(&cfg, "{")?;
+    status(&mut e, "switch_unknown")?;
+    let player_cfg = r#"{ "EnableSaveGuard": false, "Custom": "保留", "ToggleKey": "F10" }"#;
+    let choices = r#"{"version":1,"npcs":{"NotInCurrentLibrary":{"portrait":"player"}}}"#;
+    write_f(&cfg, player_cfg)?;
+    write_f(dir.join("choices.json"), choices)?;
+    write_f(dir.join("player.txt"), "mine")?;
+    status(&mut e, "switch_off")?;
+    fs::remove_file(&dll)?;
+    status(&mut e, "dll_missing")?;
+    e.db.put("bisect", "current", &json!({}))?;
+    status(&mut e, "bisect_paused")?;
+    e.db.del("bisect", "current")?;
+    e.game_running = || true;
+    assert_eq!(e.install_npc_look_mod().unwrap_err().error, "GAME_RUNNING");
+    assert!(!dll.exists());
+    e.game_running = || false;
+    let result = e.install_npc_look_mod()?;
+    assert_eq!(result.action, "repaired");
+    assert!(result.job_id.is_none() && result.cleaned_choices.is_empty());
+    assert_eq!(
+        app_update::sha256_file(&dll)?,
+        "5fd5ba423bc35055b55766eb3f12ec5d2a5a57a2a52b11e3ed8f3b65e4c65094"
+    );
+    assert_eq!(status(&mut e, "switch_off")?["builtin_suite_key"], key);
+    assert_eq!(fs::read(&cfg)?, player_cfg.as_bytes());
+    assert_eq!(fs::read(dir.join("choices.json"))?, choices.as_bytes());
+    assert_eq!(fs::read(dir.join("player.txt"))?, b"mine");
+    write_f(&cfg, "{}")?;
+    status(&mut e, "ready")?;
+    e.disable_npc_look_mod()?;
+    let disabled = status(&mut e, "disabled")?;
+    assert_eq!(disabled["builtin_suite_key"], key);
+    let disabled_dir = e
+        .mods()
+        .join(disabled["builtin_rel_path"].as_str().unwrap());
+    write_f(disabled_dir.join("SdvModManager.NpcLook.dll"), b"")?;
+    assert_eq!(e.install_npc_look_mod()?.action, "repaired_and_enabled");
+    status(&mut e, "ready")?;
+    assert_eq!(e.install_npc_look_mod()?.action, "already_ready");
+    Ok(())
+}
+
+#[test]
+fn guard_suite_key_uses_selected_nested_component_and_dll_repair_refuses_conflicts() -> Result {
+    let (_tmp, mut e) = sandbox()?;
+    let dir = e.mods().join("分类/套件/内置");
+    let parent = e.mods().join("分类/套件/A");
+    write_f(
+        parent.join("manifest.json"),
+        json!({"Name":"A","UniqueID":"A","Author":"Tester","EntryDll":"A.dll","Version":"1.2.1"})
+            .to_string(),
+    )?;
+    let manifest = dir.join("manifest.json");
+    let mut data = json!({"Name":"Z","UniqueID":npc_look::BUILTIN_MOD_UID,"Author":"Tester","EntryDll":"SdvModManager.NpcLook.dll","Version":"1.2.1"});
+    write_f(&manifest, data.to_string())?;
+    let st = e.get_save_guard_status()?;
+    assert_eq!(st.builtin_suite_key.as_deref(), Some("uid:A"));
+    assert_eq!(st.guard_reason, SaveGuardReason::DllMissing);
+    let dll = dir.join("SdvModManager.NpcLook.dll");
+    fs::create_dir(&dll)?;
+    assert!(e.install_npc_look_mod().is_err());
+    assert!(dll.is_dir());
+    fs::remove_dir(&dll)?;
+    assert_eq!(e.install_npc_look_mod()?.action, "repaired");
+    assert!(dll.is_file());
+    fs::remove_file(&dll)?;
+    data["Version"] = json!("9.0.0");
+    write_f(&manifest, data.to_string())?;
+    assert!(e.install_npc_look_mod().is_err());
+    assert!(!dll.exists());
+    Ok(())
+}
+
+#[test]
 fn audit_launch_refreshes_external_changes_and_retries_failed_writes() -> Result {
     let (tmp, mut e) = sandbox()?;
     let saves = tmp.path().join("Saves");
@@ -732,6 +861,7 @@ fn save_guard_builtin_upgrade_and_readiness_checks() -> Result {
     assert!(before.update_available, "应识别 1.1.0 → 1.2.1 有更新");
     assert!(!before.builtin_supports_save_guard);
     assert!(!before.guard_ready);
+    assert_eq!(json!(before.guard_reason), "version_too_low");
     assert!(before.hint_zh.contains("1.2.1"));
 
     // 停用状态下仅验证 install_or_update_builtin_files 更新保留 save-guard.json：

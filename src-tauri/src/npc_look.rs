@@ -23,6 +23,64 @@ pub const BUILTIN_MOD_DIR_NAME: &str = "SdvModManager.NpcLook";
 /// 内嵌内置模组清单与 DLL（合流时替换为 C# worker 编译产物）
 const BUNDLED_MANIFEST: &[u8] = include_bytes!("../resources/npc-look/manifest.json");
 const BUNDLED_DLL: &[u8] = include_bytes!("../resources/npc-look/SdvModManager.NpcLook.dll");
+const BUILTIN_DLL_NAME: &str = "SdvModManager.NpcLook.dll";
+// 与已验收的 Release 资源绑定，升级内置 DLL 时须同步核对。
+const BUNDLED_DLL_SHA256: &str = "5fd5ba423bc35055b55766eb3f12ec5d2a5a57a2a52b11e3ed8f3b65e4c65094";
+
+pub(super) fn builtin_dll_present(dir: &Path) -> bool {
+    checked(dir, BUILTIN_DLL_NAME).is_ok_and(|p| {
+        long_path(&p)
+            .metadata()
+            .is_ok_and(|m| m.is_file() && m.len() > 0)
+    })
+}
+
+fn verify_builtin_dll(path: &Path) -> AppResult<()> {
+    if app_update::sha256_file(path)? != BUNDLED_DLL_SHA256 {
+        return Err(AppError::new(
+            "IO_ERROR",
+            "内置模组程序文件的 SHA-256 校验失败，请检查杀毒软件的隔离记录或重新下载管家。",
+        ));
+    }
+    Ok(())
+}
+
+// 同版修复仅发布一个文件，不能用重建模组目录的升级流程覆盖玩家自定义内容。
+fn repair_builtin_dll(bi: &BuiltinInstallInfo, bundled: &str) -> AppResult<()> {
+    use std::io::Write;
+    if bi.installed_version != bundled {
+        return Err(AppError::invalid(format!(
+            "已安装的内置模组 v{} 与管家内嵌的 v{bundled} 不一致，请使用对应版本的管家修复。",
+            bi.installed_version
+        )));
+    }
+    let target = checked(&bi.dir, BUILTIN_DLL_NAME)?;
+    let mut tmp = tempfile::NamedTempFile::new_in(long_path(&bi.dir))?;
+    tmp.write_all(BUNDLED_DLL)?;
+    tmp.as_file().sync_all()?;
+    verify_builtin_dll(tmp.path())?;
+    let dest = long_path(&target);
+    match dest.symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => tmp.persist_noclobber(&dest),
+        Ok(m) if !link(&m) && m.is_file() && m.len() == 0 => tmp.persist(&dest),
+        Ok(_) => {
+            return Err(AppError::invalid(
+                "内置模组 DLL 位置已被占用或内容已改变，未覆盖，请刷新后重试。",
+            ))
+        }
+        Err(e) => return Err(e.into()),
+    }
+    .map_err(|e| {
+        AppError::new(
+            "IO_ERROR",
+            format!(
+                "无法补回内置模组 DLL，请检查文件占用和隔离记录。{}",
+                e.error
+            ),
+        )
+    })?;
+    verify_builtin_dll(&target)
+}
 
 /// 最大动态 Token 组合展开上限，防止病态配置导致组合爆炸
 const MAX_BRANCH_COMBINATIONS: usize = 32;
@@ -4765,7 +4823,8 @@ impl Engine {
 
         // 写入打包的 manifest.json 和 SdvModManager.NpcLook.dll
         fs::write(staged.join("manifest.json"), BUNDLED_MANIFEST)?;
-        fs::write(staged.join("SdvModManager.NpcLook.dll"), BUNDLED_DLL)?;
+        fs::write(staged.join(BUILTIN_DLL_NAME), BUNDLED_DLL)?;
+        verify_builtin_dll(&staged.join(BUILTIN_DLL_NAME))?;
 
         let mut moves = Vec::new();
         let mut u = Undo {
@@ -4807,6 +4866,10 @@ impl Engine {
         );
 
         self.execute_install(&moves, Some(tmp), &u.install.clone(), || {
+            verify_builtin_dll(&checked_existing(
+                self.mods(),
+                &format!("{target_rel}/{BUILTIN_DLL_NAME}"),
+            )?)?;
             self.record(&job, "install", 1, start, Some(&u))
         })?;
         self.invalidate_library();
@@ -4858,9 +4921,10 @@ impl Engine {
         })
     }
 
-    /// 2. `install_npc_look_mod`：安装、启用或更新内置模组（走事务，可从后悔药撤销），并立即生成 `looks.json`
+    /// 2. `install_npc_look_mod`：安装、启用、更新或修复内置模组。同版本补 DLL 不重建用户配置。
     pub fn install_npc_look_mod(&mut self) -> AppResult<NpcLookModActionResult> {
         self.guard()?;
+        self.invalidate_library();
         let bundled = bundled_version();
         let existing = self.find_builtin_mod()?;
 
@@ -4897,7 +4961,26 @@ impl Engine {
                     }
                     Ok(pair)
                 };
-                if !bi.enabled && !needs_update {
+                if !needs_update && !builtin_dll_present(&bi.dir) {
+                    let enable = (!bi.enabled).then(enable_pair).transpose()?;
+                    self.check_pending_moves(&[&bi.dir])?;
+                    repair_builtin_dll(&bi, &bundled)?;
+                    self.invalidate_library();
+                    if let Some(pair) = enable {
+                        let job = self.perform(&[pair], false, "toggle", None)?;
+                        (
+                            job,
+                            "repaired_and_enabled".to_owned(),
+                            "已补回并校验内置模组 DLL，已启用，玩家配置保持不变。".to_owned(),
+                        )
+                    } else {
+                        (
+                            None,
+                            "repaired".to_owned(),
+                            "已补回并校验内置模组 DLL，玩家配置保持不变。".to_owned(),
+                        )
+                    }
+                } else if !bi.enabled && !needs_update {
                     let pair = enable_pair()?;
                     let job = self.perform(&[pair], false, "toggle", None)?;
                     (
@@ -4936,7 +5019,12 @@ impl Engine {
             }
         };
 
-        let cleaned = self.sync_npc_looks_if_installed()?;
+        let cleaned = if matches!(action.as_str(), "repaired" | "repaired_and_enabled") {
+            // 修复不能顺带清理 choices 或回写 Portraiture 预设。
+            Vec::new()
+        } else {
+            self.sync_npc_looks_if_installed()?
+        };
         let _ = self.sync_save_guard_after_mutation();
         let status = self.get_npc_look_status()?;
         Ok(NpcLookModActionResult {

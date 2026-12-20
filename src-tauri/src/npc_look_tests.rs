@@ -6,6 +6,19 @@ use std::time::Instant;
 
 const BUILTIN_MOD_DLL: &str = "SdvModManager.NpcLook.dll";
 
+#[test]
+fn builtin_dll_verifier_rejects_wrong_payload() -> AppResult<()> {
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join(BUILTIN_MOD_DLL);
+    fs::write(&path, b"broken")?;
+    assert!(verify_builtin_dll(&path)
+        .unwrap_err()
+        .message
+        .contains("SHA-256"));
+    fs::write(&path, BUNDLED_DLL)?;
+    verify_builtin_dll(&path)
+}
+
 fn write_test_file(p: impl AsRef<Path>, data: impl AsRef<[u8]>) -> AppResult<()> {
     let p = p.as_ref();
     fs::create_dir_all(p.parent().ok_or_else(invalid)?)?;
