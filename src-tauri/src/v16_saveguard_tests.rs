@@ -61,6 +61,12 @@ fn audit_launch_refreshes_external_changes_and_retries_failed_writes() -> Result
     fs::remove_dir(&path)?;
     assert!(e.get_save_guard_status()?.guard_ready);
     assert!(!e.save_guard_dirty.load(std::sync::atomic::Ordering::SeqCst));
+    write_f(saves.join("One_1/SaveGameInfo"), [0xff, 0xfe, 0xff])?;
+    assert!(e
+        .sync_save_guard_before_launch(Some("One_1"))
+        .unwrap_err()
+        .message
+        .contains("One_1"));
     Ok(())
 }
 

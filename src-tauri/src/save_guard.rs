@@ -3526,6 +3526,13 @@ impl Engine {
         cancel_background_warm()?;
         let t0 = Instant::now();
         let saves = self.list_saves()?;
+        if let Some(target) = target_save {
+            if !saves.iter().any(|s| s.folder_name == target) {
+                return Err(AppError::invalid(format!(
+                    "无法读取「{target}」的存档信息，请检查文件是否被占用或损坏"
+                )));
+            }
+        }
         // 玩家点“重新检查全部存档”时，外部安装和覆盖的内容也必须进入新索引。
         if force_rescan {
             self.invalidate_library();
