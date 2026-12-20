@@ -384,6 +384,7 @@ impl Engine {
                 validate_save_pair(&new, &b.save_folder).map_err(|e| {
                     staging::archive(format!("备份无效，当前存档未改动。{}", e.message))
                 })?;
+                move_journal::sync_staged_files(&new)?;
                 if existing {
                     self.backup_save(BackupSaveRequest {
                         save_folder: b.save_folder,

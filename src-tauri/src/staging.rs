@@ -67,6 +67,8 @@ fn copy_tree_with(
                 return Err(AppError::invalid("文件名规范化后发生冲突，请核对压缩包"));
             }
             fs::copy(p, &target).map_err(|e| file_error(&rel, e.into()))?;
+            #[cfg(test)]
+            move_journal::checkpoint("copy-file");
         }
     }
     Ok(())
@@ -142,6 +144,8 @@ pub fn extract_backup(path: &Path, dst: &Path) -> AppResult<()> {
             .checked_sub(n)
             .ok_or_else(|| archive("归档解压后超过 16 GiB"))?;
         out.flush()?;
+        #[cfg(test)]
+        move_journal::checkpoint("extract-file");
     }
     Ok(())
 }

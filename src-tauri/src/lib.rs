@@ -273,7 +273,7 @@ struct Engine {
 impl Engine {
     #[cfg(test)]
     fn open(root: PathBuf, cfg: config::Config, logs: PathBuf) -> AppResult<Self> {
-        Self::open_with_exe(root, cfg, logs, None)
+        Self::open_with_exe(root, cfg, logs, None, ops::running)
     }
 
     fn open_with_exe(
@@ -281,6 +281,7 @@ impl Engine {
         cfg: config::Config,
         logs: PathBuf,
         exe_override: Option<PathBuf>,
+        game_running: fn() -> bool,
     ) -> AppResult<Self> {
         fs::create_dir_all(&root)?;
         for sub in [
@@ -328,7 +329,7 @@ impl Engine {
             events: Arc::default(),
             #[cfg(test)]
             full_events: Arc::default(),
-            game_running: ops::running,
+            game_running,
         };
         engine.recover_moves()?;
         engine.recover_installs()?;
@@ -618,8 +619,13 @@ pub fn run() {
             let path = checked(&root, "settings.json")?;
             let cfg = config::Config::load(&path, config::detect)?;
             let normalized_exe = app_update::normalize_runtime_exe_path(&current_exe);
-            let mut engine =
-                Engine::open_with_exe(root, cfg, config::logs(), Some(normalized_exe))?;
+            let mut engine = Engine::open_with_exe(
+                root,
+                cfg,
+                config::logs(),
+                Some(normalized_exe),
+                ops::running,
+            )?;
             // 仅 update-sandbox 测试构建：读环境变量指向本地假 Release（正式包不编译这一行）
             #[cfg(feature = "update-sandbox")]
             app_update::apply_update_sandbox_env(&engine.app_update_ctl);

@@ -15,7 +15,7 @@ struct Plan {
 type Step = (PathBuf, PathBuf);
 
 #[cfg(test)]
-fn checkpoint(stage: &str) {
+pub(super) fn checkpoint(stage: &str) {
     // 仅供隔离测试子进程：通知父进程已到达指定落盘边界，再等待强杀。
     if std::env::var("SDV_AUDIT_CRASH_STAGE").as_deref() == Ok(stage) {
         if let Some(marker) = std::env::var_os("SDV_AUDIT_CRASH_MARKER") {
@@ -26,6 +26,17 @@ fn checkpoint(stage: &str) {
 }
 #[cfg(not(test))]
 fn checkpoint(_: &str) {}
+
+/// 新复制、解包的文件必须先落盘，再切换唯一可见目录。
+pub(super) fn sync_staged_files(dir: &Path) -> AppResult<()> {
+    for file in staging::files(dir)? {
+        fs::OpenOptions::new()
+            .write(true)
+            .open(long_path(&file))?
+            .sync_all()?;
+    }
+    Ok(())
+}
 
 impl Engine {
     fn check_move_path(&self, path: &Path) -> AppResult<()> {
@@ -121,12 +132,7 @@ impl Engine {
         stage.keep();
         checkpoint("copying");
         staging::copy_tree(from, &copy)?;
-        for file in staging::files(&copy)? {
-            fs::OpenOptions::new()
-                .write(true)
-                .open(long_path(&file))?
-                .sync_all()?;
-        }
+        sync_staged_files(&copy)?;
         checkpoint("copied");
         self.rename_step(plan, n, from, &hidden, false)?;
         self.rename_step(plan, n, &copy, to, false)?;

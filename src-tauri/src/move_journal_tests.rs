@@ -2,6 +2,11 @@ use super::*;
 use std::process::{Command, Stdio};
 
 fn reopen(root: &Path) -> AppResult<Engine> {
+    reopen_with_probe(root, || false)
+}
+
+// 在执行启动恢复之前注入状态，避免并行启动测试的同名 SMAPI 替身影响当前夹具。
+fn reopen_with_probe(root: &Path, game_running: fn() -> bool) -> AppResult<Engine> {
     let mut cfg = config::Config::new(DetectedPaths {
         mods_dir: Some(txt(root.join("Mods"))),
         saves_dir: Some(txt(root.join("Saves"))),
@@ -16,9 +21,7 @@ fn reopen(root: &Path) -> AppResult<Engine> {
     } else {
         root.join("isolated/data")
     };
-    let mut engine = Engine::open(data, cfg, root.join("logs"))?;
-    engine.game_running = || false;
-    Ok(engine)
+    Engine::open_with_exe(data, cfg, root.join("logs"), None, game_running)
 }
 
 #[test]
@@ -107,17 +110,20 @@ fn journal_process_kill_at_directory_and_commit_boundaries() -> Result {
         ("rollback", "reversed"),
         (
             "cross",
-            "copying copied renamed-0 renamed-1 before-commit committed",
+            "copying copy-file copied renamed-0 renamed-1 before-commit committed",
         ),
         (
             "save",
-            "prepared staged renamed-0 intent-1 renamed-1 before-commit committed",
+            "prepared extract-file staged renamed-0 intent-1 renamed-1 before-commit committed",
         ),
         ("purge", "renamed-0 before-commit committed"),
     ] {
         for stage in stages.split_whitespace() {
             let (tmp, mut e) = setup()?;
             let root = tmp.path();
+            if action == "cross" {
+                file(e.mods().join("分类/A/another.dat"), "second")?;
+            }
             let main = root.join("Saves/Farm_1/Farm_1");
             if action == "save" {
                 file(root.join("Saves/Farm_1/SaveGameInfo"), "<Farmer/>")?;
@@ -136,12 +142,22 @@ fn journal_process_kill_at_directory_and_commit_boundaries() -> Result {
             }
             drop(e);
             kill_at(root, action, stage)?;
+            if action == "toggle" && stage == "before-commit" {
+                let busy = reopen_with_probe(root, || true)?;
+                assert!(busy.mods().join("分类/.A").is_dir());
+                assert_eq!(busy.db.all::<Value>("move_journal")?.len(), 1);
+                assert!(busy
+                    .list_jobs()?
+                    .iter()
+                    .any(|j| j.summary.contains("正在运行")));
+            }
             let committed = stage == "committed";
             for _ in 0..2 {
                 let e = reopen(root)?;
                 assert!(
                     e.db.all::<Value>("move_journal")?.is_empty(),
-                    "{action}/{stage}"
+                    "{action}/{stage} {:?}",
+                    e.list_jobs()?
                 );
                 assert!(e.db.all::<Value>("move_steps")?.is_empty());
                 match action {
@@ -186,6 +202,9 @@ fn journal_process_kill_at_directory_and_commit_boundaries() -> Result {
                             e.mods().join("分类/A/manifest.json").is_file(),
                             action == "cross" && !committed
                         );
+                        if action == "cross" && !committed {
+                            assert_eq!(fs::read(e.mods().join("分类/A/another.dat"))?, b"second");
+                        }
                     }
                     _ => unreachable!(),
                 }
