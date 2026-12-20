@@ -1,6 +1,54 @@
 use super::*;
 
 #[test]
+fn audit_unindexed_backups_are_read_only_and_respect_recovery_references() -> Result {
+    let (_tmp, e) = sandbox()?;
+    let dir = e.save_path("Farm_1")?;
+    file(dir.join("SaveGameInfo"), "<Farmer/>")?;
+    file(dir.join("Farm_1"), "day1")?;
+    let request = BackupSaveRequest {
+        save_folder: "Farm_1".into(),
+        label: None,
+    };
+    let indexed = e.backup_save(request.clone())?;
+    e.db.0.execute_batch("CREATE TRIGGER fail_registration BEFORE INSERT ON save_backups BEGIN SELECT RAISE(ABORT, '模拟登记失败'); END;")?;
+    assert!(e.backup_save(request).is_err());
+    let pending = id();
+    let protected = e.root.join("backups").join(&pending).join("0.zip");
+    file(&protected, b"pending")?;
+    e.db.put(
+        "jobs",
+        "interrupted",
+        &JobRecord {
+            job_id: "interrupted".into(),
+            details_json: Some(json!({"backups":[format!("backups/{pending}/0.zip")]}).to_string()),
+            ..Default::default()
+        },
+    )?;
+    file(e.root.join("backups/configs/manual.bak"), b"manual")?;
+    let inventory = || -> AppResult<Vec<JobRecord>> {
+        Ok(e.list_jobs()?
+            .into_iter()
+            .filter(|j| j.job_id.starts_with("unindexed-"))
+            .collect())
+    };
+    let rows = inventory()?;
+    assert_eq!(rows.len(), 1);
+    assert!(!rows[0].can_rollback);
+    let details: Value = serde_json::from_str(rows[0].details_json.as_ref().unwrap())?;
+    let rel = details["relative_path"].as_str().unwrap();
+    assert!(rel.starts_with("save_backups/") && !rel.contains(&indexed.backup_id));
+    let unindexed = e.root.join(rel);
+    let bytes = fs::read(&unindexed)?;
+    assert_eq!(details["size_bytes"], bytes.len());
+    assert_eq!(inventory()?.len(), 1);
+    assert_eq!(fs::read(&unindexed)?, bytes);
+    assert_eq!(fs::read(&protected)?, b"pending");
+    assert_eq!(e.db.all::<JobRecord>("jobs")?.len(), 1);
+    Ok(())
+}
+
+#[test]
 fn audit_changed_mod_backup_does_not_replace_live_install() -> Result {
     let (tmp, mut e) = setup()?;
     let zip = package(&tmp, &[("A/i18n/zh.json", r#"{"k":"new"}"#)])?;

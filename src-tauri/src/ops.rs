@@ -161,7 +161,100 @@ impl Engine {
         })
     }
     pub fn list_jobs(&self) -> AppResult<Vec<JobRecord>> {
-        self.db.all("jobs")
+        let mut jobs = self.db.all("jobs")?;
+        // 只向历史页面附加本次核对结果，不把清单写回会参与索引判断的 jobs。
+        match self.unindexed_backups() {
+            Ok(entries) => jobs.extend(entries),
+            Err(err) => jobs.push(JobRecord {
+                job_id: "backup-inventory-incomplete".into(),
+                job_type: "rollback".into(),
+                status: "partial".into(),
+                created_at: now(),
+                summary: format!("备份清单未能完整核对，未改动文件。{}", err.message),
+                ..Default::default()
+            }),
+        }
+        Ok(jobs)
+    }
+
+    fn unindexed_backups(&self) -> AppResult<Vec<JobRecord>> {
+        // 先按管家生成的 32 位编号做保守排除。任务历史、撤销、排查或恢复计划
+        // 中只要提到编号就不列为残留；忽略配置历史、恢复目录和玩家自己的文件。
+        let mut referenced = HashSet::new();
+        for table in [
+            "jobs",
+            "undo",
+            "save_backups",
+            "bisect",
+            "move_journal",
+            "move_steps",
+        ] {
+            let mut stmt = self
+                .db
+                .0
+                .prepare(&format!("SELECT id, body FROM {table}"))?;
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                for col in 0..2 {
+                    for m in re!(r"(?i)[0-9a-f]{32}")
+                        .find_iter(row.get_ref(col)?.as_str().map_err(|_| invalid())?)
+                    {
+                        referenced.insert(m.as_str().to_ascii_lowercase());
+                    }
+                }
+            }
+        }
+        let mut report = Vec::new();
+        for area in ["save_backups", "backups"] {
+            for entry in fs::read_dir(long_path(&checked(&self.root, area)?))? {
+                let entry = entry?;
+                let name = txt(entry.file_name());
+                let key = if area == "save_backups" {
+                    let Some(stem) = name.strip_suffix(".zip") else {
+                        continue;
+                    };
+                    stem
+                } else {
+                    &name
+                };
+                if key.len() != 32
+                    || !key.bytes().all(|b| b.is_ascii_hexdigit())
+                    || referenced.contains(&key.to_ascii_lowercase())
+                {
+                    continue;
+                }
+                let dir = checked(&self.root, &format!("{area}/{name}"))?;
+                if (area == "backups" && !long_path(&dir).is_dir())
+                    || (area == "save_backups" && !long_path(&dir).is_file())
+                {
+                    continue;
+                }
+                for path in staging::files(&dir)? {
+                    let rel = txt(path.strip_prefix(&self.root).map_err(|_| unsafe_path())?)
+                        .replace('\\', "/");
+                    let size = long_path(&path).metadata()?.len();
+                    report.push(JobRecord {
+                        job_id: format!(
+                            "unindexed-{}",
+                            &npc_look::sha256_hex(rel.as_bytes())[..24]
+                        ),
+                        job_type: "rollback".into(),
+                        status: "partial".into(),
+                        created_at: stamp(&path)?,
+                        summary: format!(
+                            "待核对备份，未找到登记记录：{rel}（{size} 字节）。请先保留文件"
+                        ),
+                        affected_count: 1,
+                        details_json: Some(
+                            json!({"relative_path":rel,"size_bytes":size,"indexed":false})
+                                .to_string(),
+                        ),
+                        ..Default::default()
+                    });
+                }
+            }
+        }
+        Ok(report)
     }
     pub fn perform(
         &mut self,

@@ -203,7 +203,8 @@ impl Engine {
     pub(super) fn recover_installs(&self) -> AppResult<()> {
         let mut residues = vec![];
         for mut job in self
-            .list_jobs()?
+            .db
+            .all::<JobRecord>("jobs")?
             .into_iter()
             .filter(|j| j.job_type == "install")
         {

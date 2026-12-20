@@ -2535,7 +2535,11 @@ fn v15_hd_offline_config_mirror_atomic_user_preset_preserved_and_rollback() -> A
     });
     assert_eq!(failed.unwrap_err().error, "DB_ERROR");
     assert_eq!(files.each_ref().map(|p| fs::read(p).ok()), before);
-    assert_eq!(e.list_jobs()?.len(), jobs_before);
+    assert_eq!(e.db.all::<JobRecord>("jobs")?.len(), jobs_before);
+    assert!(e
+        .list_jobs()?
+        .iter()
+        .any(|j| j.summary.contains("portraiture_config.json") && !j.can_rollback));
     e.db.0.execute_batch("DROP TRIGGER fail_mirror")?;
     write_test_file(&files[0], r#"{"presets":["player"]}"#)?;
     assert!(e
@@ -2573,8 +2577,15 @@ fn v15_hd_offline_config_mirror_atomic_user_preset_preserved_and_rollback() -> A
     assert_eq!(p1.get("Olivia").map(String::as_str), Some("PackA"));
     assert_eq!(p1.get("Abigail").map(String::as_str), Some("PackB"));
 
-    let jobs_after_1 = e.list_jobs()?;
+    let jobs_after_1 = e.db.all::<JobRecord>("jobs")?;
     assert_eq!(jobs_after_1.len(), jobs_before + 1);
+    assert_eq!(
+        e.list_jobs()?
+            .iter()
+            .filter(|j| j.job_id.starts_with("unindexed-"))
+            .count(),
+        1
+    );
 
     // 2. 此时修改 Abigail 的普通立绘：因为当前处于高清立绘 PackB 优先状态，hd_occluding_portrait 必须为 true
     let cand = e.get_npc_look_candidates(NpcDetailRequest {
