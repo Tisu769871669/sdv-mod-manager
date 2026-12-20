@@ -2,7 +2,7 @@
 // 进存档时，如果这个存档用到的「会往存档里加东西」的模组没加载，内置模组会在游戏里先拦下来提醒你别存档，
 // 可以选「返回标题画面（不存档）」。这里负责：整体状态（内置模组版本 / 闪退排查中）、每个存档一行保护状态、存档详情。
 import { useState } from "react";
-import { LoaderCircle, RefreshCw, ShieldAlert, ShieldCheck, ShieldQuestion, TriangleAlert } from "lucide-react";
+import { LoaderCircle, RefreshCw, ShieldAlert, ShieldCheck, ShieldOff, ShieldQuestion, TriangleAlert } from "lucide-react";
 import type { SaveGuardSaveSummary, SaveGuardStatusResponse, SaveUsedModItem } from "../lib/ipc-types";
 import { api } from "../lib/tauri-bridge";
 import { useApp } from "../lib/app-context";
@@ -14,6 +14,72 @@ import { LookModBlockedNote, useLookModAction } from "./NpcLook";
 import { Badge, Button, ErrorState, LoadingBlock } from "./ui";
 
 export const SAVE_GUARD_MIN = "1.2.0";
+
+/**
+ * 保护现在是什么状态。后端只给了 guard_ready + 一句 hint_zh，没有结构化原因：
+ * 能从字段判断的先用字段（顺序和后端 get_save_guard_status 拼 hint 的顺序一致），
+ * 程序文件缺失 / 开关关闭这两种只能看 hint_zh 里的关键字；认不出来时原样显示 hint_zh。
+ */
+export type SaveGuardStateKind =
+  | "ready"
+  | "builtin" // 没装 / 停用 / 版本低于 1.2.0：走安装、启用、升级按钮
+  | "bisect" // 闪退排查中，游戏里暂停提醒
+  | "dll_missing"
+  | "switch_off"
+  | "switch_unknown"
+  | "manifest_missing"
+  | "manifest_broken"
+  | "other";
+
+export function saveGuardState(s: SaveGuardStatusResponse): SaveGuardStateKind {
+  if (!s.builtin_supports_save_guard) return "builtin";
+  if (s.guard_ready) return "ready";
+  if (s.bisect_active) return "bisect";
+  const hint = s.hint_zh ?? "";
+  if (/程序文件/.test(hint)) return "dll_missing";
+  if (/EnableSaveGuard|保护开关/.test(hint)) return /已关闭/.test(hint) ? "switch_off" : "switch_unknown";
+  if (!s.expectation_file_exists) return "manifest_missing";
+  if (/清单/.test(hint)) return "manifest_broken";
+  return "other";
+}
+
+/** 游戏里那个开关在「模组设置」里显示的名字（smapi-mod/NpcLook/ModEntry.cs 的 GMCM 选项） */
+const GUARD_SWITCH_NAME = "读档时检查缺失模组与方案绑定";
+
+/** 没生效时给玩家看的话：为什么没生效（title）+ 该怎么做（todo） */
+function notReadyCopy(kind: SaveGuardStateKind, hint: string): { title: string; todo: string; regen?: boolean } {
+  switch (kind) {
+    case "dll_missing":
+      return {
+        title: "进存档保护没生效：内置模组的程序文件不见了",
+        todo: "多半是被杀毒软件当成可疑文件隔离了。到杀毒软件的隔离区把 SdvModManager.NpcLook.dll 恢复（或把游戏的 Mods 文件夹加进信任），再点「重新检查全部存档」。",
+      };
+    case "switch_off":
+      return {
+        title: "进存档保护没生效：保护开关被关掉了",
+        todo: `在游戏标题画面打开模组设置（Generic Mod Config Menu），找到「模组管家·换装与存档保护」，把「${GUARD_SWITCH_NAME}」打开，保存后重启游戏。`,
+      };
+    case "switch_unknown":
+      return {
+        title: "进存档保护可能没生效：读不出保护开关",
+        todo: `内置模组的设置文件可能写坏了。在游戏的模组设置里把「${GUARD_SWITCH_NAME}」重新打开一次并保存，再回来点「重新检查全部存档」。`,
+      };
+    case "manifest_missing":
+      return {
+        title: "进存档保护还没生效：保护清单还没生成",
+        todo: "点「生成保护清单」，或者直接开一次游戏，管家会自动生成。",
+        regen: true,
+      };
+    case "manifest_broken":
+      return {
+        title: "进存档保护没生效：保护清单坏了",
+        todo: "游戏里读不懂这份清单，所以现在不会拦。点「重新生成清单」，管家会重新写一份。",
+        regen: true,
+      };
+    default:
+      return { title: "进存档保护现在没生效", todo: hint || "点「重新检查全部存档」再试一次。", regen: true };
+  }
+}
 
 /** 存档页用的整体状态：模组启停 / 收到 save_guard_updated 后重新读 */
 export function useSaveGuardStatus(): AsyncState<SaveGuardStatusResponse> {
@@ -51,12 +117,17 @@ export function SaveGuardOverview({ status }: { status: AsyncState<SaveGuardStat
   };
 
   const lowVersion = !!s && s.builtin_installed && !!s.builtin_version && cmpVersion(s.builtin_version, SAVE_GUARD_MIN) < 0;
-  const needsBuiltin = !!s && !s.builtin_supports_save_guard;
+  const kind = s ? saveGuardState(s) : null;
+  const needsBuiltin = kind === "builtin";
+  const ready = kind === "ready";
+  const notReady = !!s && kind !== null && kind !== "ready" && kind !== "builtin" && kind !== "bisect" ? notReadyCopy(kind, s.hint_zh) : null;
 
   return (
-    <section className="card p-5" data-testid="save-guard-overview">
+    <section className="card p-5" data-testid="save-guard-overview" data-ready={s ? String(s.guard_ready) : undefined} data-state={kind ?? undefined}>
       <div className="flex flex-wrap items-start gap-x-4 gap-y-3">
-        <span className={needsBuiltin ? "text-warning" : "text-success"}>{needsBuiltin ? <ShieldAlert className="size-5" /> : <ShieldCheck className="size-5" />}</span>
+        <span className={ready ? "text-success" : kind === "bisect" || !s ? "text-ink-3" : "text-warning"} data-testid="save-guard-icon">
+          {ready ? <ShieldCheck className="size-5" /> : kind === "bisect" ? <ShieldOff className="size-5" /> : s ? <ShieldAlert className="size-5" /> : <ShieldQuestion className="size-5" />}
+        </span>
         <div className="min-w-[260px] flex-1">
           <p className="text-callout font-medium text-ink">进存档保护</p>
           <p className="mt-0.5 text-footnote leading-relaxed text-ink-2">
@@ -66,7 +137,7 @@ export function SaveGuardOverview({ status }: { status: AsyncState<SaveGuardStat
             <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-ctl bg-warning-soft px-3 py-2" data-testid="save-guard-builtin">
               <TriangleAlert className="size-4 shrink-0 text-warning" />
               <p className="min-w-[200px] flex-1 text-footnote text-ink-2">
-                <b className="font-medium text-ink">进存档保护需要内置模组 1.2.0</b>
+                <b className="font-medium text-ink">进存档保护需要内置模组 {SAVE_GUARD_MIN}</b>
                 {!s.builtin_installed
                   ? "，现在还没装「模组管家·换装与存档保护」。"
                   : !s.builtin_enabled
@@ -83,12 +154,30 @@ export function SaveGuardOverview({ status }: { status: AsyncState<SaveGuardStat
             </div>
           )}
           {s && s.bisect_active && (
-            <p className="mt-2 rounded-ctl bg-fill px-3 py-2 text-footnote text-ink-2" data-testid="save-guard-bisect">
-              正在闪退排查：排查期间进存档不弹提醒，排查结束后自动恢复。
-            </p>
+            <div className="mt-2 space-y-0.5 rounded-ctl bg-fill px-3 py-2 text-footnote text-ink-2" data-testid="save-guard-bisect">
+              <p>正在闪退排查：排查期间进存档不弹提醒，排查结束后自动恢复。</p>
+              <p className="text-ink-3">这段时间「用这个存档的方案开始游戏」先停用，要开游戏请用闪退排查页里的开始按钮。</p>
+            </div>
           )}
-          {s && !needsBuiltin && !s.bisect_active && (
-            <p className="mt-1 text-caption text-ink-3">
+          {s && notReady && (
+            <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-ctl bg-warning-soft px-3 py-2" data-testid="save-guard-not-ready" data-reason={kind ?? undefined}>
+              <TriangleAlert className="mt-0.5 size-4 shrink-0 self-start text-warning" />
+              <div className="min-w-[200px] flex-1 space-y-0.5 text-footnote text-ink-2 [overflow-wrap:anywhere]">
+                <p className="font-medium text-ink" data-testid="save-guard-not-ready-title">
+                  {notReady.title}
+                </p>
+                <p>{notReady.todo}</p>
+              </div>
+              {notReady.regen && (
+                <Button size="sm" variant="primary" loading={syncing} disabled={playing} onClick={sync} data-testid="save-guard-regen">
+                  {kind === "manifest_missing" ? "生成保护清单" : "重新生成清单"}
+                </Button>
+              )}
+              {playing && notReady.regen && <span className="w-full text-caption text-warning">游戏开着时先不检查，退出游戏后会自动检查</span>}
+            </div>
+          )}
+          {s && ready && (
+            <p className="mt-1 text-caption text-ink-3" data-testid="save-guard-ready">
               已开启{s.expectation_generated_at ? `，清单更新于 ${formatBeijing(s.expectation_generated_at)}（北京时间）` : ""}
             </p>
           )}
@@ -104,7 +193,8 @@ export function SaveGuardOverview({ status }: { status: AsyncState<SaveGuardStat
 
 /* ══════════════════════════ 每个存档一行 ══════════════════════════ */
 
-export function SaveGuardLine({ summary, onOpen }: { summary: SaveGuardSaveSummary | undefined; onOpen: () => void }) {
+/** guardReady=false 时不能再说「会被拦下提醒」：保护没生效，游戏里不会拦 */
+export function SaveGuardLine({ summary, guardReady, onOpen }: { summary: SaveGuardSaveSummary | undefined; guardReady: boolean; onOpen: () => void }) {
   const { gameRunning } = useApp();
   if (!summary) return null;
   const unscanned = summary.status_kind === "unscanned";
@@ -127,7 +217,8 @@ export function SaveGuardLine({ summary, onOpen }: { summary: SaveGuardSaveSumma
             {summary.missing_mod_count > 0 && (
               <p className="pl-[22px] [overflow-wrap:anywhere] text-danger" data-testid="save-guard-missing">
                 缺 {summary.missing_mod_count} 个：{names.join("、")}
-                {more ? " 等" : ""}，进这个存档时会被拦下提醒
+                {more ? " 等" : ""}
+                {guardReady ? "，进这个存档时会被拦下提醒" : "。进存档保护现在没生效，游戏里不会拦，进这个存档前先把它们装好、启用"}
               </p>
             )}
           </>

@@ -7,7 +7,7 @@ import { api, isTauriRuntime, openExternalUrl, pickArchiveFiles } from "../lib/t
 import { useApp } from "../lib/app-context";
 import { cx, formatBytes, formatNumber, formatRelative } from "../lib/format";
 import { Popover, useToast } from "../components/overlays";
-import { MismatchBanner } from "../components/SaveSafety";
+import { BISECT_SAVE_LAUNCH_HINT, MismatchBanner } from "../components/SaveSafety";
 import { BootReadyLine, LaunchElapsed } from "../components/BootPerf";
 import { useAsync } from "../lib/hooks";
 import { ModAvatar } from "../components/ModAvatar";
@@ -184,8 +184,8 @@ export default function HomePage() {
                   aria-label="从最近的存档开始游戏"
                   aria-expanded={savesOpen}
                   aria-haspopup="menu"
-                  title="从最近的存档开始游戏"
-                  disabled={m.status === "blocked" || L.launching}
+                  title={L.bisectActive ? BISECT_SAVE_LAUNCH_HINT : "从最近的存档开始游戏"}
+                  disabled={m.status === "blocked" || L.launching || L.bisectActive}
                   data-testid="home-play-saves"
                   onClick={() => setSavesOpen((v) => !v)}
                 >

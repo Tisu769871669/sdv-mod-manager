@@ -36,7 +36,7 @@ import { ProfileSwitchDialog } from "../components/ProfileSwitchDialog";
 import { ModAvatar } from "../components/ModAvatar";
 import { StyleCompareModal } from "../components/StyleCompareModal";
 import { SaveGuardDetail, SaveGuardLine, SaveGuardOverview, useSaveGuardStatus } from "../components/SaveGuard";
-import { useSaveSafety } from "../components/SaveSafety";
+import { BISECT_SAVE_LAUNCH_HINT, useSaveSafety } from "../components/SaveSafety";
 import { Badge, Button, Checkbox, EmptyState, ErrorState, Field, IconButton, Input, LoadingBlock, ProgressBar, SearchBox, Segmented, Select, Spinner, ViewHeader } from "../components/ui";
 
 type Tab = "profiles" | "exclusive" | "saves";
@@ -1098,7 +1098,8 @@ function SavesTab({ saves, error, reload }: { saves: SaveGameInfo[] | undefined;
             key={s.folder_name}
             save={s}
             profiles={profiles}
-            guard={<SaveGuardLine summary={guard.data?.saves.find((x) => x.save_folder === s.folder_name)} onOpen={() => setDetail(s)} />}
+            bisect={!!guard.data?.bisect_active}
+            guard={<SaveGuardLine summary={guard.data?.saves.find((x) => x.save_folder === s.folder_name)} guardReady={!!guard.data?.guard_ready} onOpen={() => setDetail(s)} />}
           />
         ))
       )}
@@ -1107,9 +1108,11 @@ function SavesTab({ saves, error, reload }: { saves: SaveGameInfo[] | undefined;
   );
 }
 
-function SaveCard({ save: s, profiles, guard }: { save: SaveGameInfo; profiles: ModProfile[]; guard?: ReactNode }) {
+function SaveCard({ save: s, profiles, bisect, guard }: { save: SaveGameInfo; profiles: ModProfile[]; bisect?: boolean; guard?: ReactNode }) {
   const { version, bump, gameRunning } = useApp();
-  const { startFromSave, launching, launchingSave } = useSaveSafety();
+  const { startFromSave, launching, launchingSave, bisectActive } = useSaveSafety();
+  // 闪退排查中后端会拒绝按存档切方案启动：这里先禁用，普通「开始游戏」和排查页的启动不受影响
+  const bisecting = bisect || bisectActive;
   const playing = gameRunning;
   const toast = useToast();
   const confirm = useConfirm();
@@ -1206,8 +1209,8 @@ function SaveCard({ save: s, profiles, guard }: { save: SaveGameInfo; profiles: 
           variant="primary"
           icon={<Play className="size-3.5 fill-current" />}
           loading={launchingSave === s.folder_name}
-          disabled={playing || launching}
-          title={playing ? "游戏正在运行" : s.bound_profile_ids.length === 0 ? "这个存档没绑定方案，会按现在的模组开始游戏" : s.bound_profile_ids.length > 1 ? "这个存档绑定了多套方案，开始前会让你选一套" : "会先换成这个存档绑定的方案，再开始游戏"}
+          disabled={playing || launching || bisecting}
+          title={playing ? "游戏正在运行" : bisecting ? BISECT_SAVE_LAUNCH_HINT : s.bound_profile_ids.length === 0 ? "这个存档没绑定方案，会按现在的模组开始游戏" : s.bound_profile_ids.length > 1 ? "这个存档绑定了多套方案，开始前会让你选一套" : "会先换成这个存档绑定的方案，再开始游戏"}
           onClick={() => startFromSave(s)}
           data-testid="save-play"
         >

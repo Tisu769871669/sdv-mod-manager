@@ -953,7 +953,7 @@ await flow("V1.5 高清立绘：所在模组被停用 → 失效提示写「高�
   await mockCall("mock_npc_look_state", { state: "update" });
   await nav("首页");
   await openGallery();
-  await page.getByTestId("npc-look-status").getByText(/v1\.0\.0 → v1\.2\.0。新版支持按角色选高清立绘/).waitFor();
+  await page.getByTestId("npc-look-status").getByText(/v1\.0\.0 → v1\.2\.1。新版支持按角色选高清立绘/).waitFor();
   await page.getByTestId("npc-look-mod-action").filter({ hasText: "更新" }).click();
   await toast(/换装模组更新好了/);
 });
@@ -1333,7 +1333,7 @@ await flow("V1.5 暂存区 Portraiture 立绘包：写清装到哪 / 认出哪�
     const b = bp.getByTestId("save-guard-builtin");
     await b.getByText("进存档保护需要内置模组 1.2.0").waitFor();
     await b.getByText(/现在装的是 v1\.1\.0/).waitFor();
-    await b.getByRole("button", { name: "更新到 v1.2.0" }).click();
+    await b.getByRole("button", { name: "更新到 v1.2.1" }).click();
     await bToast(/换装模组更新好了/);
     await b.waitFor({ state: "detached" });
     // 没装的时候给安装入口
@@ -1346,11 +1346,51 @@ await flow("V1.5 暂存区 Portraiture 立绘包：写清装到哪 / 认出哪�
     await bp.getByTestId("save-guard-builtin").waitFor({ state: "detached" });
   });
 
-  await flow("R 闪退排查期间：说明进存档不弹提醒", async () => {
+  await flow("R 闪退排查期间：说明进存档不弹提醒，按存档启动先停用", async () => {
     await bCall("mock_v16_save_guard", { bisect_active: true });
     await toSaves();
     await bp.getByTestId("save-guard-bisect").getByText(/排查期间进存档不弹提醒/).waitFor();
+    if ((await bp.getByTestId("save-guard-overview").getAttribute("data-ready")) !== "false") throw new Error("排查期间不该显示已就绪");
+    if (await bp.getByTestId("save-guard-ready").count()) throw new Error("排查期间不该显示「已开启」");
+    const play = bp.getByTestId("save-play").first();
+    if (await play.isEnabled()) throw new Error("排查期间「用这个存档的方案开始游戏」应禁用");
     await bCall("mock_v16_save_guard", { bisect_active: null });
+    await toSaves();
+    await bp.getByTestId("save-guard-ready").waitFor();
+    if (!(await bp.getByTestId("save-play").first().isEnabled())) throw new Error("排查结束后按存档启动应恢复");
+  });
+
+  await flow("R 保护装好了但没就绪：不再显示已开启，说清楚原因和做法", async () => {
+    const cases = [
+      ["manifest_broken", /保护清单坏了/, "重新生成清单"],
+      ["manifest_missing", /保护清单还没生成/, "生成保护清单"],
+      ["switch_off", /保护开关被关掉了/, null],
+      ["switch_unknown", /读不出保护开关/, null],
+      ["dll_missing", /程序文件不见了/, null],
+    ];
+    for (const [reason, title, btn] of cases) {
+      await bCall("mock_v16_save_guard", { not_ready: reason });
+      await toSaves();
+      const ov = bp.getByTestId("save-guard-overview");
+      const box = ov.getByTestId("save-guard-not-ready");
+      await box.waitFor();
+      if ((await box.getAttribute("data-reason")) !== reason) throw new Error(`${reason}：原因认错了 ${await box.getAttribute("data-reason")}`);
+      await box.getByText(title).waitFor();
+      if (await ov.getByTestId("save-guard-ready").count()) throw new Error(`${reason}：不该显示「已开启」`);
+      if ((await ov.getAttribute("data-ready")) !== "false") throw new Error(`${reason}：data-ready 应为 false`);
+      const missing = bp.getByTestId("save-guard-missing").first();
+      if (await missing.count()) {
+        const t = await missing.innerText();
+        if (/会被拦下提醒/.test(t)) throw new Error(`${reason}：保护没生效时不能说会被拦下：${t}`);
+      }
+      await noRqFields(ov, `保护状态卡（${reason}）`);
+      if (btn) {
+        await box.getByRole("button", { name: btn }).click();
+        await bToast(/全部存档检查完了/);
+        await bp.getByTestId("save-guard-ready").waitFor();
+      }
+      await bCall("mock_v16_save_guard", { not_ready: null });
+    }
   });
 
   await flow("Q 启动体检：最近一次 + 和上次比 + 8 个阶段 + 慢模组 + 历史", async () => {
@@ -1736,7 +1776,7 @@ await flow("V1.5 暂存区 Portraiture 立绘包：写清装到哪 / 认出哪�
     await fCall("mock_v16_save_guard", { builtin_version: "1.1.0" });
     await fCall("mock_v16_launch_state", { phase: "exited" });
     await fp.getByTestId("save-guard-builtin").waitFor({ timeout: 8000 });
-    await fCall("mock_v16_save_guard", { builtin_version: "1.2.0" });
+    await fCall("mock_v16_save_guard", { builtin_version: "1.2.1" });
   });
 
   await flow("修复 Q：启动超时（600 秒）→ 首页、顶栏、状态条都停止计时并说明", async () => {

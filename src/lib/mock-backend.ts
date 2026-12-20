@@ -802,8 +802,8 @@ function createState(): State {
     npcLook: {
       installed: true,
       enabled: true,
-      installedVersion: "1.2.0",
-      bundledVersion: "1.2.0",
+      installedVersion: "1.2.1",
+      bundledVersion: "1.2.1",
       looksGeneratedAt: now(5),
       choices: new Map([
         ["Abigail", { portrait: "nexus:21356", sprite: null }],
@@ -4486,7 +4486,7 @@ Object.assign(handlers, mockBisect(bisectHost), {
     const state = st();
     return buildLocalizationOverview(state.suites, state.pairings.length, state.npcLook.installed ? 3 : 2, hash);
   },
-  // ── V1.6 R：进存档时的保护（与真实后端 1.2.0 返回口径一致） ──
+  // ── V1.6 R：进存档时的保护（与真实后端 save_guard.rs get_save_guard_status 口径一致；能力最低 1.2.0，打包 1.2.1） ──
   get_save_guard_status: (): SaveGuardStatusResponse => {
     const state = st();
     const look = mockGetNpcLookStatus(state.npcLook);
@@ -4558,7 +4558,13 @@ Object.assign(handlers, mockBisect(bisectHost), {
         last_scanned_at: scannedAt,
       };
     });
-    const guardReady = supportsSaveGuard && look.installed;
+    // 后端的 guard_ready：支持保护 && DLL 在 && 不在排查 && 开关明确打开 && 清单能读、版本 1/2、不是排查态
+    const broken = mockSaveGuard.notReady;
+    const dllPresent = look.installed && broken !== "dll_missing";
+    const configEnabled: boolean | null = !look.installed ? null : broken === "switch_off" ? false : broken === "switch_unknown" ? null : true;
+    const expectationExists = look.installed && broken !== "manifest_missing";
+    const expectationReadable = expectationExists && broken !== "manifest_broken";
+    const guardReady = supportsSaveGuard && dllPresent && !bisectActive && configEnabled === true && expectationReadable;
     // 和后端一样：有没扫描过的存档且游戏没开时，后台静默预扫，扫完推 save_guard_updated
     if (mockSaveGuard.unscanned && !state.gameRunning && !mockSaveGuard.scanning) {
       mockSaveGuard.scanning = true;
@@ -4576,7 +4582,17 @@ Object.assign(handlers, mockBisect(bisectHost), {
           ? `当前内置模组为 v${look.installed_version ?? "?"}，更新至 v${look.bundled_version} 即可开启进存档时的缺模组与错方案保护。`
           : bisectActive
             ? "当前处于闪退排查期间，游戏内进存档保护弹窗已自动暂停，排查结束后恢复。"
-            : "进存档保护已就绪：读档时会自动核对存档用到的模组与绑定方案。";
+            : !dllPresent
+              ? "内置模组的程序文件缺失或不可读，请检查并重新安装内置模组。"
+              : configEnabled === false
+                ? "内置模组已关闭进存档保护，请在模组设置中开启 EnableSaveGuard 后重新启动游戏。"
+                : configEnabled === null
+                  ? "无法确认内置模组的保护开关，请检查 config.json 的 EnableSaveGuard 设置。"
+                  : !expectationExists
+                    ? "内置模组已就绪，点击「重新检查全部存档」或启动游戏后将自动生成进存档保护清单。"
+                    : !guardReady
+                      ? "保护清单损坏、版本不支持或仍处于排查状态，请重新检查全部存档。"
+                      : "进存档保护已就绪：读档时会自动核对存档用到的模组与绑定方案。";
     return {
       builtin_installed: look.installed,
       builtin_enabled: look.enabled,
@@ -4585,8 +4601,8 @@ Object.assign(handlers, mockBisect(bisectHost), {
       builtin_supports_save_guard: supportsSaveGuard,
       update_available: look.update_available,
       builtin_rel_path: look.rel_path,
-      expectation_file_exists: look.installed,
-      expectation_generated_at: look.installed ? scannedAt : null,
+      expectation_file_exists: expectationExists,
+      expectation_generated_at: expectationReadable ? scannedAt : null,
       expectation_file_path: expectationPath,
       active_profile_id: active?.id ?? null,
       active_profile_name: active?.name ?? null,
@@ -4673,6 +4689,8 @@ Object.assign(handlers, mockBisect(bisectHost), {
       : rescanned > 0
         ? `已扫描 ${rescanned} 个存档并更新进存档保护清单`
         : `已同步 ${total} 个存档的进存档保护清单（全部命中缓存）`;
+    // 和后端一样：同步会重写 save-guard.json，没生成 / 坏掉的清单就好了
+    if (look.installed && (mockSaveGuard.notReady === "manifest_missing" || mockSaveGuard.notReady === "manifest_broken")) mockSaveGuard.notReady = null;
     const res: SyncSaveGuardResult = {
       synced: look.installed,
       wrote_file: look.installed && Boolean(p?.force_rescan),
@@ -4689,7 +4707,18 @@ Object.assign(handlers, mockBisect(bisectHost), {
     return res;
   },
   /** 仅 Mock：e2e / 演示切换进存档保护场景（内置模组版本、没扫描过的存档、闪退排查中） */
-  mock_v16_save_guard: (p: { builtin_version?: string | null; builtin_enabled?: boolean; unscanned?: boolean; scan_ms?: number; bisect_active?: boolean | null; builtin_parent_disabled?: boolean; force_deferred?: boolean }): SimpleOk => {
+  mock_v16_save_guard: (p: {
+    builtin_version?: string | null;
+    builtin_enabled?: boolean;
+    unscanned?: boolean;
+    scan_ms?: number;
+    bisect_active?: boolean | null;
+    builtin_parent_disabled?: boolean;
+    force_deferred?: boolean;
+    /** 让保护「装好了但没就绪」：DLL 缺失、开关关闭 / 读不出、清单没生成 / 损坏；null 恢复就绪 */
+    not_ready?: MockGuardNotReady | null;
+  }): SimpleOk => {
+    if (p.not_ready !== undefined) mockSaveGuard.notReady = p.not_ready;
     if (p.builtin_parent_disabled !== undefined) mockSaveGuard.builtinParentDisabled = p.builtin_parent_disabled;
     if (p.force_deferred !== undefined) mockSaveGuard.forceDeferred = p.force_deferred;
     const look = st().npcLook;
@@ -5320,7 +5349,17 @@ Object.assign(handlers, mockBisect(bisectHost), {
 });
 
 /** 仅 Mock：进存档保护的演示场景状态 */
-const mockSaveGuard: { unscanned: boolean; scanning: boolean; scanMs: number; bisectOverride: boolean | null; builtinParentDisabled: boolean; forceDeferred: boolean } = {
+type MockGuardNotReady = "dll_missing" | "switch_off" | "switch_unknown" | "manifest_missing" | "manifest_broken";
+const mockSaveGuard: {
+  unscanned: boolean;
+  scanning: boolean;
+  scanMs: number;
+  bisectOverride: boolean | null;
+  builtinParentDisabled: boolean;
+  forceDeferred: boolean;
+  notReady: MockGuardNotReady | null;
+} = {
+  notReady: null,
   unscanned: false,
   scanning: false,
   scanMs: 1500,

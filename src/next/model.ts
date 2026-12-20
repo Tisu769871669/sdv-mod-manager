@@ -211,7 +211,7 @@ export function launchLabel(launch: Pick<LaunchState, "phase" | "subPhaseZh">, p
 /** 开始游戏（含启动前备份存档；版本变化拦截、从存档启动在 SaveSafetyProvider 里） */
 export function useLaunch() {
   const { overview, settings, launch, gameRunning } = useApp();
-  const { startGame, startFromSave, launching, launchingSave } = useSaveSafety();
+  const { startGame, startFromSave, launching, launchingSave, bisectActive } = useSaveSafety();
   const [backupPref, setBackupPref] = useState<boolean | null>(null);
   const backupOn = backupPref ?? settings?.auto_backup_save_on_launch ?? true;
   const c = overview?.counts;
@@ -219,7 +219,7 @@ export function useLaunch() {
   const start = useCallback(() => startGame(backupOn), [startGame, backupOn]);
   const pct = launch.total > 0 ? Math.min(100, Math.round((launch.current / launch.total) * 100)) : 0;
   const playing = isPlaying(gameRunning, launch);
-  return { start, startFromSave, launching, launchingSave, backupOn, setBackupPref, enabled, launch, gameRunning, playing, pct };
+  return { start, startFromSave, launching, launchingSave, bisectActive, backupOn, setBackupPref, enabled, launch, gameRunning, playing, pct };
 }
 
 /** 兼容状态筛选（资产库的「已损坏」「有修复版」快捷筛选） */

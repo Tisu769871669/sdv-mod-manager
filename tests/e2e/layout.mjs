@@ -1010,7 +1010,34 @@ const scenes = [
     await p.getByTestId("save-guard-bisect").waitFor();
     await p.locator("[data-testid=save-guard-line][data-status=unscanned]").first().waitFor();
   }, async (p) => {
-    await mockCall(p, "mock_v16_save_guard", { builtin_version: "1.2.0", bisect_active: null, unscanned: false, scan_ms: 1500 });
+    await mockCall(p, "mock_v16_save_guard", { builtin_version: "1.2.1", bisect_active: null, unscanned: false, scan_ms: 1500, not_ready: null });
+  }],
+  ["R·存档与保护·没就绪·清单损坏", async (p) => {
+    await mockCall(p, "mock_v16_save_guard", { not_ready: "manifest_broken" });
+    await nav(p, "首页");
+    await nav(p, "玩法方案");
+    await tab(p, "存档与备份");
+    await p.getByTestId("save-guard-not-ready").waitFor();
+  }, async (p) => {
+    await mockCall(p, "mock_v16_save_guard", { not_ready: null });
+  }],
+  ["R·存档与保护·没就绪·开关关闭", async (p) => {
+    await mockCall(p, "mock_v16_save_guard", { not_ready: "switch_off" });
+    await nav(p, "首页");
+    await nav(p, "玩法方案");
+    await tab(p, "存档与备份");
+    await p.getByTestId("save-guard-not-ready").waitFor();
+  }, async (p) => {
+    await mockCall(p, "mock_v16_save_guard", { not_ready: null });
+  }],
+  ["R·存档与保护·没就绪·程序文件缺失", async (p) => {
+    await mockCall(p, "mock_v16_save_guard", { not_ready: "dll_missing" });
+    await nav(p, "首页");
+    await nav(p, "玩法方案");
+    await tab(p, "存档与备份");
+    await p.getByTestId("save-guard-not-ready").waitFor();
+  }, async (p) => {
+    await mockCall(p, "mock_v16_save_guard", { not_ready: null });
   }],
   ["R·存档详情", async (p) => {
     await nav(p, "首页");

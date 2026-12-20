@@ -278,7 +278,7 @@ await run("R-内置模组低版本", async () => {
   await toTab("玩法方案", "存档与备份");
   await page.getByTestId("save-guard-builtin").waitFor();
   await shot("R-存档页-内置模组低版本与还没检查");
-  await mockCall("mock_v16_save_guard", { builtin_version: "1.2.0", unscanned: false, bisect_active: true });
+  await mockCall("mock_v16_save_guard", { builtin_version: "1.2.1", unscanned: false, bisect_active: true });
   await toTab("玩法方案", "存档与备份");
   await page.getByTestId("save-guard-bisect").waitFor();
   await shot("R-存档页-闪退排查期间");

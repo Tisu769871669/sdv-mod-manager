@@ -57,7 +57,12 @@ interface SaveSafetyCtx {
   launching: boolean;
   /** 正在按哪个存档启动（存档卡按钮转圈用） */
   launchingSave: string | null;
+  /** 闪退排查进行中（含已出结果、还没恢复）：后端拒绝按存档切方案启动，按钮先禁用；普通开始游戏不受影响 */
+  bisectActive: boolean;
 }
+
+/** 闪退排查中「按存档启动」不可用时给玩家看的话 */
+export const BISECT_SAVE_LAUNCH_HINT = "闪退排查中先不能按存档换方案开始游戏，请用闪退排查页里的开始按钮，排查结束后就能用了";
 
 const Ctx = createContext<SaveSafetyCtx | null>(null);
 
@@ -70,13 +75,27 @@ export function useSaveSafety(): SaveSafetyCtx {
 // ─────────────────────────── Provider ───────────────────────────
 
 export function SaveSafetyProvider({ children }: { children: ReactNode }) {
-  const { profiles, settings, setLaunch, bump, navigate, overview } = useApp();
+  const { profiles, settings, setLaunch, bump, navigate, overview, version: appVersion } = useApp();
   const toast = useToast();
   const [risk, setRisk] = useState<(SaveRiskOptions & { resolve: (a: SaveRiskAnswer) => void }) | null>(null);
   const [version, setVersion] = useState<{ v: VersionChangeCheck; resolve: (c: VersionChoice) => void } | null>(null);
   const [choose, setChoose] = useState<{ r: LaunchForSaveResponse; resolve: (id: string | null) => void } | null>(null);
   const [launching, setLaunching] = useState(false);
   const [launchingSave, setLaunchingSave] = useState<string | null>(null);
+  const [bisectActive, setBisectActive] = useState(false);
+  const bisectRef = useRef(false);
+  bisectRef.current = bisectActive;
+  // 排查开始 / 每轮 / 结束都会 bump()，跟着 version 重新读一次
+  useEffect(() => {
+    let alive = true;
+    api
+      .bisectStatus()
+      .then((b) => alive && setBisectActive(!!b))
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [appVersion]);
   const active = profiles.find((p) => p.is_active) ?? null;
   const activeRef = useRef(active);
   activeRef.current = active;
@@ -165,6 +184,15 @@ export function SaveSafetyProvider({ children }: { children: ReactNode }) {
 
   const startFromSave = useCallback(
     async (save: Pick<SaveGameInfo, "folder_name" | "farm_name">, backupOn?: boolean) => {
+      if (bisectRef.current) {
+        toast.push({
+          tone: "warning",
+          title: "闪退排查中，先不能按存档开始游戏",
+          message: BISECT_SAVE_LAUNCH_HINT,
+          action: { label: "去闪退排查", onClick: () => navigate("diagnostics", { tab: "crash" }) },
+        });
+        return;
+      }
       setLaunching(true);
       setLaunchingSave(save.folder_name);
       const req: LaunchForSaveRequest = { save_folder: save.folder_name, extra_args: settings?.launch_args || null, backup_save: backupOn ?? null };
@@ -233,8 +261,8 @@ export function SaveSafetyProvider({ children }: { children: ReactNode }) {
   );
 
   const value = useMemo<SaveSafetyCtx>(
-    () => ({ confirmSaveRisk, confirmVersionChange, startGame, startFromSave, selectExclusive, launching, launchingSave }),
-    [confirmSaveRisk, confirmVersionChange, startGame, startFromSave, selectExclusive, launching, launchingSave],
+    () => ({ confirmSaveRisk, confirmVersionChange, startGame, startFromSave, selectExclusive, launching, launchingSave, bisectActive }),
+    [confirmSaveRisk, confirmVersionChange, startGame, startFromSave, selectExclusive, launching, launchingSave, bisectActive],
   );
 
   return (
