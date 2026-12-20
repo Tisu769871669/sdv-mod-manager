@@ -1361,7 +1361,25 @@ function recordJob(j: Omit<JobRecord, "job_id" | "created_at" | "status" | "deta
   return job_id;
 }
 
+const MOCK_BUILTIN_UID = "SdvModManager.NpcLook";
+const MOCK_BUILTIN_KEY = `uid:${MOCK_BUILTIN_UID}`;
+
 function findSuite(key: string): ModSuite {
+  // 内置助手独立于演示库的数量统计，允许用保护页返回的键读取详情和配置。
+  const look = st().npcLook;
+  if (key === MOCK_BUILTIN_KEY && look.installed) {
+    const suite = suiteFromSeed({
+      name: "模组管家·换装与存档保护", cat: "未分类", author: "SdvModManager",
+      ver: look.installedVersion ?? look.bundledVersion, tier: "normal", loc: "native_cn",
+      comps: [{ id: MOCK_BUILTIN_UID, folder: MOCK_BUILTIN_UID, enabled: look.enabled, config: true }],
+    }, key);
+    suite.is_builtin = true;
+    suite.enabled_count = Number(look.enabled);
+    suite.enabled_state = look.enabled ? "enabled" : "disabled";
+    suite.components[0].is_builtin = true;
+    suite.components[0].rel_path = suite.components[0].folder_name;
+    return suite;
+  }
   const s = st().suites.find((x) => x.suite_key === key);
   if (!s) fail("NOT_FOUND", `未找到 Suite：${key}`);
   return s;
@@ -1585,7 +1603,9 @@ function groupView(state: State, g: State["groups"][number]): ExclusiveGroup {
 function configStore(state: State, c: ModComponent) {
   let x = state.configs.get(c.unique_id);
   if (!x) {
-    const base = configFor(c.unique_id);
+    const base = c.unique_id === MOCK_BUILTIN_UID
+      ? { data: { EnableSaveGuard: true }, labels: { EnableSaveGuard: ["读档时检查缺失模组与方案绑定", null] as [string, null] } }
+      : configFor(c.unique_id);
     x = { ...base, backup: null };
     state.configs.set(c.unique_id, x);
   }
@@ -1604,6 +1624,7 @@ function configFile(state: State, c: ModComponent): ModConfigFile {
 }
 
 function findComponent(state: State, uniqueId: string): ModComponent {
+  if (uniqueId === MOCK_BUILTIN_UID) return findSuite(MOCK_BUILTIN_KEY).components[0];
   for (const s of state.suites) for (const c of s.components) if (c.unique_id === uniqueId) return c;
   fail("NOT_FOUND", `未找到组件 ${uniqueId}`);
 }
@@ -4104,6 +4125,10 @@ const handlers: Record<string, Handler> = {
     }
     const prev = { installed: look.installed, enabled: look.enabled, ver: look.installedVersion };
     let action: NpcLookModActionResult["action"] = "already_ready";
+    const missing = mockSaveGuard.notReady === "dll_missing";
+    if (missing && prev.ver && cmpVer(prev.ver, look.bundledVersion) > 0) {
+      fail("INVALID_INPUT", "内置模组版本比管家内嵌版本更新，请使用对应版本的管家修复。");
+    }
     let message = `内置模组已是最新启用态（v${look.bundledVersion}），已刷新外观列表`;
     let job_id: string | null = null;
     if (!look.installed) {
@@ -4142,6 +4167,13 @@ const handlers: Record<string, Handler> = {
           look.installedVersion = prev.ver;
         },
       );
+    }
+    if (missing) {
+      mockSaveGuard.notReady = null;
+      if (prev.installed && prev.ver === look.bundledVersion) {
+        action = prev.enabled ? "repaired" : "repaired_and_enabled";
+        message = prev.enabled ? "已补回并校验内置模组 DLL，玩家配置保持不变。" : "已补回并校验内置模组 DLL，已启用，玩家配置保持不变。";
+      }
     }
     look.looksGeneratedAt = iso();
     emit("npc_looks_updated", 5, 5, "已更新角色换装列表", job_id, { generated_at: look.looksGeneratedAt });
@@ -4561,10 +4593,18 @@ Object.assign(handlers, mockBisect(bisectHost), {
     // 后端的 guard_ready：支持保护 && DLL 在 && 不在排查 && 开关明确打开 && 清单能读、版本 1/2、不是排查态
     const broken = mockSaveGuard.notReady;
     const dllPresent = look.installed && broken !== "dll_missing";
-    const configEnabled: boolean | null = !look.installed ? null : broken === "switch_off" ? false : broken === "switch_unknown" ? null : true;
+    const setting = Object.entries(state.configs.get(MOCK_BUILTIN_UID)?.data ?? {}).find(([key]) => key.toLowerCase() === "enablesaveguard")?.[1];
+    const configEnabled = setting === undefined ? true : typeof setting === "boolean" ? setting
+      : typeof setting === "string" && /^(true|false)$/i.test(setting.trim()) ? setting.trim().toLowerCase() === "true" : null;
     const expectationExists = look.installed && broken !== "manifest_missing";
-    const expectationReadable = expectationExists && broken !== "manifest_broken";
-    const guardReady = supportsSaveGuard && dllPresent && !bisectActive && configEnabled === true && expectationReadable;
+    const expectationReadable = expectationExists && broken !== "manifest_broken" && broken !== "manifest_corrupt";
+    const guardReason: SaveGuardStatusResponse["guard_reason"] =
+      !look.installed ? "not_installed" : !look.enabled ? "disabled" : !supportsSaveGuard ? "version_too_low"
+      : bisectActive ? "bisect_paused" : !dllPresent ? "dll_missing"
+      : configEnabled === false ? "switch_off" : configEnabled === null ? "switch_unknown"
+      : !expectationExists ? "manifest_missing" : !expectationReadable ? "manifest_corrupt"
+      : broken === "manifest_unsupported" || broken === "manifest_bisect_stale" ? broken : "ready";
+    const guardReady = guardReason === "ready";
     // 和后端一样：有没扫描过的存档且游戏没开时，后台静默预扫，扫完推 save_guard_updated
     if (mockSaveGuard.unscanned && !state.gameRunning && !mockSaveGuard.scanning) {
       mockSaveGuard.scanning = true;
@@ -4595,7 +4635,7 @@ Object.assign(handlers, mockBisect(bisectHost), {
                       : "进存档保护已就绪：读档时会自动核对存档用到的模组与绑定方案。";
     return {
       builtin_installed: look.installed,
-      builtin_enabled: look.enabled,
+      builtin_enabled: look.installed && look.enabled,
       builtin_version: look.installed_version,
       bundled_version: look.bundled_version,
       builtin_supports_save_guard: supportsSaveGuard,
@@ -4608,6 +4648,8 @@ Object.assign(handlers, mockBisect(bisectHost), {
       active_profile_name: active?.name ?? null,
       bisect_active: bisectActive,
       guard_ready: guardReady,
+      guard_reason: guardReason,
+      builtin_suite_key: look.installed ? MOCK_BUILTIN_KEY : null,
       hint_zh: hintZh,
       saves,
     };
@@ -4690,7 +4732,7 @@ Object.assign(handlers, mockBisect(bisectHost), {
         ? `已扫描 ${rescanned} 个存档并更新进存档保护清单`
         : `已同步 ${total} 个存档的进存档保护清单（全部命中缓存）`;
     // 和后端一样：同步会重写 save-guard.json，没生成 / 坏掉的清单就好了
-    if (look.installed && (mockSaveGuard.notReady === "manifest_missing" || mockSaveGuard.notReady === "manifest_broken")) mockSaveGuard.notReady = null;
+    if (look.installed && mockSaveGuard.notReady?.startsWith("manifest_")) mockSaveGuard.notReady = null;
     const res: SyncSaveGuardResult = {
       synced: look.installed,
       wrote_file: look.installed && Boolean(p?.force_rescan),
@@ -4718,7 +4760,15 @@ Object.assign(handlers, mockBisect(bisectHost), {
     /** 让保护「装好了但没就绪」：DLL 缺失、开关关闭 / 读不出、清单没生成 / 损坏；null 恢复就绪 */
     not_ready?: MockGuardNotReady | null;
   }): SimpleOk => {
-    if (p.not_ready !== undefined) mockSaveGuard.notReady = p.not_ready;
+    if (p.not_ready !== undefined) {
+      mockSaveGuard.notReady = p.not_ready;
+      if (p.not_ready === "switch_off" || p.not_ready === "switch_unknown" || p.not_ready === null) {
+        st().configs.set(MOCK_BUILTIN_UID, {
+          data: { EnableSaveGuard: p.not_ready === "switch_unknown" ? "invalid" : p.not_ready !== "switch_off" },
+          labels: { EnableSaveGuard: ["读档时检查缺失模组与方案绑定", null] }, backup: null,
+        });
+      }
+    }
     if (p.builtin_parent_disabled !== undefined) mockSaveGuard.builtinParentDisabled = p.builtin_parent_disabled;
     if (p.force_deferred !== undefined) mockSaveGuard.forceDeferred = p.force_deferred;
     const look = st().npcLook;
@@ -5349,7 +5399,7 @@ Object.assign(handlers, mockBisect(bisectHost), {
 });
 
 /** 仅 Mock：进存档保护的演示场景状态 */
-type MockGuardNotReady = "dll_missing" | "switch_off" | "switch_unknown" | "manifest_missing" | "manifest_broken";
+type MockGuardNotReady = "dll_missing" | "switch_off" | "switch_unknown" | "manifest_missing" | "manifest_broken" | "manifest_corrupt" | "manifest_unsupported" | "manifest_bisect_stale";
 const mockSaveGuard: {
   unscanned: boolean;
   scanning: boolean;
