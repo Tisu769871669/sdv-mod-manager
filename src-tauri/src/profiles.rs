@@ -33,40 +33,6 @@ fn validate_save_pair(dir: &Path, name: &str) -> AppResult<()> {
     Ok(())
 }
 
-fn finish_save_restore(temp: LongTempDir, result: AppResult<SimpleOk>) -> AppResult<SimpleOk> {
-    if let Err(err) = result {
-        // 若第二步和逆向改名都失败，避免临时目录析构带走原档。
-        if !matches!(long_path(&temp.path().join("old")).try_exists(), Ok(false)) {
-            let kept = temp.keep();
-            return Err(AppError::with_details(
-                "IO_ERROR",
-                format!(
-                    "还原未完成，原存档已保留在 {}，请勿删除",
-                    txt(kept.join("old"))
-                ),
-                json!({"reason": err}),
-            ));
-        }
-        return Err(err);
-    }
-    // 存档已由 execute 还原到位，旧存档临时副本尽力清理、失败只忽略，不能让已完成的还原报错
-    let _ = temp.close();
-    ok()
-}
-
-#[test]
-fn failed_restore_keeps_stranded_original() -> AppResult<()> {
-    let root = tempfile::tempdir()?;
-    let temp = LongTempDir::new_in(".sdv-mm-", root.path())?;
-    let old = temp.path().join("old");
-    fs::create_dir(&old)?;
-    fs::write(old.join("Farm"), b"day1")?;
-    let err = finish_save_restore(temp, Err(invalid())).unwrap_err();
-    assert!(err.message.contains(&txt(&old)));
-    assert_eq!(fs::read(old.join("Farm"))?, b"day1");
-    Ok(())
-}
-
 pub type States = HashMap<String, bool>;
 pub fn key(c: &ModComponent) -> String {
     format!(
@@ -403,19 +369,31 @@ impl Engine {
         }
         let temp = LongTempDir::new_in(".sdv-mm-", path.parent().ok_or_else(invalid)?)?;
         let new = temp.path().join("new");
-        staging::extract_backup(archive, &new)?;
-        validate_save_pair(&new, &b.save_folder)
-            .map_err(|e| staging::archive(format!("备份无效，当前存档未改动。{}", e.message)))?;
-        let mut moves = vec![];
-        if long_path(&path).try_exists()? {
-            self.backup_save(BackupSaveRequest {
-                save_folder: b.save_folder,
-                label: Some("还原前自动备份".into()),
-            })?;
-            moves.push((path.clone(), temp.path().join("old")))
+        let mut moves = Vec::new();
+        let existing = long_path(&path).try_exists()?;
+        if existing {
+            moves.push((path.clone(), temp.path().join("old")));
         }
-        moves.push((new, path));
-        finish_save_restore(temp, self.execute(&moves, ok))
+        moves.push((new.clone(), path));
+        self.execute_staged(
+            "还原存档",
+            &moves,
+            Some(temp),
+            || {
+                staging::extract_backup(archive, &new)?;
+                validate_save_pair(&new, &b.save_folder).map_err(|e| {
+                    staging::archive(format!("备份无效，当前存档未改动。{}", e.message))
+                })?;
+                if existing {
+                    self.backup_save(BackupSaveRequest {
+                        save_folder: b.save_folder,
+                        label: Some("还原前自动备份".into()),
+                    })?;
+                }
+                Ok(())
+            },
+            ok,
+        )
     }
     pub fn launch_game(&mut self, p: LaunchGameRequest) -> AppResult<LaunchGameResult> {
         self.launch_game_inner(p, None, "启动前备份", None)

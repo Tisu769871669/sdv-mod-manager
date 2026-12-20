@@ -3,6 +3,8 @@ use super::*;
 mod audit;
 #[path = "localization_tests.rs"]
 mod localization;
+#[path = "move_journal_tests.rs"]
+mod move_journal_tests;
 #[path = "redirect_tests.rs"]
 mod redirects;
 #[path = "scheduler_tests.rs"]

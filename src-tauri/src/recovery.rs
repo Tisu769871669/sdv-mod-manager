@@ -94,18 +94,36 @@ impl Engine {
         commit: impl FnOnce() -> AppResult<T>,
     ) -> AppResult<T> {
         let Some(temp) = temp else {
-            return self.execute(moves, || self.db.transaction(commit));
+            return self.execute(moves, commit);
         };
         self.guard()?;
+        self.check_pending_moves(
+            &moves
+                .iter()
+                .flat_map(|(a, b)| [a.as_path(), b.as_path()])
+                .collect::<Vec<_>>(),
+        )?;
         let job = self.journal(moves, temp.path(), install)?;
         let dir = temp.keep();
-        let result = self.execute(moves, || {
+        // 安装已单独记录完整计划，切换均在同一个 Mods 卷内；失败由 recover_one 逆序恢复。
+        let result = (|| {
+            save_guard::cancel_background_warm()?;
+            for (from, to) in moves {
+                if !long_path(from).is_dir() || long_path(to).try_exists()? {
+                    return Err(AppError::invalid(format!(
+                        "源目录缺失或目标已存在：{}",
+                        txt(to)
+                    )));
+                }
+                fs::create_dir_all(long_path(to.parent().ok_or_else(invalid)?))?;
+                fs::rename(long_path(from), long_path(to))?;
+            }
             self.db.transaction(|| {
                 let value = commit()?;
                 self.db.del("jobs", &job.job_id)?;
                 Ok(value)
             })
-        });
+        })();
         if result.is_ok() {
             // 已提交后清理失败不能把安装误报成未提交。启动时会单独报告残留目录；使用 long_path 删除含尾随点/空格的旧目录。
             let _ = fs::remove_dir_all(long_path(&dir));
@@ -173,7 +191,7 @@ impl Engine {
                 return Err(AppError::invalid("目标已由其他程序重建，保留原目录待核对"));
             }
         }
-        ops::relocate(&temp, &archive)?;
+        self.execute(&[(temp, archive)], ok)?;
         self.finish_recovery(job)
     }
     fn finish_recovery(&self, mut job: JobRecord) -> AppResult<()> {

@@ -37,6 +37,7 @@ mod installer;
 mod jsonc;
 mod localization_overview;
 pub mod models;
+mod move_journal;
 mod nexus_bundle;
 mod nexus_client;
 mod nxm;
@@ -217,12 +218,6 @@ impl LongTempDir {
     pub(crate) fn keep(mut self) -> PathBuf {
         self.0.take().expect("临时目录有效")
     }
-    pub(crate) fn close(mut self) -> std::io::Result<()> {
-        if let Some(p) = self.0.take() {
-            fs::remove_dir_all(long_path(&p))?;
-        }
-        Ok(())
-    }
 }
 impl Drop for LongTempDir {
     fn drop(&mut self) {
@@ -335,6 +330,7 @@ impl Engine {
             full_events: Arc::default(),
             game_running: ops::running,
         };
+        engine.recover_moves()?;
         engine.recover_installs()?;
         // 一次性历史配对回写迁移与异常中断下载态清理（仅在真正启动管家时执行一次）
         engine.migrate_installed_pairings_once()?;

@@ -104,74 +104,7 @@ pub fn toggle_path(c: &ModComponent, on: bool) -> AppResult<RenamedPathPair> {
         to: txt(Path::new(&c.rel_path).with_file_name(name)).replace('\\', "/"),
     })
 }
-pub(super) fn relocate(a: &Path, b: &Path) -> AppResult<()> {
-    let la = long_path(a);
-    let lb = long_path(b);
-    if !la.is_dir() || lb.try_exists()? {
-        return Err(AppError::invalid(format!(
-            "源目录缺失或目标已存在：{}",
-            txt(b)
-        )));
-    }
-    let b_parent = b.parent().ok_or_else(invalid)?;
-    fs::create_dir_all(long_path(b_parent))?;
-    match fs::rename(&la, &lb) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => {
-            // 跨盘先完整复制到目标盘临时目录，再切换可见目录；通过 LongTempDir 按长路径清理含尾随点或空格的旧目录。
-            let tmp = LongTempDir::new_in(".sdv-mm-", b_parent)?;
-            staging::copy_tree(a, tmp.path())?;
-            let a_parent = a.parent().ok_or_else(invalid)?;
-            let old = LongTempDir::new_in(".sdv-mm-", a_parent)?;
-            let hidden = old.path().join("old");
-            fs::rename(&la, long_path(&hidden))?;
-            if let Err(e) = fs::rename(long_path(tmp.path()), &lb) {
-                let keep = old.keep();
-                fs::rename(long_path(&keep.join("old")), &la)?;
-                fs::remove_dir(long_path(&keep))?;
-                return Err(e.into());
-            }
-            let _ = tmp.keep();
-            // 目录已成功切到目标位置且原路径已移走，旧副本尽力清理、失败只忽略，避免杀毒软件等短暂占用导致已生效搬移报错并打乱回滚记录；残留目录启动时会单独报告。
-            let _ = old.close();
-            Ok(())
-        }
-        Err(e) => Err(e.into()),
-    }
-}
 impl Engine {
-    pub fn execute<T>(
-        &self,
-        moves: &[(PathBuf, PathBuf)],
-        commit: impl FnOnce() -> AppResult<T>,
-    ) -> AppResult<T> {
-        self.guard()?;
-        save_guard::cancel_background_warm()?;
-        let mut done = 0;
-        let result = (|| {
-            for (a, b) in moves {
-                relocate(a, b)?;
-                done += 1
-            }
-            commit()
-        })();
-        if result.is_err() {
-            let mut errors = vec![];
-            for (a, b) in moves[..done].iter().rev() {
-                if let Err(e) = relocate(b, a) {
-                    errors.push(e.to_string())
-                }
-            }
-            if !errors.is_empty() {
-                return Err(AppError::with_details(
-                    "IO_ERROR",
-                    "回退未完成，请保留备份",
-                    json!(errors),
-                ));
-            }
-        }
-        result
-    }
     pub fn record(
         &self,
         job: &str,
@@ -266,12 +199,10 @@ impl Engine {
             ..Default::default()
         };
         self.execute(&undo.moves, || {
-            self.db.transaction(|| {
-                if let Some(k) = profile {
-                    self.db.put("meta", "active", &k)?
-                }
-                self.record(&job, kind, pairs.len(), start, Some(&undo))
-            })
+            if let Some(k) = profile {
+                self.db.put("meta", "active", &k)?
+            }
+            self.record(&job, kind, pairs.len(), start, Some(&undo))
         })?;
         self.invalidate_library();
         Ok(Some(job))
@@ -488,12 +419,10 @@ impl Engine {
         u.moves
             .sort_by_key(|(a, _)| std::cmp::Reverse(a.components().count()));
         let mut report = self.execute(&u.moves, || {
-            self.db.transaction(|| {
-                for t in &u.trash {
-                    self.db.put("trash_entries", &t.trash_id, t)?
-                }
-                self.record(&job, "uninstall", u.moves.len(), start, Some(&u))
-            })
+            for t in &u.trash {
+                self.db.put("trash_entries", &t.trash_id, t)?
+            }
+            self.record(&job, "uninstall", u.moves.len(), start, Some(&u))
         })?;
         report.orphan_translations = Some(orphans);
         report.save_content_risks = save_content_risks;
@@ -512,28 +441,25 @@ impl Engine {
     pub fn purge_trash(&self, p: TrashIdPayload) -> AppResult<SimpleOk> {
         let t: TrashEntry = self.db.need("trash_entries", &p.trash_id)?;
         let dir = checked(&self.root, &format!("trash/{}", leaf(&t.trash_id)?))?;
+        self.check_pending_moves(&[&dir])?;
         // 通过 LongTempDir 以 \\?\ 长路径递归删除，避免回收站目录内含尾随点或空格文件时清理失败
-        let pending = LongTempDir::new_in(".purge-", &self.root.join("trash"))?;
-        let old = pending.path().join("purge");
-        if let Err(e) = fs::rename(long_path(&dir), long_path(&old)) {
-            if e.kind() != std::io::ErrorKind::NotFound {
-                return Err(e.into());
-            }
+        if !long_path(&dir).try_exists()? {
             self.db
                 .transaction(|| self.consume(&t.job_id, Some(&t.trash_id)))?;
             return ok();
         }
-        if let Err(e) = self
-            .db
-            .transaction(|| self.consume(&t.job_id, Some(&t.trash_id)))
-        {
-            let keep = pending.keep();
-            fs::rename(long_path(&keep.join("purge")), long_path(&dir))?;
-            fs::remove_dir(long_path(&keep))?;
-            return Err(e);
-        }
-        pending.close()?;
-        ok()
+        let pending = LongTempDir::new_in(".purge-", &self.root.join("trash"))?;
+        let old = pending.path().join("purge");
+        self.execute_staged(
+            "永久清空回收站",
+            &[(dir, old)],
+            Some(pending),
+            || Ok(()),
+            || {
+                self.consume(&t.job_id, Some(&t.trash_id))?;
+                ok()
+            },
+        )
     }
     fn consume(&self, job: &str, tid: Option<&str>) -> AppResult<()> {
         let mut rec: JobRecord = self.db.need("jobs", job)?;

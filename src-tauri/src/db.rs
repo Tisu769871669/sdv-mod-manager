@@ -94,6 +94,8 @@ impl Db {
             "vault_snapshots",
             "jobs",
             "meta",
+            "move_journal",
+            "move_steps",
             "undo",
             "exclusive_groups",
             "thumbnails",
