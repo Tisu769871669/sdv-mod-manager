@@ -255,7 +255,7 @@ V1.3 数据字段：`ModSuite.compat: SmapiCompat`（`status` 规范为 `ok` / `
 | Command | Request (`payload`) | Response | 说明 |
 | :--- | :--- | :--- | :--- |
 | `get_npc_look_status` | *(无)* | `NpcLookStatus` | 查询内置 SMAPI 模组 `SdvModManager.NpcLook` 是否已安装、是否启用、已装版本与管家内置版本、`looks.json` 最近生成时间、可切换 NPC 数量、已自定义数量及最近清理的失效选择 |
-| `install_npc_look_mod` | *(无)* | `NpcLookModActionResult` | 安装、启用或更新内置 SMAPI 模组（走现有事务机制可从后悔药撤销；更新时保留 `config.json`、`choices.json` 与 `cache/`；完成后自动生成 `looks.json` 并清理失效 `choices.json`；游戏运行中拒绝；外层目录停用时返回 `INVALID_INPUT`，提示先启用外层目录或移至 Mods 根目录） |
+| `install_npc_look_mod` | *(无)* | `NpcLookModActionResult` | 安装、启用、更新或修复内置 SMAPI 模组。已安装同版本但 DLL 缺失或为空时，单独补回并校验 SHA-256，不清理玩家的角色选择或改写配置。`repaired` 无撤销任务，`repaired_and_enabled` 的任务仅撤销启用。正常安装、更新沿用现有事务。游戏运行中拒绝，外层目录停用时提示先启用。 |
 | `disable_npc_look_mod` | *(无)* | `NpcLookModActionResult` | 通过 `.` 前缀原子停用内置 SMAPI 模组（走现有事务机制可从后悔药撤销；游戏运行中拒绝） |
 | `get_npc_look_summary` | *(无)* | `NpcLookSummaryResponse` | 汇总全部可切换外观的 NPC（供图鉴卡片打角标）：含每个 NPC 的立绘/行走图候选数、当前选择、`portraiture_managed`、`has_partial_option` 以及按 `id` 并集合并后的候选套列表 `sets: [{ id, name, has_portrait, has_sprite }]` |
 | `get_npc_look_candidates` | `NpcDetailRequest` | `NpcLookCandidatesResponse` | 获取指定 NPC 的立绘与行走图候选列表：每个 Option 含 `preview`（复用现有 `NpcAvatarRef` 与 `read_preview_images` 预览链路）、`partial` 与中文 `notes`、变体标签列表、默认与当前选中态，以及按套合并列表 `sets` |
@@ -1202,6 +1202,8 @@ export interface StagingPortraiturePack {
    - **参数**：无。
    - **行为说明**：游戏退出后若存在待写标记，首次查询状态或存档明细先做一次整库增量同步。通常直接读取 SQLite 扫描缓存并实时核对当前模组启停与方案绑定；若存在尚未扫描或已过期的存档，对应条目返回 `status_kind: "unscanned"`，并在游戏未运行时于后台线程静默预扫，完成后推送 `"save_guard_updated"` 事件（绝不阻塞界面，也不与启动游戏抢资源）。若 `Saves/` 目录尚不存在则返回 `saves: []`。
    - **错误码**：`NOT_FOUND`（`Mods/` 路径未配置）、`IO_ERROR`、`DB_ERROR`。
+   - `guard_reason` 为首个阻塞原因，按下方联合类型中的非 ready 顺序判定。只有 `ready` 表示就绪。`manifest_*` 专指保护清单 `save-guard.json`，其中 `manifest_bisect_stale` 表示当前未排查而清单仍暂停。保留 `hint_zh` 供展示和旧前端使用。
+   - `builtin_suite_key` 为内置助手所属套件的实际键，未安装或无法匹配时为 `null`。可传给 `get_mod_configs`，按组件 ID `SdvModManager.NpcLook` 定位 `EnableSaveGuard`。修复后需重新请求状态。
    - **示例 JSON（`SaveGuardStatusResponse`）**：
      ```json
      {
@@ -1219,6 +1221,8 @@ export interface StagingPortraiturePack {
        "active_profile_name": "轻量美化方案",
        "bisect_active": false,
        "guard_ready": true,
+       "guard_reason": "ready",
+       "builtin_suite_key": "uid:SdvModManager.NpcLook",
        "hint_zh": "进存档保护已就绪：读档时会自动核对存档用到的模组与绑定方案。",
        "saves": [
          {
@@ -1382,6 +1386,11 @@ export interface SaveGuardSaveSummary {
   last_scanned_at: string | null;
 }
 
+export type SaveGuardReason =
+  | "ready" | "not_installed" | "disabled" | "version_too_low"
+  | "bisect_paused" | "dll_missing" | "switch_off" | "switch_unknown"
+  | "manifest_missing" | "manifest_corrupt" | "manifest_unsupported" | "manifest_bisect_stale";
+
 export interface SaveGuardStatusResponse {
   builtin_installed: boolean;
   builtin_enabled: boolean;
@@ -1397,6 +1406,8 @@ export interface SaveGuardStatusResponse {
   active_profile_name: string | null;
   bisect_active: boolean;
   guard_ready: boolean;
+  guard_reason: SaveGuardReason;
+  builtin_suite_key: string | null;
   hint_zh: string;
   saves: SaveGuardSaveSummary[];
 }
