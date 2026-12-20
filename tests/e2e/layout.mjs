@@ -1039,6 +1039,26 @@ const scenes = [
   }, async (p) => {
     await mockCall(p, "mock_v16_save_guard", { not_ready: null });
   }],
+  ["R·存档与保护·程序文件补回失败", async (p) => {
+    await mockCall(p, "mock_v16_save_guard", { builtin_version: "1.3.0", not_ready: "dll_missing" });
+    await nav(p, "首页");
+    await nav(p, "玩法方案");
+    await tab(p, "存档与备份");
+    await p.getByTestId("save-guard-repair").click();
+    await p.getByTestId("save-guard-repair-error").waitFor();
+  }, async (p) => {
+    await mockCall(p, "mock_v16_save_guard", { builtin_version: "1.2.1", not_ready: null });
+  }],
+  ["R·存档与保护·去打开保护开关·设置页", async (p) => {
+    await mockCall(p, "mock_v16_save_guard", { not_ready: "switch_off" });
+    await nav(p, "首页");
+    await nav(p, "玩法方案");
+    await tab(p, "存档与备份");
+    await p.getByTestId("save-guard-open-settings").click();
+    await p.getByRole("dialog", { name: "模组详情" }).getByRole("switch", { name: /读档时检查缺失模组与方案绑定/ }).waitFor();
+  }, async (p) => {
+    await mockCall(p, "mock_v16_save_guard", { not_ready: null });
+  }],
   ["R·存档详情", async (p) => {
     await nav(p, "首页");
     await nav(p, "玩法方案");

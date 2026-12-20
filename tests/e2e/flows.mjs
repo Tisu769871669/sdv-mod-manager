@@ -1360,36 +1360,154 @@ await flow("V1.5 暂存区 Portraiture 立绘包：写清装到哪 / 认出哪�
     if (!(await bp.getByTestId("save-play").first().isEnabled())) throw new Error("排查结束后按存档启动应恢复");
   });
 
-  await flow("R 保护装好了但没就绪：不再显示已开启，说清楚原因和做法", async () => {
-    const cases = [
-      ["manifest_broken", /保护清单坏了/, "重新生成清单"],
-      ["manifest_missing", /保护清单还没生成/, "生成保护清单"],
-      ["switch_off", /保护开关被关掉了/, null],
-      ["switch_unknown", /读不出保护开关/, null],
-      ["dll_missing", /程序文件不见了/, null],
-    ];
-    for (const [reason, title, btn] of cases) {
-      await bCall("mock_v16_save_guard", { not_ready: reason });
-      await toSaves();
-      const ov = bp.getByTestId("save-guard-overview");
-      const box = ov.getByTestId("save-guard-not-ready");
-      await box.waitFor();
-      if ((await box.getAttribute("data-reason")) !== reason) throw new Error(`${reason}：原因认错了 ${await box.getAttribute("data-reason")}`);
-      await box.getByText(title).waitFor();
-      if (await ov.getByTestId("save-guard-ready").count()) throw new Error(`${reason}：不该显示「已开启」`);
-      if ((await ov.getAttribute("data-ready")) !== "false") throw new Error(`${reason}：data-ready 应为 false`);
-      const missing = bp.getByTestId("save-guard-missing").first();
-      if (await missing.count()) {
-        const t = await missing.innerText();
-        if (/会被拦下提醒/.test(t)) throw new Error(`${reason}：保护没生效时不能说会被拦下：${t}`);
-      }
+  // 12 个原因码：只看后端的 guard_reason，每个都要有对应的大白话和处理入口
+  const GUARD_RESET = { builtin_version: "1.2.1", builtin_enabled: true, bisect_active: null, not_ready: null, builtin_parent_disabled: false };
+  const GUARD_JARGON = /DLL|SHA-256|manifest|suite_key|hint_zh|guard_reason/i;
+  const GUARD_CASES = [
+    ["ready", {}, "save-guard-ready", /^已开启/, null],
+    ["not_installed", { builtin_version: null }, "save-guard-builtin", /还没装「模组管家·换装与存档保护」/, "安装内置模组"],
+    ["disabled", { builtin_enabled: false }, "save-guard-builtin", /内置模组被停用了/, "启用内置模组"],
+    ["version_too_low", { builtin_version: "1.1.0" }, "save-guard-builtin", /现在装的是 v1\.1\.0/, "更新到 v1.2.1"],
+    ["bisect_paused", { bisect_active: true }, "save-guard-bisect", /排查期间进存档不弹提醒/, "去闪退排查"],
+    ["dll_missing", { not_ready: "dll_missing" }, "save-guard-not-ready", /程序文件不见了/, "一键补回程序文件"],
+    ["switch_off", { not_ready: "switch_off" }, "save-guard-not-ready", /保护开关被关掉了/, "去打开保护开关"],
+    ["switch_unknown", { not_ready: "switch_unknown" }, "save-guard-not-ready", /读不出保护开关/, "去打开保护开关"],
+    ["manifest_missing", { not_ready: "manifest_missing" }, "save-guard-not-ready", /保护清单还没生成/, "生成保护清单"],
+    ["manifest_corrupt", { not_ready: "manifest_corrupt" }, "save-guard-not-ready", /保护清单坏了/, "重新生成清单"],
+    ["manifest_unsupported", { not_ready: "manifest_unsupported" }, "save-guard-not-ready", /保护清单的格式对不上/, "重新生成清单"],
+    ["manifest_bisect_stale", { not_ready: "manifest_bisect_stale" }, "save-guard-not-ready", /保护清单还停在排查状态/, "重新生成清单"],
+  ];
+  const guardCase = async (payload) => {
+    // 先单独复位：mock 里 not_ready 设成 manifest_* 等值时不会把上一个 switch_* 场景改坏的开关恢复
+    await bCall("mock_v16_save_guard", GUARD_RESET);
+    await bCall("mock_v16_save_guard", payload);
+    await toSaves();
+    return bp.getByTestId("save-guard-overview");
+  };
+
+  await flow("R 保护 12 个原因码：各自的大白话和处理按钮，只有 ready 显示已开启", async () => {
+    for (const [reason, payload, box, text, btn] of GUARD_CASES) {
+      const ov = await guardCase(payload);
+      const b = ov.getByTestId(box);
+      await b.getByText(text).first().waitFor();
+      const shown = await ov.getAttribute("data-reason");
+      if (shown !== reason) throw new Error(`${reason}：后端原因码和界面对不上（界面 ${shown}）`);
+      if ((await ov.getAttribute("data-ready")) !== String(reason === "ready")) throw new Error(`${reason}：data-ready 不对`);
+      if (reason !== "ready" && (await ov.getByTestId("save-guard-ready").count())) throw new Error(`${reason}：没就绪不该显示「已开启」`);
+      if (btn) await b.getByRole("button", { name: btn }).waitFor();
+      const t = await ov.innerText();
+      if (GUARD_JARGON.test(t)) throw new Error(`${reason}：保护卡出现了玩家看不懂的词「${t.match(GUARD_JARGON)[0]}」`);
       await noRqFields(ov, `保护状态卡（${reason}）`);
-      if (btn) {
-        await box.getByRole("button", { name: btn }).click();
-        await bToast(/全部存档检查完了/);
-        await bp.getByTestId("save-guard-ready").waitFor();
+      if (reason !== "ready") {
+        const missing = bp.getByTestId("save-guard-missing").first();
+        if ((await missing.count()) && /会被拦下提醒/.test(await missing.innerText())) throw new Error(`${reason}：保护没生效时不能说会被拦下`);
       }
-      await bCall("mock_v16_save_guard", { not_ready: null });
+    }
+    // 保护清单这 4 种点按钮重新生成后就好了
+    for (const [reason, payload, , , btn] of GUARD_CASES.filter((c) => c[0].startsWith("manifest_"))) {
+      const ov = await guardCase(payload);
+      await ov.getByTestId("save-guard-not-ready").getByRole("button", { name: btn }).click();
+      await bToast(/全部存档检查完了/);
+      await ov.getByTestId("save-guard-ready").waitFor();
+      if ((await ov.getAttribute("data-reason")) !== "ready") throw new Error(`${reason}：重新生成清单后应就绪`);
+    }
+    await bCall("mock_v16_save_guard", GUARD_RESET);
+  });
+
+  await flow("R 程序文件缺失：一键补回成功 → 提示已补回、重新读状态变就绪；连点只执行一次", async () => {
+    const ov = await guardCase({ not_ready: "dll_missing" });
+    const btn = ov.getByTestId("save-guard-repair");
+    await btn.dblclick();
+    await bToast(/^程序文件已补回/);
+    await ov.getByTestId("save-guard-ready").waitFor();
+    if ((await ov.getAttribute("data-reason")) !== "ready") throw new Error("补回后应就绪");
+    await bp.waitForTimeout(600);
+    if (await bp.getByRole("status").filter({ hasText: /内置模组已处理好|没补回来/ }).count()) throw new Error("连点时第二次点击不该再执行一次");
+    // 停用 + 缺程序文件：先报停用，点「启用内置模组」会顺带补回
+    const ov2 = await guardCase({ builtin_enabled: false, not_ready: "dll_missing" });
+    await ov2.getByTestId("save-guard-fix-builtin").click();
+    await bToast(/程序文件已补回，也重新启用了/);
+    await ov2.getByTestId("save-guard-ready").waitFor();
+    await bCall("mock_v16_save_guard", GUARD_RESET);
+  });
+
+  await flow("R 程序文件缺失：补回失败 → 原样显示后端的报错，按钮能再点", async () => {
+    const ov = await guardCase({ builtin_version: "1.3.0", not_ready: "dll_missing" });
+    const box = ov.getByTestId("save-guard-not-ready");
+    if ((await box.getAttribute("data-reason")) !== "dll_missing") throw new Error("应为程序文件缺失");
+    await box.getByTestId("save-guard-repair").click();
+    const err = box.getByTestId("save-guard-repair-error");
+    await err.getByText("内置模组版本比管家内嵌版本更新，请使用对应版本的管家修复。", { exact: false }).waitFor();
+    await bToast(/程序文件没补回来/);
+    if (!(await box.getByTestId("save-guard-repair").isEnabled())) throw new Error("失败后按钮应能再点");
+    if (await ov.getByTestId("save-guard-ready").count()) throw new Error("失败后不该显示已开启");
+    await bCall("mock_v16_save_guard", GUARD_RESET);
+  });
+
+  await flow("R 保护开关被关掉：去打开保护开关 → 内置模组设置页 → 打开并保存 → 关掉后变就绪", async () => {
+    const ov = await guardCase({ not_ready: "switch_off" });
+    const st = await bCall("get_save_guard_status");
+    if (!st.builtin_suite_key) throw new Error("mock 应给出内置模组的键");
+    await ov.getByTestId("save-guard-open-settings").click();
+    const drawer = bp.getByRole("dialog", { name: "模组详情" });
+    await drawer.getByRole("tab", { name: /模组配置/ }).waitFor();
+    if ((await drawer.getByRole("tab", { name: /模组配置/ }).getAttribute("aria-selected")) !== "true") throw new Error("应直接打开「模组配置」页签");
+    const sw = drawer.getByRole("switch", { name: /读档时检查缺失模组与方案绑定/ });
+    await sw.waitFor();
+    if ((await sw.getAttribute("aria-checked")) !== "false") throw new Error("开关此时应是关着的");
+    await sw.click();
+    await drawer.getByRole("button", { name: "保存配置" }).click();
+    await bToast(/配置已保存/);
+    await bp.keyboard.press("Escape");
+    await drawer.waitFor({ state: "detached" });
+    await ov.getByTestId("save-guard-ready").waitFor();
+    await bCall("mock_v16_save_guard", GUARD_RESET);
+  });
+
+  await flow("R 保护开关被关掉但后端没给内置模组的键：不出跳转按钮，只给文字做法", async () => {
+    // mock 装了内置模组时总会给键；这里在单独页面里改写 mock 源码里那一行，模拟后端匹配不到套件（builtin_suite_key = null）
+    const nctx = await browser.newContext({ viewport: { width: 1000, height: 720 }, deviceScaleFactor: 1.25, locale: "zh-CN", timezoneId: "Asia/Shanghai" });
+    await nctx.addInitScript(() => {
+      localStorage.setItem("sdv.onboarded.v1", "x");
+      window.__sgNoSuiteKey = true;
+    });
+    const KEY_LINE = "builtin_suite_key: look.installed ? MOCK_BUILTIN_KEY : null";
+    let rewrote = false;
+    await nctx.route(/\/src\/lib\/mock-backend\.ts(\?.*)?$/, async (route) => {
+      const res = await route.fetch();
+      const body = await res.text();
+      rewrote = body.includes(KEY_LINE);
+      await route.fulfill({ response: res, body: body.replace(KEY_LINE, "builtin_suite_key: look.installed && !globalThis.__sgNoSuiteKey ? MOCK_BUILTIN_KEY : null") });
+    });
+    const np = await nctx.newPage();
+    np.setDefaultTimeout(12000);
+    np.on("pageerror", (e) => errors.push(e.message));
+    try {
+      await np.goto(url, { timeout: FIRST_LOAD_MS });
+      await np.locator("main").getByRole("heading", { level: 1 }).first().waitFor({ timeout: FIRST_LOAD_MS });
+      if (!rewrote) throw new Error("没找到 mock 里 builtin_suite_key 那一行，测试需要跟着改");
+      const call = (cmd, payload) =>
+        np.evaluate(
+          async ([c, p]) => {
+            const { mockInvoke } = await import("/src/lib/mock-backend.ts");
+            return mockInvoke(c, p);
+          },
+          [cmd, payload ?? {}],
+        );
+      for (const reason of ["switch_off", "switch_unknown"]) {
+        await call("mock_v16_save_guard", { not_ready: reason });
+        const st = await call("get_save_guard_status");
+        if (st.guard_reason !== reason || st.builtin_suite_key !== null) throw new Error(`${reason}：模拟没生效 ${st.guard_reason} / ${st.builtin_suite_key}`);
+        await np.getByRole("navigation", { name: "主导航" }).getByRole("button", { name: /^首页/ }).first().click();
+        await np.getByRole("navigation", { name: "主导航" }).getByRole("button", { name: /^玩法方案/ }).first().click();
+        await np.locator("main").getByRole("tab", { name: /^存档与备份/ }).click();
+        const box = np.getByTestId("save-guard-not-ready");
+        await box.getByText(/Generic Mod Config Menu/).waitFor();
+        await box.getByText(/读档时检查缺失模组与方案绑定/).waitFor();
+        if (await np.getByTestId("save-guard-open-settings").count()) throw new Error(`${reason}：没有键时不该出「去打开保护开关」`);
+      }
+    } finally {
+      await nctx.close();
     }
   });
 

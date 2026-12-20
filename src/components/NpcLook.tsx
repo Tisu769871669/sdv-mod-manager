@@ -2,7 +2,7 @@
 // 选择写进内置模组的 choices.json，游戏开着也能换（模组每 2 秒读一次），游戏里按 F6 切的也会同步回来。
 import { useMemo, useRef, useState, type ReactNode } from "react";
 import { Check, CircleAlert, Info, RotateCcw, Shirt, Sparkles, TriangleAlert, X } from "lucide-react";
-import type { NpcLookCandidatesResponse, NpcLookHdFolderSummary, NpcLookHdOptionView, NpcLookNpcSummary, NpcLookOptionView, NpcLookSetSummary, NpcLookStatus, NpcLookSummaryResponse } from "../lib/ipc-types";
+import type { NpcLookCandidatesResponse, NpcLookHdFolderSummary, NpcLookHdOptionView, NpcLookModAction, NpcLookNpcSummary, NpcLookOptionView, NpcLookSetSummary, NpcLookStatus, NpcLookSummaryResponse } from "../lib/ipc-types";
 import { api } from "../lib/tauri-bridge";
 import { useApp } from "../lib/app-context";
 import { useAsync, type AsyncState } from "../lib/hooks";
@@ -33,16 +33,16 @@ export function useLookModAction() {
     setBusy(true);
     try {
       const r = what === "install" ? await api.installNpcLookMod() : await api.disableNpcLookMod();
-      const title =
-        r.action === "installed"
-          ? "换装模组装好了"
-          : r.action === "updated" || r.action === "updated_and_enabled"
-            ? "换装模组更新好了"
-            : r.action === "enabled"
-              ? "换装模组已启用"
-              : r.action === "disabled"
-                ? "换装模组已停用"
-                : "换装模组已经是最新的";
+      const titles: Partial<Record<NpcLookModAction, string>> = {
+        installed: "换装模组装好了",
+        updated: "换装模组更新好了",
+        updated_and_enabled: "换装模组更新好了",
+        repaired: "内置模组的程序文件已补回",
+        repaired_and_enabled: "内置模组的程序文件已补回，也重新启用了",
+        enabled: "换装模组已启用",
+        disabled: "换装模组已停用",
+      };
+      const title = titles[r.action as NpcLookModAction] ?? "换装模组已经是最新的";
       const jobId = r.job_id;
       toast.push({
         tone: "success",
