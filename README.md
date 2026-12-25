@@ -278,24 +278,24 @@
 
 ## 给工程师看的
 
-启停模组、换方案、还原存档，都要成批挪玩家的文件夹。难的不是界面，是**挪到一半出了事，不能丢东西**。想看细节，从 [docs/架构.md](docs/架构.md) 开始，10 分钟。
+启停模组、换方案、还原存档，都要成批挪玩家的文件夹。难的是**挪到一半出了事，不能丢东西**。细节见 [docs/架构.md](docs/架构.md)，10 分钟。
 
 <p align="center">
-  <img src="docs/架构图.svg" width="85%" alt="架构图：界面调用 Rust 后端，后端分目录日志、启动前核对、自更新三块，游戏里的 C# 模组只读一个 JSON 文件">
+  <img src="docs/架构图.svg" width="80%" alt="架构图：界面调用 Rust 后端，后端分目录日志、启动前核对、自更新三块，游戏里的 C# 模组只读一个 JSON 文件">
 </p>
 
 **三个最难的地方**
 
-1. **搬到一半进程被杀，重开后文件夹和数据库对得上。** 启停、卸载、切方案、还原存档时，每次改名前先往 SQLite 记一条“准备把谁改成谁”；业务记录和“已提交”标记在同一个事务里。重开时没有“已提交”就倒着挪回去，有就不动。分不清谁对时不猜：两份都留，给出路径，拦住启动。[`move_journal.rs`](https://github.com/Tisu769871669/sdv-mod-manager/blob/c2c74bf/src-tauri/src/move_journal.rs#L299)
+1. **搬到一半进程被杀，重开后文件夹和数据库对得上。** 启停、卸载、切方案、还原存档时，每次改名前先往 SQLite 记一条“准备把谁改成谁”；业务记录和“已提交”标记在同一个事务里。重开时没有“已提交”就倒着挪回去，有就不动。分不清时不猜：两份都留，拦住启动。[`move_journal.rs`](https://github.com/Tisu769871669/sdv-mod-manager/blob/c2c74bf/src-tauri/src/move_journal.rs#L299)
 2. **启动前要知道模组有没有被别人动过。** 只看旧缓存要 2 ms，但外部新增的全漏掉；现在每次核对 JSON 和 DLL，23 ms。核对完才更新 `save-guard.json`，交给游戏进程里的 C# 模组在读档时比对。[`scanner.rs`](https://github.com/Tisu769871669/sdv-mod-manager/blob/c2c74bf/src-tauri/src/scanner.rs#L489)
 3. **自更新要能整套退回去。** 程序、数据库、设置必须是同一代。审查时发现一个坑：备份损坏成空文件也能通过 SQLite 的 `integrity_check`，1.6.0 回退时会照用；1.6.1 已修。[`app_update.rs`](https://github.com/Tisu769871669/sdv-mod-manager/blob/c2c74bf/src-tauri/src/app_update.rs#L2085)
 
 | 数字 | 在哪跑的 | 来源 |
 | :-- | :-- | :-- |
-| Rust 测试 342 通过，0 失败，19 跳过 | GitHub Actions，`windows-latest`，1.6.1 | [CI 记录](https://github.com/Tisu769871669/sdv-mod-manager/actions/runs/50615794292) |
-| 强杀进程 26 次，重开后目录和数据库都对得上 | 25 次在 CI；真实跨盘的 1 次只在本机 | [`move_journal_tests.rs`](https://github.com/Tisu769871669/sdv-mod-manager/blob/c2c74bf/src-tauri/src/move_journal_tests.rs#L104) |
-| C# 模组测试 63 通过 | 只在本机，CI 没有游戏本体会跳过 | [审查记录](docs/V160_BACKEND_AUDIT.md#首轮验收与边界) |
-| 446 个模组启动前核对：没变化 23 ms，有新增 225 ms | 本机，调试版，合成的小模组，中位数 | [审查记录](docs/V160_BACKEND_AUDIT.md#446-个模组的启动前同步开销) |
+| Rust 测试 342 通过，0 失败，19 跳过 | CI，Windows，1.6.1 | [CI 记录](https://github.com/Tisu769871669/sdv-mod-manager/actions/runs/50615794292) |
+| 强杀进程 26 次，重开都对得上 | 25 次在 CI，真实跨盘 1 次在本机 | [`move_journal_tests.rs`](https://github.com/Tisu769871669/sdv-mod-manager/blob/c2c74bf/src-tauri/src/move_journal_tests.rs#L104) |
+| C# 模组测试 63 通过 | 只在本机，CI 没有游戏会跳过 | [审查记录](docs/V160_BACKEND_AUDIT.md#首轮验收与边界) |
+| 核对 446 个模组：没变化 23 ms，有新增 225 ms | 本机调试版，合成的小模组 | [审查记录](docs/V160_BACKEND_AUDIT.md#446-个模组的启动前同步开销) |
 
 **还没做到**：没试过真的断电。装模组走的是另一套更早的日志，没做过强杀测试。自更新正好在替换程序的一瞬间被杀，要手动把 `SDV-Mod-Manager.exe.old` 改回原名。更新包只核对 SHA-256，没有独立签名。
 
